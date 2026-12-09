@@ -66,7 +66,8 @@ void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narro
 /* ------------------------------------------------------------------ */
 
 void afe_ui_file_area_begin(cui_ctx *ui, afe_app *a) {
-    if (a->selftest) a->dbg_list = cui_get_rect(ui, cui_make_id(ui, "filearea"));   /* 自测要用：上一帧的矩形 */
+    a->filearea = cui_get_rect(ui, cui_make_id(ui, "filearea"));                   /* 上一帧的矩形（native_mac.m 要问）*/
+    if (a->selftest) a->dbg_list = a->filearea;                                     /* 自测也要用 */
     cui_box_begin(ui, &(cui_box){ .id = "filearea", .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL });
     /* 叠层的最底层：不画任何东西，只求有个控件接住空白处的鼠标。有行、有格子的地方
      * 都被后面画的内容盖着，只有空白处才轮到它成为"鼠标底下的控件" */
@@ -249,6 +250,8 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_CMD "[ / " K_CMD "]", "后退 / 前进");
                 shortcut_row(ui, "↑ ↓ Home End", "移动光标（加 " K_S " 连选）");
                 shortcut_row(ui, "PgUp PgDn", "翻页");
+                shortcut_row(ui, K_CMD "点 / " K_CTRL "点", "加选一项（再点一下把它去掉）");
+                shortcut_row(ui, K_S "点", "从原来选的那一项连选到点的这一项");
                 shortcut_row(ui, "Enter", "打开（双击同效）");
                 shortcut_row(ui, "空格 / " K_CMD "Y", "快速预览（面板开着时方向键换项目）");
                 shortcut_row(ui, K_OPT "空格", "选中 / 取消选中光标所在的项目");

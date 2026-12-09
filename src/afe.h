@@ -72,10 +72,12 @@
 #define K_CMD "⌘"
 #define K_S   "⇧"
 #define K_OPT "⌥"
+#define K_CTRL "⌃"
 #else
 #define K_CMD "Ctrl "
 #define K_S   "Shift "
 #define K_OPT "Alt "
+#define K_CTRL "Ctrl "
 #endif
 
 /* ------------------------------------------------------------------ */
@@ -238,7 +240,7 @@ typedef struct afe_ql {
 typedef struct {
     bool pending;       /* 在空白处按下了左键，还没挪出框来 */
     bool active;        /* 矩形正在画 */
-    bool additive;      /* 按着 ⌘ 或 ⇧：原来选中的留着，矩形碰到的并进去 */
+    bool additive;      /* 按着 ⌘、⌃ 或 ⇧：原来选中的留着，矩形碰到的并进去 */
     float x0, y0;       /* 按下的位置（窗口坐标）*/
     float y_press;      /* 按下那一刻列表滚到了哪：矩形的一个角记在内容上，跟着行一起滚 */
     bool have_scroll;   /* y_press 量到了没有 */
@@ -363,6 +365,7 @@ typedef struct afe_app {
     int dbg_pick;                     /* 自测用：设置框里记下的那个单选项是表里的第几项（矩形在 dbg_row[2]），0 没有 */
     int dump_after;                   /* 自测用：视图转储最早等到第几帧（场景里有稍后发生的动作时用）*/
     int dbg_fg[3];                    /* 自测用：termfg 场景的三个观测值（见 main.c）*/
+    bool dbg_menu_seen;               /* 自测用：modclick 场景里，这中间右键菜单开过没有 */
     cui_rect dbg_list;                /* 自测用：文件区域上一帧的矩形（空白处右键点在它的空白部分）*/
     cui_rect dbg_menu[3];             /* 自测用：空白处右键菜单里「新建文件夹」「新建文件」「粘贴」上一帧的矩形
                                        * （高为 0 就是这一帧没画出来。每帧开头清零，见 main.c 的 selftest_step）*/
@@ -396,6 +399,7 @@ typedef struct afe_app {
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
     struct { cui_rect row, tools, search, gear; } title;
+    cui_rect filearea;                /* 文件区域上一帧的矩形。native_mac.m 只把这一片里的 ⌃ 点接成加选（afe_in_file_area）*/
 
     /* 延迟动作：行/格子/表头里触发的动作不能当场改目录
      * （会释放正在遍历的条目表和视图索引），统一留到下一帧开头执行 */
@@ -735,6 +739,8 @@ void afe_select_range(afe_app *a, int item);
 void afe_select_all(afe_app *a);
 void afe_clear_selection(afe_app *a);
 void afe_select_by_name(afe_app *a, const char *name);
+/* 左键点了一下项目：⌘ / ⌃ 点是加选，⇧ 点是连选，连点两下是打开（见 state.c 的说明）*/
+void afe_click_item(cui_ctx *ui, afe_app *a, afe_pane *p, int item);
 /* 框选时每一帧调用：选中的 = base（按下那一刻的选择；加选时才带着，否则 NULL）并上 hit 说圈住的那些
  * （视图里的第 first 到 last 个项目）。光标落在圈住的第一项上，锚点在最后一项；一项都没圈住就是 -1 */
 typedef bool (*afe_view_hit_fn)(int view_index, void *user);
@@ -886,7 +892,11 @@ bool afe_native_menu_click(const char *menu, const char *item); /* 自测 */
 int afe_native_test_key(const char *key, unsigned mods);       /* 自测。返回 1：窗口里的视图接走了；2：系统菜单接走了 */
 bool afe_native_lights(cui_rect *r);        /* 红黄绿按钮在窗口里占的那块地方（全屏时没有，返回 false）*/
 bool afe_native_test_blank(float x, float y);                   /* 自测。这一处按下鼠标算不算标题栏的空白处 */
+void afe_native_test_ctrl_click(float x, float y, bool down, bool right);  /* 自测。带着 ⌃ 按下（松开）鼠标，排进事件队列走真的派发 */
+void afe_native_test_show_transparent(void);                      /* 自测。隐藏模式下窗口没显示，系统不派鼠标事件：把它全透明、不接真鼠标地显示出来 */
+int  afe_native_test_ctrl_taken(void);                          /* 自测：⌃ 点被截下来几次 */
 bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
+bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
 
 /* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
 /* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），

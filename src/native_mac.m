@@ -7,6 +7,9 @@
  *   没有标题栏的窗口：内容一直画到窗口最上面，红黄绿三个按钮浮在内容上（ui_shell.c 给它们
  *   让出一块地方，工具栏排在右边）。按在那一行的空白处，就把这一下鼠标交给系统去拖窗口。
  *
+ *   带着 ⌃ 点是加选。macOS 的惯例是把 ⌃ 点当右键（弹的是右键菜单），所以文件区域里的 ⌃ 点
+ *   在本地监视器里截下来，照普通的左键交给 CUI。
+ *
  *   打开方式（openwith.c）：问 LaunchServices 哪些应用能打开某个文件、系统默认的是哪个，
  *   以及常见位置里装了哪些应用。
  *
@@ -25,6 +28,8 @@ static NSView *g_view = nil;          /* 它的内容视图（CUIView）*/
 static afe_app *g_app = nil;          /* 问「鼠标是不是按在标题栏的空白处」时要找它 */
 static AfeMenuTarget *g_target = nil;
 static NSMenu *g_services = nil;      /* 「服务」子菜单只能建一次：AppKit 往里面填别家提供的服务 */
+static bool g_ctrl_held;              /* 上一记 ⌃ 点在这里被截了下来：它对应的松开也得在这里收，不然 CUI 以为左键一直按着 */
+static int g_ctrl_taken;             /* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
 
 /* menu.c 的修饰键 ↔ NSEvent 的标志 */
 static NSEventModifierFlags mac_mods(unsigned m) {
@@ -173,6 +178,49 @@ static void install_title_drag(void) {
     }];
 }
 
+/* 按着 ⌃（Control）点鼠标：Windows 那边"按住 Ctrl 点选"的规矩，这里也认，当成加选。
+ * macOS 自己的规矩是把它当右键（访达里 ⌃ 点弹的是右键菜单）：真鼠标的 ⌃ 点到应用手里长什么样，
+ * 取决于系统在哪一层动手——可能是带着 ⌃ 的左键，也可能已经换成了右键。所以两种都截：
+ * 在本地监视器里认出来，照普通的左键交给 CUI，顺带把这一刻的修饰键告诉它（同 CUI 后端的 flagsChanged:，
+ * 万一 ⌃ 是在别的程序里按下的，界面还不知道它按着）；选择那边（state.c 的 afe_click_item）据此当成加选。
+ * 截下来的那一记，松开时不管 ⌃ 还按着没有、来的是左键还是右键，都收回来。
+ * 只管文件区域里的（afe_in_file_area）：侧栏、标签页这些地方的 ⌃ 点照旧。
+ * 按在标题栏空白处的那种也不截，照旧交给上面拖窗口的监视器 */
+static int click_mods(NSEventModifierFlags f) {
+    int m = 0;
+    if (f & NSEventModifierFlagShift) m |= CUI_MOD_SHIFT;
+    if (f & NSEventModifierFlagControl) m |= CUI_MOD_CTRL;
+    if (f & NSEventModifierFlagOption) m |= CUI_MOD_ALT;
+    if (f & NSEventModifierFlagCommand) m |= CUI_MOD_SUPER;
+    return m;
+}
+
+static void install_ctrl_click(void) {
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown | NSEventMaskLeftMouseUp |
+                                                  NSEventMaskRightMouseDown | NSEventMaskRightMouseUp
+                                          handler:^NSEvent *(NSEvent *e) {
+        if (e.window != g_window) return e;                      /* 弹出来的系统面板之类的，不归这里管 */
+        bool down = e.type == NSEventTypeLeftMouseDown || e.type == NSEventTypeRightMouseDown;
+        if (!g_view || !g_app || !g_app->ui) return e;
+        NSPoint p = [g_view convertPoint:e.locationInWindow fromView:nil];
+        if (down) {
+            g_ctrl_held = false;                                 /* 新的一下：上一记没等到松开，作罢 */
+            if (!(e.modifierFlags & NSEventModifierFlagControl) || on_title_blank(e) ||
+                !afe_in_file_area(g_app, (float)p.x, (float)p.y))
+                return e;
+            g_ctrl_held = true;
+        } else if (!g_ctrl_held) {
+            return e;                                            /* 普通点击的松开 */
+        }
+        g_ctrl_held = down;
+        cui_input_mouse_move(g_app->ui, (float)p.x, (float)p.y);
+        if (down) cui_input_key(g_app->ui, CUI_KEY_NONE, false, click_mods(e.modifierFlags));
+        cui_input_mouse_button(g_app->ui, CUI_MOUSE_LEFT, down);
+        g_ctrl_taken++;
+        return nil;
+    }];
+}
+
 bool afe_native_init(cui_app *ca, afe_app *a) {
     @autoreleasepool {
         if (!NSApp || !ca) return false;
@@ -182,6 +230,7 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         install_menu_bar();
         hide_title_bar();
         install_title_drag();
+        install_ctrl_click();
         return true;
     }
 }
@@ -360,6 +409,34 @@ bool afe_native_test_blank(float x, float y) {
                                 windowNumber:g_window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
     return on_title_blank(e);
 }
+
+/* 自测：隐藏模式下窗口没显示出来，AppKit 不给它派鼠标事件。要试"鼠标事件一路走到界面"的场景
+ * 先调这个：窗口设成全透明、不接真鼠标，再"显示"出来，屏幕上不会出现任何东西。
+ * （想挪到屏幕外是做不到的：窗口一显示，系统就把它拉回屏幕里）*/
+void afe_native_test_show_transparent(void) {
+    if (!g_window) return;
+    [g_window setAlphaValue:0.0];
+    [g_window setIgnoresMouseEvents:YES];
+    [g_window orderFrontRegardless];
+}
+
+/* 自测：带着 ⌃ 在界面坐标 (x, y) 处按下（或松开）鼠标。合成的事件排进应用的事件队列，这一帧结束后
+ * CUI 的事件循环把它取出来派发，和真鼠标走的是同一条路（取事件 → 本地监视器 → 窗口）。
+ * right = true 时事件是右键（⌃ 点被换成右键以后的样子）。不能直接 sendEvent：AppKit 不给没显示的窗口
+ * 派鼠标事件，要先调上面的 afe_native_test_show_transparent */
+void afe_native_test_ctrl_click(float x, float y, bool down, bool right) {
+    if (!g_window || !g_view) return;
+    NSPoint inWindow = [g_view convertPoint:NSMakePoint(x, y) toView:nil];
+    NSEventType type = down ? (right ? NSEventTypeRightMouseDown : NSEventTypeLeftMouseDown)
+                            : (right ? NSEventTypeRightMouseUp : NSEventTypeLeftMouseUp);
+    NSEvent *e = [NSEvent mouseEventWithType:type location:inWindow modifierFlags:NSEventModifierFlagControl
+                                   timestamp:0 windowNumber:g_window.windowNumber context:nil eventNumber:0
+                                    clickCount:down ? 1 : 0 pressure:down ? 1 : 0];
+    [NSApp postEvent:e atStart:NO];
+}
+
+/* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
+int afe_native_test_ctrl_taken(void) { return g_ctrl_taken; }
 
 int afe_native_test_key(const char *key, unsigned mods) {
     @autoreleasepool {

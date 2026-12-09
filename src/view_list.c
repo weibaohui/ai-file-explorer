@@ -100,15 +100,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
 
         if (clicked) {
             p->row_clicked = true;
-            int mods = cui_key_mods(ui);
-            double now = cui_time(ui);
-            bool again = (p->last_click_item == item && now - p->last_click_t < 0.4);
-            p->last_click_item = item;
-            p->last_click_t = now;
-            if (again) afe_defer_open_item(a, item);
-            else if (mods & CUI_MOD_PRIMARY) afe_select_toggle(a, item);
-            else if (mods & CUI_MOD_SHIFT) afe_select_range(a, item);
-            else afe_select_only(a, item);
+            afe_click_item(ui, a, p, item);      /* ⌘ / ⌃ 点加选，⇧ 点连选，连点两下打开（state.c）*/
         }
         if (rclick) {
             p->ctx_row = view_row;

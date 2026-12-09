@@ -35,6 +35,15 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
     return true;
 }
 
+/* (x, y) 是不是落在文件区域里（列表或图标视图那一块，连着下面的空白）。native_mac.m 只把这一片里的
+ * ⌃ 点接成加选，侧栏、标签页这些地方的照旧。有对话框或菜单开着的时候也不算：那一下另有去处 */
+bool afe_in_file_area(const afe_app *a, float x, float y) {
+    cui_rect r = a->filearea;
+    if (r.w <= 0 || r.h <= 0) return false;
+    if (afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+}
+
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
     static const char *const view_icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3};

@@ -99,6 +99,25 @@ void afe_select_range(afe_app *a, int item) {
     sel_recount(p);
 }
 
+/* 左键点了一下某个项目（列表的一行、图标视图的一个格子，两个视图共用）：
+ *   按着 ⌘ 或 ⌃ 点  加选，再点一下把它去掉（⌘ 是访达的规矩，⌃ 是 Windows 那边的，两个都认）
+ *   按着 ⇧ 点      从原来选的那一项连选到点的这一项
+ *   不按修饰键     只选它
+ * 连着两下点的是同一个项目就是双击，打开它。加选的时候刚加上又点一下是把它去掉，不算双击。
+ * ⌃ 点在 macOS 上通常算右键，native_mac.m 先把它截成了普通的左键，这里才收得到 */
+void afe_click_item(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
+    int mods = cui_key_mods(ui);
+    bool toggle = (mods & (CUI_MOD_PRIMARY | CUI_MOD_CTRL)) != 0;
+    double now = cui_time(ui);
+    bool again = !toggle && p->last_click_item == item && now - p->last_click_t < 0.4;
+    p->last_click_item = item;
+    p->last_click_t = now;
+    if (again) afe_defer_open_item(a, item);
+    else if (toggle) afe_select_toggle(a, item);
+    else if (mods & CUI_MOD_SHIFT) afe_select_range(a, item);
+    else afe_select_only(a, item);
+}
+
 void afe_select_all(afe_app *a) {
     afe_pane *p = afe_active(a);
     sel_reserve(&p->sel, p->dir.count);

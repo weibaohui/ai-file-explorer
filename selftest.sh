@@ -261,6 +261,33 @@ out=$(AFE_DUMP_FRAME=130 run owseterr "$SRC" 760)           # 什么都不写就
 check "$(setting "$out" owerr)" "先写上扩展名，比如 txt" "没写扩展名：提示先写"
 out=$(AFE_DUMP_FRAME=180 run owseterr "$SRC" 760)           # 扩展名里带空格
 check "$(setting "$out" owerr)" "扩展名里不能有空格，也不能有 / = : 这些符号" "扩展名里有空格：说清楚哪里不对"
+echo "按着修饰键点选：⌘ 点、⌃ 点是加选一项，⇧ 点是从原来选的那一项连选到点的这一项"
+# 视图里头几行依次是 sub、a.txt、b.txt、link、script.sh、报告.pdf。⌃ 点的几个场景（modclickctrl*、modclickblank、
+# modclickoutside）里鼠标事件是排进应用的事件队列、由系统真的派发的：macOS 把 ⌃ 点当右键，native_mac.m 得先把
+# 文件区域里的截成普通的左键
+# （ctrl 是截下来几次，按下、松开各算一次；menuseen 是这中间右键菜单开过没有）
+out=$(run modclickcmd "$SRC" 400)                              # 点 a.txt，⌘ 点 link、报告.pdf
+check "$(selected "$out")" "sub * a.txt b.txt * link script.sh * 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "⌘ 点：点哪个加上哪个，原来选着的留着"
+out=$(run modclickshift "$SRC" 400)                            # 点 a.txt，⇧ 点 link，再 ⇧ 点 b.txt
+check "$(selected "$out")" "sub * a.txt * b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "⇧ 点：从 a.txt 连到 link；再 ⇧ 点 b.txt，缩成 a.txt 到 b.txt"
+out=$(run modclicktoggle "$SRC" 400)                           # ⌘ 点 a.txt，很快又点两下
+check "$(selected "$out")" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "⌘ 点刚加上又点一下是把它去掉，再点又加上"
+check "$(setting "$out" launches)" "0" "加选的时候点得快也没有当成双击打开"
+out=$(run modclickctrl "$SRC" 400)                             # 点 a.txt，⌃ 点 link、报告.pdf，再 ⌃ 点 link
+check "$(selected "$out")" "sub * a.txt b.txt link script.sh * 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "⌃ 点：加上 link、报告.pdf，再点 link 把它去掉"
+check "$(setting "$out" ctrl)" "6" "三下 ⌃ 点都被截了下来"
+check "$(setting "$out" menuseen)|$(setting "$out" launches)" "0|0" "没有弹右键菜单，也没有打开什么"
+out=$(run modclickctrlgrid "$SRC" 400)
+check "$(setting "$out" view)|$(selected "$out")" "1|sub * a.txt b.txt link script.sh * 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "图标视图里一样"
+out=$(run modclickctrlright "$SRC" 400)                        # ⌃ 点到程序手里已经是右键的样子；界面事先不知道 ⌃ 按着
+check "$(selected "$out")" "sub a.txt b.txt link script.sh * 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "⌃ 点 link、报告.pdf，再点 link 把它去掉"
+check "$(setting "$out" ctrl)|$(setting "$out" menuseen)" "6|0" "系统换成右键的 ⌃ 点也截成了左键，没有弹菜单"
+out=$(run modclickblank "$SRC" 400)                            # 选着 a.txt，⌃ 点空白处
+check "$(selected "$out")" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "⌃ 点空白处：选择留着"
+check "$(setting "$out" ctrl)|$(setting "$out" menuseen)" "2|0" "没有弹菜单"
+out=$(run modclickoutside "$SRC" 400)                          # 选着 a.txt，在状态栏上 ⌃ 点
+check "$(setting "$out" ctrl)|$(setting "$out" menuseen)" "0|0" "文件区域外面（状态栏上）的 ⌃ 点不拦，照旧交给界面"
+check "$(selected "$out")" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "选择没变"
 
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src

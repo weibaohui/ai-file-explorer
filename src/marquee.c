@@ -4,7 +4,7 @@
  * 同访达的做法：
  *   - 只有从空白处开始拖才是框选。从项目上开始拖是把项目拖走（drag.c），两件事不打架。
  *   - 不按修饰键：选中的就是矩形碰到的那些，按下的那一瞬原来的选择就没了（同点一下空白处）；
- *     按着 ⌘ 或 ⇧：原来选着的留着，矩形碰到的并进去。
+ *     按着 ⌘、⌃ 或 ⇧：原来选着的留着，矩形碰到的并进去。
  *   - 鼠标拖出可见范围的上面或下面，列表自己往上或往下滚，矩形停在边缘上；滚轮照常能用。
  *     矩形按下的那个角记在"内容"上，跟着行一起滚，所以滚过去的项目都留在选择里。
  *   - 拖的时候按 Esc 取消：还原成按下那一刻的选择。
@@ -178,10 +178,10 @@ void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p) {
 }
 
 void afe_file_area_mouse(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    /* 点空白处取消选择（行已经消费过点击时不重复处理）。按着 ⌘ 或 ⇧ 点，选择留着 */
+    /* 点空白处取消选择（行已经消费过点击时不重复处理）。按着 ⌘、⌃ 或 ⇧ 点，选择留着 */
     afe_hit h = afe_hit_rect(ui, "filearea");
     if (!afe_input_free(ui, a) || !h.clicked || p->row_clicked) return;
-    bool additive = (cui_key_mods(ui) & (CUI_MOD_PRIMARY | CUI_MOD_SHIFT)) != 0;
+    bool additive = (cui_key_mods(ui) & (CUI_MOD_PRIMARY | CUI_MOD_CTRL | CUI_MOD_SHIFT)) != 0;
     /* 压着的是空白处（不是滚动条）：先记下这一刻的选择，拖开了就是框选 */
     if (a->blank_hover) marquee_start(ui, a, p, additive);
     if (!additive) afe_clear_selection(a);

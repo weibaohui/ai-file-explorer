@@ -243,6 +243,27 @@ static void selftest_click_rect(cui_ctx *ui, cui_rect r, uint64_t frame, uint64_
     if (frame == at + 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
 }
 
+/* 自测：第 at 帧在视图里第 row 项上按一下左键（列表的一行，或者图标视图的格子——它的矩形按位置查）。
+ *   kind 0  鼠标输入直接交给 CUI
+ *   kind 1  带着 ⌃ 的鼠标事件排进应用的事件队列，走真的系统派发：native_mac.m 的监视器得把它接成普通的左键
+ *   kind 2  同上，只是事件来的时候已经是右键的样子（⌃ 点到程序手里可能就是这样）。
+ * 排进去的事件这一帧结束后才派发，界面下一帧才收到按下，所以松开要晚两帧再排 */
+static void selftest_click_item(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, int row, bool grid, int kind) {
+    cui_rect r;
+    if (grid) {
+        cui_push_id_int(ui, row);
+        r = cui_get_rect(ui, cui_make_id(ui, "cell"));
+        cui_pop_id(ui);
+    } else {
+        r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){ 0, 0, 0, 0 };
+        r.y += (float)row * AFE_ROW_H;
+    }
+    if (kind == 0) { selftest_click_rect(ui, r, frame, at); return; }
+    float x = r.x + r.w * 0.5f, y = r.y + r.h * 0.5f;
+    if (frame == at + 1) afe_native_test_ctrl_click(x, y, true, kind == 2);
+    if (frame == at + 3) afe_native_test_ctrl_click(x, y, false, kind == 2);
+}
+
 /* 自测：第 at 帧在矩形 on 的中间按右键，菜单弹出来以后（at + 100 帧）点菜单里的第 item 项。
  * 菜单项的矩形是上一帧的（afe_ui_item_menu 记在 dbg_ctx 里） */
 static void selftest_ctx_click(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, cui_rect on, int item) {
@@ -382,6 +403,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
          * 多选以后右键：「重命名」点没点得出对话框、在访达中显示的那条命令带了几个参数 */
         printf("SET vis=%d %d\n", p->vis_first, p->vis_last);
         printf("SET sel=%d\n", p->sel.count);
+        printf("SET ctrl=%d\n", afe_native_test_ctrl_taken());        /* ⌃ 点被截下来几次（按下、松开各算一次）*/
+        printf("SET menuseen=%d\n", a->dbg_menu_seen ? 1 : 0);                     /* modclick：这中间右键菜单开过没有 */
         printf("SET mq=%d\n", a->mq.active ? 1 : 0);
         print_rect("mqrect", a->mq.rect);
         /* 打开方式：右键菜单里「打开方式 ›」开没开、这一帧画出来没有、列了哪些应用（OW 行，头一行是「打开」
@@ -1131,6 +1154,71 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                 if (frame == t + 20) cui_input_text(ui, "md");
             }
             if (!strcmp(what, "owsetremove")) selftest_click_rect(ui, a->dbg_ow_rm[0], frame, t + 10);
+        }
+    } else if (!strncmp(what, "modclick", 8)) {
+        /* 按着修饰键点选（afe_click_item）。视图里的第 1 到 5 行依次是 a.txt、b.txt、link、script.sh、报告.pdf。
+         *   modclickcmd / modclickshift     ⌘ 点加选、⇧ 点连选：鼠标输入直接交给 CUI。先普通点一下 a.txt，
+         *                                    再按着修饰键点 link、报告.pdf（连选的是往回收：点 b.txt）
+         *   modclickctrl (grid)             ⌃ 点加选：鼠标事件排进应用的事件队列，走真的系统派发。先普通点一下
+         *                                    a.txt，⌃ 点 link、报告.pdf，再 ⌃ 点 link（去掉）。窗口全透明、不接真鼠标地
+         *                                    "显示"出来（没显示的窗口系统不派鼠标事件）：截不下来的话会直达界面
+         *   modclickctrlright               同上，但事件来的时候已经是右键的样子；界面这边一直不知道 ⌃ 按着
+         *                                    （比如 ⌃ 是在别的程序里按下的），修饰键是监视器从事件上带过来的
+         *   modclicktoggle                  ⌘ 点刚加上，很快又点一下：是把它去掉，不是双击打开
+         *   modclickblank                   选着一项，⌃ 点空白处：选择留着，不弹菜单
+         *   modclickoutside                 文件区域外面（状态栏上）的 ⌃ 点不归监视器管：两种样子都原样放行，
+         *                                    选择没变，什么也没弹
+         * menuseen：这中间右键菜单开过没有 */
+        static bool armed = false;
+        bool ctrl = strstr(what, "ctrl") != NULL, shift = strstr(what, "shift") != NULL;
+        bool grid = strstr(what, "grid") != NULL, twice = !strcmp(what, "modclicktoggle");
+        bool right = !strcmp(what, "modclickctrlright"), blank = !strcmp(what, "modclickblank");
+        bool outside = !strcmp(what, "modclickoutside");
+        int kind = right ? 2 : ctrl ? 1 : 0;
+        int mod = ctrl ? CUI_MOD_CTRL : shift ? CUI_MOD_SHIFT : CUI_MOD_PRIMARY;
+        if (in_src && frame == 5) {
+            armed = true;
+            a->dbg_menu_seen = false;
+            a->dump_after = 260;
+            if (grid) afe_set_view(a, AFE_VIEW_GRID);
+            if (kind || blank || outside) afe_native_test_show_transparent();
+        }
+        if (armed && in_src) {
+            if (frame >= 36 && frame <= 258 && afe_menu_open(ui, a)) a->dbg_menu_seen = true;
+            if (twice) {
+                if (frame == 38) cui_input_key(ui, CUI_KEY_NONE, false, mod);      /* ⌘ 按着 */
+                selftest_click_item(ui, a, frame, 40, 1, false, 0);                /* 加上 */
+                selftest_click_item(ui, a, frame, 46, 1, false, 0);                /* 很快又点一下：去掉 */
+                selftest_click_item(ui, a, frame, 52, 1, false, 0);                /* 再点：又加上 */
+                if (frame == 56) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+            } else if (blank) {
+                selftest_click_item(ui, a, frame, 40, 1, false, 0);                /* 先普通点一下 */
+                if (frame == 98) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_CTRL);
+                if (frame == 101 || frame == 103) {
+                    cui_vec2 m = selftest_blank_point(ui, a, 0);                   /* 内容下面的空白处 */
+                    afe_native_test_ctrl_click(m.x, m.y, frame == 101, false);
+                }
+            } else if (outside) {
+                /* 状态栏在文件区域下面：点它的文字，两种样式的 ⌃ 点各来一下 */
+                selftest_click_item(ui, a, frame, 40, 1, false, 0);                /* 先普通点一下 */
+                if (frame == 98) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_CTRL);
+                if (frame == 101 || frame == 103 || frame == 161 || frame == 163) {
+                    cui_rect r = a->dbg_list;
+                    afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h + 12.0f, (frame & 3) == 1, frame >= 160);
+                }
+            } else if (right) {
+                selftest_click_item(ui, a, frame, 100, 3, false, kind);            /* 什么都没选的时候 ⌃ 点 link */
+                selftest_click_item(ui, a, frame, 160, 5, false, kind);
+                selftest_click_item(ui, a, frame, 220, 3, false, kind);            /* 再点一下 link：去掉 */
+            } else {
+                selftest_click_item(ui, a, frame, 40, 1, grid, 0);                 /* 先普通点一下 */
+                if (frame == 98) cui_input_key(ui, CUI_KEY_NONE, false, mod);      /* 修饰键按着 */
+                selftest_click_item(ui, a, frame, 100, 3, grid, kind);
+                selftest_click_item(ui, a, frame, 160, shift ? 2 : 5, grid, kind);
+                if (ctrl) selftest_click_item(ui, a, frame, 220, 3, grid, kind);   /* 再点一下 link：去掉 */
+                if (frame == 164 && !ctrl) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+            }
+            if (frame == 258) cui_input_key(ui, CUI_KEY_NONE, false, 0);
         }
     } else if (!strncmp(what, "blank", 5)) {
         /* 空白处的右键菜单（文件区域里没有行、没有格子的地方）：右键 → 菜单里点一项 → 看结果。
