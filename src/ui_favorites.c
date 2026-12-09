@@ -1,10 +1,8 @@
 /*
  * ui_favorites.c —— 收藏夹的列表
  *
- * 两处在用，画的是同一份收藏（afe_app.bookmarks）：
- *   - 菜单栏的「收藏夹」菜单：收藏 / 取消收藏当前文件夹，下面是收藏了的文件夹，点一个就过去；
- *   - 标签页右键菜单里的「跳转到收藏的文件夹 ›」：鼠标停在这一项上，右边展开一份列表，
- *     点一个，这个标签页就过去。
+ * 画的是收藏（afe_app.bookmarks）：标签页右键菜单里的「跳转到收藏的文件夹 ›」，鼠标停在这一项上，
+ * 右边展开一份列表，点一个，这个标签页就过去。（屏幕顶部的「收藏夹」菜单是系统的，在 menu.c 里。）
  *
  * CUI 没有现成的级联菜单，这里是拿弹出层拼的（afe_ui_tab_jump），有几处要绕：
  *   - 弹出层记的是"上一个登记过的控件"当锚点，菜单项不登记。所以在那一项前面放一个和它
@@ -67,22 +65,6 @@ int afe_ui_favorite_rows(cui_ctx *ui, afe_app *a, const char *current, cui_rect 
     return pick;
 }
 
-void afe_ui_favorites_menu(cui_ctx *ui, afe_app *a) {
-    afe_pane *p = afe_active(a);
-    int cur = afe_bookmark_index(a, p->dir.path);
-    /* 内置的那几项（桌面、下载……）本来就在侧栏里，没法收藏，灰掉 */
-    bool builtin = cur < 0 && afe_sidebar_has(a, p->dir.path);
-    const char *toggle = cur >= 0 ? "取消收藏当前文件夹" : "收藏当前文件夹";
-    if (cui_menu_item(ui, toggle, .icon = CUI_ICON_STAR, .shortcut = K_CMD "B", .disabled = builtin))
-        afe_defer_bookmark_toggle(a, p->dir.path);
-    if (a->selftest) a->dbg_fav[4] = cui_get_rect(ui, cui_make_id(ui, toggle));
-    cui_menu_separator(ui);
-    cui_rect first;
-    int pick = afe_ui_favorite_rows(ui, a, p->dir.path, &first, NULL);
-    if (a->selftest) a->dbg_fav[2] = first;
-    if (pick >= 0) afe_defer_go(a, a->bookmarks[pick].path);
-}
-
 void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab) {
     cui_vec2 m = cui_mouse_pos(ui);
     cui_rect row = cui_get_rect(ui, cui_make_id(ui, JUMP_LABEL));    /* 这一帧它还没画：先拿到的是上一帧的 */
@@ -105,7 +87,7 @@ void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab) {
      * 宽度不用指定：CUI 会保证它至少有锚点（也就是这一项）那么宽 */
     if (a->tab_jump && !cui_popover_is_open(ui, "tabjump")) cui_popover_open(ui, "tabjump");
     if (!a->tab_jump && cui_popover_is_open(ui, "tabjump")) cui_popover_close(ui, "tabjump");
-    if (a->selftest) a->dbg_fav[1] = a->dbg_fav[3] = (cui_rect){0, 0, 0, 0};
+    if (a->selftest) a->dbg_fav[1] = a->dbg_fav[2] = (cui_rect){0, 0, 0, 0};
     /* 刚打开和正在收起的那几帧弹出层是有的、还没画满：照常把内容画出来，淡入淡出才连得上 */
     if (!cui_popover_is_open(ui, "tabjump") ||
         !cui_popover_begin(ui, "tabjump", &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 }))
@@ -133,6 +115,6 @@ void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab) {
     }
     if (a->selftest) {
         a->dbg_fav[1] = first;
-        a->dbg_fav[3] = last;       /* 有「收藏这个文件夹」时是它，没有时是最后一项 */
+        a->dbg_fav[2] = last;       /* 有「收藏这个文件夹」时是它，没有时是最后一项 */
     }
 }

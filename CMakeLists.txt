@@ -23,7 +23,12 @@ add_subdirectory("${CUI_DIR}" "${CMAKE_BINARY_DIR}/cui" EXCLUDE_FROM_ALL)
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
 
-add_executable(ai-file-explorer
+# 系统菜单栏的桥接是 Objective-C（menu.c 用 C 描述菜单内容，native_mac.m 只做搬运）
+if(APPLE)
+  enable_language(OBJC)
+endif()
+
+set(AFE_SOURCES
   src/main.c
   src/state.c
   src/fs.c
@@ -44,7 +49,15 @@ add_executable(ai-file-explorer
   src/view_list.c
   src/view_grid.c
   src/ui_dialogs.c
-  src/ui_settings.c)
+  src/ui_settings.c
+  src/menu.c)
+
+if(APPLE)
+  list(APPEND AFE_SOURCES src/native_mac.m)
+  set_source_files_properties(src/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+endif()
+
+add_executable(ai-file-explorer ${AFE_SOURCES})
 
 target_link_libraries(ai-file-explorer PRIVATE cui Threads::Threads)
 target_compile_options(ai-file-explorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
@@ -53,6 +66,8 @@ target_compile_options(ai-file-explorer PRIVATE -Wall -Wextra -Wno-unused-parame
 # quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）
 if(APPLE)
   target_link_libraries(ai-file-explorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
+  # 系统菜单栏要 AppKit（native_mac.m）
+  target_link_libraries(ai-file-explorer PRIVATE "-framework Cocoa")
 endif()
 
 # macOS 打包成 .app，图标与 Info.plist 以后再补

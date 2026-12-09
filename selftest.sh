@@ -29,7 +29,7 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # 跑一个场景并截一张图。程序把当前视图、后台任务进度、收藏夹和设置打到标准输出：第一行是
 # VIEW <项数> <读盘毫秒> <平均帧毫秒> <峰值帧毫秒> <稳定期峰值帧毫秒>，其后每行一个项目，
 # 选中的前面带 *；JOB 行是后台任务，BM 行是收藏夹里的文件夹，SET / TERM 行是设置和终端表，NOTE 行是提示条，
-# QL 行是快速预览的面板，TAB 行是开着的标签页。
+# QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打）。
 # AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
@@ -51,7 +51,7 @@ setting() { echo "$1" | sed -n "s/^SET $2=//p"; }              # 转储里的某
 note_of() { echo "$1" | sed -n 's/^NOTE //p'; }               # 转储里的提示条
 tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标签页：<序号> <开着的 0/1> <锁定 0/1> <颜色> <路径>
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
-selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL ' | tr '\n' ' '; }
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU ' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
@@ -282,20 +282,26 @@ check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/sub TAB 2 0 0 0 $HOME 
 
 # 收藏夹的场景每跑一次都会往 bookmarks.txt 里添两项，所以每次启动之前把它清掉，场景都从没有收藏开始
 favrun() { rm -f "$SANDBOX/bookmarks.txt"; run "$@"; }
+# NMENU 行的后半截：<键> | <修饰键> | <能不能点> | <打没打勾>（修饰键 1 ⌘、2 ⇧、4 ⌥；第一项对不上就什么都不打）
+nitem() { echo "$1" | sed -n "s/^NMENU $2 | $3 | //p"; }
+keys()  { echo "$1" | sed -n 's/^SET key0=\([0-9]*\) key1=\([0-9]*\)$/\1 \2/p'; }   # ⌘ 键被谁接走的两个数（afe_native_test_key 的返回值）
 
-echo "收藏夹：⌘B 收藏 / 取消收藏当前文件夹；菜单栏的「收藏夹」菜单"
+echo "收藏夹：⌘B 收藏 / 取消收藏当前文件夹；系统菜单栏的「收藏夹」菜单"
 make_src
 mkdir -p "$DST/sub"
 out=$(favrun favkey "$SRC" 200)
 check "$(marks "$out")" "BM $SRC " "⌘B 收藏了当前文件夹；再按一次取消了；个人文件夹本来就在侧栏里，不收藏"
 check "$(grep -v '^#' "$SANDBOX/bookmarks.txt" | tr '\n' ' ')" "$SRC " "收藏存了盘"
 check "$(note_of "$out")" "「${HOME##*/}」已经在侧栏里了" "侧栏里本来就有的文件夹：说一声，不加"
-out=$(favrun favmenu "$SRC" 300)                             # 菜单栏 → 收藏夹 → 点第一个收藏
-check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/sub " "菜单栏的「收藏夹」：点一个收藏，开着的标签页就过去"
+out=$(favrun favmenu "$SRC" 300)                             # 系统菜单栏 → 收藏夹 → 点第一个收藏
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/sub " "系统菜单栏的「收藏夹」：点一个收藏，开着的标签页就过去"
 out=$(favrun favmenutoggle "$SRC" 460)                       # 菜单里的「收藏当前文件夹」点两次
 check "$(marks "$out")" "" "菜单里点「收藏当前文件夹」，再点「取消收藏当前文件夹」：最后没有收藏"
 check "$(grep -vc '^#' "$SANDBOX/bookmarks.txt")" "0" "存盘文件里也空了"
 check "$(note_of "$out")" "已取消收藏" "取消时说了一声（上一步收藏成功了才会走到这里）"
+out=$(AFE_DUMP_MENU=1 favrun favmenu "$SRC" 300)
+check "$(nitem "$out" 收藏夹 sub)" "- | 0 | 1 | 1" "收藏夹菜单里列着每个收藏，开着的那个打了勾"
+check "$(nitem "$out" 收藏夹 取消收藏当前文件夹)" "b | 1 | 1 | 0" "当前文件夹收藏了：这一项变成「取消收藏当前文件夹」"
 out=$(favrun favlabels "$SRC")                               # 两个收藏都叫 sub
 check "$(echo "$out" | sed -n 's/^SET bmname[0-9]*=//p' | tr '\n' ' ')" "src › sub dst › sub dst " \
       "几个收藏同名、分不清时，名字里带上上一级的文件夹"
@@ -345,6 +351,8 @@ out=$(run gototilde "$SRC" 260)
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "~ 是个人文件夹"
 out=$(run gotokey "$SRC" 260)
 check "$(setting "$out" goto_open)$(tabs "$out")" "0TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST " "按 ⌘⇧G 也能打开这个对话框"
+out=$(run gomenu "$SRC" 240)                                 # 从系统菜单「前往」里打开
+check "$(setting "$out" goto_open)" "1" "系统菜单「前往」里的「前往文件夹…」也能打开这个对话框"
 out=$(run gotofile "$SRC" 260)                               # 输入的是 a.txt 的路径
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC " "输入的是文件：打开它所在的文件夹"
 check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "a.txt " "并且只选中了它"
@@ -393,6 +401,46 @@ check "$(sorted "$DST")" "$(sorted "$SRC")" "菜单里的「粘贴」把项目�
 make_src
 out=$(run blanknopaste "$DST" 300)                          # 没拷贝过
 check "$(ls -A "$DST" | wc -l | tr -d ' ')" "0" "没东西可贴的时候「粘贴」是灰的，点了也没事"
+
+echo "系统菜单栏：菜单在屏幕顶上那一行，窗口里不再占一行；对话框开着的时候菜单项是灰的"
+nrun() { AFE_DUMP_MENU=1 run "$@"; }                           # 连系统菜单里的内容一起打出来
+out=$(nrun nmenu "$SRC" 150)                                   # 什么都没选、什么都没拷贝
+check "$(setting "$out" nmenu)" "1" "系统菜单栏建出来了"
+check "$(nitem "$out" 文件 新建标签页)" "t | 1 | 1 | 0" "文件 › 新建标签页：⌘T"
+check "$(nitem "$out" 文件 新建文件夹)" "n | 3 | 1 | 0" "新建文件夹：⇧⌘N"
+check "$(nitem "$out" 文件 打开)" "down | 1 | 0 | 0" "什么都没选：打开是灰的"
+check "$(nitem "$out" 文件 重命名（F2）)" "- | 0 | 0 | 0" "重命名也是灰的（F2、Esc 写在标题里，不当菜单的快捷键）"
+check "$(nitem "$out" 文件 关闭标签页)" "w | 1 | 1 | 0" "关闭标签页：⌘W"
+check "$(nitem "$out" 编辑 拷贝)" "c | 1 | 0 | 0" "没选东西：拷贝是灰的"
+check "$(nitem "$out" 编辑 粘贴)" "v | 1 | 0 | 0" "没拷贝过：粘贴是灰的"
+check "$(nitem "$out" 显示 列表视图)" "1 | 1 | 1 | 1" "列表视图打了勾"
+check "$(nitem "$out" 收藏夹 收藏当前文件夹)" "b | 1 | 1 | 0" "收藏当前文件夹：⌘B"
+check "$(nitem "$out" 收藏夹 还没有收藏的文件夹)" "- | 0 | 0 | 0" "还没有收藏：菜单里说一声，那一项是灰的"
+check "$(nitem "$out" 窗口 最小化)" "m | 1 | 1 | 0" "窗口菜单是最小化 ⌘M"
+check "$(nitem "$out" 帮助 快捷键)" "- | 0 | 1 | 0" "帮助里有快捷键"
+out=$(nrun nmenustate "$SRC" 150)                              # 全选、拷贝以后
+check "$(nitem "$out" 编辑 拷贝)/$(nitem "$out" 编辑 粘贴)/$(nitem "$out" 文件 移到废纸篓)" \
+      "c | 1 | 1 | 0/v | 1 | 1 | 0/backspace | 1 | 1 | 0" "选了、拷贝了：这几项能点了"
+check "$(nitem "$out" 文件 重命名（F2）)" "- | 0 | 0 | 0" "选了好几项：重命名还是灰的"
+out=$(nrun nmenudialog "$SRC" 150)                             # 设置框开着
+check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
+      "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "对话框开着：应用自己的菜单项都灰了（打勾的照旧显示）"
+check "$(nitem "$out" "${APP##*/}" "退出 ${APP##*/}")" "q | 1 | 1 | 0" "系统的退出不受影响"
+out=$(nrun nmenuact "$SRC" 240)                                # 在菜单里点两项
+check "$(setting "$out" view)" "1" "显示 › 图标视图：换过去了"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "文件 › 新建标签页：开了一张，开在最后"
+out=$(nrun nkey "$SRC" 240)                                    # ⌘W、⌘T：各被接走一次
+check "$(keys "$out")" "2 1" "⌘W 归系统菜单，⌘T 归窗口里的界面"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "⌘W 关掉了开着的第二张，⌘T 新开了一张"
+rm -f "$SHOTS/nkeyclose.png" "$SANDBOX/session.txt"          # 从一张标签页开始（上一个场景存下的两张不恢复）
+AFE_SELFTEST=nkeyclose AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
+    AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=600 "$APP" --hidden --shot "$SHOTS/nkeyclose.png" "$SRC" >/dev/null 2>&1
+rc=$?
+if [ "$rc" = 0 ] && [ ! -f "$SHOTS/nkeyclose.png" ]; then
+    ok "只剩一张标签页时按 ⌘W：关窗口退出，退出码是 0（没等到第 600 帧，没截到图）"
+else
+    bad "只剩一张标签页时按 ⌘W 应该正常退出（退出码 ${rc}）"
+fi
 
 echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
 make_src
@@ -480,9 +528,6 @@ rm -f "$SANDBOX/bookmarks.txt"
 run favopen "$SRC" 330 >/dev/null                            # 标签页右键菜单的「跳转到」：级联菜单展开了
 echo "    $SHOTS/favopen.png"
 rm -f "$SANDBOX/bookmarks.txt"
-run favmenu "$SRC" 190 >/dev/null                            # 菜单栏的「收藏夹」菜单
-echo "    $SHOTS/favmenu.png"
-rm -f "$SANDBOX/bookmarks.txt"
 run favempty "$SRC" 250 >/dev/null                           # 还没有收藏的时候
 echo "    $SHOTS/favempty.png"
 rm -rf "$SANDBOX/fav"
@@ -494,8 +539,8 @@ rm -f "$SANDBOX/bookmarks.txt"
 (AFE_TEST_SIZE=760x480 run favedge "$SRC" 330 >/dev/null)    # 小窗口：级联菜单往左展开
 echo "    $SHOTS/favedge.png"
 mkdir -p "$SRC/.hid" && printf 's\n' > "$SRC/.hid/.secret"
-run gomenu "$SRC" 190 >/dev/null                              # 菜单栏的「前往」菜单
-echo "    $SHOTS/gomenu.png"
+run nmenu "$SRC" 150 >/dev/null                               # 系统菜单栏那一行在屏幕上，截图里看不到；看的是窗口顶上
+echo "    $SHOTS/nmenu.png"                                   # 没有标题栏和菜单栏时是什么样
 run gotolook "$SRC" 200 "$SRC" goto >/dev/null             # 「前往文件夹」刚打开
 echo "    $SHOTS/goto.png"
 run gotorel "$SRC" 125 "$SRC" gototype >/dev/null           # 输入到一半：下面显示将打开的路径
@@ -516,8 +561,6 @@ echo "    $SHOTS/blankgrid-light.png"
 # 它把三个存盘文件都指到沙盒里，不会动到用户真的文件
 (AFE_THEME=light favrun favopen "$SRC" 330 "$SRC" favopen-light >/dev/null)
 echo "    $SHOTS/favopen-light.png"
-(AFE_THEME=light favrun favmenu "$SRC" 190 "$SRC" favmenu-light >/dev/null)
-echo "    $SHOTS/favmenu-light.png"
 for s in qlimg qlpdf qltext qlfolder qlinfo; do              # 快速预览：图片、PDF、文本、文件夹、信息卡
     run $s "$SRC" 300 >/dev/null
     echo "    $SHOTS/$s.png"

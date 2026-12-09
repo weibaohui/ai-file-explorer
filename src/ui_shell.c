@@ -1,5 +1,6 @@
 /*
- * ui_shell.c —— 窗口外壳：菜单栏、工具栏、页签、路径栏、状态栏、提示条
+ * ui_shell.c —— 窗口外壳：工具栏、页签、路径栏、状态栏、提示条
+ *（菜单在屏幕顶部的系统菜单栏里，见 menu.c）
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -10,80 +11,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ------------------------------------------------------------------ */
-/* 菜单栏                                                              */
-/* ------------------------------------------------------------------ */
-
-static bool clip_has_items(const afe_app *a) { return a->clip.valid && a->clip.count > 0; }
-
-void afe_ui_menu_bar(cui_ctx *ui, afe_app *a) {
-    afe_pane *p = afe_active(a);
-    bool none = p->sel.count == 0;
-    cui_menu_bar(ui, "menubar") {
-        cui_menu_bar_menu(ui, "文件") {
-            if (cui_menu_item(ui, "新建标签页", .icon = CUI_ICON_PLUS, .shortcut = K_CMD "T")) afe_new_tab(a);
-            if (cui_menu_item(ui, "新建文件夹", .icon = CUI_ICON_FOLDER, .shortcut = K_S K_CMD "N")) afe_new_folder(a);
-            if (cui_menu_item(ui, "新建文件", .icon = CUI_ICON_FILE, .shortcut = K_OPT K_CMD "N")) afe_new_file(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "打开", .icon = CUI_ICON_EXTERNAL_LINK, .shortcut = K_CMD "↓")) afe_open_item(a, p->sel.cursor);
-            if (cui_menu_item(ui, "快速预览", .icon = CUI_ICON_EYE, .shortcut = K_CMD "Y", .disabled = none)) afe_quicklook_toggle(a);
-            if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal(a);
-            if (cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) afe_terminal(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = p->sel.count != 1)) afe_rename(a);
-            if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true, .disabled = none)) afe_trash(a);
-            if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true, .disabled = none)) afe_delete(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "设置…", .icon = CUI_ICON_SETTINGS, .shortcut = K_CMD ",")) afe_settings_open(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "关闭标签页", .icon = CUI_ICON_X, .shortcut = K_CMD "W")) afe_close_tab(a, a->tab_active);
-            if (cui_menu_item(ui, "退出", .icon = CUI_ICON_LOG_OUT, .shortcut = K_CMD "Q")) cui_app_quit(NULL);
-        }
-        cui_menu_bar_menu(ui, "编辑") {
-            if (cui_menu_item(ui, "拷贝", .icon = CUI_ICON_COPY, .shortcut = K_CMD "C", .disabled = none)) afe_clip_copy(a, false);
-            if (cui_menu_item(ui, "剪切", .icon = CUI_ICON_SCISSORS, .shortcut = K_CMD "X", .disabled = none)) afe_clip_copy(a, true);
-            if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V", .disabled = !clip_has_items(a))) afe_paste(a);
-            if (cui_menu_item(ui, "制作副本", .icon = CUI_ICON_LAYERS, .shortcut = K_CMD "D", .disabled = none)) afe_duplicate(a);
-            if (cui_menu_item(ui, "拷贝路径", .icon = CUI_ICON_LINK, .shortcut = K_OPT K_CMD "C")) afe_copy_path(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "全选", .icon = CUI_ICON_LIST_CHECKS, .shortcut = K_CMD "A")) afe_select_all(a);
-            if (cui_menu_item(ui, "取消选择", .icon = CUI_ICON_X, .shortcut = "Esc")) afe_clear_selection(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "过滤当前文件夹", .icon = CUI_ICON_FILTER, .shortcut = K_CMD "F")) a->focus_search = true;
-        }
-        cui_menu_bar_menu(ui, "显示") {
-            if (cui_menu_item(ui, "列表视图", .icon = CUI_ICON_LIST, .shortcut = K_CMD "1", .checked = p->view == AFE_VIEW_LIST)) afe_set_view(a, AFE_VIEW_LIST);
-            if (cui_menu_item(ui, "图标视图", .icon = CUI_ICON_GRID_3X3, .shortcut = K_CMD "2", .checked = p->view == AFE_VIEW_GRID)) afe_set_view(a, AFE_VIEW_GRID);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "显示隐藏文件", .icon = CUI_ICON_EYE, .shortcut = K_S K_CMD ".", .checked = p->show_hidden)) afe_toggle_hidden(a);
-            if (cui_menu_item(ui, "显示性能信息", .icon = CUI_ICON_ACTIVITY, .shortcut = K_CMD "I", .checked = a->show_perf)) afe_set_show_perf(a, !a->show_perf);
-        }
-        cui_menu_bar_menu(ui, "前往") {
-            if (cui_menu_item(ui, "后退", .icon = CUI_ICON_ARROW_LEFT, .shortcut = K_CMD "[", .disabled = !afe_hist_can_back(p))) afe_back(a);
-            if (cui_menu_item(ui, "前进", .icon = CUI_ICON_ARROW_RIGHT, .shortcut = K_CMD "]", .disabled = !afe_hist_can_forward(p))) afe_forward(a);
-            if (cui_menu_item(ui, "上一级", .icon = CUI_ICON_ARROW_UP, .shortcut = K_CMD "↑")) afe_up(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "前往文件夹…", .icon = CUI_ICON_FOLDER_OPEN, .shortcut = K_S K_CMD "G")) afe_goto_open(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "个人", .icon = CUI_ICON_HOUSE)) afe_go(a, getenv("HOME"), true);
-            if (cui_menu_item(ui, "桌面", .icon = CUI_ICON_MONITOR)) {
-                char desktop[AFE_PATH_MAX];
-                const char *home = getenv("HOME");
-                snprintf(desktop, sizeof desktop, "%s/Desktop", home ? home : "");
-                afe_go(a, desktop, true);
-            }
-            if (cui_menu_item(ui, "根目录", .icon = CUI_ICON_SERVER)) afe_go(a, "/", true);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "刷新", .icon = CUI_ICON_REFRESH_CW, .shortcut = K_CMD "R")) afe_reload(a);
-        }
-        cui_menu_bar_menu(ui, "收藏夹") { afe_ui_favorites_menu(ui, a); }   /* 收藏 / 取消收藏当前文件夹，下面是收藏了的文件夹 */
-        cui_menu_bar_menu(ui, "帮助") {
-            if (cui_menu_item(ui, "快捷键", .icon = CUI_ICON_KEYBOARD)) a->dlg_shortcuts = true;
-            if (cui_menu_item(ui, "关于", .icon = CUI_ICON_INFO)) a->dlg_about = true;
-        }
-    }
-}
 
 /* ------------------------------------------------------------------ */
 /* 工具栏 + 过滤框                                                     */

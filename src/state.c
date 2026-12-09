@@ -1452,6 +1452,7 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
 
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务、兑现上一帧攒下的动作 */
+    afe_menu_run(a);                             /* 系统菜单里选中的动作（它可能还要攒一个动作，排在下面兑现）*/
     drain_pending(a);
     afe_drag_frame(ui, a);                       /* 拖动有没有起来、松手落放、访达拖进来的文件 */
     afe_handle_shortcuts(ui, a);
@@ -1460,7 +1461,6 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     /* 根是一个叠层：界面在上面照常画，拖动进行时最上面再铺一张浮层 */
     cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL) {
       cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
-        afe_ui_menu_bar(ui, a);
         afe_ui_toolbar(ui, a);
         afe_ui_tabs(ui, a);                      /* 这一步可能新建、关闭、切换标签页 */
         afe_pane *p = afe_active(a);             /* 所以当前页签要在它之后再取，上面任何一步都可能换页签、换目录 */

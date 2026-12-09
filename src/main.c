@@ -192,18 +192,6 @@ static void selftest_make_media(const char *dir) {
     if (fp) { for (int i = 0; i < 400; i++) fputc((i * 37) & 0xFF, fp); fclose(fp); }
 }
 
-/* 自测：点菜单栏上叫 label 的那一项，把菜单打开（菜单要等淡入结束才点得准，后面的事等到第 200 帧）*/
-static void selftest_open_menu(cui_ctx *ui, uint64_t frame, const char *label) {
-    if (frame == 100) {
-        cui_push_id(ui, "menubar");
-        cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));    /* 菜单栏那一项上一帧的矩形 */
-        cui_pop_id(ui);
-        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-    }
-    if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
-    if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
-}
-
 /* 自测：右键点第 tab 个标签页，等菜单出来（第 200 帧），把鼠标挪到「跳转到收藏的文件夹」上，级联菜单就展开了 */
 static void selftest_tab_jump(cui_ctx *ui, afe_app *a, uint64_t frame, int tab) {
     if (frame == 100) {
@@ -321,10 +309,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET goto_open=%d\n", a->dlg_goto);
         printf("SET goto_err=%s\n", a->goto_err);
         printf("SET goto_text=%s\n", a->goto_text);
-        /* 标签页右键菜单的级联菜单、菜单栏的「收藏夹」菜单这一帧画出来没有（看它们第一项的矩形）；
-         * bmname 是每个收藏在菜单里显示的名字 */
+        /* 标签页右键菜单的级联菜单这一帧画出来没有（看它第一项的矩形）；bmname 是每个收藏显示的名字 */
         printf("SET jump=%d\n", a->dbg_fav[1].h > 0);
-        printf("SET favmenu=%d\n", a->dbg_fav[2].h > 0);
         for (int i = 0; i < a->bookmark_count; i++) {
             char label[AFE_NAME_MAX + 96];
             afe_bookmark_label(a, i, label, sizeof label);
@@ -339,6 +325,9 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET fav=%s\n", fav);
         printf("SET blankmenu=%d\n", a->dbg_menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
         printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图 */
+        printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
+        printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
+        if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
         /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
         printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
                a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->dbg_q,
@@ -696,8 +685,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             afe_bookmarks_save(a);
             a->dump_after = 260;
         }
-        selftest_open_menu(ui, frame, "收藏夹");
-        selftest_click_rect(ui, a->dbg_fav[2], frame, 200);
+        if (frame == 200) afe_native_menu_click("收藏夹", "sub");   /* 点收藏夹里的第一项 */
     } else if (!strcmp(what, "favkey")) {         /* ⌘B：收藏，再按一次取消；侧栏里本来就有的收藏不了 */
         static bool armed = false;
         if (in_src && frame == 5) armed = true;   /* 只在自己的沙盒里按 ⌘B */
@@ -737,7 +725,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (!strcmp(what, "favjump") || !strcmp(what, "favjumplock"))
             selftest_click_rect(ui, a->dbg_fav[1], frame, 260);                             /* 级联菜单的第一项 */
         if (!strcmp(what, "favstay")) selftest_click_rect(ui, a->dbg_fav[0], frame, 260);   /* 「跳转到」这一项本身 */
-        if (!strcmp(what, "favempty")) selftest_click_rect(ui, a->dbg_fav[3], frame, 260);  /* 「收藏这个文件夹」 */
+        if (!strcmp(what, "favempty")) selftest_click_rect(ui, a->dbg_fav[2], frame, 260);  /* 「收藏这个文件夹」 */
         if (!strcmp(what, "favclose") && frame == 260) {                                    /* 挪到别的菜单项上 */
             cui_rect r = a->dbg_row[3];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -761,7 +749,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 260) cui_input_scroll(ui, 0, -40);     /* 滚到底 */
-        selftest_click_rect(ui, a->dbg_fav[3], frame, 300); /* 最后一项 */
+        selftest_click_rect(ui, a->dbg_fav[2], frame, 300); /* 最后一项 */
     } else if (!strcmp(what, "favedge")) {        /* 标签页开到右边了：右键菜单贴着窗口右缘，级联菜单改往左展开（截图）*/
         if (in_src && frame == 5) {
             char sub[AFE_PATH_MAX];
@@ -780,17 +768,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         selftest_tab_jump(ui, a, frame, a->tab_count - 1);
     } else if (!strcmp(what, "favmenutoggle")) {  /* 菜单栏「收藏夹」里的「收藏当前文件夹」，点两次 */
         if (frame == 5) a->dump_after = 440;
-        selftest_open_menu(ui, frame, "收藏夹");
-        selftest_click_rect(ui, a->dbg_fav[4], frame, 200);   /* 收藏 */
-        if (frame == 300) {                                   /* 菜单收起以后再打开一次 */
-            cui_push_id(ui, "menubar");
-            cui_rect r = cui_get_rect(ui, cui_make_id(ui, "收藏夹"));
-            cui_pop_id(ui);
-            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-        }
-        if (frame == 301) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
-        if (frame == 302) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
-        selftest_click_rect(ui, a->dbg_fav[4], frame, 380);   /* 取消收藏 */
+        if (frame == 200) afe_native_menu_click("收藏夹", "收藏当前文件夹");
+        if (frame == 380) afe_native_menu_click("收藏夹", "取消收藏当前文件夹");
     } else if (!strcmp(what, "favlabels")) {      /* 两个同名的收藏：名字里带上上一级才分得清 */
         if (in_src && frame == 5) {
             char sub[AFE_PATH_MAX];
@@ -856,9 +835,27 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (armed && frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
     } else if (!strcmp(what, "gotolook")) {       /* 对话框刚打开、还没输入的样子（截图）*/
         if (frame == 5) afe_goto_open(a);
-    } else if (!strcmp(what, "gomenu")) {         /* 菜单栏的「前往」菜单（截图：里面有「前往文件夹…」）*/
-        if (frame == 5) a->dump_after = 190;
-        selftest_open_menu(ui, frame, "前往");
+    } else if (!strcmp(what, "gomenu")) {         /* 系统菜单「前往」里的「前往文件夹…」*/
+        if (frame == 5) a->dump_after = 200;
+        if (frame == 100) afe_native_menu_click("前往", "前往文件夹…");
+    } else if (!strcmp(what, "nmenu")) {          /* 系统菜单栏里的内容（什么都没选、什么都没拷贝）*/
+        if (frame == 5) a->dump_after = 120;
+    } else if (!strcmp(what, "nmenustate")) {     /* 全选、拷贝以后：编辑里的几项能点了 */
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); a->dump_after = 120; }
+    } else if (!strcmp(what, "nmenudialog")) {    /* 设置框开着：应用自己的菜单项都灰了 */
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 120; }
+    } else if (!strcmp(what, "nmenuact")) {       /* 在系统菜单里选两项：新建标签页、换成图标视图 */
+        if (frame == 5) a->dump_after = 200;
+        if (frame == 60) afe_native_menu_click("文件", "新建标签页");
+        if (frame == 90) afe_native_menu_click("显示", "图标视图");
+    } else if (!strcmp(what, "nkey")) {           /* ⌘W 归系统菜单，⌘T 归 CUI 的窗口视图：各只处理一次 */
+        if (in_src && frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 200; }   /* [起始文件夹, 第二个*] */
+        if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);                    /* 关掉开着的第二个 */
+        if (frame == 62) cui_input_key(ui, CUI_KEY_NONE, false, 0);                       /* 松开 ⌘ */
+        if (frame == 120) a->dbg_key[1] = afe_native_test_key("t", 1);                   /* 新开一张，在最后 */
+        if (frame == 122) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    } else if (!strcmp(what, "nkeyclose")) {      /* 只剩一张标签页时按 ⌘W：关窗口（程序退出，截不到图）*/
+        if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
     } else if (!strncmp(what, "blank", 5)) {
         /* 空白处的右键菜单（文件区域里没有行、没有格子的地方）：右键 → 菜单里点一项 → 看结果。
          * 会往磁盘上写东西的场景和别的场景一样，只在沙盒里动手（in_src）*/
@@ -1086,6 +1083,10 @@ int main(int argc, char **argv) {
         cui_app_follow_system_theme(ca, false);
         cui_set_theme(cui_app_ui(ca), !strcmp(theme, "light") ? CUI_THEME_LIGHT : CUI_THEME_DARK);
     }
+
+    /* 菜单在屏幕顶部的系统菜单栏里（menu.c 描述内容，native_mac.m 建出来）*/
+    afe_menu_attach(&app);
+    app.native_menu = afe_native_init(ca);
 
     const char *selftest = getenv("AFE_SELFTEST");
     bool fonts_done = false;

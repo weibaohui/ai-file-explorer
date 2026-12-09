@@ -283,6 +283,8 @@ typedef struct afe_app {
     bool show_perf;
     bool focus_search;
     uint64_t menu_open_frame;        /* 最近一次确认右键菜单打开的帧号 */
+    int menu_action;                 /* 系统菜单里刚选中的动作（menu.c），下一帧开头执行 */
+    bool native_menu;                /* 系统菜单栏建出来了没有 */
 
     /* 性能统计（main.c 写入） */
     double frame_ms_avg, frame_ms_max;
@@ -311,10 +313,9 @@ typedef struct afe_app {
     /* 自测用：收藏夹相关的上一帧矩形（ui_favorites.c 写；高为 0 就是这一帧没画出来）。
      *   [0] 标签页右键菜单里的「跳转到收藏的文件夹」
      *   [1] 级联菜单里的第一项（级联菜单开没开，看它的高）
-     *   [2] 菜单栏「收藏夹」菜单里的第一项（菜单开没开，看它的高）
-     *   [3] 级联菜单最底下那一行（收藏多了要在里面滚动时是最后一项，平时是「收藏这个文件夹」）
-     *   [4] 菜单栏「收藏夹」菜单里的「收藏 / 取消收藏当前文件夹」*/
-    cui_rect dbg_fav[5];
+     *   [2] 级联菜单最底下那一行（收藏多了要在里面滚动时是最后一项，平时是「收藏这个文件夹」）*/
+    cui_rect dbg_fav[3];
+    int dbg_key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
 
     /* 延迟动作：行/格子/表头里触发的动作不能当场改目录
      * （会释放正在遍历的条目表和视图索引），统一留到下一帧开头执行 */
@@ -483,7 +484,6 @@ void afe_bookmark_toggle(afe_app *a, const char *path);   /* ⌘B：没收藏就
  * current 不是 NULL 时，和它相同的那个收藏打上勾；first / last（可以是 NULL）拿回这一帧
  * 第一行、最后一行的矩形（自测用）。在菜单里面调用：弹出层的编号跟着所在的作用域走 */
 int afe_ui_favorite_rows(cui_ctx *ui, afe_app *a, const char *current, cui_rect *first, cui_rect *last);
-void afe_ui_favorites_menu(cui_ctx *ui, afe_app *a);        /* 菜单栏「收藏夹」菜单的正文 */
 void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab);     /* 标签页右键菜单里的「跳转到收藏的文件夹 ›」和它的级联菜单 */
 
 /* ------------------------------------------------------------------ */
@@ -718,7 +718,40 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a);
 /* ------------------------------------------------------------------ */
 /* UI 模块                                                             */
 /* ------------------------------------------------------------------ */
-void afe_ui_menu_bar(cui_ctx *ui, afe_app *a);
+/* 系统菜单栏（屏幕最上面那条）。菜单里有什么在 menu.c 里用 C 描述，native_mac.m 照着建出 NSMenu。
+ * 那是 macOS 上唯一一处 Objective-C：只做搬运，不含业务逻辑 */
+enum { AFE_MENU_APP, AFE_MENU_FILE, AFE_MENU_EDIT, AFE_MENU_VIEW, AFE_MENU_GO, AFE_MENU_FAVORITES, AFE_MENU_HELP, AFE_MENU_COUNT };
+
+/* 菜单项的描述。action：> 0 是下面的动作编号，AFE_M_SEPARATOR 是分隔线，AFE_M_NONE 是点了没事做的说明 */
+typedef struct { const char *title; int action; const char *key; unsigned mods; bool disabled, checked; } afe_menu_item;
+
+/* 菜单动作（afe_menu_item.action）。收藏夹里的第 i 项是 AFE_M_BM_FIRST + i */
+enum {
+    AFE_M_SEPARATOR = -1,
+    AFE_M_NONE = 0,
+    AFE_M_ABOUT, AFE_M_SETTINGS,
+    AFE_M_NEW_TAB, AFE_M_NEW_FOLDER, AFE_M_NEW_FILE, AFE_M_OPEN, AFE_M_QUICKLOOK, AFE_M_REVEAL, AFE_M_TERMINAL,
+    AFE_M_RENAME, AFE_M_TRASH, AFE_M_DELETE, AFE_M_CLOSE_TAB,
+    AFE_M_COPY, AFE_M_CUT, AFE_M_PASTE, AFE_M_DUPLICATE, AFE_M_COPY_PATH, AFE_M_SELECT_ALL, AFE_M_CLEAR_SEL,
+    AFE_M_FILTER, AFE_M_VIEW_LIST, AFE_M_VIEW_GRID, AFE_M_TOGGLE_HIDDEN, AFE_M_TOGGLE_PERF,
+    AFE_M_BACK, AFE_M_FORWARD, AFE_M_UP, AFE_M_GOTO, AFE_M_HOME, AFE_M_DESKTOP, AFE_M_ROOT, AFE_M_RELOAD,
+    AFE_M_BM_TOGGLE, AFE_M_SHORTCUTS,
+    AFE_M_BM_FIRST = 64
+};
+
+/* 每次打开菜单之前由 native_mac.m 调用；返回的数组放在静态存储里，下一次调用之前有效 */
+const afe_menu_item *afe_menu_build(int menu, int *count);
+void afe_menu_attach(afe_app *a);       /* 把 app 交给 menu.c：回调里没有别的途径拿到它 */
+void afe_menu_perform(int action);      /* 选中了菜单项：记下来，下一帧开头执行 */
+void afe_menu_run(afe_app *a);          /* 帧开头：执行记下的动作 */
+
+const char *afe_menu_key_name(const char *key);    /* 自测打印用：按键的名字 */
+
+/* native_mac.m：建系统菜单栏。后三个只有自测用 */
+bool afe_native_init(cui_app *ca);
+void afe_native_menu_dump(void);
+bool afe_native_menu_click(const char *menu, const char *item);
+int afe_native_test_key(const char *key, unsigned mods);   /* 返回 1：窗口里的视图接走了；2：系统菜单接走了 */
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a);
 void afe_ui_tabs(cui_ctx *ui, afe_app *a);         /* ui_tabs.c */
 void afe_ui_path_bar(cui_ctx *ui, afe_app *a);
