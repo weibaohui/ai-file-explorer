@@ -234,6 +234,9 @@ check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/sub" "用�
 check "$(echo "$out" | grep -c '^OWRULE')" "0" "文件夹不设规则"
 out=$(run owfolderalt "$SRC" 480)                           # 文件夹上按着 ⌥ 点：也只是打开
 check "$(setting "$out" launches)|$(echo "$out" | grep -c '^OWRULE')" "1|0" "打开了，没有设规则"
+out=$(run owmany "$SRC" 480)                                # 选了 a.txt、b.txt、照片.jpg，右键 a.txt →「打开方式」点头一行
+check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/a.txt|$SRC/b.txt" "作用在选中的同类项目上：同扩展名的两个文件一条命令"
+check "$(setting "$out" launches)" "1" "扩展名不同的照片.jpg 不跟着打开"
 out=$(run owunknown "$SRC" 640)                             # 系统不认识的扩展名：列装了的应用
 check "$(echo "$out" | head -n 1 | cut -d' ' -f2)" "10" "现建的 a.zzqq 读进来了（原来 9 项）"
 n=$(setting "$out" owlist)

@@ -1017,6 +1017,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
          *   owreset           设过规则的：列表里多一项「恢复系统默认」，点它
          *   owother           「其他应用…」：打开设置框，扩展名先填好。owesc：Esc 只收起级联菜单
          *   owfolder(alt)     文件夹的「打开方式」（按着 ⌥ 点也不会设规则）。owunknown 系统不认识的扩展名
+         *   owmany            选了三项（两个 .txt、一个 .jpg），右键其中一项 →「打开方式」：同扩展名的几项一起打开
          *   owedge / owgrid   贴着窗口右缘的、图标视图里的级联菜单（截图）
          *   owrule / owdefault  双击打开：设过规则的用规则里的应用，没设过的交给系统默认的。owmulti 选了几项一起打开
          *   owset*            设置框里那一栏：加一条、删一条、改已有的、写错了的提示、样子（截图）*/
@@ -1043,12 +1044,12 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                 afe_open_rule_set(a, "txt", "/System/Applications/TextEdit.app");
             if (!strcmp(what, "owrule")) afe_open_item(a, op->dir.view[1]);       /* a.txt */
             if (!strcmp(what, "owdefault")) afe_open_item(a, op->dir.view[2]);    /* b.txt */
-            if (!strcmp(what, "owmulti")) {          /* a.txt、b.txt 按规则走；照片.jpg 交给系统默认的 */
+            if (!strcmp(what, "owmulti") || !strcmp(what, "owmany")) {   /* a.txt、b.txt、照片.jpg */
                 static const char *const names[] = { "a.txt", "b.txt", "照片.jpg" };
                 for (int k = 0; k < 3; k++)
                     for (int i = 0; i < op->dir.count; i++)
                         if (!strcmp(afe_entry_name(&op->dir, i), names[k])) { afe_select_toggle(a, i); break; }
-                afe_open_selected(a);
+                if (!strcmp(what, "owmulti")) afe_open_selected(a);
             }
             if (set) {
                 afe_settings_open(a);
@@ -1085,8 +1086,9 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                 cui_input_mouse_move(ui, o.x + o.w * 0.5f, o.y + o.h * 0.5f);
             }
             if (alt && frame >= 300 && frame <= 322) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_ALT);
-            /* 头一行（「打开」会用的那个应用）：owpick，和按住 ⌥ 的、文件夹的那几个场景都点它 */
-            if (!strcmp(what, "owpick") || alt || folder) selftest_click_rect(ui, a->dbg_ow[0].rect, frame, 320);
+            /* 头一行（「打开」会用的那个应用）：owpick，和按住 ⌥ 的、文件夹的、多选的那几个场景都点它 */
+            if (!strcmp(what, "owpick") || alt || folder || !strcmp(what, "owmany"))
+                selftest_click_rect(ui, a->dbg_ow[0].rect, frame, 320);
             if (last) {
                 int k = a->dbg_ow_count < 12 ? a->dbg_ow_count - 1 : 11;
                 if (k >= 0) selftest_click_rect(ui, a->dbg_ow[k].rect, frame, 320);
