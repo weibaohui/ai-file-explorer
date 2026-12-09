@@ -1461,7 +1461,8 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     /* 根是一个叠层：界面在上面照常画，拖动进行时最上面再铺一张浮层 */
     cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL) {
       cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND) {
-        afe_ui_toolbar(ui, a);
+        afe_ui_toolbar(ui, a);                  /* 标题栏那一行（红黄绿按钮 + 工具栏）*/
+        cui_separator(ui);                      /* 标题栏下面的一道线 */
         afe_ui_tabs(ui, a);                      /* 这一步可能新建、关闭、切换标签页 */
         afe_pane *p = afe_active(a);             /* 所以当前页签要在它之后再取，上面任何一步都可能换页签、换目录 */
         p->row_clicked = false;

@@ -4,6 +4,9 @@
  *   屏幕顶部的系统菜单栏：菜单里有什么由 menu.c 用 C 描述，每个菜单在打开之前重新问一遍，
  *   选中一项就回调 menu.c。窗口里原来那一行菜单去掉了，省出一行来。
  *
+ *   没有标题栏的窗口：内容一直画到窗口最上面，红黄绿三个按钮浮在内容上（ui_shell.c 给它们
+ *   让出一块地方，工具栏排在右边）。按在那一行的空白处，就把这一下鼠标交给系统去拖窗口。
+ *
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
  */
 #import <Cocoa/Cocoa.h>
@@ -15,6 +18,7 @@
 
 static NSWindow *g_window = nil;      /* CUI 建的窗口 */
 static NSView *g_view = nil;          /* 它的内容视图（CUIView）*/
+static afe_app *g_app = nil;          /* 问「鼠标是不是按在标题栏的空白处」时要找它 */
 static AfeMenuTarget *g_target = nil;
 static NSMenu *g_services = nil;      /* 「服务」子菜单只能建一次：AppKit 往里面填别家提供的服务 */
 
@@ -129,12 +133,83 @@ static void install_menu_bar(void) {
     [NSApp setWindowsMenu:win];
 }
 
-bool afe_native_init(cui_app *ca) {
+/* 去掉标题栏。改了样式以后 AppKit 会把窗口连框带内容一起矮掉一个标题栏的高度，
+ * 所以先把外框记下来，改完再恢复：矮掉的那一条就归了内容 */
+static void hide_title_bar(void) {
+    NSWindow *w = g_window;
+    NSRect frame = w.frame;
+    w.styleMask |= NSWindowStyleMaskFullSizeContentView;
+    w.titlebarAppearsTransparent = YES;
+    w.titleVisibility = NSWindowTitleHidden;
+    if (@available(macOS 11.0, *)) w.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+    [w setFrame:frame display:NO];
+}
+
+/* 鼠标按在标题栏那一行的空白处了吗（这一下该交给系统拖窗口）？位置换成界面用的坐标去问 ui_shell.c */
+static bool on_title_blank(NSEvent *e) {
+    if (e.window != g_window || !g_view || !g_app) return false;
+    NSPoint p = [g_view convertPoint:e.locationInWindow fromView:nil];
+    return afe_title_blank(g_app, p.x, p.y);
+}
+
+/* AppKit 把事件先交给本地监视器，再送到窗口：在标题栏空白处按下的那一下在这里拦下来。
+ * 监视器装一次就一直在这，不用管它；它只在鼠标按下时才被问到 */
+static void install_title_drag(void) {
+    [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown handler:^NSEvent *(NSEvent *e) {
+        if (!on_title_blank(e)) return e;
+        if (e.clickCount >= 2) {
+            /* 同系统的标题栏：双击是缩放还是最小化，跟着「系统设置」里的那一项 */
+            NSString *act = [[NSUserDefaults standardUserDefaults] stringForKey:@"AppleActionOnDoubleClick"];
+            if ([act isEqualToString:@"Minimize"]) [g_window performMiniaturize:nil];
+            else if ([act isEqualToString:@"Maximize"]) [g_window performZoom:nil];
+            return nil;
+        }
+        [g_window performWindowDragWithEvent:e];
+        return nil;
+    }];
+}
+
+bool afe_native_init(cui_app *ca, afe_app *a) {
     @autoreleasepool {
         if (!NSApp || !ca) return false;
         g_window = (__bridge NSWindow *)cui_app_native_window(ca);
         g_view = g_window.contentView;
+        g_app = a;
         install_menu_bar();
+        hide_title_bar();
+        install_title_drag();
+        return true;
+    }
+}
+
+/* 红黄绿按钮合起来占的地方，换成界面用的坐标（内容视图的左上角是原点，y 向下）。
+ * 每一帧都会来问，量过一次就记着，窗口大小或样式变了才重量。全屏的时候没有这几个按钮
+ * （进全屏、出全屏，窗口的样式都会变，所以自然就重量了）*/
+bool afe_native_lights(cui_rect *r) {
+    @autoreleasepool {
+        if (!g_window || !g_view) return false;
+        static cui_rect cached;
+        static NSSize cached_size;
+        static NSWindowStyleMask cached_mask;
+        bool fullscreen = (g_window.styleMask & NSWindowStyleMaskFullScreen) != 0;
+        if (!NSEqualSizes(cached_size, g_view.bounds.size) || cached_mask != g_window.styleMask) {
+            NSRect all = NSZeroRect;
+            if (!fullscreen) {
+                for (NSUInteger which = NSWindowCloseButton; which <= NSWindowZoomButton; which++) {
+                    NSButton *b = [g_window standardWindowButton:(NSWindowButton)which];
+                    if (!b || b.hidden) continue;
+                    NSRect f = [b convertRect:b.bounds toView:g_view];
+                    all = NSEqualRects(all, NSZeroRect) ? f : NSUnionRect(all, f);
+                }
+            }
+            cached_size = g_view.bounds.size;
+            cached_mask = g_window.styleMask;
+            cached = NSEqualRects(all, NSZeroRect) ? (cui_rect){ 0, 0, 0, 0 }
+                                                   : (cui_rect){ (float)all.origin.x, (float)all.origin.y,
+                                                                 (float)all.size.width, (float)all.size.height };
+        }
+        if (cached.w <= 0) return false;
+        *r = cached;
         return true;
     }
 }
@@ -172,6 +247,15 @@ bool afe_native_menu_click(const char *menu, const char *item) {
         }
         return false;
     }
+}
+
+/* 界面坐标 (x, y) 处按下鼠标，会不会被当成「按在标题栏空白处」拦下来。只问不拖 */
+bool afe_native_test_blank(float x, float y) {
+    if (!g_window || !g_view) return false;
+    NSPoint inWindow = [g_view convertPoint:NSMakePoint(x, y) toView:nil];
+    NSEvent *e = [NSEvent mouseEventWithType:NSEventTypeLeftMouseDown location:inWindow modifierFlags:0 timestamp:0
+                                windowNumber:g_window.windowNumber context:nil eventNumber:0 clickCount:1 pressure:1];
+    return on_title_blank(e);
 }
 
 int afe_native_test_key(const char *key, unsigned mods) {

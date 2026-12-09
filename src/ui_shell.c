@@ -1,5 +1,5 @@
 /*
- * ui_shell.c —— 窗口外壳：工具栏、页签、路径栏、状态栏、提示条
+ * ui_shell.c —— 窗口外壳：标题栏（工具栏）、页签、路径栏、状态栏、提示条
  *（菜单在屏幕顶部的系统菜单栏里，见 menu.c）
  */
 #if !defined(_POSIX_C_SOURCE)
@@ -13,15 +13,46 @@
 #include <string.h>
 
 /* ------------------------------------------------------------------ */
-/* 工具栏 + 过滤框                                                     */
+/* 标题栏：红黄绿按钮 + 工具栏 + 过滤框                                */
 /* ------------------------------------------------------------------ */
+
+#define AFE_TITLE_H   48.0f    /* 这一行的高度。原来是系统的标题栏 28 + 工具栏 60 */
+#define AFE_LIGHT_GAP 16.0f    /* 工具栏离红黄绿按钮多远 */
+#define AFE_TITLE_BG  CUI_COLOR_SURFACE_MUTED   /* 这一行的底色 */
+
+/* (x, y) 是不是标题栏那一行的空白处：在整行之内，又不在工具栏、过滤框、设置按钮上。
+ * 窗口没有标题栏（native_mac.m），按在这里的那一下鼠标交给系统拖窗口，不送给界面。
+ * 有对话框或右键菜单开着的时候照旧送给界面：那一下是去关它们的 */
+bool afe_title_blank(const afe_app *a, float x, float y) {
+    cui_rect r = a->title.row;
+    if (r.w <= 0 || r.h <= 0) return false;
+    if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return false;
+    if (afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    cui_rect in[3] = { a->title.tools, a->title.search, a->title.gear };
+    for (int i = 0; i < 3; i++)
+        if (in[i].w > 0 && in[i].h > 0 && x >= in[i].x && x < in[i].x + in[i].w && y >= in[i].y && y < in[i].y + in[i].h)
+            return false;
+    return true;
+}
 
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
     static const char *const view_icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3};
     static const char *const view_labels[] = {"列表", "图标"};
 
-    cui_row(ui, .width = CUI_FILL, .pad_x = 10, .pad_y = 6, .gap = 10, .align = CUI_ALIGN_CENTER) {
+    /* 红黄绿按钮占着左上角，工具栏排在它们右边（全屏的时候没有这几个按钮）*/
+    cui_rect lights;
+    float left = 10.0f;
+    if (afe_native_lights(&lights) && lights.w > 0) left = lights.x + lights.w + AFE_LIGHT_GAP;
+
+    /* 这一行和里面三个控件上一帧的矩形：鼠标在空白处按下时要用（afe_title_blank）*/
+    a->title.row = cui_get_rect(ui, cui_make_id(ui, "title"));
+    a->title.tools = cui_get_rect(ui, cui_make_id(ui, "tools"));        /* 容器带不带编号，都不改变里面的编号 */
+    a->title.search = cui_get_rect(ui, cui_make_id(ui, "search"));
+    a->title.gear = cui_get_rect(ui, cui_make_id(ui, "gear"));
+
+    cui_row(ui, .id = "title", .width = CUI_FILL, .height = CUI_PX(AFE_TITLE_H), .pad_left = left, .pad_right = 10,
+            .gap = 10, .align = CUI_ALIGN_CENTER, .bg = AFE_TITLE_BG) {
         cui_toolbar(ui, "tools", .style = CUI_TOOLBAR_GROUPED) {
             cui_toolbar_group(ui) {
                 if (cui_toolbar_button(ui, CUI_ICON_ARROW_LEFT, .tooltip = "后退", .shortcut = K_CMD "[",
@@ -48,7 +79,9 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
                                .clearable = true, .autofocus = a->focus_search);
         if (flags & CUI_CHANGED) afe_set_query(a, p->query);
         if (flags & CUI_FOCUSED) a->focus_search = false;
-        if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = "设置", .shortcut = K_CMD ",")) afe_settings_open(a);
+        cui_box(ui, .id = "gear", .dir = CUI_STACK) {      /* 套一层：拖窗口的判断和自测都要知道它占哪儿 */
+            if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = "设置", .shortcut = K_CMD ",")) afe_settings_open(a);
+        }
     }
 }
 

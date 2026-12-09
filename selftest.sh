@@ -29,7 +29,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # 跑一个场景并截一张图。程序把当前视图、后台任务进度、收藏夹和设置打到标准输出：第一行是
 # VIEW <项数> <读盘毫秒> <平均帧毫秒> <峰值帧毫秒> <稳定期峰值帧毫秒>，其后每行一个项目，
 # 选中的前面带 *；JOB 行是后台任务，BM 行是收藏夹里的文件夹，SET / TERM 行是设置和终端表，NOTE 行是提示条，
-# QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打）。
+# QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打），
+# lights / title / ttools / tsearch / tgear 是红黄绿按钮和标题栏那一行的矩形，thits 是那一行上按鼠标算不算空白处。
 # AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
@@ -442,6 +443,18 @@ else
     bad "只剩一张标签页时按 ⌘W 应该正常退出（退出码 ${rc}）"
 fi
 
+echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"
+out=$(run titlehit "$SRC" 160)                              # 在这一行的八个地方各按一下鼠标
+check "$(setting "$out" lights)" "7 6 54 16" "红黄绿按钮在左上角（x 7–61，y 6–22）"
+check "$(setting "$out" title)" "0 0 1280 48" "标题栏就是最上面那一行，48 点高（原来是系统的标题栏 28 + 工具栏 60）"
+set -- $(setting "$out" ttools)
+check "$1" "77" "工具栏排在红黄绿按钮右边 16 点处"
+check "$(setting "$out" thits)" "177" "按钮底下、过滤框和设置按钮之间、最右边、最左边都是空白处，能拖窗口；工具栏、过滤框、设置按钮上和这一行的下面不能"
+out=$(run titledialog "$SRC" 160)                           # 设置框开着
+check "$(setting "$out" thits)" "0" "对话框开着的时候，这一行哪儿都不拖"
+out=$(AFE_TEST_SIZE=760x480 run titlehit "$SRC" 160 titlesmall)   # 小窗口
+check "$(setting "$out" thits) $(setting "$out" title)" "177 0 0 760 48" "小窗口里也一样：工具栏、过滤框、设置按钮挤在一行里"
+
 echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
 make_src
 out=$(run session "$SRC")                                    # 三个标签页，锁一个、涂两个颜色，开着第二个
@@ -539,8 +552,12 @@ rm -f "$SANDBOX/bookmarks.txt"
 (AFE_TEST_SIZE=760x480 run favedge "$SRC" 330 >/dev/null)    # 小窗口：级联菜单往左展开
 echo "    $SHOTS/favedge.png"
 mkdir -p "$SRC/.hid" && printf 's\n' > "$SRC/.hid/.secret"
-run nmenu "$SRC" 150 >/dev/null                               # 系统菜单栏那一行在屏幕上，截图里看不到；看的是窗口顶上
-echo "    $SHOTS/nmenu.png"                                   # 没有标题栏和菜单栏时是什么样
+run nmenu "$SRC" 150 >/dev/null                               # 没有标题栏和菜单栏的窗口。红黄绿按钮和系统菜单栏是系统画的，
+echo "    $SHOTS/nmenu.png"                                   # 离屏截图里没有；左上角那块空白就是留给按钮的
+(AFE_THEME=light run nmenu "$SRC" 150 "$SRC" nmenu-light >/dev/null)
+echo "    $SHOTS/nmenu-light.png"
+(AFE_TEST_SIZE=760x480 run nmenu "$SRC" 150 "$SRC" nmenu-small >/dev/null)   # 小窗口：按钮、工具栏、过滤框挤在一行
+echo "    $SHOTS/nmenu-small.png"
 run gotolook "$SRC" 200 "$SRC" goto >/dev/null             # 「前往文件夹」刚打开
 echo "    $SHOTS/goto.png"
 run gotorel "$SRC" 125 "$SRC" gototype >/dev/null           # 输入到一半：下面显示将打开的路径

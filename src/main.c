@@ -192,6 +192,26 @@ static void selftest_make_media(const char *dir) {
     if (fp) { for (int i = 0; i < 400; i++) fputc((i * 37) & 0xFF, fp); fclose(fp); }
 }
 
+/* 自测打印用：矩形写成 "x y w h" */
+static void print_rect(const char *name, cui_rect r) { printf("SET %s=%.0f %.0f %.0f %.0f\n", name, r.x, r.y, r.w, r.h); }
+
+/* 自测：在标题栏那一行上的几个地方各按一下鼠标，记下哪些算空白处（该拖窗口的）。
+ * 从低位到高位：红黄绿按钮底下、工具栏上、过滤框上、设置按钮上、过滤框和设置按钮之间、
+ * 这一行的最右边、这一行的下面（标签栏）、最左边 */
+static void selftest_title_hits(afe_app *a) {
+    cui_rect r = a->title.row, tools = a->title.tools, s = a->title.search, g = a->title.gear;
+    float mid = r.y + r.h * 0.5f;
+    float edge = r.x + r.w - 4;
+    a->dbg_title = (afe_native_test_blank(34, 14) ? 1 : 0) |
+                   (afe_native_test_blank(tools.x + tools.w * 0.5f, tools.y + tools.h * 0.5f) ? 2 : 0) |
+                   (afe_native_test_blank(s.x + s.w * 0.5f, s.y + s.h * 0.5f) ? 4 : 0) |
+                   (afe_native_test_blank(g.x + g.w * 0.5f, g.y + g.h * 0.5f) ? 8 : 0) |
+                   (afe_native_test_blank((s.x + s.w + g.x) * 0.5f, mid) ? 16 : 0) |
+                   (afe_native_test_blank(edge, mid) ? 32 : 0) |
+                   (afe_native_test_blank(edge, r.y + r.h + 4) ? 64 : 0) |
+                   (afe_native_test_blank(2, mid) ? 128 : 0);
+}
+
 /* 自测：右键点第 tab 个标签页，等菜单出来（第 200 帧），把鼠标挪到「跳转到收藏的文件夹」上，级联菜单就展开了 */
 static void selftest_tab_jump(cui_ctx *ui, afe_app *a, uint64_t frame, int tab) {
     if (frame == 100) {
@@ -327,6 +347,18 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图 */
         printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
         printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
+        /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
+         * 以及那一行上几个地方按鼠标算不算空白处（titlehit 场景写进 dbg_title）*/
+        {
+            cui_rect l;
+            if (afe_native_lights(&l)) print_rect("lights", l);
+            else printf("SET lights=none\n");
+            print_rect("title", a->title.row);
+            print_rect("ttools", a->title.tools);
+            print_rect("tsearch", a->title.search);
+            print_rect("tgear", a->title.gear);
+            printf("SET thits=%d\n", a->dbg_title);
+        }
         if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
         /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
         printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
@@ -676,7 +708,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
     }
     /* 收藏夹。只读目录、不动别的文件，但要往收藏里加几项：书签文件由 AFE_BOOKMARKS_FILE 指到沙盒里，
      * 所以这些场景只在起始文件夹确实是调用方指定的（in_src）时才跑。in 是第一个标签页的文件夹，arg 是第二个 */
-    else if (!strcmp(what, "favmenu")) {          /* 菜单栏的「收藏夹」：点一个收藏，开着的标签页就过去 */
+    else if (!strcmp(what, "favmenu")) {          /* 系统菜单栏的「收藏夹」：点一个收藏，开着的标签页就过去 */
         if (in_src && frame == 5) {
             char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", in);
@@ -766,7 +798,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             a->dump_after = 330;
         }
         selftest_tab_jump(ui, a, frame, a->tab_count - 1);
-    } else if (!strcmp(what, "favmenutoggle")) {  /* 菜单栏「收藏夹」里的「收藏当前文件夹」，点两次 */
+    } else if (!strcmp(what, "favmenutoggle")) {  /* 系统菜单栏「收藏夹」里的「收藏当前文件夹」，点两次 */
         if (frame == 5) a->dump_after = 440;
         if (frame == 200) afe_native_menu_click("收藏夹", "收藏当前文件夹");
         if (frame == 380) afe_native_menu_click("收藏夹", "取消收藏当前文件夹");
@@ -856,6 +888,12 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 122) cui_input_key(ui, CUI_KEY_NONE, false, 0);
     } else if (!strcmp(what, "nkeyclose")) {      /* 只剩一张标签页时按 ⌘W：关窗口（程序退出，截不到图）*/
         if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
+    } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
+        if (frame == 5) a->dump_after = 120;
+        if (frame == 60) selftest_title_hits(a);
+    } else if (!strcmp(what, "titledialog")) {    /* 对话框开着：那一行哪儿都不拖 */
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 120; }
+        if (frame == 60) selftest_title_hits(a);
     } else if (!strncmp(what, "blank", 5)) {
         /* 空白处的右键菜单（文件区域里没有行、没有格子的地方）：右键 → 菜单里点一项 → 看结果。
          * 会往磁盘上写东西的场景和别的场景一样，只在沙盒里动手（in_src）*/
@@ -1084,9 +1122,9 @@ int main(int argc, char **argv) {
         cui_set_theme(cui_app_ui(ca), !strcmp(theme, "light") ? CUI_THEME_LIGHT : CUI_THEME_DARK);
     }
 
-    /* 菜单在屏幕顶部的系统菜单栏里（menu.c 描述内容，native_mac.m 建出来）*/
+    /* 菜单在屏幕顶部的系统菜单栏里（menu.c 描述内容，native_mac.m 建出来）；窗口没有标题栏也归 native_mac.m */
     afe_menu_attach(&app);
-    app.native_menu = afe_native_init(ca);
+    app.native_menu = afe_native_init(ca, &app);
 
     const char *selftest = getenv("AFE_SELFTEST");
     bool fonts_done = false;

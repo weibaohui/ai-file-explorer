@@ -316,6 +316,11 @@ typedef struct afe_app {
      *   [2] 级联菜单最底下那一行（收藏多了要在里面滚动时是最后一项，平时是「收藏这个文件夹」）*/
     cui_rect dbg_fav[3];
     int dbg_key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    int dbg_title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
+
+    /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
+     * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
+    struct { cui_rect row, tools, search, gear; } title;
 
     /* 延迟动作：行/格子/表头里触发的动作不能当场改目录
      * （会释放正在遍历的条目表和视图索引），统一留到下一帧开头执行 */
@@ -478,7 +483,7 @@ const char *afe_bookmark_icon(const char *path);     /* 收藏的项目用哪个
 void afe_bookmark_toggle(afe_app *a, const char *path);   /* ⌘B：没收藏就收藏，收藏了就取消；结果用提示条说一声 */
 
 /* ------------------------------------------------------------------ */
-/* ui_favorites.c —— 收藏夹的列表：菜单栏的「收藏夹」菜单、标签页右键菜单里的级联菜单 */
+/* ui_favorites.c —— 收藏夹的列表：标签页右键菜单里的级联菜单（系统菜单栏的「收藏夹」菜单在 menu.c，列的也是这一份）*/
 /* ------------------------------------------------------------------ */
 /* 列出收藏了的文件夹，点中一个返回它是第几个，没点返回 -1。
  * current 不是 NULL 时，和它相同的那个收藏打上勾；first / last（可以是 NULL）拿回这一帧
@@ -719,7 +724,7 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a);
 /* UI 模块                                                             */
 /* ------------------------------------------------------------------ */
 /* 系统菜单栏（屏幕最上面那条）。菜单里有什么在 menu.c 里用 C 描述，native_mac.m 照着建出 NSMenu。
- * 那是 macOS 上唯一一处 Objective-C：只做搬运，不含业务逻辑 */
+ * 窗口没有标题栏这件事也归它：那是 macOS 上唯一一处 Objective-C，只做搬运，不含业务逻辑 */
 enum { AFE_MENU_APP, AFE_MENU_FILE, AFE_MENU_EDIT, AFE_MENU_VIEW, AFE_MENU_GO, AFE_MENU_FAVORITES, AFE_MENU_HELP, AFE_MENU_COUNT };
 
 /* 菜单项的描述。action：> 0 是下面的动作编号，AFE_M_SEPARATOR 是分隔线，AFE_M_NONE 是点了没事做的说明 */
@@ -747,11 +752,14 @@ void afe_menu_run(afe_app *a);          /* 帧开头：执行记下的动作 */
 
 const char *afe_menu_key_name(const char *key);    /* 自测打印用：按键的名字 */
 
-/* native_mac.m：建系统菜单栏。后三个只有自测用 */
-bool afe_native_init(cui_app *ca);
-void afe_native_menu_dump(void);
-bool afe_native_menu_click(const char *menu, const char *item);
-int afe_native_test_key(const char *key, unsigned mods);   /* 返回 1：窗口里的视图接走了；2：系统菜单接走了 */
+/* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
+bool afe_native_init(cui_app *ca, afe_app *a);
+void afe_native_menu_dump(void);                               /* 自测 */
+bool afe_native_menu_click(const char *menu, const char *item); /* 自测 */
+int afe_native_test_key(const char *key, unsigned mods);       /* 自测。返回 1：窗口里的视图接走了；2：系统菜单接走了 */
+bool afe_native_lights(cui_rect *r);        /* 红黄绿按钮在窗口里占的那块地方（全屏时没有，返回 false）*/
+bool afe_native_test_blank(float x, float y);                   /* 自测。这一处按下鼠标算不算标题栏的空白处 */
+bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a);
 void afe_ui_tabs(cui_ctx *ui, afe_app *a);         /* ui_tabs.c */
 void afe_ui_path_bar(cui_ctx *ui, afe_app *a);
