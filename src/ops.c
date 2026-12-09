@@ -151,13 +151,8 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
     return true;
 }
 
-/* 启动外部程序（在访达中显示、在终端中打开）不在这里：它们走 terminal.c 的后台任务，
+/* 启动外部程序（打开文件、在访达中显示、在终端中打开）不在这里：它们走 terminal.c 的后台任务，
  * 要等子进程退出、收掉它，这里只放纯粹碰磁盘的操作 */
-
-bool afe_op_open(const char *path) {
-    if (!path || !*path) return false;
-    return cui_app_open_url(path);
-}
 
 /* ------------------------------------------------------------------ */
 /* 慢操作：只放在后台任务里跑                                          */

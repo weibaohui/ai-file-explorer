@@ -367,10 +367,21 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
     l->what = what ? what : "启动程序";
     l->hint = hint;
     l->success_msg = success_msg;
-    /* 自测只记下参数，不真的去开访达（会在用户屏幕上弹出窗口）。启动和等待那一套同 afe_launch_command，
-     * 那边有专门的自测 */
+    /* 自测只记下参数，不真的去启动（开访达、开应用都会在用户屏幕上弹出窗口）。启动和等待那一套
+     * 同 afe_launch_command，那边有专门的自测 */
     if (a->selftest) {
+        char text[sizeof a->dbg_args[0]];
+        size_t used = 0;
+        text[0] = 0;
+        for (int i = 0; i < argc; i++) {             /* 参数之间用 | 隔开；放不下的就不要了 */
+            int n = snprintf(text + used, sizeof text - used, "%s%s", i ? "|" : "", l->args[i]);
+            if (n < 0 || (size_t)n >= sizeof text - used) break;
+            used += (size_t)n;
+        }
         a->dbg_argv = argc;
+        a->dbg_launches++;
+        if (a->dbg_launches == 1) memcpy(a->dbg_args[0], text, sizeof text);
+        memcpy(a->dbg_args[1], text, sizeof text);
         for (int i = 0; i < argc; i++) free(l->args[i]);
         free(l);
         return;

@@ -86,6 +86,9 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                 }
 
                 cui_box(ui, .height = CUI_PX(8));  /* 两个设置之间留一点空 */
+                afe_ui_openwith_settings(ui, a);   /* 打开方式：哪些扩展名用哪个应用打开（ui_openwith.c）*/
+
+                cui_box(ui, .height = CUI_PX(8));
                 cui_label(ui, "状态栏");
                 if (cui_checkbox(ui, "显示性能信息", &a->show_perf,
                                  .description = "状态栏右下角的读盘耗时、帧耗时和累计帧数"))

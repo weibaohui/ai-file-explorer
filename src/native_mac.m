@@ -7,11 +7,15 @@
  *   没有标题栏的窗口：内容一直画到窗口最上面，红黄绿三个按钮浮在内容上（ui_shell.c 给它们
  *   让出一块地方，工具栏排在右边）。按在那一行的空白处，就把这一下鼠标交给系统去拖窗口。
  *
+ *   打开方式（openwith.c）：问 LaunchServices 哪些应用能打开某个文件、系统默认的是哪个，
+ *   以及常见位置里装了哪些应用。
+ *
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
  */
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "afe.h"
+#include <string.h>
 
 @class AfeMenuTarget;
 @class AfeMenuDelegate;
@@ -211,6 +215,105 @@ bool afe_native_lights(cui_rect *r) {
         if (cached.w <= 0) return false;
         *r = cached;
         return true;
+    }
+}
+
+/* ---- 打开方式（openwith.c）：问系统的三件事，都可以在后台线程上调用 ---- */
+
+/* 访达里显示的应用名：应用包的文件名去掉 .app。系统的应用跟着系统语言 */
+static NSString *app_label(NSString *path) {
+    NSString *n = [[NSFileManager defaultManager] displayNameAtPath:path];
+    if (!n) n = path.lastPathComponent;
+    return [n.pathExtension isEqualToString:@"app"] ? n.stringByDeletingPathExtension : n;
+}
+
+static bool put_app(afe_ow_app *dst, NSString *path, NSString *label) {
+    if (!path || !label || [path lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= sizeof dst->path ||
+        [label lengthOfBytesUsingEncoding:NSUTF8StringEncoding] >= sizeof dst->name) return false;
+    strcpy(dst->path, path.UTF8String);
+    strcpy(dst->name, label.UTF8String);
+    return true;
+}
+
+/* 按名字排好（中文按拼音）写进 apps。重名的（装了两份的）名字后面带上所在的文件夹，免得分不清 */
+static int put_apps(NSMutableArray<NSURL *> *urls, afe_ow_app *apps, int max) {
+    [urls sortUsingComparator:^NSComparisonResult(NSURL *x, NSURL *y) {
+        NSString *a = app_label(x.path), *b = app_label(y.path);
+        return [a compare:b options:NSCaseInsensitiveSearch | NSForcedOrderingSearch range:NSMakeRange(0, a.length)
+                    locale:[NSLocale currentLocale]];
+    }];
+    NSCountedSet *tally = [NSCountedSet set];
+    for (NSURL *u in urls) [tally addObject:app_label(u.path)];
+    int n = 0;
+    for (NSURL *u in urls) {
+        if (n >= max) break;
+        NSString *label = app_label(u.path);
+        if ([tally countForObject:label] > 1)
+            label = [NSString stringWithFormat:@"%@（%@）", label, u.URLByDeletingLastPathComponent.lastPathComponent];
+        if (put_app(&apps[n], u.path, label)) n++;
+    }
+    return n;
+}
+
+int afe_native_apps_for(const char *path, afe_ow_app *apps, int max, afe_ow_app *def) {
+    @autoreleasepool {
+        if (!path || !*path || !apps || max < 1) return -1;
+        @try {
+            /* 系统不认识的扩展名：没有默认的，列表也是空的 */
+            NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+            NSURL *url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:path] ?: @"/"];
+            NSURL *d = [ws URLForApplicationToOpenURL:url];
+            if (def) {
+                memset(def, 0, sizeof *def);
+                if (d) put_app(def, d.path, app_label(d.path));
+            }
+            NSMutableArray<NSURL *> *rest = [NSMutableArray array];
+            for (NSURL *u in [ws URLsForApplicationsToOpenURL:url])
+                if (u.path && ![u.path isEqualToString:d.path]) [rest addObject:u];
+            return put_apps(rest, apps, max);
+        } @catch (NSException *e) {
+            return -1;
+        }
+    }
+}
+
+int afe_native_apps_installed(afe_ow_app *apps, int max) {
+    @autoreleasepool {
+        if (!apps || max < 1) return -1;
+        @try {
+            NSFileManager *fm = [NSFileManager defaultManager];
+            NSArray<NSString *> *roots = @[@"/Applications", [NSHomeDirectory() stringByAppendingPathComponent:@"Applications"],
+                                           @"/System/Applications", @"/System/Applications/Utilities"];
+            NSMutableDictionary<NSString *, NSURL *> *found = [NSMutableDictionary dictionary];   /* 去重：同一条路可能走到两次 */
+            for (NSString *root in roots) {
+                NSArray<NSURL *> *kids = [fm contentsOfDirectoryAtURL:[NSURL fileURLWithPath:root]
+                                                             includingPropertiesForKeys:@[NSURLIsDirectoryKey]
+                                                                                options:NSDirectoryEnumerationSkipsHiddenFiles error:NULL];
+                for (NSURL *u in kids) {
+                    if ([u.pathExtension isEqualToString:@"app"]) { found[u.path.stringByStandardizingPath] = u; continue; }
+                    NSNumber *isDir = nil;
+                    if (![u getResourceValue:&isDir forKey:NSURLIsDirectoryKey error:NULL] || !isDir.boolValue) continue;
+                    /* 普通文件夹：厂商把几个应用放在一个文件夹里，只再看一层 */
+                    for (NSURL *v in [fm contentsOfDirectoryAtURL:u includingPropertiesForKeys:nil options:0 error:NULL])
+                        if ([v.pathExtension isEqualToString:@"app"]) found[v.path.stringByStandardizingPath] = v;
+                }
+            }
+            return put_apps([NSMutableArray arrayWithArray:found.allValues], apps, max);
+        } @catch (NSException *e) {
+            return -1;
+        }
+    }
+}
+
+void afe_native_app_label(const char *path, char *out, size_t cap) {
+    @autoreleasepool {
+        if (!out || cap == 0) return;
+        out[0] = 0;
+        if (!path || !*path) return;
+        @try {
+            NSString *p = [NSString stringWithUTF8String:path];
+            if (p) snprintf(out, cap, "%s", app_label(p).UTF8String ?: "");
+        } @catch (NSException *e) {}
     }
 }
 

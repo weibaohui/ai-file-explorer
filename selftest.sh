@@ -32,6 +32,9 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打），
 # lights / title / ttools / tsearch / tgear 是红黄绿按钮和标题栏那一行的矩形，thits 是那一行上按鼠标算不算空白处，
 # vis 是上一帧看得见的行，sel 是选了几项，mq 是框选的矩形在不在画，rename_open 是重命名对话框开没开，reveal 是在访达中显示的命令带了几个参数。
+# 打开方式（ow* 场景）：OW 行是右键菜单「打开方式 ›」里列的应用（头一行是「打开」会用的那个），
+# OWRULE 行是设置里的规则，owopen / owshown / owlist 是级联菜单开没开、画出来没有、一共几行；
+# launches / args0 / args1 是自测里启动命令的次数和头一次、最近一次的参数表（自测只记参数，不真的去开应用）。
 # AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
@@ -51,9 +54,11 @@ run() {
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
 setting() { echo "$1" | sed -n "s/^SET $2=//p"; }              # 转储里的某一项设置
 note_of() { echo "$1" | sed -n 's/^NOTE //p'; }               # 转储里的提示条
-tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标签页：<序号> <开着的 0/1> <锁定 0/1> <颜色> <路径>
+tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标签页：<序号> <开着的 0/1> <锁没锁 0/1> <颜色> <文件夹>
+ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
+owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
-selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU ' | tr '\n' ' '; }
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
@@ -176,6 +181,83 @@ out=$(run multiopen "$SRC" 480)                              # 两个文件夹�
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC/f1 TAB 1 1 0 0 $SRC/f2 " "第一个开在当前标签页里，第二个开成新标签页"
 out=$(run multireveal "$SRC" 480)                            # 「在访达中显示」（自测不真的去开访达）
 check "$(setting "$out" reveal)" "4" "一条命令带上两个路径：访达里一次都选中"
+
+echo "打开方式：右键菜单里的「打开方式 ›」，设置里按扩展名指定用哪个应用打开"
+# 拿系统自带的「文本编辑」（/System/Applications/TextEdit.app，哪台 Mac 上都有）当对照。
+# 自测里启动命令只记下参数（SET launches / args0 / args1），不会真的去开应用。
+# 列表里别的内容（系统默认的是谁、装了哪些应用）每台机器都不一样，所以只核对它们之间的关系
+make_src
+out=$(run owdefault "$SRC" 480)                             # 没设过规则：交给系统默认的
+check "$(setting "$out" args1)" "/usr/bin/open|$SRC/b.txt" "没设过规则的：照旧交给系统默认的应用"
+out=$(run owrule "$SRC" 480)                                # 设过规则 txt → 文本编辑，双击打开 a.txt
+check "$(owrule "$out" txt)" "/System/Applications/TextEdit.app" "规则存进了设置：open.txt"
+check "$(setting "$out" args1)" "/usr/bin/open|-a|/System/Applications/TextEdit.app|$SRC/a.txt" "双击打开：设过规则的用规则里的应用"
+check "$(setting "$out" launches)" "1" "只启动了一条命令"
+check "$(ow "$out" 0)" "/System/Applications/TextEdit.app" "右键菜单的「打开方式」里，规则里的应用排在头一行"
+check "$(grep '^open\.txt = ' "$SANDBOX/settings.conf")" "open.txt = /System/Applications/TextEdit.app" "设置文件里是看得懂的一行：open.txt = 应用的路径"
+out=$(run owmulti "$SRC" 480)                               # 选了 a.txt、b.txt、照片.jpg 一起「打开」
+check "$(setting "$out" launches)" "2" "两个应用各一条命令"
+check "$(setting "$out" args0)" "/usr/bin/open|-a|/System/Applications/TextEdit.app|$SRC/a.txt|$SRC/b.txt" "用同一个应用的几个文件合成一条命令"
+check "$(setting "$out" args1)" "/usr/bin/open|$SRC/照片.jpg" "没规则的另算一条"
+
+make_src                                                    # 上面的规则留在设置里了：清掉，下面从没有规则开始
+out=$(run owmenu "$SRC" 480)                                # 右键 → 鼠标停在「打开方式」上
+check "$(setting "$out" owopen)|$(setting "$out" owshown)" "1|1" "级联菜单展开了、画出来了"
+n=$(setting "$out" owlist)
+[ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统说能打开 .txt 的应用，列出来 $n 个" || bad "一个应用都没列出来（owlist=$n）"
+case "$(ow "$out" 0)" in *.app) ok "头一行是「打开」会用的那个应用（现在是系统默认的）";; *) bad "头一行不是一个应用：$(ow "$out" 0)";; esac
+check "$(setting "$out" owtextedit)" "1" "列表里有系统自带的「文本编辑」"
+check "$(setting "$out" launches)" "0" "只是看看，没有启动任何命令"
+out=$(run owpick "$SRC" 480)                                # 点头一行：只用它打开这一次
+check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/a.txt" "点一个应用：open -a 它 这个文件"
+check "$(setting "$out" ctx)" "0" "点完菜单收起了"
+check "$(owrule "$out" txt)" "" "只打开这一次，没有设成规则"
+out=$(run owpicklast "$SRC" 480)                            # 点列表里露出来的最后一行
+n=$(setting "$out" owlist); [ "$n" -gt 12 ] && n=12
+check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" $((n - 1)))|$SRC/a.txt" "露在最后的那个应用也点得着"
+out=$(run owalways "$SRC" 480)                              # 按住 ⌥ 点头一行：设成 .txt 的默认
+check "$(owrule "$out" txt)" "$(ow "$out" 0)" "按住 ⌥ 点：写成了这种扩展名的规则"
+check "$(grep '^open\.txt = ' "$SANDBOX/settings.conf")" "open.txt = $(ow "$out" 0)" "规则存进了设置文件"
+case "$(note_of "$out")" in "以后 .txt 都用「"*) ok "提示条说了以后 .txt 用什么打开";; *) bad "提示条不对：$(note_of "$out")";; esac
+check "$(setting "$out" launches)" "0" "设规则的时候不打开"
+out=$(run owreset "$SRC" 480)                               # 设过规则的：点「恢复系统默认」
+check "$(echo "$out" | grep -c '^OWRULE')" "0" "规则删掉了"
+check "$(note_of "$out")" ".txt 改回按系统默认的打开了" "并且说了一声"
+out=$(run owother "$SRC" 480)                               # 「其他应用…」：打开设置框，扩展名先填好
+check "$(setting "$out" settings_open)|$(setting "$out" owext)" "1|txt" "设置框打开了，「打开方式」那一栏填着 txt"
+out=$(run owesc "$SRC" 480)                                 # Esc：只收起级联菜单，右键菜单还在
+check "$(setting "$out" owopen)|$(setting "$out" owshown)|$(setting "$out" ctx)" "0|0|1" "级联菜单收起了，右键菜单还开着"
+out=$(run owstay "$SRC" 480)                                # 点「打开方式」这一项本身
+check "$(setting "$out" owopen)|$(setting "$out" ctx)" "1|1" "菜单和级联菜单都不收起（同访达）"
+out=$(run owfolder "$SRC" 480)                              # 文件夹上的「打开方式」：点头一行
+check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/sub" "用那个应用打开这个文件夹"
+check "$(echo "$out" | grep -c '^OWRULE')" "0" "文件夹不设规则"
+out=$(run owfolderalt "$SRC" 480)                           # 文件夹上按着 ⌥ 点：也只是打开
+check "$(setting "$out" launches)|$(echo "$out" | grep -c '^OWRULE')" "1|0" "打开了，没有设规则"
+out=$(run owunknown "$SRC" 640)                             # 系统不认识的扩展名：列装了的应用
+check "$(echo "$out" | head -n 1 | cut -d' ' -f2)" "10" "现建的 a.zzqq 读进来了（原来 9 项）"
+n=$(setting "$out" owlist)
+[ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统不认识这种文件，改列装了的应用：$n 个" || bad "什么都没列出来（owlist=$n）"
+check "$(setting "$out" owtextedit)" "1" "装了的应用里有「文本编辑」"
+
+make_src                                                    # 设置框里那一栏。规则会被场景自己改来改去：每组都从干净的设置开始
+out=$(run owsetadd "$SRC" 760)                              # 写 md → 下拉框选头一个 →「添加」
+check "$(owrule "$out" md)" "$(setting "$out" owfirst)" "加了一条：md → 选中的那个应用"
+check "$(grep '^open\.md = ' "$SANDBOX/settings.conf")" "open.md = $(setting "$out" owfirst)" "存进了设置文件"
+check "$(setting "$out" owext)" "" "加完输入框清空，可以接着写下一条"
+check "$(setting "$out" owerr)" "" "没有报错"
+out=$(run owsetedit "$SRC" 760)                             # 规则里已经有 md → 文本编辑：输入 md
+check "$(setting "$out" owselpath)" "/System/Applications/TextEdit.app" "下拉框先对到规则里现在的应用上"
+out=$(run owsetremove "$SRC" 760)                           # 两条规则，点头一条的「移除」
+check "$(echo "$out" | grep '^OWRULE' | tr '\n' ' ')" "OWRULE txt /System/Applications/Preview.app " "删掉了头一条，另一条还在"
+make_src                                                    # 上一个场景留了一条 txt 的规则，这里要从没有规则开始
+out=$(run owseterr "$SRC" 760)                              # 写错了的几种情况，最后改对
+check "$(owrule "$out" txt)" "$(setting "$out" owfirst)" "扩展名写的 .TXT：规范成小写的 txt 加了进去"
+check "$(setting "$out" owerr)" "" "加进去以后报错没有了"
+out=$(AFE_DUMP_FRAME=130 run owseterr "$SRC" 760)           # 什么都不写就点「添加」
+check "$(setting "$out" owerr)" "先写上扩展名，比如 txt" "没写扩展名：提示先写"
+out=$(AFE_DUMP_FRAME=180 run owseterr "$SRC" 760)           # 扩展名里带空格
+check "$(setting "$out" owerr)" "扩展名里不能有空格，也不能有 / = : 这些符号" "扩展名里有空格：说清楚哪里不对"
 
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src
@@ -618,6 +700,18 @@ echo "    $SHOTS/blankempty-small.png"
 echo "    $SHOTS/blankopen-light.png"
 (AFE_THEME=light AFE_TEST_SIZE=760x480 run blankgridopen "$SRC" 240 "$SRC" blankgrid-light >/dev/null)          # 小窗口的图标视图
 echo "    $SHOTS/blankgrid-light.png"
+run owmenu "$SRC" 300 >/dev/null                           # 右键菜单的「打开方式 ›」（停在那一项上，级联菜单展开）
+echo "    $SHOTS/owmenu.png"
+(AFE_THEME=light run owmenu "$SRC" 300 "$SRC" owmenu-light >/dev/null)
+echo "    $SHOTS/owmenu-light.png"
+run owedge "$SRC" 300 >/dev/null                           # 贴着窗口右缘：菜单和级联菜单都往左展开
+echo "    $SHOTS/owedge.png"
+run owgrid "$SRC" 300 >/dev/null                           # 图标视图里
+echo "    $SHOTS/owgrid.png"
+run owsetlook "$SRC" 760 >/dev/null                        # 设置框里的「打开方式」那一栏（有一条指向已经不在了的应用）
+echo "    $SHOTS/owsetlook.png"
+run owsetadd "$SRC" 140 "$SRC" owsetpick >/dev/null        # 设置框里的下拉框：打着字找应用
+echo "    $SHOTS/owsetpick.png"
 # 浅色主题下再看一眼（平时跟着系统）。这几个场景会往收藏里加东西，所以照样走 run：
 # 它把三个存盘文件都指到沙盒里，不会动到用户真的文件
 (AFE_THEME=light favrun favopen "$SRC" 330 "$SRC" favopen-light >/dev/null)

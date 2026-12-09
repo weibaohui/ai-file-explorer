@@ -70,6 +70,8 @@ static void save(const afe_app *a) {
     fprintf(fp, "# terminal 是「在终端中打开」执行的命令，{path} 会换成文件夹的路径\n");
     fprintf(fp, "# places_hidden 是个人收藏里不在侧栏显示的那几项（home desktop documents downloads applications"
                 " pictures music movies），逗号分隔\n");
+    fprintf(fp, "# open.<扩展名> 是这类文件双击打开时用的应用（应用的路径），比如 open.txt = /Applications/TextEdit.app；"
+                "没写的按系统默认的\n");
     for (int i = 0; i < a->setting_count; i++) fprintf(fp, "%s = %s\n", a->settings[i].key, a->settings[i].value);
     afe_user_data_end(fp, file, tmp);
 }

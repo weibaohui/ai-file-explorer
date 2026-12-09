@@ -33,6 +33,7 @@ void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narro
         if (one) afe_defer_open_item(a, item);
         else afe_defer_open_selected(a);       /* 要进文件夹，得等这一帧画完 */
     }
+    afe_ui_openwith_menu(ui, a, p, item);      /* 「打开方式 ›」：鼠标停上去，右边展开能打开它的应用 */
     if (p->dir.items[item].is_dir && cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) {
         char full[AFE_PATH_MAX];
         afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));

@@ -226,6 +226,16 @@ static void selftest_tab_jump(cui_ctx *ui, afe_app *a, uint64_t frame, int tab) 
     }
 }
 
+/* 自测：把设置框的正文滚到底。对话框矮的时候下半截要在里面滚动才够得着（「打开方式」那一栏排在前面，
+ * 把「状态栏」「标签页」「个人收藏」挤到了下面）。滚轮只给鼠标正底下的滚动区域，所以先把鼠标停进正文里 */
+static void selftest_settings_scroll(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at) {
+    if (frame == at) {
+        cui_rect r = a->dbg_ow_add[0];          /* 「打开方式」那一栏的扩展名输入框：一定在正文里 */
+        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    }
+    if (frame == at + 1 || frame == at + 2) cui_input_scroll(ui, 0, -3000);   /* dy 为负是往下滚 */
+}
+
 /* 自测：第 at 帧把鼠标挪到一个上一帧的矩形中间，下一帧按下左键，再下一帧松开 */
 static void selftest_click_rect(cui_ctx *ui, cui_rect r, uint64_t frame, uint64_t at) {
     if (frame == at) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -374,6 +384,28 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET sel=%d\n", p->sel.count);
         printf("SET mq=%d\n", a->mq.active ? 1 : 0);
         print_rect("mqrect", a->mq.rect);
+        /* 打开方式：右键菜单里「打开方式 ›」开没开、这一帧画出来没有、列了哪些应用（OW 行，头一行是「打开」
+         * 会用的那个）；OWRULE 行是设置里的规则（扩展名 应用）；设置框那一栏里的内容；
+         * 自测里启动命令只记参数不真的启动：launches 是几次，args0 / args1 是头一次和最近一次的参数 */
+        printf("SET owopen=%d\n", a->ow.open ? 1 : 0);
+        printf("SET owshown=%d\n", a->dbg_ow[0].rect.h > 0 ? 1 : 0);
+        printf("SET owlist=%d\n", a->dbg_ow_count);
+        printf("SET owtextedit=%d\n", a->dbg_ow_textedit ? 1 : 0);
+        for (int i = 0; i < a->dbg_ow_count && i < 12; i++) printf("OW %d %s\n", i, a->dbg_ow[i].path);
+        for (int i = 0; i < afe_open_rule_count(a); i++) {
+            char ext[40], app[AFE_PATH_MAX];
+            if (afe_open_rule_at(a, i, ext, sizeof ext, app, sizeof app)) printf("OWRULE %s %s\n", ext, app);
+        }
+        printf("SET owext=%s\n", a->ow.ext);
+        printf("SET owerr=%s\n", a->ow.err);
+        printf("SET owsel=%d\n", a->ow.sel);
+        printf("SET owselpath=%s\n", a->dbg_ow_sel_path);
+        printf("SET owfirst=%s\n", a->dbg_ow_first_path);
+        printf("SET owinst=%d\n", a->ow.installed_count);
+        printf("SET launches=%d\n", a->dbg_launches);
+        printf("SET args0=%s\n", a->dbg_args[0]);
+        printf("SET args1=%s\n", a->dbg_args[1]);
+        printf("SET ctx=%d\n", (uint64_t)frame <= a->menu_open_frame + 1 ? 1 : 0);   /* 行的右键菜单此刻开没开（上一帧还画着就是开着）*/
         printf("SET rename_open=%d\n", a->dlg_rename);
         printf("SET reveal=%d\n", a->dbg_argv);
         if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
@@ -531,6 +563,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) afe_set_show_perf(a, false);
     } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        selftest_settings_scroll(ui, a, frame, 60);     /* 那一栏在对话框的下半截：先把正文滚到底 */
         if (frame == 100) {
             cui_rect r = a->dbg_row[5];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -547,6 +580,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
     } else if (!strcmp(what, "setsessionclick")) {   /* 在设置框里点掉"启动时恢复上次的标签页"（同 setpick，要等淡入结束）*/
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        selftest_settings_scroll(ui, a, frame, 60);     /* 同上：先把正文滚到底 */
         if (frame == 100) {
             cui_rect r = a->dbg_row[4];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -976,6 +1010,126 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         row.y += (float)(del ? 9 : first) * AFE_ROW_H;
         selftest_ctx_click(ui, a, frame, 200, row, item);
         if (del) selftest_click_rect(ui, a->dbg_del_btn, frame, 420);   /* 确认框是第 302 帧出来的，等它淡入再点「删除」 */
+    } else if (!strncmp(what, "ow", 2)) {
+        /* 打开方式（openwith.c）。自测里启动命令只记下参数（SET args0 / args1），不会真的去开应用。
+         *   owmenu            右键 →「打开方式」：列表的样子（截图）。owpick / owpicklast 点头一行 / 最后一行
+         *   owalways          按住 ⌥ 点头一行：设成这种文件的默认
+         *   owreset           设过规则的：列表里多一项「恢复系统默认」，点它
+         *   owother           「其他应用…」：打开设置框，扩展名先填好。owesc：Esc 只收起级联菜单
+         *   owfolder(alt)     文件夹的「打开方式」（按着 ⌥ 点也不会设规则）。owunknown 系统不认识的扩展名
+         *   owedge / owgrid   贴着窗口右缘的、图标视图里的级联菜单（截图）
+         *   owrule / owdefault  双击打开：设过规则的用规则里的应用，没设过的交给系统默认的。owmulti 选了几项一起打开
+         *   owset*            设置框里那一栏：加一条、删一条、改已有的、写错了的提示、样子（截图）*/
+        afe_pane *op = afe_active(a);
+        static uint64_t t0 = 0;                      /* 设置框里那一栏画出来是第几帧：后面的动作从它起算 */
+        bool alt = !strcmp(what, "owalways") || !strcmp(what, "owfolderalt");
+        bool folder = !strncmp(what, "owfolder", 8), unknown = !strcmp(what, "owunknown");
+        bool last = !strcmp(what, "owpicklast"), reset = !strcmp(what, "owreset");
+            bool other = !strcmp(what, "owother"), esc = !strcmp(what, "owesc"), stay = !strcmp(what, "owstay");
+        bool set = !strncmp(what, "owset", 5), add = !strcmp(what, "owsetadd"), bad = !strcmp(what, "owseterr");
+        int row = folder ? 0 : unknown ? 2 : 1;      /* sub / a.zzqq / a.txt */
+        if (in_src && frame == 5) {
+            a->dump_after = 420;
+            t0 = 0;
+            if (unknown) {                           /* 系统不认识的扩展名：现建一个文件 */
+                char f[AFE_PATH_MAX];
+                snprintf(f, sizeof f, "%s/a.zzqq", in);
+                FILE *fp = fopen(f, "w");
+                if (fp) { fputc('z', fp); fclose(fp); }
+                afe_reload(a);
+                a->dump_after = 560;
+            }
+            if (!strcmp(what, "owrule") || !strcmp(what, "owmulti") || reset)
+                afe_open_rule_set(a, "txt", "/System/Applications/TextEdit.app");
+            if (!strcmp(what, "owrule")) afe_open_item(a, op->dir.view[1]);       /* a.txt */
+            if (!strcmp(what, "owdefault")) afe_open_item(a, op->dir.view[2]);    /* b.txt */
+            if (!strcmp(what, "owmulti")) {          /* a.txt、b.txt 按规则走；照片.jpg 交给系统默认的 */
+                static const char *const names[] = { "a.txt", "b.txt", "照片.jpg" };
+                for (int k = 0; k < 3; k++)
+                    for (int i = 0; i < op->dir.count; i++)
+                        if (!strcmp(afe_entry_name(&op->dir, i), names[k])) { afe_select_toggle(a, i); break; }
+                afe_open_selected(a);
+            }
+            if (set) {
+                afe_settings_open(a);
+                a->dump_after = 640;
+                if (!strcmp(what, "owsetremove") || !strcmp(what, "owsetedit"))
+                    afe_open_rule_set(a, "md", "/System/Applications/TextEdit.app");
+                if (!strcmp(what, "owsetremove")) afe_open_rule_set(a, "txt", "/System/Applications/Preview.app");
+                if (!strcmp(what, "owsetlook")) {    /* 几条规则的样子：有一条指向已经不在了的应用 */
+                    afe_open_rule_set(a, "txt", "/System/Applications/TextEdit.app");
+                    afe_open_rule_set(a, "md", "/System/Applications/TextEdit.app");
+                    afe_open_rule_set(a, "png", "/System/Applications/Preview.app");
+                    afe_open_rule_set(a, "c", "/no/such/App.app");
+                }
+            }
+        }
+        if (!set) {
+            /* 第 100 帧在那一行上右键，第 200 帧把鼠标挪到「打开方式」上，级联菜单展开；第 320 帧动手。
+             * owedge 贴着窗口右缘右键（菜单和级联都放不下右边，得往左展开）；owgrid 在图标视图里 */
+            bool edge = !strcmp(what, "owedge"), grid = !strcmp(what, "owgrid");
+            cui_rect r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){ 0, 0, 0, 0 };
+            if (grid) {                               /* 图标视图：a.txt 的格子（视图里的第 1 项）*/
+                cui_push_id_int(ui, 1);
+                r = cui_get_rect(ui, cui_make_id(ui, "cell"));
+                cui_pop_id(ui);
+                if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
+            } else {
+                r.y += (float)row * AFE_ROW_H;
+            }
+            if (frame == 100) cui_input_mouse_move(ui, edge ? r.x + r.w - 24.0f : r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+            if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+            if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+            if (frame == 200) {
+                cui_rect o = a->dbg_ow_row;
+                cui_input_mouse_move(ui, o.x + o.w * 0.5f, o.y + o.h * 0.5f);
+            }
+            if (alt && frame >= 300 && frame <= 322) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_ALT);
+            /* 头一行（「打开」会用的那个应用）：owpick，和按住 ⌥ 的、文件夹的那几个场景都点它 */
+            if (!strcmp(what, "owpick") || alt || folder) selftest_click_rect(ui, a->dbg_ow[0].rect, frame, 320);
+            if (last) {
+                int k = a->dbg_ow_count < 12 ? a->dbg_ow_count - 1 : 11;
+                if (k >= 0) selftest_click_rect(ui, a->dbg_ow[k].rect, frame, 320);
+            }
+            if (reset) selftest_click_rect(ui, a->dbg_ow_reset, frame, 320);
+            if (other) selftest_click_rect(ui, a->dbg_ow_other, frame, 320);
+            /* 「打开方式」这一项本身点一下：菜单和级联菜单都不收起（鼠标一直停在它上面）*/
+            if (stay && (frame == 321 || frame == 322)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 321);
+            if (esc && (frame == 320 || frame == 321)) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 320, 0);
+        } else if (in_src && t0 == 0 && frame >= 100 && a->dbg_ow_add[2].h > 0) {
+            /* 对话框淡入、应用列表从后台问回来以后，那一栏才有矩形：从这一帧起排后面的动作 */
+            t0 = frame;
+        }
+        if (set && t0) {
+            uint64_t t = t0;
+            /* owsetadd：写扩展名 → 点开下拉框 → ↓ 高亮第一项 → 回车选中 → 点「添加」。
+             * owseterr：什么都不写就点「添加」是一种提示；写了带空格的扩展名、选了应用再点是另一种；
+             * 退格删干净、改写成 .TXT（规范成小写的 txt），选过的应用还留着，这次加得进去 */
+            if (bad) selftest_click_rect(ui, a->dbg_ow_add[2], frame, t + 2);
+            if (add || bad) selftest_click_rect(ui, a->dbg_ow_add[0], frame, t + 10);
+            if (add && frame == t + 12) cui_input_text(ui, "md");
+            if (bad && frame == t + 20) cui_input_text(ui, "a b");
+            if (add || bad) selftest_click_rect(ui, a->dbg_ow_add[1], frame, add ? t + 20 : t + 30);
+            uint64_t kd = add ? t + 40 : t + 50;              /* ↓ 高亮第一项 */
+            uint64_t ke = kd + 5;                             /* 回车选中 */
+            if (frame == kd || frame == kd + 1) cui_input_key(ui, CUI_KEY_DOWN, frame == kd, 0);
+            if (frame == ke || frame == ke + 1) cui_input_key(ui, CUI_KEY_ENTER, frame == ke, 0);
+            if (add || bad) selftest_click_rect(ui, a->dbg_ow_add[2], frame, add ? t + 60 : t + 65);
+            if (bad) {
+                /* 选完应用，键盘焦点回到了下拉框上：改扩展名之前先再点一下输入框 */
+                selftest_click_rect(ui, a->dbg_ow_add[0], frame, t + 72);
+                if (frame >= t + 78 && frame <= t + 80) cui_input_key(ui, CUI_KEY_BACKSPACE, true, 0);
+                if (frame == t + 81) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);
+                if (frame == t + 88) cui_input_text(ui, ".TXT");
+                selftest_click_rect(ui, a->dbg_ow_add[2], frame, t + 98);
+            }
+            /* owsetedit：规则里已有的扩展名，下拉框先对到规则里的应用上 */
+            if (!strcmp(what, "owsetedit")) {
+                selftest_click_rect(ui, a->dbg_ow_add[0], frame, t + 10);
+                if (frame == t + 20) cui_input_text(ui, "md");
+            }
+            if (!strcmp(what, "owsetremove")) selftest_click_rect(ui, a->dbg_ow_rm[0], frame, t + 10);
+        }
     } else if (!strncmp(what, "blank", 5)) {
         /* 空白处的右键菜单（文件区域里没有行、没有格子的地方）：右键 → 菜单里点一项 → 看结果。
          * 会往磁盘上写东西的场景和别的场景一样，只在沙盒里动手（in_src）*/

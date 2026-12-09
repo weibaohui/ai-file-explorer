@@ -411,6 +411,8 @@ void afe_app_init(afe_app *a, const char *start_path) {
     a->show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
     a->tab_menu = -1;
     a->tab_color_tab = -1;
+    a->ow.sel = -1;                 /* 设置框里打开方式的下拉框：还没选 */
+    a->ow.last_count = -1;
     afe_places_rebuild(a);
     afe_bookmarks_load(a);           /* 上次拖到侧栏里的文件夹 */
 
@@ -428,6 +430,7 @@ void afe_app_free(afe_app *a) {
     a->tab_count = 0;
     afe_clip_clear(a);
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
+    afe_openwith_release(a);         /* 问回来的应用列表 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -594,39 +597,53 @@ void afe_open_item(afe_app *a, int item) {
     afe_open_path(a, full);
 }
 
-/* 一次最多让系统打开这么多文件：选了几百个的时候右键「打开」，不能一下子冒出几百个窗口来 */
-#define AFE_OPEN_MAX 20
-
 void afe_open_selected(afe_app *a) {
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) return;
     if (p->sel.count == 1) { afe_open_item(a, p->sel.cursor); return; }
-    /* 选了好几项（视图顺序）：文件交给系统打开；文件夹各开一个标签页——第一个开在当前标签页里，
-     * 其余的开在它右边。路径要先收下来：一进文件夹，这里的目录就换了 */
+    /* 选了好几项（视图顺序）：文件交给应用打开——设过打开方式的按各自的规则，其余的交给系统默认的，
+     * 用同一个应用的几项合成一条命令（编辑器一次就把它们都打开）；文件夹各开一个标签页——第一个开在
+     * 当前标签页里，其余的开在它右边。路径要先收下来：一进文件夹，这里的目录就换了。
+     * 打开失败由那条后台任务用提示条说，这里不用等 */
     static char dirs[AFE_MAX_TABS][AFE_PATH_MAX];
-    int nd = 0, opened = 0, failed = 0, skipped = 0;
+    static char files[AFE_OPEN_MAX][AFE_PATH_MAX];
+    static const char *apps[AFE_OPEN_MAX];
+    static bool done[AFE_OPEN_MAX];
+    int nd = 0, nf = 0, skipped = 0;
     for (int r = 0; r < p->dir.view_count; r++) {
         int i = p->dir.view[r];
         if (!p->sel.flags[i]) continue;
-        char full[AFE_PATH_MAX];
-        afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));
+        const char *name = afe_entry_name(&p->dir, i);
         if (p->dir.items[i].is_dir) {
-            if (nd < AFE_MAX_TABS) snprintf(dirs[nd++], sizeof dirs[0], "%s", full);
-        } else if (opened + failed < AFE_OPEN_MAX) {
-            if (afe_op_open(full)) opened++;
-            else failed++;
+            if (nd < AFE_MAX_TABS) afe_path_join(dirs[nd++], AFE_PATH_MAX, p->dir.path, name);
+        } else if (nf < AFE_OPEN_MAX) {
+            char ext[40];
+            apps[nf] = afe_open_ext(name, ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
+            done[nf] = false;
+            afe_path_join(files[nf++], AFE_PATH_MAX, p->dir.path, name);
         } else {
             skipped++;
         }
+    }
+    for (int i = 0; i < nf; i++) {                 /* 同一个应用的从前往后各合成一条命令 */
+        if (done[i]) continue;
+        const char *list[AFE_OPEN_MAX];
+        int n = 0;
+        for (int j = i; j < nf; j++) {
+            bool same = apps[j] == apps[i] || (apps[j] && apps[i] && !strcmp(apps[j], apps[i]));
+            if (!same) continue;
+            list[n++] = files[j];
+            done[j] = true;
+        }
+        afe_open_with(a, apps[i], list, n);
     }
     for (int k = 0; k < nd; k++) {
         if (k == 0) afe_open_path(a, dirs[k]);
         else if (afe_tab_insert(a, dirs[k], a->tab_active + k) < 0) break;
     }
-    if (failed || skipped) {
+    if (skipped) {
         char msg[160];
-        if (failed) snprintf(msg, sizeof msg, "有 %d 个文件打不开", failed);
-        else snprintf(msg, sizeof msg, "一次最多打开 %d 个文件，其余 %d 个没有打开", AFE_OPEN_MAX, skipped);
+        snprintf(msg, sizeof msg, "一次最多打开 %d 个文件，其余 %d 个没有打开", AFE_OPEN_MAX, skipped);
         afe_note(a, msg, CUI_TONE_WARNING);
     }
 }
@@ -634,7 +651,10 @@ void afe_open_selected(afe_app *a) {
 void afe_open_path(afe_app *a, const char *path) {
     struct stat st;
     if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) { afe_go(a, path, true); return; }
-    if (!afe_op_open(path)) afe_note(a, "无法打开该文件", CUI_TONE_DANGER);
+    /* 文件：这种扩展名设过打开方式（设置里 open.<扩展名>）就用那个应用，没设过交给系统默认的 */
+    char ext[40];
+    const char *rule = afe_open_ext(afe_path_last(path), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
+    afe_open_with(a, rule, &path, 1);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1043,6 +1063,7 @@ void afe_settings_open(afe_app *a) {
     snprintf(a->set_cmd, sizeof a->set_cmd, "%s", afe_terminal_command(a));
     a->dlg_settings = true;
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */
+    afe_openwith_refresh(a);         /* 打开方式的规则各用哪个应用、还在不在 */
 }
 
 void afe_note(afe_app *a, const char *msg, cui_tone tone) {
@@ -1462,6 +1483,12 @@ static void drain_pending(afe_app *a) {
         afe_go(a, a->pend_path, true);
         break;
     case AFE_PEND_TAB_OPEN:  afe_tab_open(a, a->pend_path, a->pend_name); break;
+    case AFE_PEND_OPENWITH_SETTINGS:                 /* 右键菜单的「其他应用…」：打开设置框，扩展名先填好 */
+        afe_settings_open(a);
+        snprintf(a->ow.ext, sizeof a->ow.ext, "%s", a->pend_name);
+        a->ow.sel = -1;
+        a->ow.last_count = -1;
+        break;
     default: break;
     }
     a->pend_kind = AFE_PEND_NONE;

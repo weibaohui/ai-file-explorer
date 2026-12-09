@@ -9,6 +9,7 @@
  *   bookmarks.c 收藏夹（拖到侧栏的文件夹、⌘B 收藏的文件夹，是同一份）的增删和存盘
  *   settings.c 设置的读写（键 = 值的纯文本），也放用户数据文件的公共读写
  *   terminal.c "在终端中打开"用哪个终端：认得哪些、装了哪些、怎么启动
+ *   openwith.c 打开方式：这类文件（按扩展名）用哪个应用打开；哪些应用能打开某个文件
  *   session.c 上次开着哪些标签页，下次启动时恢复
  *   drag.c    应用内拖动：把列表里的项目拖到侧栏上（收藏）或标签栏上（开新标签页），
  *             也接专访达拖进来的文件
@@ -182,7 +183,7 @@ typedef struct afe_transfer afe_transfer;   /* 一次粘贴/副本，定义在�
 typedef struct afe_bookmark { char path[AFE_PATH_MAX]; } afe_bookmark;
 
 /* 设置（settings.c）：一项是一个字符串，够不够用看以后——现在只存终端命令和一个开关 */
-#define AFE_SETTINGS_MAX   32       /* 最多记这么多项 */
+#define AFE_SETTINGS_MAX   64       /* 最多记这么多项（打开方式的规则一条占一项）*/
 #define AFE_SET_VALUE_MAX 256       /* 一项的值最长这么多字符 */
 typedef struct afe_setting { char key[32]; char value[AFE_SET_VALUE_MAX]; } afe_setting;
 
@@ -252,6 +253,42 @@ typedef struct {
     float probe;        /* 上一次让它滚到哪：下一帧看它到没到，就知道是哪一种 */
 } afe_marquee;
 
+/* 打开方式（openwith.c）：一个应用。名字是应用包的文件名去掉 .app（系统的应用跟着系统语言）*/
+#define AFE_OW_NAME_MAX 96
+typedef struct afe_ow_app { char name[AFE_OW_NAME_MAX]; char path[AFE_PATH_MAX]; } afe_ow_app;
+
+/* 问过系统的「哪些应用能打开这种文件」。按文件类型各记一份，见 afe_openwith_list */
+typedef struct afe_ow_list {
+    char key[AFE_NAME_MAX + 8];       /* 扩展名（小写）；文件夹是 "\x01"；没有扩展名的文件是名字本身 */
+    afe_ow_app def;                   /* 系统默认的应用，path[0] == 0 是没有 */
+    afe_ow_app *apps;  int count;     /* 其余能打开的（按名字排好了），没有是 NULL */
+    bool loading;                     /* 后台线程正在问 */
+    double stamp;                     /* 上次问到结果的时刻 */
+} afe_ow_list;
+
+typedef struct afe_openwith {
+    afe_ow_list lists[16];
+    int list_count;
+    /* 规则一行一条，画设置框用的：应用的名字、还在不在。打开设置框和规则变了的时候重算一遍
+     * （afe_openwith_refresh），画的时候不用再去问系统 */
+    struct { char ext[40]; char label[AFE_OW_NAME_MAX]; bool missing; } rows[AFE_SETTINGS_MAX];
+    int rows_n;
+    afe_ow_app *installed;  int installed_count;   /* 常见位置里装了哪些应用：设置框里的下拉框列的是它 */
+    bool installed_loading;
+    double installed_stamp;           /* 上次扫完的时刻 */
+    bool open;                        /* 右键菜单里「打开方式 ›」的级联菜单开着 */
+    bool dismiss;                     /* 级联菜单开着的时候按了 Esc：鼠标还停在这一项上也不马上再展开 */
+    int wait;                         /* 鼠标挪到右键菜单的别的项上连续了几帧：满两帧才收起 */
+    bool btn;                         /* 上一帧左键按着没有：用来认出「在「打开方式」这一项上松开了左键」*/
+    uint64_t last_frame;              /* 上一次画右键菜单里的「打开方式」是第几帧：隔了几帧再画，就是菜单刚打开 */
+    cui_rect box;                     /* 级联菜单上一帧占的那一块：鼠标在里面就不收起 */
+    char ext[40];                     /* 设置框里正在输入的扩展名 */
+    char last_ext[40];                /* 上一次是按哪个扩展名对的下拉框 */
+    int last_count;                   /* 上一次下拉框列了几个应用（列表刚问回来时要对一下选中项）*/
+    int sel;                          /* 设置框里下拉框选中的是第几个，-1 还没选 */
+    char err[96];                     /* 设置框里点「添加」时的问题，写在那一行的下面 */
+} afe_openwith;
+
 typedef struct afe_app {
     cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
     afe_pane tabs[AFE_MAX_TABS];
@@ -268,6 +305,7 @@ typedef struct afe_app {
     int bookmark_count;
     afe_drag drag;                    /* 正在进行的应用内拖动 */
     afe_marquee mq;                   /* 正在进行的框选 */
+    afe_openwith ow;                  /* 打开方式 */
     afe_ql ql;                        /* 快速预览 */
     afe_setting settings[AFE_SETTINGS_MAX];
     int setting_count;
@@ -340,7 +378,20 @@ typedef struct afe_app {
     bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（ui_dialogs.c 的 afe_ui_file_area_begin 写）*/
     cui_rect dbg_ctx[4];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」上一帧的矩形 */
     int dbg_argv;                    /* 自测用：最近一次 afe_launch_argv 带了几个参数 */
+    int dbg_launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
+    char dbg_args[2][1024];          /* 自测用：头一次、最近一次 afe_launch_argv 的参数表，参数之间用 | 隔开 */
     cui_rect dbg_del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
+    /* 自测用：「打开方式 ›」里各个应用上一帧的矩形和它们是哪个应用（ui_openwith.c 每帧重写）*/
+    int dbg_ow_count;
+    struct { cui_rect rect; char path[AFE_PATH_MAX]; } dbg_ow[12];
+    cui_rect dbg_ow_row;             /* 自测用：右键菜单里「打开方式」那一项上一帧的矩形 */
+    cui_rect dbg_ow_other;           /* 自测用：级联菜单里「其他应用…」上一帧的矩形 */
+    cui_rect dbg_ow_reset;           /* 自测用：级联菜单里「恢复系统默认」上一帧的矩形 */
+    cui_rect dbg_ow_add[3];          /* 自测用：设置框里扩展名输入框、应用下拉框、「添加」上一帧的矩形 */
+    cui_rect dbg_ow_rm[2];            /* 自测用：设置框里头两条规则各自的「移除」上一帧的矩形 */
+    char dbg_ow_sel_path[AFE_PATH_MAX];   /* 自测用：设置框里下拉框此刻选中的应用是哪个 */
+    char dbg_ow_first_path[AFE_PATH_MAX]; /* 自测用：设置框里下拉框的选项里头一个应用是哪个 */
+    bool dbg_ow_textedit;            /* 自测用：「打开方式 ›」的列表里有没有系统自带的「文本编辑」（哪台 Mac 上都有）*/
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
@@ -428,6 +479,7 @@ enum {
     AFE_PEND_BOOKMARK_TOGGLE,     /* pend_path：要收藏（或取消收藏）的文件夹，见 afe_bookmark_toggle */
     AFE_PEND_TAB_GO,               /* pend_item：标签页的下标，pend_path：要去的文件夹 */
     AFE_PEND_TAB_OPEN,             /* 新开一个标签页：pend_path 是文件夹，pend_name 是到了以后要选中的那一项（空的不选）*/
+    AFE_PEND_OPENWITH_SETTINGS,    /* 打开设置框，让「打开方式」那一栏的扩展名先填好：pend_name 是扩展名（空的不填）*/
 };
 
 /* ------------------------------------------------------------------ */
@@ -479,7 +531,7 @@ bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap);
 bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap);   /* 新建空文件 */
 bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap);
 bool afe_op_trash(const char *path, char *err, size_t errcap);
-bool afe_op_open(const char *path);
+/* 打开文件不在这里：见 openwith.c 的 afe_open_with（按设置里的打开方式挑应用）*/
 bool afe_op_exists(const char *path);
 bool afe_op_is_dir(const char *path);
 bool afe_op_same_volume(const char *a, const char *b);   /* 之间 rename 能不能直接成功 */
@@ -562,6 +614,39 @@ void afe_terminal_open(afe_app *a, const char *path);
 /* 同 afe_launch_command，只是直接给参数表（不经 shell，也没有 {path}）：一条命令要带好几个路径时用它 */
 void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *what,
                      const char *hint, bool success_msg);
+
+/* ------------------------------------------------------------------ */
+/* openwith.c —— 打开方式：这类文件用哪个应用打开                       */
+/* ------------------------------------------------------------------ */
+/* 文件的扩展名（换成小写、不带点）。没有扩展名返回 false（".bashrc" 这种开头的点不算）*/
+bool afe_open_ext(const char *name, char *out, size_t cap);
+/* 规则：设置里一行一条，open.<扩展名> = 应用的路径。没有规则返回 NULL。
+ * 只管本程序里双击、回车、「打开」，不改系统的默认关联 */
+const char *afe_open_rule(const afe_app *a, const char *ext);
+/* 设规则并存盘（扩展名先规范化）；app 是空的就删掉规则。表满了存不进去返回 false */
+bool afe_open_rule_set(afe_app *a, const char *ext, const char *app);
+/* 规则一共几条；第 i 条的扩展名和应用（顺序同设置文件）*/
+int  afe_open_rule_count(const afe_app *a);
+bool afe_open_rule_at(const afe_app *a, int i, char *ext, size_t extcap, char *app, size_t appcap);
+/* 应用的名字：应用包的文件名去掉 .app（系统的应用跟着系统语言）*/
+void afe_open_app_label(const char *app, char *out, size_t cap);
+/* 用 app 打开这些路径，在后台任务里跑 open -a；app 是 NULL 就交给系统默认的应用。
+ * 路径不在了的应用按名字去找（挪了地方也找得到）。失败（或超出个数）由提示条说 */
+#define AFE_OPEN_MAX 20                /* 一次最多打开这么多文件：选了几百个的时候不能一下子冒出几百个窗口来 */
+void afe_open_with(afe_app *a, const char *app, char const *const *paths, int count);
+/* 这个文件「能打开的应用」。第一次问到之前 stamp 是 0（后台正在问）；问过之后一直给那份结果，
+ * 隔了太久会在后台重新问（loading 为 true），这时给的还是旧的。系统不认识这种文件时
+ * count 是 0、def.path 是空的 */
+const afe_ow_list *afe_openwith_list(afe_app *a, const char *dir, const char *name, bool is_dir);
+/* 常见位置里装了哪些应用（系统里没有应用登记能打开的类型，列它）。没问回来之前 count 是 0 */
+const afe_ow_app *afe_openwith_installed(afe_app *a, int *count);
+/* 把规则重新整理成设置框里画的那些行（应用的名字、还在不在）。打开设置框和规则变了的时候调 */
+void afe_openwith_refresh(afe_app *a);
+/* 打开设置框，「打开方式」那一栏的扩展名先填好（ext 可以是 NULL）。留到下一帧开头 */
+void afe_defer_openwith_settings(afe_app *a, const char *ext);
+void afe_openwith_release(afe_app *a);                    /* 退出之前：把记着的列表放掉 */
+void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item);   /* 右键菜单里的「打开方式 ›」和它的级联菜单 */
+void afe_ui_openwith_settings(cui_ctx *ui, afe_app *a);                      /* 设置框里「打开方式」那一栏 */
 
 /* 拖到标签栏上：返回值 >= 0 是鼠标压着的标签页序号，AFE_TAB_STRIP_EMPTY 是在标签栏的空白处，
  * AFE_TAB_STRIP_NONE 是不在标签栏上 */
@@ -802,6 +887,15 @@ int afe_native_test_key(const char *key, unsigned mods);       /* 自测。返�
 bool afe_native_lights(cui_rect *r);        /* 红黄绿按钮在窗口里占的那块地方（全屏时没有，返回 false）*/
 bool afe_native_test_blank(float x, float y);                   /* 自测。这一处按下鼠标算不算标题栏的空白处 */
 bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
+
+/* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
+/* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），
+ * 其余的按名字排好写进 apps（最多 max 个），返回写入了几个；出不了结果返回 -1 */
+int  afe_native_apps_for(const char *path, afe_ow_app *apps, int max, afe_ow_app *def);
+/* 常见位置（/Applications、~/Applications、/System/Applications 和它们里面一层）装了哪些应用，按名字排好 */
+int  afe_native_apps_installed(afe_ow_app *apps, int max);
+/* 应用的名字：访达里显示的那种。out 至少 AFE_OW_NAME_MAX 大 */
+void afe_native_app_label(const char *path, char *out, size_t cap);
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a);
 void afe_ui_tabs(cui_ctx *ui, afe_app *a);         /* ui_tabs.c */
 void afe_ui_path_bar(cui_ctx *ui, afe_app *a);
