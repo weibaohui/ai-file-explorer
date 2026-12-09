@@ -1,0 +1,540 @@
+#!/bin/sh
+# selftest.sh —— 端到端自测：在沙盒目录里走一遍拷贝/剪切/删除/大目录读取/设置/标签页，
+# 每个场景离屏截一张图，并核对磁盘上的结果和程序内部的状态对不对。
+#
+# 用法:
+#   ./selftest.sh [截图目录]      # 默认 build/shots；需要先 ./build.sh
+#
+# 沙盒建在 /tmp 下，跑完自动删除。截图留着供人眼复查。
+set -u
+cd "$(dirname "$0")"
+APP=build/ai-file-explorer
+[ -x "$APP" ] || { echo "找不到 ${APP}，先运行 ./build.sh" >&2; exit 1; }
+SHOTS=${1:-build/shots}
+mkdir -p "$SHOTS"
+SANDBOX=$(mktemp -d /tmp/afe-selftest.XXXXXX)
+trap 'rm -rf "$SANDBOX"' EXIT
+SRC=$SANDBOX/src
+DST=$SANDBOX/dst
+BIG=$SANDBOX/big
+
+# 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的
+real_sum0=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
+
+pass=0; fail=0
+ok()   { pass=$((pass + 1)); echo "  ✓ $1"; }
+bad()  { fail=$((fail + 1)); echo "  ✗ $1"; }
+check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
+
+# 跑一个场景并截一张图。程序把当前视图、后台任务进度、收藏夹和设置打到标准输出：第一行是
+# VIEW <项数> <读盘毫秒> <平均帧毫秒> <峰值帧毫秒> <稳定期峰值帧毫秒>，其后每行一个项目，
+# 选中的前面带 *；JOB 行是后台任务，BM 行是收藏夹里的文件夹，SET / TERM 行是设置和终端表，NOTE 行是提示条，
+# QL 行是快速预览的面板，TAB 行是开着的标签页。
+# AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
+# 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
+# AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
+# 书签、设置、上次的标签页三个文件也指到沙盒里（AFE_BOOKMARKS_FILE、AFE_SETTINGS_FILE、
+# AFE_SESSION_FILE），不会动到真的。
+# 截图叫 <场景名>.png；第 5 个参数给了就用它当文件名。
+# 启动时指定哪个文件夹：默认就是起始文件夹；第 4 个参数给了别的就打开别的，给个空的就是不指定
+# （只有不指定才会恢复上次的标签页）。每次启动之前把上次的标签页清掉，场景都从一张标签页开始；
+# 要接着上次的跑，就在前面加 KEEP_SESSION=1
+run() {
+    [ "${KEEP_SESSION:-0}" = 0 ] && rm -f "$SANDBOX/session.txt"
+    AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
+    AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
+    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_SELFTEST_FAV=$SANDBOX/fav \
+    CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
+}   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
+marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
+setting() { echo "$1" | sed -n "s/^SET $2=//p"; }              # 转储里的某一项设置
+note_of() { echo "$1" | sed -n 's/^NOTE //p'; }               # 转储里的提示条
+tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标签页：<序号> <开着的 0/1> <锁定 0/1> <颜色> <路径>
+# 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL ' | tr '\n' ' '; }
+sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
+
+make_src() {
+    rm -rf "$SRC" "$DST"
+    rm -f "$SANDBOX/bookmarks.txt" "$SANDBOX/settings.conf" "$SANDBOX/session.txt"   # 每一节都从没有书签、默认设置、一张标签页开始
+    mkdir -p "$SRC/sub/deeper" "$DST"
+    printf 'alpha\n'               > "$SRC/a.txt"
+    printf 'bravo bravo\n'         > "$SRC/b.txt"
+    printf 'inner\n'               > "$SRC/sub/inner.txt"
+    printf 'deep\n'                > "$SRC/sub/deeper/deep.txt"
+    printf '#!/bin/sh\necho hi\n'  > "$SRC/script.sh"
+    chmod 755 "$SRC/script.sh"
+    printf 'two\n'                 > "$SRC/文件 2.txt"
+    printf 'ten\n'                 > "$SRC/文件 10.txt"
+    head -c 30000 /dev/urandom     > "$SRC/报告.pdf"
+    printf 'photo\n'               > "$SRC/照片.jpg"
+    ln -s a.txt "$SRC/link"
+    xattr -w com.example.tag demo "$SRC/a.txt" 2>/dev/null
+}
+ALL="sub a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg"
+ALL_SORTED="a.txt b.txt link script.sh sub 报告.pdf 文件 10.txt 文件 2.txt 照片.jpg "
+sel="* sub * a.txt * b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg "
+
+echo "排序"
+make_src
+out=$(run order "$SRC")
+check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
+
+echo "拷贝（⌘C → 去别的文件夹 → ⌘V）"
+make_src
+out=$(run copy "$SRC")
+check "$(sorted "$DST")" "$(sorted "$SRC")" "目标里出现了全部项目，源保持不变"
+diff -r "$SRC" "$DST" >/dev/null 2>&1 && ok "内容逐字节一致" || bad "内容不一致"
+[ -x "$DST/script.sh" ] && ok "可执行权限带过去了" || bad "可执行权限丢了"
+if xattr -p com.example.tag "$SRC/a.txt" >/dev/null 2>&1; then
+    xattr -p com.example.tag "$DST/a.txt" 2>/dev/null | grep -q demo && ok "扩展属性带过去了" || bad "扩展属性丢了"
+fi
+check "$(selected "$out")" "$sel" "粘贴后，搬过去的项目在目标里被选中"
+
+echo "剪切（⌘X → 去别的文件夹 → ⌘V）"
+make_src
+out=$(run move "$SRC")
+check "$(sorted "$SRC")" "" "源文件夹清空了"
+check "$(sorted "$DST")" "$ALL_SORTED" "9 个项目都到了目标文件夹"
+[ -x "$DST/script.sh" ] && ok "移动后权限保持不变" || bad "移动后权限变了"
+[ "$(cat "$DST/sub/deeper/deep.txt")" = "deep" ] && ok "多层文件夹整个搬了过去" || bad "多层文件夹没搬全"
+
+echo "剪切后的样子：等着被移走的项目保持选中（截图 cut.png 里画成半透明）"
+make_src
+out=$(run cut "$SRC")
+check "$(selected "$out")" "$sel" "剪切后项目还在源文件夹里，等待粘贴"
+
+echo "同名冲突：先问用户，没做决定之前什么都不动"
+make_src
+out=$(run conflict "$SRC")
+check "$(cd "$SRC" && ls -A | wc -l | tr -d ' ')" "9" "对话框开着，文件夹里没有多出任何东西"
+
+echo "同名时选「保留两者」"
+make_src
+run keepboth "$SRC" >/dev/null
+check "$(sorted "$SRC")" \
+      "a 2.txt a.txt b 2.txt b.txt link link 2 script 2.sh script.sh sub sub 2 报告 2.pdf 报告.pdf 文件 10 2.txt 文件 10.txt 文件 2 2.txt 文件 2.txt 照片 2.jpg 照片.jpg " \
+      "每个副本都带上了序号（文件名把序号插在扩展名前）"
+
+echo "制作副本（⌘D）"
+make_src
+run duplicate "$SRC" >/dev/null
+[ -f "$SRC/报告 2.pdf" ] && cmp -s "$SRC/报告.pdf" "$SRC/报告 2.pdf" && ok "原地多出一份内容相同的「报告 2.pdf」" || bad "副本没做出来"
+
+echo "彻底删除（⌥⌘⌫ → 确认）"
+make_src
+out=$(run deletego "$SRC")
+[ ! -e "$SRC/a.txt" ] && ok "a.txt 被删掉了" || bad "a.txt 还在"
+[ -f "$SRC/b.txt" ] && [ -d "$SRC/sub" ] && ok "别的项目没受影响" || bad "误删了别的项目"
+check "$(selected "$out")" "sub * b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "删完以后光标落到同一位置的项目上（同访达）"
+
+echo "大目录：四万个文件，界面线程不卡，读完自动出现"
+rm -rf "$BIG"
+mkdir -p "$BIG"
+awk 'BEGIN { for (i = 0; i < 40000; i++) { f = sprintf("%s/f%06d.txt", ARGV[1], i); printf "x" > f; close(f) } }' "$BIG"
+line=$(run big "$BIG" 200 | head -n 1)
+set -- $line
+check "$2" "40000" "条目数"
+echo "    读盘 $3 ms · 平均帧 $4 ms · 稳定期峰值帧 $6 ms"
+awk -v m="$6" 'BEGIN { exit !(m < 25) }' && ok "最慢的一帧不到 25 ms：读取确实在后台线程上" || bad "有一帧卡了 $6 ms，读取占了界面线程"
+
+echo "拖到侧栏：文件夹变成书签，下次启动还在"
+make_src
+out=$(run drag "$SRC")                             # 把第一行的 sub 文件夹拖到侧栏上
+check "$(marks "$out")" "BM $SRC/sub " "拖过去的是文件夹：侧栏多了一个书签"
+check "$(grep -v '^#' "$SANDBOX/bookmarks.txt" | tr '\n' ' ')" "$SRC/sub " "书签存进了文件"
+out=$(run none "$SRC")                             # 重新启动一次
+check "$(marks "$out")" "BM $SRC/sub " "下次启动时从文件里读回来"
+run drag "$SRC" >/dev/null
+check "$(grep -vc '^#' "$SANDBOX/bookmarks.txt")" "1" "同一个文件夹再拖一次，不会重复"
+out=$(run dragfile "$SRC")                         # 拖的是第二行的 a.txt
+check "$(marks "$out")" "BM $SRC/sub " "拖的是文件：不加"
+out=$(run finderdrop "$SRC")                       # 访达拖进来一个文件夹一个文件，落在侧栏上
+check "$(marks "$out")" "BM $SRC/sub " "访达拖进来的也认，只加文件夹"
+rm -f "$SANDBOX/bookmarks.txt"
+out=$(run finderout "$SRC")                        # 访达拖进来的东西落在列表上
+check "$(marks "$out")" "" "没落在侧栏上：不加"
+rm -f "$SANDBOX/bookmarks.txt"
+out=$(run bmremove "$SRC")                         # 加两个书签，再移除第一个
+check "$(marks "$out")" "BM $SRC/sub " "从侧栏移除一个，另一个还在"
+check "$(grep -v '^#' "$SANDBOX/bookmarks.txt" | tr '\n' ' ')" "$SRC/sub " "移除也存了盘"
+out=$(run open "$SRC")                             # 双击第一行进入 sub
+check "$(selected "$out")" "deeper inner.txt " "按住拖动没有影响双击打开"
+
+echo "设置：用哪个终端、存盘（自测用 touch 代替，不会真的打开终端）"
+make_src
+out=$(run termscan "$SRC")                                  # 装了哪些终端
+check "$(echo "$out" | awk '$1=="TERM" && $2==0 {print $5}')" "1" "系统自带的终端检测得到"
+[ -z "$(echo "$out" | awk '$1=="TERM" && $5==1 && $6!=1')" ] && ok "每个终端的命令里写的都是它自己的 bundle id" || bad "有终端的命令和它的 bundle id 对不上"
+echo "    这台机器上检测到：$(echo "$out" | awk '$1=="TERM" && $5==1 {printf "%s  ", $3}')"
+check "$(setting "$out" terminal)" "open -b com.apple.Terminal {path}" "没设置过：默认用系统自带的终端"
+check "$(setting "$(run setkey "$SRC")" settings_open)" "1" "⌘, 打开设置"
+
+out=$(run setpick "$SRC" 150)                              # 在设置框里点一个第三方终端
+pick=$(setting "$out" pick)
+if [ "${pick:-0}" -gt 0 ]; then
+    want="open -b $(echo "$out" | awk -v i="$pick" '$1=="TERM" && $2==i {print $4}') {path}"
+    check "$(setting "$out" terminal)" "$want" "点一下那个终端，命令就换成了它的"
+    check "$(sed -n 's/^terminal = //p' "$SANDBOX/settings.conf")" "$want" "并且存进了设置文件"
+    out=$(run none "$SRC")                                  # 重新启动一次
+    check "$(setting "$out" terminal)" "$want" "下次启动还在"
+else
+    echo "    （这台机器上没装别的终端，跳过点选）"
+fi
+out=$(run setperf "$SRC")
+check "$(setting "$out" show_perf)" "0" "性能信息可以关掉"
+out=$(run none "$SRC")
+check "$(setting "$out" show_perf)" "0" "重新启动后还是关着的"
+printf 'whatever = keep me\n' >> "$SANDBOX/settings.conf"
+run setterm "$SRC" >/dev/null
+check "$(sed -n 's/^whatever = //p' "$SANDBOX/settings.conf")" "keep me" "不认识的键存盘时原样留着"
+
+echo "侧栏的「个人收藏」：在设置里挑着显示"
+make_src
+# 个人收藏里这台机器上有哪几项，逗号分隔（和程序判断的条件一样：个人文件夹下有这个文件夹才有）。
+# $1 是要去掉的那一项的短名
+fav_list() {
+    out=""; n=0
+    for rel in "" Desktop Documents Downloads Applications Pictures Music Movies; do
+        id=$(echo "home desktop documents downloads applications pictures music movies" | cut -d' ' -f $((n + 1)))
+        n=$((n + 1))
+        [ -d "$HOME/$rel" ] || continue
+        [ "${1:-}" = "$id" ] && continue
+        out="$out${out:+,}$id"
+    done
+    echo "$out"
+}
+check "$(setting "$(run none "$SRC")" fav)" "$(fav_list)" "默认都在侧栏里"
+out=$(run placesall "$SRC")
+check "$(setting "$out" fav)" "" "可以全都关掉（截图 placesall.png：连标题也不显示）"
+make_src                                                   # 上一步把设置留在了"全都关掉"，从头来
+if [ -d "$HOME/Downloads" ]; then
+    out=$(run setplace "$SRC" 260)                            # 在设置框里点掉「下载」
+    check "$(setting "$out" fav)" "$(fav_list downloads)" "点掉的马上从侧栏里消失"
+    check "$(sed -n 's/^places_hidden = //p' "$SANDBOX/settings.conf")" "downloads" "并且存进了设置文件"
+    check "$(setting "$(run none "$SRC")" fav)" "$(fav_list downloads)" "重新启动还是不显示"
+    out=$(run setplace "$SRC" 260)                            # 再点一下
+    check "$(setting "$out" fav)" "$(fav_list)" "再点一下就回来了"
+    [ -z "$(sed -n 's/^places_hidden = //p' "$SANDBOX/settings.conf")" ] && ok "全都显示时，这项设置就不存了" || bad "全都显示了，设置文件里还留着隐藏名单"
+else
+    echo "    （这台机器上没有「下载」文件夹，点选这一步跳过）"
+fi
+
+echo "终端命令：{path} 怎么换、失败了怎么说（用 touch 代替真的终端）"
+make_src
+TRICKY="$SRC/it's \$HOME \"q\" (x)"                          # 名字里有空格、单双引号、$、括号
+mkdir "$TRICKY"
+touch -t 200102030405 "$SRC/a.txt"
+out=$(run termrun "$SRC")
+[ -f "$TRICKY/标记1.txt" ]  && ok "路径接在参数后面（文件夹名里有空格、引号、\$、中文）" || bad "标记1.txt 没有生成"
+[ -f "$TRICKY/标记 2.txt" ] && ok "引号里的 {path} 照样换，名字里带空格也只是一个参数" || bad "标记 2.txt 没有生成"
+[ -f "$TRICKY/标记3.txt" ]  && ok "程序名带引号也认" || bad "标记3.txt 没有生成"
+[ -f "$TRICKY/it's.txt" ]   && ok "反斜杠转义出文件名里的单引号" || bad "it's.txt 没有生成"
+check "$(stat -f %Sm -t %Y%m%d%H%M%S "$SRC/b.txt")" "20010203040500" "命令里没写 {path}：路径当最后一个参数"
+check "$(ls "$TRICKY" | LC_ALL=C sort | tr '\n' ' ')" "it's.txt 标记 2.txt 标记1.txt 标记3.txt " "没有多出别的东西：\$、引号都没被当成命令"
+out=$(run termopen "$SRC")
+[ -f "$SRC/sub/标记6.txt" ] && ok "给的是文件：在它所在的文件夹里开" || bad "标记6.txt 没有生成"
+check "$(note_of "$(run termfail "$SRC")")" "打开终端失败：touch: /afe-no-such-dir/x: No such file or directory" "命令没成功：把它自己的报错拿到提示条里"
+check "$(note_of "$(run termnoprogram "$SRC")")" "打开终端失败：运行不了「/afe/no/such/program」：No such file or directory" "程序不存在"
+check "$(note_of "$(run termquote "$SRC")")" "命令是空的，或者引号没有成对" "引号没成对：不启动，直接说"
+check "$(note_of "$(run termsuccess "$SRC")")" "命令执行成功" "设置里的「试一下」：成功也说一声"
+out=$(run termmissing "$SRC")                            # 选中的终端已经不在了
+label=$(echo "$out" | awk '$1=="TERM" && $5==0 {print $3; exit}')
+note=$(note_of "$out")
+case "$note" in
+    "打开终端失败：找不到「${label}」"*) ok "选中的终端不在了：${note}" ;;
+    *) bad "选中的终端不在了时提示不对（实际「${note}」）" ;;
+esac
+note=$(note_of "$(run termopenfail "$SRC")")             # 自己改的命令里应用不存在
+case "$note" in
+    "打开终端失败："*"com.example.no-such-terminal"*"打开设置换一个") ok "自定义命令打不开：把 open 的原话转给用户，并提示去设置里换" ;;
+    *) bad "自定义命令打不开时提示不对（实际「${note}」）" ;;
+esac
+
+echo "标签页：右键菜单、锁定、成批关闭、复制、排序、颜色"
+make_src
+out=$(run tablook "$SRC")                                    # 三个标签页：锁定的、带颜色的（截图 tablook.png）
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 1 $SRC/sub TAB 2 0 0 6 $DST " "锁定了的、涂了颜色的都记在标签页上"
+out=$(run tabmenu "$SRC" 260)                                # 右键点第一个标签页，点菜单里的「关闭其他标签页」
+check "$(setting "$out" tab_menu_open)" "1" "右键菜单弹出来了"
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC " "「关闭其他标签页」：别的都关了，就剩它"
+out=$(run tablock "$SRC")
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/sub TAB 1 0 0 0 $SRC " "锁定的标签页里打开文件夹：另开一个标签页，自己不动；解除锁定后就自己进去"
+out=$(run tabclose "$SRC")
+check "$(tabs "$out")" "TAB 0 1 1 0 $DST " "「关闭左侧 / 右侧 / 其他」：锁定的留着"
+check "$(note_of "$out")" "关掉了 1 个标签页，锁定的 1 个留着" "并且说了一声"
+out=$(run tabdup "$SRC")
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC TAB 2 0 0 0 $DST " "复制出来的开在它右边；挪动标签页时开着的跟着走"
+out=$(run tabcolor "$SRC" 260)                               # 右键菜单 → 颜色… → 点第 5 块色块
+check "$(tabs "$out")" "TAB 0 1 0 5 $SRC " "选的颜色记在标签页上"
+
+echo "拖到标签栏上：文件夹开成新标签页"
+make_src
+out=$(run tabdrop "$SRC" 260)                                # 把 sub 拖到第一个标签页上
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/sub TAB 2 0 0 0 $HOME " "压在哪个标签页上，就开在它右边"
+check "$(note_of "$out")" "已在新标签页中打开 1 个文件夹" "提示条说了一声"
+out=$(run tabdropend "$SRC" 260)                             # 拖到标签栏右边的空白处
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 0 0 0 $HOME TAB 2 1 0 0 $SRC/sub " "落在空白处：开在最后"
+out=$(run tabdropfile "$SRC" 260)                            # 拖的是 a.txt
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC TAB 1 0 0 0 $HOME " "拖的是文件：不开"
+out=$(run tabfinderdrop "$SRC" 260)                          # 访达拖一个文件夹进来，落在第一个标签页上
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/sub TAB 2 0 0 0 $HOME " "访达拖进来的也一样"
+
+# 收藏夹的场景每跑一次都会往 bookmarks.txt 里添两项，所以每次启动之前把它清掉，场景都从没有收藏开始
+favrun() { rm -f "$SANDBOX/bookmarks.txt"; run "$@"; }
+
+echo "收藏夹：⌘B 收藏 / 取消收藏当前文件夹；菜单栏的「收藏夹」菜单"
+make_src
+mkdir -p "$DST/sub"
+out=$(favrun favkey "$SRC" 200)
+check "$(marks "$out")" "BM $SRC " "⌘B 收藏了当前文件夹；再按一次取消了；个人文件夹本来就在侧栏里，不收藏"
+check "$(grep -v '^#' "$SANDBOX/bookmarks.txt" | tr '\n' ' ')" "$SRC " "收藏存了盘"
+check "$(note_of "$out")" "「${HOME##*/}」已经在侧栏里了" "侧栏里本来就有的文件夹：说一声，不加"
+out=$(favrun favmenu "$SRC" 300)                             # 菜单栏 → 收藏夹 → 点第一个收藏
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/sub " "菜单栏的「收藏夹」：点一个收藏，开着的标签页就过去"
+out=$(favrun favmenutoggle "$SRC" 460)                       # 菜单里的「收藏当前文件夹」点两次
+check "$(marks "$out")" "" "菜单里点「收藏当前文件夹」，再点「取消收藏当前文件夹」：最后没有收藏"
+check "$(grep -vc '^#' "$SANDBOX/bookmarks.txt")" "0" "存盘文件里也空了"
+check "$(note_of "$out")" "已取消收藏" "取消时说了一声（上一步收藏成功了才会走到这里）"
+out=$(favrun favlabels "$SRC")                               # 两个收藏都叫 sub
+check "$(echo "$out" | sed -n 's/^SET bmname[0-9]*=//p' | tr '\n' ' ')" "src › sub dst › sub dst " \
+      "几个收藏同名、分不清时，名字里带上上一级的文件夹"
+
+echo "标签页右键菜单的「跳转到收藏的文件夹 ›」：鼠标停上去就展开，点一个，那个标签页就过去"
+make_src
+out=$(favrun favopen "$SRC" 400)
+check "$(setting "$out" jump)$(setting "$out" tab_menu_open)" "11" "鼠标停在「跳转到」上：级联菜单展开了，右键菜单还开着"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "只是停在上面：标签页不动"
+out=$(favrun favjump "$SRC" 400)                             # 点级联菜单里的第一个收藏
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/sub TAB 1 0 0 0 $HOME " "右键点的那个标签页跳了过去，并切到它"
+out=$(favrun favjumplock "$SRC" 400)
+check "$(tabs "$out")" "TAB 0 0 1 0 $SRC TAB 1 1 0 0 $SRC/sub TAB 2 0 0 0 $HOME " "锁定的标签页不离开自己的文件夹：在它右边新开一个"
+out=$(favrun favclose "$SRC" 400)                            # 停在「跳转到」上，再挪到别的菜单项上
+check "$(setting "$out" jump)$(setting "$out" tab_menu_open)" "01" "鼠标挪到右键菜单的别的项上：级联菜单收起，右键菜单还在"
+out=$(favrun favstay "$SRC" 400)                             # 点「跳转到」这一项本身
+check "$(setting "$out" jump)$(setting "$out" tab_menu_open)" "11" "点这一项本身：什么都不收起"
+out=$(favrun favempty "$SRC" 400)                            # 还没有收藏：点级联菜单底下的「收藏这个文件夹」
+check "$(marks "$out")" "BM $SRC " "还没有收藏时给一个收藏的入口，收藏的是右键点的那个标签页的文件夹"
+rm -rf "$SANDBOX/fav"
+for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do mkdir -p "$SANDBOX/fav/f$i"; done
+out=$(favrun favmany "$SRC" 420)                             # 21 个收藏：滚到底，点最后一项
+check "$(tabs "$out")" "TAB 0 1 0 0 $SANDBOX/fav/f20 TAB 1 0 0 0 $HOME " "收藏多了在级联菜单里滚动：滚到底，最后一项也点得到"
+out=$(AFE_TEST_SIZE=760x480 favrun favedge "$SRC" 400)       # 最小的窗口、标签页开到右边：菜单贴着右缘
+check "$(setting "$out" jump)$(setting "$out" tab_menu_open)" "11" "右键菜单贴着窗口右缘时，级联菜单改往左边展开"
+
+echo "前往文件夹（⌘⇧G）：输入一个路径，在新标签页里打开"
+make_src
+mkdir -p "$SRC/.hid"                                         # 一个隐藏的文件夹，里面一个隐藏的文件
+printf 's\n' > "$SRC/.hid/.secret"
+out=$(run gotoabs "$SRC" 260)                                # 输入第二个文件夹的路径，带结尾的斜杠
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST " "输入绝对路径：新开一个标签页打开，原来的留着"
+check "$(setting "$out" goto_open)" "0" "打开以后对话框关了"
+out=$(run gotospace "$SRC" 260)                              # 两头带空格
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST " "两头的空格不要紧"
+out=$(run gotoquote "$SRC" 260)                              # 带着一对引号
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST " "从命令里拷出来、带着引号的也认"
+out=$(run gotorel "$SRC" 260)
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/sub " "相对路径 ./sub/../sub/ 按当前标签页的文件夹算"
+out=$(run gotorelname "$SRC" 260)
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/sub " "直接写当前文件夹里面的名字也行"
+out=$(run gotodot "$SRC" 260)
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/.hid " "./ 开头的隐藏文件夹打得开"
+out=$(run gotodotdot "$SRC" 260)                             # 在 sub 里输入 ..
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC/sub TAB 1 1 0 0 $SRC " ".. 是上一级"
+out=$(run gototilde "$SRC" 260)
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "~ 是个人文件夹"
+out=$(run gotokey "$SRC" 260)
+check "$(setting "$out" goto_open)$(tabs "$out")" "0TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST " "按 ⌘⇧G 也能打开这个对话框"
+out=$(run gotofile "$SRC" 260)                               # 输入的是 a.txt 的路径
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC " "输入的是文件：打开它所在的文件夹"
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "a.txt " "并且只选中了它"
+out=$(run gotohidden "$SRC" 260)                             # 隐藏文件夹里的隐藏文件
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/.hid " "输入的是隐藏文件：打开它所在的文件夹"
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" ".secret " "新标签页打开了「显示隐藏文件」：它看得见，也被选中"
+out=$(run gotobad "$SRC" 260)
+check "$(setting "$out" goto_open)" "1" "找不到的路径：对话框不关"
+check "$(setting "$out" goto_err)" "找不到这个路径：/no/such/dir" "在输入框下面说明原因"
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC " "也没有多开标签页"
+out=$(run gotoempty "$SRC" 260)
+check "$(setting "$out" goto_err)" "请输入一个路径" "什么都没输：说一声"
+out=$(run gotofull "$SRC" 260)                               # 标签页已经开满
+check "$(setting "$out" goto_err)" "标签页已满（最多 8 个），先关掉一个再打开" "标签页开满了：在对话框里说，不关"
+
+echo "文件区域空白处的右键菜单（新建文件夹……）"
+make_src
+out=$(run blankopen "$SRC" 240)                             # 列表下面的空白处右键
+check "$(setting "$out" blankmenu)" "1" "空白处右键：菜单弹出来了"
+out=$(run blanknew "$SRC" 420)                              # 菜单里点「新建文件夹」，对话框里回车
+check "$([ -d "$SRC/未命名文件夹" ] && echo yes)" "yes" "文件夹建在了当前目录里"
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "未命名文件夹 " "建好以后刷新，并选中它"
+out=$(run blankempty "$SRC/sub/deeper" 420)                 # 空文件夹：整块都是空白
+check "$([ -d "$SRC/sub/deeper/未命名文件夹" ] && echo yes)" "yes" "空文件夹里右键也能新建"
+out=$(run blankfile "$SRC" 420)                             # 「新建文件」
+[ -f "$SRC/未命名.txt" ] && ok "菜单里的「新建文件」建出了一个空文件" || bad "「新建文件」没建出来"
+out=$(run blankgrid "$SRC" 420)                             # 图标视图：最后一排格子的右边
+check "$(setting "$out" view)" "1" "图标视图"
+check "$([ -d "$SRC/未命名文件夹" ] && echo yes)" "yes" "格子右边的空白处右键也能新建"
+out=$(run blankedge "$SRC" 240)                             # 贴着文件区域的最下面
+check "$(setting "$out" blankmenu)" "1" "贴着边缘右键也弹菜单"
+make_src                                                    # 前面几个场景在沙盒里建了东西，这里重新来一份
+out=$(run blanksel "$SRC" 240)                              # 全选以后右键空白处，按 Esc 关菜单
+check "$(setting "$out" blankmenu)$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "0$ALL " "按 Esc 只是关菜单，选择还在"
+out=$(run blankkeys "$SRC" 420)                             # 右键以后按 ↓、回车选中「新建文件夹」，再回车
+check "$([ -d "$SRC/未命名文件夹" ] && echo yes)" "yes" "菜单开着的时候方向键和回车都归菜单"
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC " "回车没有打开列表里的项目"
+out=$(run blankview "$SRC" 240)                             # 菜单开着的时候换成图标视图
+check "$(setting "$out" blankmenu)$(setting "$out" view)" "11" "换完视图菜单还在"
+out=$(run blankviewesc "$SRC" 300)
+check "$(setting "$out" blankmenu)" "0" "之后按 Esc 照样关得上"
+out=$(run blankclear "$SRC" 80)                             # 没有菜单的时候
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "" "左键点空白处照旧取消选择"
+out=$(run blankpaste "$SRC" 420)                            # 拷贝以后去另一个文件夹，右键空白处粘贴
+check "$(sorted "$DST")" "$(sorted "$SRC")" "菜单里的「粘贴」把项目贴进了当前文件夹"
+make_src
+out=$(run blanknopaste "$DST" 300)                          # 没拷贝过
+check "$(ls -A "$DST" | wc -l | tr -d ' ')" "0" "没东西可贴的时候「粘贴」是灰的，点了也没事"
+
+echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
+make_src
+out=$(run session "$SRC")                                    # 三个标签页，锁一个、涂两个颜色，开着第二个
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $DST TAB 2 0 0 1 $SRC/sub " "三个标签页"
+saved="$SRC|1|4 $DST|0|0 $SRC/sub|0|1 active 1 "
+check "$(grep -v '^#' "$SANDBOX/session.txt" | tr '\n' ' ')" "$saved" "一有变化就存了盘：路径、锁没锁、颜色、开着哪一页"
+sum0=$(md5 -q "$SANDBOX/session.txt")
+out=$(KEEP_SESSION=1 run restore "$SRC" 90 "")               # 不指定文件夹，重新启动
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $DST TAB 2 0 0 1 $SRC/sub " "原样恢复，开着哪一页也对"
+out=$(KEEP_SESSION=1 run restore "$SRC" 90 "$DST")           # 启动时指定了上次就开着的一个文件夹
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $DST TAB 2 0 0 1 $SRC/sub " "切到它，不多开一个"
+[ "$(md5 -q "$SANDBOX/session.txt")" = "$sum0" ] && ok "记录没有被改动" || bad "记录被改写了"
+out=$(KEEP_SESSION=1 run restore "$SRC" 90 "$SRC/sub/deeper")   # 指定了一个没开着的文件夹
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 0 0 0 $DST TAB 2 0 0 1 $SRC/sub TAB 3 1 0 0 $SRC/sub/deeper " "在后面再开一个，原来开着的都留着（不然从终端打开一次，上次的标签页就没了）"
+sum1=$(md5 -q "$SANDBOX/session.txt")                        # 从这里起这份记录不该再变
+out=$(KEEP_SESSION=1 run setsessionclick "$SRC" 260)         # 在设置框里点掉「启动时恢复上次的标签页」
+check "$(setting "$out" session_restore)" "0" "设置里能关掉"
+check "$(sed -n 's/^session_restore = //p' "$SANDBOX/settings.conf")" "0" "并且存了盘"
+out=$(KEEP_SESSION=1 run restore "$SRC" 90 "")               # 关着：不指定文件夹启动
+check "$(tabs "$out")" "TAB 0 1 0 0 $HOME " "关掉了就不恢复，只开个人文件夹"
+out=$(KEEP_SESSION=1 run tabs "$SRC")                        # 关着：指定文件夹启动，再新开一个标签页
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "指定的文件夹照常打开，新开的标签页照常"
+[ "$(md5 -q "$SANDBOX/session.txt")" = "$sum1" ] && ok "关掉以后既不恢复，也不再动这份记录" || bad "关掉了还在改记录"
+
+echo "快速预览：选中一项按空格，弹出一个面板看内容（样本图片和 PDF 是程序自己造的）"
+make_src
+ql() { echo "$1" | sed -n 's/^QL //p'; }     # <开没开> <里面是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放>
+check "$(ql "$(run qlimg "$SRC" 300)")" "1 image sample.bmp 64 48 0 0 0 0 255 0" "空格打开：图片解码出来了，方向是正的（抽查值 255）"
+zoom=$(run qlwheel "$SRC" 300 | sed -n 's/^QL //p' | awk '{print $11}')
+[ "${zoom:-0}" -gt 0 ] && ok "在画面上滚滚轮：放大或缩小了（缩放变成千分之 ${zoom}）" || bad "滚轮没反应（缩放 ${zoom}）"
+check "$(ql "$(run qlpdf "$SRC" 300)")" "1 pdf sample.pdf 1800 1200 1 3 0 0 1 0" "PDF：渲染出第一页，共三页，顶上的红带在上面（方向是正的）"
+check "$(ql "$(run qlpdfkeys "$SRC" 300)")" "1 pdf sample.pdf 1800 1200 3 3 0 0 1 0" "滚轮翻一页、再按 ↓ 又翻一页：到了第 3 页"
+check "$(ql "$(run qltext "$SRC" 300)")" "1 text notes.txt 0 0 0 0 44 0 0 0" "文本：44 行都读进来了"
+check "$(ql "$(run qlfolder "$SRC" 300)")" "1 folder sub 0 0 0 0 0 2 0 0" "文件夹：里面的 2 项"
+check "$(ql "$(run qlinfo "$SRC" 300)")" "1 info song.mp3 0 0 0 0 0 0 0 0" "别的类型（这里是个假的 mp3）：给信息"
+check "$(ql "$(run qlbad "$SRC" 300)")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "读不出来的 PDF：说打不开"
+check "$(ql "$(run qlnav "$SRC" 300)")" "1 text b.txt 0 0 0 0 1 0 0 0" "面板开着按 ↓：换成下一项"
+check "$(ql "$(run qlclosefast "$SRC" 300)")" "0 closed a.txt 0 0 0 0 0 0 0 0" "没读完就按空格关掉：面板关了，晚回来的结果扔掉"
+check "$(ql "$(run qlfast "$SRC" 300)")" "1 image seq5.bmp 69 48 0 0 0 0 200 0" "第一张还没解完就连按 ↓：中间的结果不会盖掉最后这一项"
+
+echo "跑在前台不退出的命令：等 3 秒后界面不再守着它，它退出后不留僵尸进程（约 8 秒）"
+make_src
+AFE_SELFTEST=termfg AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
+    AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$SRC" >"$SANDBOX/fg.out" 2>/dev/null &
+fgpid=$!
+sleep 5.3
+zombies=$(ps -axo ppid=,stat= | awk -v p="$fgpid" '$1 == p && $2 ~ /Z/' | wc -l | tr -d ' ')
+wait "$fgpid"
+set -- $(sed -n 's/^FG //p' "$SANDBOX/fg.out")
+check "$1" "1" "过了 3 秒还没退出：标记成不用再等"
+[ "${2:-0}" -ge 15 ] && ok "等着它的时候界面每 16 ms 醒一次（0.6 秒内 $2 帧）" || bad "等着的时候帧数太少（$2），这一组测量不可靠"
+[ "${3:-99}" -le 5 ] && ok "过了 3 秒界面就不再醒（之后 0.9 秒内 $3 帧）" || bad "还在守着它：0.9 秒内醒了 $3 帧，空闲时白占 CPU"
+check "${4:-x}" "0" "它退出后：子进程收掉了，任务从表里摘掉"
+check "$zombies" "0" "进程表里没有僵尸进程"
+
+echo "自测没有动到用户真的配置文件"
+real_sum1=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
+check "$real_sum1" "$real_sum0" "~/Library/Application Support/ai-file-explorer/ 里的东西前后一样"
+
+echo
+echo "界面场景（只截图，供人眼复查）"
+make_src
+for s in gridcut delete newfile dragmid; do
+    run $s "$SRC" >/dev/null
+    echo "    $SHOTS/$s.png"
+done
+run settings "$SRC" 200 >/dev/null                         # 对话框要等淡入结束才看得清
+echo "    $SHOTS/settings.png"
+for s in click menu open grid hidden query tabs shortcuts sort empty; do
+    AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_SESSION_FILE=$SANDBOX/session.txt \
+        "$APP" --hidden --shot "$SHOTS/$s.png" >/dev/null 2>&1
+    echo "    $SHOTS/$s.png"
+done
+run tablook "$SRC" >/dev/null                                # 锁定的、带颜色的标签页
+echo "    $SHOTS/tablook.png"
+run tabmenu "$SRC" 150 >/dev/null                            # 标签栏的右键菜单
+echo "    $SHOTS/tabmenu.png"
+run tabpick "$SRC" >/dev/null                                # 挑颜色
+echo "    $SHOTS/tabpick.png"
+run tabdropmid "$SRC" 130 >/dev/null                         # 拖着文件夹悬在标签栏上
+echo "    $SHOTS/tabdropmid.png"
+mkdir -p "$DST/sub"
+rm -f "$SANDBOX/bookmarks.txt"
+run favopen "$SRC" 330 >/dev/null                            # 标签页右键菜单的「跳转到」：级联菜单展开了
+echo "    $SHOTS/favopen.png"
+rm -f "$SANDBOX/bookmarks.txt"
+run favmenu "$SRC" 190 >/dev/null                            # 菜单栏的「收藏夹」菜单
+echo "    $SHOTS/favmenu.png"
+rm -f "$SANDBOX/bookmarks.txt"
+run favempty "$SRC" 250 >/dev/null                           # 还没有收藏的时候
+echo "    $SHOTS/favempty.png"
+rm -rf "$SANDBOX/fav"
+for i in 01 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20; do mkdir -p "$SANDBOX/fav/f$i"; done
+rm -f "$SANDBOX/bookmarks.txt"
+run favmany "$SRC" 296 >/dev/null                            # 收藏多了：滚到底的样子
+echo "    $SHOTS/favmany.png"
+rm -f "$SANDBOX/bookmarks.txt"
+(AFE_TEST_SIZE=760x480 run favedge "$SRC" 330 >/dev/null)    # 小窗口：级联菜单往左展开
+echo "    $SHOTS/favedge.png"
+mkdir -p "$SRC/.hid" && printf 's\n' > "$SRC/.hid/.secret"
+run gomenu "$SRC" 190 >/dev/null                              # 菜单栏的「前往」菜单
+echo "    $SHOTS/gomenu.png"
+run gotolook "$SRC" 200 "$SRC" goto >/dev/null             # 「前往文件夹」刚打开
+echo "    $SHOTS/goto.png"
+run gotorel "$SRC" 125 "$SRC" gototype >/dev/null           # 输入到一半：下面显示将打开的路径
+echo "    $SHOTS/gototype.png"
+run gotobad "$SRC" 200 "$SRC" gotoerr >/dev/null           # 找不到路径的时候
+echo "    $SHOTS/gotoerr.png"
+(AFE_THEME=light run gotolook "$SRC" 200 "$SRC" goto-light >/dev/null)
+echo "    $SHOTS/goto-light.png"
+run blankopen "$SRC" 240 >/dev/null                         # 空白处的右键菜单（列表视图；贴着窗口下面，朝上弹）
+echo "    $SHOTS/blankopen.png"
+(AFE_TEST_SIZE=760x480 run blankopen "$SRC/sub/deeper" 220 "$SRC/sub/deeper" blankempty-small >/dev/null)   # 小窗口里的空文件夹：整块空白处右键
+echo "    $SHOTS/blankempty-small.png"
+(AFE_THEME=light run blankopen "$SRC" 240 "$SRC" blankopen-light >/dev/null)
+echo "    $SHOTS/blankopen-light.png"
+(AFE_THEME=light AFE_TEST_SIZE=760x480 run blankgridopen "$SRC" 240 "$SRC" blankgrid-light >/dev/null)          # 小窗口的图标视图
+echo "    $SHOTS/blankgrid-light.png"
+# 浅色主题下再看一眼（平时跟着系统）。这几个场景会往收藏里加东西，所以照样走 run：
+# 它把三个存盘文件都指到沙盒里，不会动到用户真的文件
+(AFE_THEME=light favrun favopen "$SRC" 330 "$SRC" favopen-light >/dev/null)
+echo "    $SHOTS/favopen-light.png"
+(AFE_THEME=light favrun favmenu "$SRC" 190 "$SRC" favmenu-light >/dev/null)
+echo "    $SHOTS/favmenu-light.png"
+for s in qlimg qlpdf qltext qlfolder qlinfo; do              # 快速预览：图片、PDF、文本、文件夹、信息卡
+    run $s "$SRC" 300 >/dev/null
+    echo "    $SHOTS/$s.png"
+done
+run places "$SRC" >/dev/null                                # 设置里关掉了几项之后的侧栏
+echo "    $SHOTS/places.png"
+run placesall "$SRC" >/dev/null                              # 全关掉
+echo "    $SHOTS/placesall.png"
+for s in tablook tabpick; do                                 # 浅色主题下再看一眼（平时跟着系统）
+    rm -f "$SANDBOX/session.txt"
+    AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_THEME=light AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
+        AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden --shot "$SHOTS/$s-light.png" >/dev/null 2>&1
+    echo "    $SHOTS/$s-light.png"
+done
+
+real_sum2=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
+check "$real_sum2" "$real_sum0" "截图场景也没动到用户真的配置文件"
+echo
+echo "全部完成：通过 $pass 项，失败 $fail 项。截图在 $SHOTS"
+[ "$fail" = 0 ]

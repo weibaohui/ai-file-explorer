@@ -1,0 +1,80 @@
+/*
+ * session.c —— 上次开着哪些标签页，下次启动时恢复
+ *
+ * 存成纯文本，默认在
+ *   ~/Library/Application Support/ai-file-explorer/session.txt
+ * 一行一个标签页："路径 | 锁没锁 | 颜色序号"，最后一行 "active 序号" 记着当时开着哪一页。
+ *
+ * 开着的标签页一有变化（换文件夹、开关、挪位置、锁定、改颜色）就在那一帧结束时存盘，
+ * 不靠"正常退出"那一步：被强制退出、崩溃，下次打开也还是最后一刻的样子。
+ * 设置里把"启动时恢复上次的标签页"关掉，就既不恢复也不存。
+ *
+ * 路径不在这里检查：恢复出来的标签页一律在后台线程上读，网络盘、已经拔掉的卷都不会
+ * 卡住启动，读不出来的标签页里会写明原因。
+ */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "afe.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+bool afe_session_restore_on(const afe_app *a) {
+    return strcmp(afe_settings_get(a, "session_restore"), "0") != 0;
+}
+
+void afe_session_flush(afe_app *a) {
+    if (!a->session_dirty) return;
+    a->session_dirty = false;
+    if (!afe_session_restore_on(a)) return;
+    char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
+    afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
+    FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
+    if (!fp) return;
+    fprintf(fp, "# ai-file-explorer 上次开着的标签页：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删\n");
+    for (int i = 0; i < a->tab_count; i++)
+        fprintf(fp, "%s|%d|%d\n", a->tabs[i].dir.path, a->tabs[i].locked ? 1 : 0, a->tabs[i].color);
+    fprintf(fp, "active %d\n", a->tab_active);
+    afe_user_data_end(fp, file, tmp);
+}
+
+bool afe_session_restore(afe_app *a) {
+    char file[AFE_PATH_MAX];
+    afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
+    FILE *fp = fopen(file, "r");
+    if (!fp) return false;
+    char line[AFE_PATH_MAX + 16];
+    int active = 0;
+    while (a->tab_count < AFE_MAX_TABS && fgets(line, sizeof line, fp)) {
+        size_t n = strlen(line);
+        if (n == sizeof line - 1 && line[n - 1] != '\n') {   /* 比缓冲还长的一行：整个不要 */
+            int c;
+            while ((c = fgetc(fp)) != EOF && c != '\n') {}
+            continue;
+        }
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (!strncmp(line, "active ", 7)) { active = atoi(line + 7); continue; }
+        /* 路径里什么字符都可能有（包括 |），所以从右边拆：最后一段是颜色，再往前一段是锁定 */
+        char *color = strrchr(line, '|');
+        if (!color || color == line) continue;
+        *color++ = 0;
+        char *locked = strrchr(line, '|');
+        if (!locked || locked == line) continue;
+        *locked++ = 0;
+        if (line[0] != '/') continue;                        /* 注释、空行、不是绝对路径的都跳过 */
+        int c = atoi(color);
+        afe_pane *p = &a->tabs[a->tab_count];
+        afe_pane_create_async(a, p, line);
+        p->locked = atoi(locked) != 0;
+        p->color = (uint8_t)(c >= 0 && c <= AFE_TAB_COLORS ? c : 0);
+        a->tab_count++;
+    }
+    fclose(fp);
+    if (a->tab_count == 0) return false;
+    if (active < 0 || active >= a->tab_count) active = 0;
+    a->tab_active = active;
+    return true;
+}

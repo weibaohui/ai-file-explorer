@@ -1,0 +1,142 @@
+/*
+ * settings.c —— 设置的读写
+ *
+ * 存成纯文本，一行一项"键 = 值"，默认在
+ *   ~/Library/Application Support/ai-file-explorer/settings.conf
+ * 不认识的键原样留着：以后加的新设置、用户手动加的，存盘时都不会被冲掉。
+ * 文件不在就全按默认值；存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
+ *
+ * 用户数据目录下的几个文件（书签、设置）用的都是同一套读写，公共的部分放在这里：
+ * afe_user_data_file 算出文件在哪，afe_user_data_begin / end 负责先写临时文件再改名。
+ */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "afe.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+void afe_user_data_file(const char *env, const char *name, char *out, size_t cap) {
+    const char *e = getenv(env);                /* 自测时指到沙盒里，别动真的 */
+    if (e && *e) { snprintf(out, cap, "%s", e); return; }
+    const char *home = getenv("HOME");
+    snprintf(out, cap, "%s/Library/Application Support/ai-file-explorer/%s", home ? home : "", name);
+}
+
+FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap) {
+    char dir[AFE_PATH_MAX];
+    if (!afe_path_parent(file, dir, sizeof dir)) return NULL;
+    (void)mkdir(dir, 0755);                     /* 已经在了也没关系 */
+
+    /* 先写到旁边的临时文件，写完再改名顶替正式文件：写到一半出错也不会留下半份 */
+    snprintf(tmp, tmpcap, "%s.tmp", file);
+    return fopen(tmp, "w");
+}
+
+void afe_user_data_end(FILE *fp, const char *file, const char *tmp) {
+    if (!fp) return;
+    if (fclose(fp) == 0) (void)rename(tmp, file);
+    else unlink(tmp);
+}
+
+/* ------------------------------------------------------------------ */
+/* 键值表                                                              */
+/* ------------------------------------------------------------------ */
+
+static void trim_right(char *s) {
+    size_t n = strlen(s);
+    while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r' || s[n - 1] == '\n')) s[--n] = 0;
+}
+
+/* 两头的空白去掉，中间的原样保留 */
+static void trim(char *s) {
+    char *v = s;
+    while (*v == ' ' || *v == '\t') v++;
+    if (v != s) memmove(s, v, strlen(v) + 1);
+    trim_right(s);
+}
+
+static void save(const afe_app *a) {
+    char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
+    afe_user_data_file("AFE_SETTINGS_FILE", "settings.conf", file, sizeof file);
+    FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
+    if (!fp) return;
+    fprintf(fp, "# ai-file-explorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
+    fprintf(fp, "# terminal 是「在终端中打开」执行的命令，{path} 会换成文件夹的路径\n");
+    fprintf(fp, "# places_hidden 是个人收藏里不在侧栏显示的那几项（home desktop documents downloads applications"
+                " pictures music movies），逗号分隔\n");
+    for (int i = 0; i < a->setting_count; i++) fprintf(fp, "%s = %s\n", a->settings[i].key, a->settings[i].value);
+    afe_user_data_end(fp, file, tmp);
+}
+
+void afe_settings_load(afe_app *a) {
+    a->setting_count = 0;
+    char file[AFE_PATH_MAX];
+    afe_user_data_file("AFE_SETTINGS_FILE", "settings.conf", file, sizeof file);
+    FILE *fp = fopen(file, "r");
+    if (!fp) return;
+    char line[AFE_SET_VALUE_MAX + 64];
+    while (a->setting_count < AFE_SETTINGS_MAX && fgets(line, sizeof line, fp)) {
+        size_t n = strlen(line);
+        if (n == sizeof line - 1 && line[n - 1] != '\n') {
+            /* 这一行比缓冲还长（值超长了）：把剩下的也读掉，整行不要 */
+            int c;
+            while ((c = fgetc(fp)) != EOF && c != '\n') {}
+            continue;
+        }
+        char *eq = strchr(line, '=');
+        if (!eq || line[0] == '#') continue;    /* 注释、空行、没有 = 的都跳过 */
+        *eq = 0;
+        char *value = eq + 1;
+        trim(line);
+        trim(value);
+        if (!line[0]) continue;
+        if (strlen(line) >= sizeof a->settings[0].key || strlen(value) >= sizeof a->settings[0].value) continue;
+        int at = a->setting_count;              /* 文件里同一项出现两次，以后面的为准 */
+        for (int i = 0; i < a->setting_count; i++)
+            if (!strcmp(a->settings[i].key, line)) { at = i; break; }
+        snprintf(a->settings[at].key, sizeof a->settings[0].key, "%s", line);
+        snprintf(a->settings[at].value, sizeof a->settings[0].value, "%s", value);
+        if (at == a->setting_count) a->setting_count++;
+    }
+    fclose(fp);
+}
+
+const char *afe_settings_get(const afe_app *a, const char *key) {
+    if (!key) return "";
+    for (int i = 0; i < a->setting_count; i++)
+        if (!strcmp(a->settings[i].key, key)) return a->settings[i].value;
+    return "";
+}
+
+bool afe_settings_set(afe_app *a, const char *key, const char *value) {
+    if (!key || !*key || strlen(key) >= sizeof a->settings[0].key) return false;
+    char v[AFE_SET_VALUE_MAX];
+    snprintf(v, sizeof v, "%s", value ? value : "");
+    trim(v);
+    if (strlen(v) >= sizeof a->settings[0].value) return false;
+
+    int at = -1;
+    for (int i = 0; i < a->setting_count; i++)
+        if (!strcmp(a->settings[i].key, key)) { at = i; break; }
+
+    if (!v[0]) {                                /* 空值等于删掉这一项（下次按默认值） */
+        if (at < 0) return true;                /* 本来就没有，不用存盘 */
+        for (int i = at; i < a->setting_count - 1; i++) a->settings[i] = a->settings[i + 1];
+        a->setting_count--;
+    } else {
+        if (at < 0) {
+            if (a->setting_count >= AFE_SETTINGS_MAX) return false;
+            at = a->setting_count++;
+            snprintf(a->settings[at].key, sizeof a->settings[0].key, "%s", key);
+        }
+        snprintf(a->settings[at].value, sizeof a->settings[0].value, "%s", v);
+    }
+    save(a);
+    return true;
+}

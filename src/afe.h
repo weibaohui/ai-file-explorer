@@ -1,0 +1,747 @@
+/*
+ * ai-file-explorer —— 公共类型与模块接口
+ *
+ * 分层：
+ *   fs.c      目录读取 / 排序 / 过滤 / 文本格式化（只碰 POSIX，不碰 UI）
+ *   nav.c     路径工具与历史栈
+ *   ops.c     文件操作（新建、重命名、废纸篓、拷贝、移动、删除、打开）
+ *   jobs.c    后台任务：一个任务一个线程，完成后回到界面线程收尾
+ *   bookmarks.c 收藏夹（拖到侧栏的文件夹、⌘B 收藏的文件夹，是同一份）的增删和存盘
+ *   settings.c 设置的读写（键 = 值的纯文本），也放用户数据文件的公共读写
+ *   terminal.c "在终端中打开"用哪个终端：认得哪些、装了哪些、怎么启动
+ *   session.c 上次开着哪些标签页，下次启动时恢复
+ *   drag.c    应用内拖动：把列表里的项目拖到侧栏上（收藏）或标签栏上（开新标签页），
+ *             也接专访达拖进来的文件
+ *   quicklook.c 快速预览：在后台解码图片、渲染 PDF、读文本和文件夹，结果交回界面线程
+ *   state.c   应用与页签状态、动作、快捷键、根布局
+ *   ui_*.c    各块界面（每帧调用，即时模式）
+ *   main.c    入口、字体、主循环、性能统计、自测注入
+ *
+ * 性能约定（对应"QSpace Pro 占 CPU 太多"这个诉求）：
+ *   - 目录只在进入/刷新时读一次，绝不每帧读盘；
+ *   - 小目录在界面线程上同步读（有 8 ms 预算），大目录和网络盘转后台线程，
+ *     界面线程永远只做常数时间的工作，不卡；
+ *   - 拷贝、移动、删除一律在后台跑，带进度和取消；
+ *   - 排序/过滤只在脏的时候重建视图索引；
+ *   - 列表与图标视图都走虚拟列表，只构建可见行；
+ *   - 不用常驻动画（加载环、闪烁）；后台任务全部结束后不再申请唤醒，
+ *     空闲时 CUI 事件循环直接睡眠，零 CPU；
+ *   - 标签页一有变化（换文件夹、开关、锁定、改颜色）就把它们存一次盘，好让被强制退出
+ *     也不丢：只是一个几百字节的文件，先写临时文件再改名；没有变化就不写。
+ *   - 快速预览的解码、渲染、读文件都在后台线程上，界面线程只上传一张贴图；大图先缩到
+ *     长边 2560 像素。预览面板开着、内容不动时不申请唤醒，照样零 CPU。
+ */
+#ifndef AFE_H
+#define AFE_H
+
+#include <cui/cui.h>
+#include <cui/cui_app.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdint.h>
+
+#define AFE_PATH_MAX     4096
+#define AFE_NAME_MAX      512
+#define AFE_MAX_TABS        8
+#define AFE_TAB_COLORS      8      /* 标签页颜色可选几种（调色板在 ui_tabs.c）*/
+#define AFE_HIST_MAX       64
+#define AFE_MAX_ENTRIES 200000
+
+/* 目录读取在界面线程上最多占用这么久（毫秒）；超过就丢掉已读的，转给后台线程 */
+#define AFE_SYNC_BUDGET_MS 8.0
+
+/* 布局常量：表头与行内容必须共用，保证列对齐 */
+#define AFE_ROW_H        30.0f
+#define AFE_COL_ICON_W   24.0f   /* 图标列（含间距） */
+#define AFE_COL_SIZE_W  104.0f
+#define AFE_COL_DATE_W  176.0f
+#define AFE_COL_KIND_W  128.0f
+#define AFE_SIDEBAR_W   216.0f
+#define AFE_GRID_CELL_W 136.0f
+#define AFE_GRID_CELL_H 108.0f
+#define AFE_GRID_GAP     10.0f
+#define AFE_GRID_ROW_H  (AFE_GRID_CELL_H + AFE_GRID_GAP)
+
+#define AFE_MIN(a, b) ((a) < (b) ? (a) : (b))
+#define AFE_MAX(a, b) ((a) > (b) ? (a) : (b))
+
+/* 快捷键提示里的修饰键写法：macOS 用符号，其他平台用文字 */
+#if defined(__APPLE__)
+#define K_CMD "⌘"
+#define K_S   "⇧"
+#define K_OPT "⌥"
+#else
+#define K_CMD "Ctrl "
+#define K_S   "Shift "
+#define K_OPT "Alt "
+#endif
+
+/* ------------------------------------------------------------------ */
+/* 文件条目                                                            */
+/* ------------------------------------------------------------------ */
+
+typedef enum {
+    AFE_KIND_FOLDER = 0, AFE_KIND_APP, AFE_KIND_IMAGE, AFE_KIND_AUDIO, AFE_KIND_VIDEO,
+    AFE_KIND_ARCHIVE, AFE_KIND_CODE, AFE_KIND_DOC, AFE_KIND_PDF, AFE_KIND_SHEET,
+    AFE_KIND_SLIDE, AFE_KIND_FONT, AFE_KIND_LINK, AFE_KIND_FILE, AFE_KIND_COUNT
+} afe_kind;
+
+typedef struct afe_entry {
+    uint32_t name_off, name_len;   /* 名字在 dir->names 里的位置 */
+    uint64_t size;
+    int64_t  mtime;                /* 秒，UTC */
+    uint8_t  kind;
+    bool is_dir, is_link, is_hidden, is_exec;
+} afe_entry;
+
+typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_COUNT } afe_sort_key;
+typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID } afe_view_mode;
+
+typedef struct afe_dir {
+    char path[AFE_PATH_MAX];
+    afe_entry *items;  int count, cap;
+    char *names;       size_t names_len, names_cap;
+    int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
+    int *view_tmp;                                    /* 归并排序用的暂存区 */
+    int n_dirs, n_files;
+    int err;                                          /* 读取失败时的 errno */
+    bool loaded;
+    bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
+    double load_ms;                                   /* 读盘耗时 */
+    uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
+} afe_dir;
+
+typedef struct afe_sel {
+    bool *flags;  int cap;      /* 按条目下标 */
+    int cursor;                 /* 键盘光标所在条目，-1 无 */
+    int anchor;                 /* Shift 范围选择的锚点 */
+    int count;
+    uint64_t bytes;
+} afe_sel;
+
+typedef struct afe_pane {
+    afe_dir dir;
+    afe_sel sel;
+    char hist[AFE_HIST_MAX][AFE_PATH_MAX];
+    int hist_n, hist_pos;
+    afe_sort_key sort;
+    bool sort_desc;
+    afe_view_mode view;
+    bool show_hidden;
+    char query[128];
+    char title[AFE_NAME_MAX];        /* 页签标题（含 "##序号" 身份后缀） */
+    int ctx_row;                     /* 右键菜单所在的视图行，-1 表示没有 */
+    double last_click_t;
+    int last_click_item;
+    bool scroll_to_cursor;
+    bool row_clicked;                /* 本帧是否有行消费了左键点击 */
+    int page_rows;                   /* 列表一屏能放几行（视图每帧更新） */
+    int vis_first, vis_last;         /* 上一帧可见的视图行范围 */
+    int grid_cols;                   /* 图标视图每行列数（上一帧算出的） */
+    uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
+    uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
+    bool loading;                    /* 后台线程正在读这个目录 */
+    bool locked;                     /* 锁定：这个标签页不离开自己的文件夹，要去的别处另开标签页 */
+    uint8_t color;                   /* 标签页颜色，0 是没有，1..AFE_TAB_COLORS 是调色板里的序号 */
+} afe_pane;
+
+typedef struct afe_place {
+    char label[96];
+    char path[AFE_PATH_MAX];
+    const char *icon;
+    bool is_volume;
+} afe_place;
+
+/* 侧栏「个人收藏」里内置的几项，表里的顺序就是侧栏里的顺序。
+ * id 是固定的英文短名：设置里记「哪几项不在侧栏显示」用的就是它，改名字、换图标都不影响 */
+typedef struct afe_favorite { const char *id, *label, *rel, *icon; } afe_favorite;
+extern const afe_favorite afe_favorites[];
+extern const int afe_favorite_count;
+
+/* 一组名字：重新读盘前记下选中的项目，读完按名字找回来
+ * （下标在刷新后会对上别的项目，不能靠）。拖动时也用它记拖着哪几项 */
+typedef struct afe_name_list { char **names; int count, last_row; char *cursor; } afe_name_list;
+void afe_names_add(afe_name_list *l, const char *name);
+void afe_names_free(afe_name_list *l);
+
+/* 应用的文件剪贴板（拷贝/剪切）。只在本程序内有效，不写系统剪贴板 */
+typedef struct afe_clip {
+    bool valid;
+    bool cut;                     /* true = 剪切：粘贴后把源文件移走 */
+    char dir[AFE_PATH_MAX];       /* 来源文件夹 */
+    char **names;  int count;     /* 来源文件夹里的条目名 */
+} afe_clip;
+
+typedef struct afe_job afe_job;       /* 后台任务，定义在后面 */
+typedef struct afe_transfer afe_transfer;   /* 一次粘贴/副本，定义在后面 */
+
+/* 收藏夹：把文件夹拖到侧栏上、或按 ⌘B，就多一项；在侧栏的「个人收藏」里列出来，
+ * 存成文本文件，下次启动还在。名字每次从路径里取，不另外存 */
+#define AFE_BOOKMARKS_MAX 64
+typedef struct afe_bookmark { char path[AFE_PATH_MAX]; } afe_bookmark;
+
+/* 设置（settings.c）：一项是一个字符串，够不够用看以后——现在只存终端命令和一个开关 */
+#define AFE_SETTINGS_MAX   32       /* 最多记这么多项 */
+#define AFE_SET_VALUE_MAX 256       /* 一项的值最长这么多字符 */
+typedef struct afe_setting { char key[32]; char value[AFE_SET_VALUE_MAX]; } afe_setting;
+
+/* 应用内的拖动（drag.c）*/
+typedef struct afe_drag {
+    bool pending;                 /* 在项目上按下了左键，还没挪够远：可能只是点击 */
+    bool active;                  /* 正拖着走 */
+    bool has_folder;              /* 拖着的东西里有文件夹，才能加到侧栏 */
+    int start_item;               /* 按下时所在的条目 */
+    float x0, y0;                 /* 按下的位置 */
+    char src_dir[AFE_PATH_MAX];   /* 项目来自哪个文件夹 */
+    afe_name_list names;          /* 拖着的条目名 */
+    bool over_sidebar;            /* 鼠标在侧栏上（可以放）*/
+    bool over_tabs;               /* 鼠标在标签栏上（松手就在新标签页里打开）*/
+} afe_drag;
+
+/* 快速预览（quicklook.c、ui_quicklook.c）。面板里现在画的是什么 */
+enum { AFE_QL_CLOSED = 0, AFE_QL_LOADING, AFE_QL_IMAGE, AFE_QL_PDF, AFE_QL_TEXT, AFE_QL_FOLDER, AFE_QL_INFO, AFE_QL_FAILED };
+typedef struct afe_ql_line { int32_t off, len; } afe_ql_line;    /* 一行文本在 text 里的位置和长度 */
+/* 渲染好的一页 PDF：翻回去的时候不用再渲染 */
+typedef struct afe_ql_page { cui_texture tex; int w, h, page; } afe_ql_page;
+#define AFE_QL_PAGES 3
+
+typedef struct afe_ql {
+    bool open;                      /* 面板开着 */
+    int mode;                       /* AFE_QL_* */
+    char path[AFE_PATH_MAX], name[AFE_NAME_MAX];
+    char base[150];                 /* 名字下面那行小字的基本部分：种类、大小、时间（发起时就写好）*/
+    char extra[90];                 /* 那行小字里读完才知道的部分：尺寸、页数、行数……*/
+    uint8_t kind;
+    uint64_t size;
+    int64_t mtime;
+    uint64_t gen;                   /* 每换一个要预览的项目加一；比它旧的后台结果都扔掉 */
+    afe_job *job;                   /* 正在为它干活的后台任务，NULL 没有。换了项目就叫它别干了 */
+    bool loading;                   /* 内容还在后台读 */
+    /* 图片：一张贴图。PDF：现在显示的贴图在 pages 里 */
+    cui_texture tex;  int tex_w, tex_h;
+    afe_ql_page pages[AFE_QL_PAGES];
+    int page, want_page, pages_total;   /* PDF：开着第几页（1 起）、正在渲染第几页、一共几页 */
+    bool page_loading;
+    /* 文本 */
+    char *text;  afe_ql_line *lines;  int line_count;  bool truncated;
+    /* 文件夹 */
+    afe_dir dir;  int shown;
+    /* 画面（ui_quicklook.c）：缩放是"屏幕点 / 图片像素"，<= 0 是整幅放下；中心对着的图片坐标 */
+    float zoom, cx, cy;
+    float vzoom, vcx, vcy;          /* 现在画到的位置，平滑地靠近上面三个；vzoom <= 0 是还没定下来 */
+    float fit;                      /* 整幅放下时的缩放（ui_quicklook.c 每帧按画面大小更新）*/
+} afe_ql;
+
+typedef struct afe_app {
+    cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
+    afe_pane tabs[AFE_MAX_TABS];
+    int tab_count, tab_active;
+    uint64_t next_uid;                /* 给新页签发稳定身份 */
+
+    afe_place places[48];
+    unsigned favorite_exists;         /* 位 i：afe_favorites[i] 这个文件夹在不在。每次重建 places 时看一眼，界面不为此读盘 */
+    int place_count;
+
+    afe_clip clip;                    /* 文件剪贴板 */
+    afe_job *jobs;                    /* 运行中的后台任务，最新的在最前 */
+    afe_bookmark bookmarks[AFE_BOOKMARKS_MAX];   /* 收藏夹：拖到侧栏的、⌘B 收藏的文件夹 */
+    int bookmark_count;
+    afe_drag drag;                    /* 正在进行的应用内拖动 */
+    afe_ql ql;                        /* 快速预览 */
+    afe_setting settings[AFE_SETTINGS_MAX];
+    int setting_count;
+    unsigned term_found;              /* terminal.c 的检测结果的位图，每一位对应 afe_terminals 的一项 */
+    bool term_scanning;               /* 后台线程正在检测装了哪些终端 */
+    cui_rect tab_rects[AFE_MAX_TABS]; /* 每个标签页上一帧的矩形（ui_tabs.c 写）：右键点的是哪个、拖放落在哪个上 */
+    cui_rect tab_strip;               /* 标签栏下面那条色条上一帧的矩形，横贯整个窗口 */
+    int tab_menu;                     /* 标签栏右键菜单说的是第几个标签页，-1 没开 */
+    uint64_t tab_menu_frame;          /* 右键菜单是哪一帧打开的 */
+    int tab_color_tab;                /* 正在给哪个标签页挑颜色，-1 没有 */
+    bool tab_jump;                    /* 标签页右键菜单里「跳转到收藏的文件夹」的级联菜单该不该开着（鼠标停在那一项上）*/
+    int tab_jump_wait;                /* 鼠标挪到右键菜单的别的项上连续了几帧：满两帧才收起级联菜单，斜着往里走时不会擦着就关 */
+    bool fav_btn;                     /* 上一帧左键按着没有：用来认出「在「跳转到」那一项上松开了左键」*/
+    bool session_dirty;               /* 开着的标签页变了，session 还没存盘 */
+
+    /* 对话框 */
+    bool dlg_new_folder, dlg_new_file, dlg_rename, dlg_trash, dlg_delete, dlg_conflict, dlg_shortcuts, dlg_about;
+    bool dlg_settings;
+    bool dlg_goto;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
+    char goto_text[AFE_PATH_MAX];    /* 里面正在输入的路径 */
+    char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
+    char dlg_text[AFE_NAME_MAX];
+    char set_cmd[AFE_SET_VALUE_MAX];  /* 设置框里正在编辑的终端命令 */
+    char dlg_target[AFE_PATH_MAX];
+    afe_transfer *pend_transfer;      /* 等用户选同名处理方式的搬运 */
+    int pend_conflicts;
+
+    /* 提示条：afe_note 只置位，afe_ui_note 在下一帧排一次 toast */
+    char note[256];
+    bool note_pending;
+    cui_tone note_tone;
+
+    bool show_perf;
+    bool focus_search;
+    uint64_t menu_open_frame;        /* 最近一次确认右键菜单打开的帧号 */
+
+    /* 性能统计（main.c 写入） */
+    double frame_ms_avg, frame_ms_max;
+    double frame_ms_max_steady;      /* 启动头几帧之后的峰值：日常使用时最慢的一帧 */
+    uint64_t frames;
+
+    /* 自测：记录布局矩形，供合成输入注入用 */
+    bool selftest;
+    bool dumped;                     /* 自测的视图转储已经打过一次 */
+    cui_rect dbg_row[6];
+    /* 自测用：上一帧的控件矩形，合成输入照着它去点。各格是谁写的、存的是什么：
+     *   [0] [1] 列表的第一、二行      [2] 设置框里第一个第三方的终端
+     *   [3] 标签栏：选色的画布，或右键菜单里的「关闭其他标签页」
+     *   [4] 设置框里的「启动时恢复上次的标签页」
+     *   [5] 设置框里个人收藏那一栏的第 AFE_DBG_FAVORITE 项的勾选框
+     * 一格只能有一个地方写，不然会互相盖掉 */
+    int dbg_row_count;
+    int dbg_pick;                     /* 自测用：设置框里记下的那个单选项是表里的第几项（矩形在 dbg_row[2]），0 没有 */
+    int dump_after;                   /* 自测用：视图转储最早等到第几帧（场景里有稍后发生的动作时用）*/
+    int dbg_fg[3];                    /* 自测用：termfg 场景的三个观测值（见 main.c）*/
+    cui_rect dbg_list;                /* 自测用：文件区域上一帧的矩形（空白处右键点在它的空白部分）*/
+    cui_rect dbg_menu[3];             /* 自测用：空白处右键菜单里「新建文件夹」「新建文件」「粘贴」上一帧的矩形
+                                       * （高为 0 就是这一帧没画出来。每帧开头清零，见 main.c 的 selftest_step）*/
+    int dbg_q;                      /* 自测用：快速预览解码结果的抽查值（见 quicklook.c 的 probe）*/
+    cui_rect dbg_ql;                /* 自测用：预览面板里那张画面上一帧的矩形（滚轮要打在上面）*/
+    /* 自测用：收藏夹相关的上一帧矩形（ui_favorites.c 写；高为 0 就是这一帧没画出来）。
+     *   [0] 标签页右键菜单里的「跳转到收藏的文件夹」
+     *   [1] 级联菜单里的第一项（级联菜单开没开，看它的高）
+     *   [2] 菜单栏「收藏夹」菜单里的第一项（菜单开没开，看它的高）
+     *   [3] 级联菜单最底下那一行（收藏多了要在里面滚动时是最后一项，平时是「收藏这个文件夹」）
+     *   [4] 菜单栏「收藏夹」菜单里的「收藏 / 取消收藏当前文件夹」*/
+    cui_rect dbg_fav[5];
+
+    /* 延迟动作：行/格子/表头里触发的动作不能当场改目录
+     * （会释放正在遍历的条目表和视图索引），统一留到下一帧开头执行 */
+    int pend_kind;
+    int pend_item;
+    afe_sort_key pend_key;
+    char pend_path[AFE_PATH_MAX];
+    char pend_name[AFE_NAME_MAX];    /* 跟路径配套的一个名字（AFE_PEND_TAB_OPEN：到了以后要选中的那一项）*/
+} afe_app;
+
+/* 粘贴时遇到同名项目的处理方式 */
+typedef enum { AFE_CONFLICT_ASK = 0, AFE_CONFLICT_SKIP, AFE_CONFLICT_KEEP_BOTH, AFE_CONFLICT_REPLACE } afe_conflict_policy;
+
+/* 一次粘贴或制作副本：把 src_dir 里的 names 搬到 dst_dir。在后台任务里跑 */
+struct afe_transfer {
+    afe_app *a;
+    bool move;
+    afe_conflict_policy policy;
+    char src_dir[AFE_PATH_MAX], dst_dir[AFE_PATH_MAX];
+    char **names;  int count;
+    char **final_names;           /* 搬完后的实际名字（"保留两者"会改名），用来在目标里选中 */
+    uint64_t dst_uid, src_uid;    /* 完成后要刷新的页签，0 表示不用 */
+    int ok, skipped, failed;      /* 工作线程写 */
+    volatile int moved_items;     /* 已经搬完几项：界面线程据此隔一阵刷新一次目标文件夹 */
+    int shown;                    /* 以下两个只有界面线程碰 */
+    double last_refresh;
+    char error[512];
+};
+
+/* 一次彻底删除：paths 是完整路径。在后台任务里跑 */
+typedef struct afe_delete_req {
+    afe_app *a;
+    char **paths;  int count;
+    uint64_t pane_uid;            /* 完成后要刷新的页签 */
+    afe_name_list select;         /* 删完按它恢复选中项（都找不到了就选中同一位置上的那一项）*/
+    int ok, failed;
+    char error[512];
+} afe_delete_req;
+
+/* ------------------------------------------------------------------ */
+/* 后台任务（jobs.c）                                                  */
+/* ------------------------------------------------------------------ */
+typedef void (*afe_job_work)(afe_job *j);   /* 在工作线程里跑：只碰磁盘和 j 上的计数，不碰界面状态 */
+typedef void (*afe_job_done)(afe_job *j);   /* 回到界面线程：收尾，并释放 user 与 j */
+
+enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK };   /* LAUNCH、QUICKLOOK：一闪而过，状态栏不画 */
+
+struct afe_job {
+    int kind;                     /* AFE_JOB_*：状态栏据此决定画读取提示还是进度条 */
+    afe_job_work work;
+    afe_job_done done;
+    void *user;                   /* 任务的参数与结果，由 done 释放 */
+    volatile int cancel;          /* 界面线程置 1，工作函数看到后尽快收手 */
+    volatile int measured;        /* 总量统计出来了（之前进度条是不定的）*/
+    volatile int foreground;      /* 启动类任务：子进程过了等待时间还没退出，界面不用再等它 */
+    volatile uint64_t done_bytes, total_bytes;
+    volatile int done_items, total_items;
+    char title[96];               /* 进度条上的名字 */
+    afe_job *next;                /* 完成队列，jobs.c 内部用 */
+    afe_job *app_next;            /* a->jobs 链表，只有界面线程碰 */
+};
+
+/* 起一个线程跑 work；跑完后由最近一次 afe_jobs_poll 在界面线程上调用 done */
+afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title);
+bool afe_job_cancelled(const afe_job *j);
+void afe_job_cancel(afe_job *j);
+/* 工作线程里汇报进度：bytes / items 为 0 的那一项不计 */
+void afe_job_add(afe_job *j, uint64_t bytes, int items);
+void afe_job_set_total(afe_job *j, uint64_t bytes, int items);
+/* 界面线程读进度：不想要的指针传 NULL */
+void afe_job_read(const afe_job *j, uint64_t *done_bytes, uint64_t *total_bytes, int *done_items, int *total_items, bool *measured);
+
+enum {
+    AFE_PEND_NONE = 0,
+    AFE_PEND_OPEN_ITEM,
+    AFE_PEND_GO,
+    AFE_PEND_SORT,
+    AFE_PEND_RELOAD,
+    AFE_PEND_REMOVE_BOOKMARK,     /* pend_item：书签的下标 */
+    AFE_PEND_BOOKMARK_TOGGLE,     /* pend_path：要收藏（或取消收藏）的文件夹，见 afe_bookmark_toggle */
+    AFE_PEND_TAB_GO,               /* pend_item：标签页的下标，pend_path：要去的文件夹 */
+    AFE_PEND_TAB_OPEN,             /* 新开一个标签页：pend_path 是文件夹，pend_name 是到了以后要选中的那一项（空的不选）*/
+};
+
+/* ------------------------------------------------------------------ */
+/* fs.c                                                                */
+/* ------------------------------------------------------------------ */
+void afe_dir_free(afe_dir *d);
+typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1 } afe_load_status;
+/* 读入目录全部条目（含隐藏项）；隐藏项的过滤在 rebuild_view 里做。
+ * budget_ms >= 0 时在调用线程上最多花这么久：超时就丢掉已读的，把 *d 清空到只剩 path，
+ * 返回 AFE_LOAD_SLOW，由调用方转给后台线程；budget_ms < 0 表示不限时。
+ * 可以在任意线程上调用：排序不用全局状态，两个线程各排各的目录互不影响 */
+afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
+void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden);
+const char *afe_entry_name(const afe_dir *d, int i);
+const char *afe_kind_label(afe_kind k);
+const char *afe_kind_icon(afe_kind k);
+cui_color   afe_kind_color(cui_ctx *ui, afe_kind k);
+void afe_fmt_size(uint64_t bytes, char *out, size_t cap);
+void afe_fmt_time(int64_t t, char *out, size_t cap);
+int  afe_view_row_of_item(const afe_dir *d, int item);
+
+/* ------------------------------------------------------------------ */
+/* nav.c                                                               */
+/* ------------------------------------------------------------------ */
+void afe_path_join(char *out, size_t cap, const char *dir, const char *name);
+bool afe_path_parent(const char *path, char *out, size_t cap);
+const char *afe_path_last(const char *path);
+void afe_path_normalize(const char *in, char *out, size_t cap);
+
+/* 把用户输入的路径换算成绝对路径，不访问磁盘（「前往文件夹」用）：去掉两头的空白和包在外面的
+ * 一对引号；~ 开头换成个人文件夹；不以 / 开头的按 base 算（./、../、sub 都行）。什么都没输返回 false */
+bool afe_path_resolve(const char *base, const char *in, char *out, size_t cap);
+
+int  afe_path_segments(const char *path, char segs[][96], int max);
+void afe_path_prefix(const char *path, int seg_count, char *out, size_t cap);
+/* 文件名的扩展名从哪里开始（"报告.pdf" 指向 '.'）；没有扩展名返回 NULL */
+const char *afe_name_ext(const char *name);
+void afe_hist_push(afe_pane *p, const char *path);
+bool afe_hist_back(afe_pane *p, char *out, size_t cap);
+bool afe_hist_forward(afe_pane *p, char *out, size_t cap);
+bool afe_hist_can_back(const afe_pane *p);
+bool afe_hist_can_forward(const afe_pane *p);
+
+/* ------------------------------------------------------------------ */
+/* ops.c                                                               */
+/* ------------------------------------------------------------------ */
+/* 下面这些是一瞬间就完的事，直接在界面线程上调用 */
+bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap);
+bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap);   /* 新建空文件 */
+bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap);
+bool afe_op_trash(const char *path, char *err, size_t errcap);
+bool afe_op_open(const char *path);
+bool afe_op_exists(const char *path);
+bool afe_op_is_dir(const char *path);
+bool afe_op_same_volume(const char *a, const char *b);   /* 之间 rename 能不能直接成功 */
+/* 在 dir 里给 base 找一个不重名的名字：base 2、base 3 …（文件名把序号插在扩展名前）*/
+void afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap);
+
+/* 下面这些可能很慢，只能放在后台任务（jobs.c）里跑；分块检查取消并汇报进度。
+ * 目标已存在时一律失败，绝不悄悄覆盖——要不要替换由调用方决定 */
+void afe_op_measure(const char *path, afe_job *j, uint64_t *bytes, int *items);  /* 递归统计，给进度条用 */
+bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t errcap);
+bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t errcap);  /* 同卷 rename，跨卷 拷贝+删除 */
+bool afe_op_delete(const char *path, afe_job *j, char *err, size_t errcap);      /* 整棵树删掉，不进废纸篓 */
+
+/* ------------------------------------------------------------------ */
+/* bookmarks.c —— 收藏夹                                               */
+/* ------------------------------------------------------------------ */
+void afe_bookmarks_load(afe_app *a);          /* 启动时从文件读进来 */
+void afe_bookmarks_save(const afe_app *a);    /* 一有增删就存盘 */
+bool afe_bookmarks_add(afe_app *a, const char *path);   /* 只加进内存，满了返回 false；调用方负责存盘 */
+void afe_bookmarks_remove(afe_app *a, int index);       /* 从内存摘掉并存盘 */
+bool afe_sidebar_has(const afe_app *a, const char *path);   /* 内置位置或收藏里已经有了 */
+int afe_bookmark_index(const afe_app *a, const char *path);   /* 这个路径是第几个收藏，-1 是没收藏 */
+/* 在菜单里显示的名字：就是文件夹名；几个收藏同名、分不清时，前面带上上一级的文件夹（"c › sub"）*/
+void afe_bookmark_label(const afe_app *a, int index, char *buf, size_t cap);
+const char *afe_bookmark_icon(const char *path);     /* 收藏的项目用哪个图标（.app 用盒子，别的用文件夹）*/
+void afe_bookmark_toggle(afe_app *a, const char *path);   /* ⌘B：没收藏就收藏，收藏了就取消；结果用提示条说一声 */
+
+/* ------------------------------------------------------------------ */
+/* ui_favorites.c —— 收藏夹的列表：菜单栏的「收藏夹」菜单、标签页右键菜单里的级联菜单 */
+/* ------------------------------------------------------------------ */
+/* 列出收藏了的文件夹，点中一个返回它是第几个，没点返回 -1。
+ * current 不是 NULL 时，和它相同的那个收藏打上勾；first / last（可以是 NULL）拿回这一帧
+ * 第一行、最后一行的矩形（自测用）。在菜单里面调用：弹出层的编号跟着所在的作用域走 */
+int afe_ui_favorite_rows(cui_ctx *ui, afe_app *a, const char *current, cui_rect *first, cui_rect *last);
+void afe_ui_favorites_menu(cui_ctx *ui, afe_app *a);        /* 菜单栏「收藏夹」菜单的正文 */
+void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab);     /* 标签页右键菜单里的「跳转到收藏的文件夹 ›」和它的级联菜单 */
+
+/* ------------------------------------------------------------------ */
+/* settings.c —— 设置的读写，以及用户数据文件的公共读写                */
+/* ------------------------------------------------------------------ */
+/* 用户数据目录下的一个文件。自测用环境变量 env 把它指到沙盒里，免得动到真的 */
+void afe_user_data_file(const char *env, const char *name, char *out, size_t cap);
+/* 写文件的两个半截：begin 建好目录、打开旁边的临时文件；end 关掉它并改名顶替正式文件
+ * （写到一半出错不会留下半份） */
+FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap);
+void  afe_user_data_end(FILE *fp, const char *file, const char *tmp);
+
+void afe_settings_load(afe_app *a);                        /* 启动时从文件读进来 */
+const char *afe_settings_get(const afe_app *a, const char *key);   /* 没有这一项返回 "" */
+/* 改一项并立刻存盘：已有的覆盖，没有的加在末尾；值为空就把这一项删掉。
+ * 表满了存不进去时返回 false（内存里不变） */
+bool afe_settings_set(afe_app *a, const char *key, const char *value);
+
+/* ------------------------------------------------------------------ */
+/* terminal.c —— "在终端中打开"用哪个终端                               */
+/* ------------------------------------------------------------------ */
+typedef struct afe_terminal_app { const char *label, *bundle, *command; } afe_terminal_app;
+/* 认得的终端。命令里的 -b 是 bundle id：应用改名、挪了地方都不受影响。
+ * 多数终端把文件夹直接交给它就行；kitty 这些不认"打开这个文件夹"，要用自己的选项
+ * 指定工作目录，而 --args 后面的参数只在启动新实例时才传得进去，所以要带 -n。
+ * 最多 32 项（检测结果按位存） */
+extern const afe_terminal_app afe_terminals[];
+extern const int afe_terminal_count;
+int  afe_terminal_preset_of(const char *command);   /* 是哪个终端的默认命令；自定义返回 -1 */
+/* "在终端中打开"实际用的命令：设置里的那一行，没设过就是系统自带的终端 */
+const char *afe_terminal_command(const afe_app *a);
+/* 在后台线程上查一遍表里的终端装了哪些，结果写进 a->term_found（不改设置）*/
+void afe_terminal_scan(afe_app *a);
+/* 命令有没有问题（是空的、引号没成对、拆出来放不下）：有问题时 err 里写原因，返回 false */
+bool afe_command_check(const char *command, char *err, size_t errcap);
+/* 执行一条外部命令：{path} 换成 path，拆成参数表后直接启动，不经 shell，所以路径里有
+ * 空格、引号、$ 都只是路径的一部分。在后台任务里跑，等它退出并收掉它的进程（不留僵尸
+ * 进程），退出码不是 0 就把它的输出拿到提示条里说。what 说明这是在做什么（"打开终端"），
+ * hint 是那种失败时附在后面的一句（"可以在设置里换一个"）。
+ * success_msg 为 true 时成功也说一声（设置里的"试一下"），平时成功不出声。
+ * 过了几秒还没退出的命令（直接跑在前台的程序）当作成功，不再等它 */
+void afe_launch_command(afe_app *a, const char *command, const char *path,
+                        const char *what, const char *hint, bool success_msg);
+/* 同上，用的是设置里选定的终端。path 是文件夹时就在它里面开，是文件时在它所在的文件夹里开 */
+void afe_terminal_open(afe_app *a, const char *path);
+
+/* 拖到标签栏上：返回值 >= 0 是鼠标压着的标签页序号，AFE_TAB_STRIP_EMPTY 是在标签栏的空白处，
+ * AFE_TAB_STRIP_NONE 是不在标签栏上 */
+#define AFE_TAB_STRIP_NONE  -1
+#define AFE_TAB_STRIP_EMPTY -2
+#define AFE_TAB_ZONE_H  40.0f    /* 标签栏下面那条色条往上这么高算标签栏（标签高 32，加上下留白）*/
+int  afe_tab_strip_at(const afe_app *a, cui_vec2 m);
+/* 标签栏的右键菜单：每帧最后在窗口最上层调用（它要自己放菜单的锚点）*/
+void afe_ui_tab_menu(cui_ctx *ui, afe_app *a);
+
+/* ------------------------------------------------------------------ */
+/* session.c —— 上次开着哪些标签页                                     */
+/* ------------------------------------------------------------------ */
+bool afe_session_restore_on(const afe_app *a);   /* 设置里有没有开"启动时恢复上次的标签页"（默认开）*/
+/* 按存盘文件把标签页恢复出来（都在后台线程上读，界面线程不等任何磁盘）。
+ * 一个都没有返回 false，调用方照常开一个默认的 */
+bool afe_session_restore(afe_app *a);
+/* 标签页有变化时存盘。设置关着就不存 */
+void afe_session_flush(afe_app *a);
+
+/* ------------------------------------------------------------------ */
+/* drag.c —— 把列表里的项目拖到侧栏上建书签，也接专访达拖进来的文件     */
+/* ------------------------------------------------------------------ */
+/* 视图里的项目收到左键按下时调用（item：按在哪个条目上）*/
+void afe_drag_press(cui_ctx *ui, afe_app *a, int item);
+/* 每帧开头调用：判断拖起来了没有、松手时落放、接收访达拖进来的文件 */
+void afe_drag_frame(cui_ctx *ui, afe_app *a);
+/* 每帧最后调用：拖动期间在窗口最上层画跟着鼠标的小标签和侧栏的落点高亮 */
+void afe_drag_overlay(cui_ctx *ui, afe_app *a);
+bool afe_dragging(const afe_app *a);
+void afe_drag_cancel(afe_app *a);
+/* 把一组路径里是文件夹的加进侧栏，并提示哪些没加上（拖放的两个来源共用）*/
+void afe_sidebar_drop_paths(afe_app *a, const char *const *paths, int count);
+
+/* ------------------------------------------------------------------ */
+/* quicklook.c —— 快速预览：选中一项按空格，弹出一个面板看它的内容      */
+/* ------------------------------------------------------------------ */
+/* 空格：开着就关；没开就预览光标所在的那一项（什么都没选中时提示一声）*/
+void afe_quicklook_toggle(afe_app *a);
+void afe_quicklook_close(afe_app *a);
+/* 面板开着时的按键（空格/esc 关闭，方向键换项目或翻页，+ - 0 1 缩放），别的按键都拦下。
+ * 要在其它快捷键之前调用 */
+void afe_quicklook_keys(cui_ctx *ui, afe_app *a);
+/* PDF 翻到第 page 页（1 起）；不在范围内就不动 */
+void afe_quicklook_page(afe_app *a, int page);
+/* 图片缩放：factor 乘在现在的缩放上（1.5 放大，1/1.5 缩小）；传 0 是整幅放下 */
+void afe_quicklook_zoom(afe_app *a, float factor);
+/* 退出之前、图形环境还在的时候调用：把贴图放掉（ui_quicklook.c 画面板）*/
+void afe_quicklook_release(afe_app *a);
+/* 自测的转储用：AFE_QL_* 各是什么 */
+const char *afe_ql_mode_name(int mode);
+
+/* ------------------------------------------------------------------ */
+/* state.c                                                             */
+/* ------------------------------------------------------------------ */
+void afe_app_init(afe_app *a, const char *start_path);
+void afe_app_free(afe_app *a);
+afe_pane *afe_active(afe_app *a);
+void afe_pane_init(afe_pane *p, const char *path, int index);
+/* 给一个空槽位建标签页，目录只在后台线程上读（恢复上次的标签页用：网络盘、已经不在的卷
+ * 都不会卡住启动）。调用前 tab_count 要已经把它算进去 */
+void afe_pane_create_async(afe_app *a, afe_pane *p, const char *path);
+void afe_pane_free(afe_pane *p);
+
+void afe_go(afe_app *a, const char *path, bool push_history);
+void afe_back(afe_app *a);
+void afe_forward(afe_app *a);
+void afe_up(afe_app *a);
+void afe_reload(afe_app *a);
+void afe_open_item(afe_app *a, int item);
+void afe_open_path(afe_app *a, const char *path);
+
+/* 刷新一个页签。select 为 NULL 时尽量保住原来的选中项；不为 NULL 时读完后改选这些名字
+ * （函数接管数组，调用后别再用）*/
+void afe_pane_reload(afe_app *a, afe_pane *p, int index, afe_name_list *select);
+void afe_reload_select(afe_app *a, const char *name);       /* 刷新当前页签并选中这个名字 */
+void afe_pane_reload_uid(afe_app *a, uint64_t uid);         /* 后台任务做完后同步现场 */
+afe_pane *afe_pane_by_uid(afe_app *a, uint64_t uid);
+int  afe_pane_index(const afe_app *a, const afe_pane *p);
+
+void afe_select_only(afe_app *a, int item);
+void afe_select_toggle(afe_app *a, int item);
+void afe_select_range(afe_app *a, int item);
+void afe_select_all(afe_app *a);
+void afe_clear_selection(afe_app *a);
+void afe_select_by_name(afe_app *a, const char *name);
+void afe_move_cursor(afe_app *a, int delta_rows, bool extend);
+void afe_cursor_to(afe_app *a, int item, bool extend);
+
+void afe_set_view(afe_app *a, afe_view_mode v);
+void afe_toggle_hidden(afe_app *a);
+void afe_set_sort(afe_app *a, afe_sort_key key);
+void afe_sort_click(afe_app *a, afe_sort_key key);
+void afe_set_query(afe_app *a, const char *q);
+
+void afe_new_tab(afe_app *a);
+void afe_close_tab(afe_app *a, int index);
+void afe_switch_tab(afe_app *a, int index);
+void afe_move_tab(afe_app *a, int from, int to);
+void afe_tabs_retitle(afe_app *a);
+/* 在 at 这个位置插入一个新标签页并切过去（at = 标签页个数就是加在最后）。
+ * 路径不先检查：读不出来的话标签页里会写明原因。满了返回 -1 */
+int  afe_tab_insert(afe_app *a, const char *path, int at);
+/* 关掉 index 这一页之外的一批：其他的、左边的或右边的。锁定的标签页不动，至少留一个。
+ * 返回关掉了几个 */
+typedef enum { AFE_CLOSE_OTHERS = 0, AFE_CLOSE_LEFT, AFE_CLOSE_RIGHT } afe_close_which;
+int  afe_closable_count(const afe_app *a, int index, afe_close_which which);   /* 这一批里有几个关得掉 */
+int  afe_close_tabs(afe_app *a, int index, afe_close_which which);
+/* 按这一页再开一页：同一个文件夹，排序、视图这些设置也带过去（锁定和颜色不带）*/
+void afe_duplicate_tab(afe_app *a, int index);
+void afe_set_tab_locked(afe_app *a, int index, bool locked);
+void afe_set_tab_color(afe_app *a, int index, int color);   /* 0..AFE_TAB_COLORS */
+/* 把一组文件夹各开成一个新标签页（拖到标签栏上的落下处）。after_tab >= 0：开在它右边，
+ * -1：开在最后。不是文件夹的跳过，开满了就停，最后提示一声 */
+void afe_tabs_drop(afe_app *a, const char *const *paths, int count, int after_tab);
+/* 只重建视图索引（排序/过滤/隐藏项变了但目录没变时用） */
+void afe_refresh_view(afe_app *a);
+
+void afe_new_folder(afe_app *a);
+void afe_new_file(afe_app *a);
+/* 前往文件夹：⌘⇧G 弹出对话框，输入一个路径，在新标签页里打开（见 afe_path_resolve）。
+ * 输入的是文件时，打开它所在的文件夹并选中它；找不到的、不是文件夹也不是文件的，把原因写在对话框里 */
+void afe_goto_open(afe_app *a);
+void afe_goto_submit(afe_app *a);
+void afe_tab_open(afe_app *a, const char *path, const char *select_name);   /* select_name：到了以后选中的那一项，NULL 不选 */
+void afe_rename(afe_app *a);
+void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
+void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */
+void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
+void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
+void afe_copy_path(afe_app *a);       /* 把路径当文本拷进系统剪贴板（⌥⌘C）*/
+void afe_reveal(afe_app *a);
+void afe_reveal_path(afe_app *a, const char *path);   /* 在访达中显示指定的路径 */
+void afe_terminal(afe_app *a);        /* 在设置里选定的终端里打开当前文件夹 */
+void afe_set_show_perf(afe_app *a, bool on);     /* 状态栏的性能信息：改了就存盘 */
+void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
+void afe_note(afe_app *a, const char *msg, cui_tone tone);
+void afe_places_rebuild(afe_app *a);
+/* 个人收藏的第 index 项现在进不进侧栏：这个机器上有这个文件夹，并且设置里没把它关掉 */
+bool afe_favorite_shown(const afe_app *a, int index);
+/* 设置里把个人收藏的一项从侧栏去掉 / 加回来：马上生效，并且存盘 */
+void afe_set_place_hidden(afe_app *a, int index, bool hidden);
+#define AFE_DBG_FAVORITE 3          /* 自测去点的是「下载」（afe_favorites 里的序号）*/
+/* 列出 /Volumes 下的挂载卷，写进 out，返回写入的数量 */
+int  afe_list_volumes(afe_place *out, int max);
+
+/* 文件剪贴板：⌘C 拷贝、⌘X 剪切，⌘V 粘贴到当前文件夹；⌘D 原地制作副本 */
+void afe_clip_copy(afe_app *a, bool cut);
+void afe_clip_clear(afe_app *a);
+bool afe_clip_cut_item(const afe_app *a, const afe_pane *p, const char *name);  /* 这一项在等着被剪切走 */
+void afe_paste(afe_app *a);
+void afe_duplicate(afe_app *a);
+/* 同名冲突对话框的四个按钮 */
+void afe_paste_resolve(afe_app *a, afe_conflict_policy policy);
+
+/* 输入是否空闲：没有对话框、没有右键菜单——手动命中测试只在这时有效 */
+bool afe_input_free(cui_ctx *ui, afe_app *a);
+bool afe_any_dialog(const afe_app *a);   /* 有没有对话框开着 */
+bool afe_menu_open(cui_ctx *ui, const afe_app *a);   /* 有右键菜单正显示着（含收起时的淡出）：按键归菜单 */
+
+/* 延迟动作（见 afe_app.pend_kind 的说明）：视图与菜单里一律用这些，不要直接调 afe_go / afe_open_item */
+void afe_defer_open_item(afe_app *a, int item);
+void afe_defer_go(afe_app *a, const char *path);
+void afe_defer_sort(afe_app *a, afe_sort_key key);
+void afe_defer_reload(afe_app *a);
+/* 侧栏正在挨个画收藏：移除要留到下一帧开头，别在遍历中途改数组 */
+void afe_defer_remove_bookmark(afe_app *a, int index);
+/* 菜单正在挨个画收藏：收藏 / 取消收藏同样留到下一帧开头 */
+void afe_defer_bookmark_toggle(afe_app *a, const char *path);
+/* 让第 tab 个标签页去某个文件夹（先切到它）。右键菜单里用：菜单收起的这几帧里标签页数组还会被画 */
+void afe_defer_tab_go(afe_app *a, int tab, const char *path);
+void afe_defer_tab_open(afe_app *a, const char *path, const char *select_name);   /* 新开标签页，同上 */
+
+/* 用上一帧矩形做命中测试（表头、空白区这类没有交互控件的地方用） */
+typedef struct { bool hovered, clicked, right_clicked; } afe_hit;
+afe_hit afe_hit_rect(cui_ctx *ui, const char *id);
+
+/* 后台任务跑完后的收尾：在一帧的最开头调用（此时没有任何控件在遍历目录数据）。
+ * 有任务在跑时顺带申请下一次唤醒，全部结束后不再申请，事件循环照常睡眠 */
+void afe_jobs_poll(cui_ctx *ui, afe_app *a);
+/* 还有没有界面要盯着的任务（启动类任务里等过头的那些不算，见 afe_job.foreground）*/
+bool afe_jobs_waiting(const afe_app *a);
+
+void afe_ui_frame(cui_ctx *ui, afe_app *a);
+void afe_handle_shortcuts(cui_ctx *ui, afe_app *a);
+
+/* ------------------------------------------------------------------ */
+/* UI 模块                                                             */
+/* ------------------------------------------------------------------ */
+void afe_ui_menu_bar(cui_ctx *ui, afe_app *a);
+void afe_ui_toolbar(cui_ctx *ui, afe_app *a);
+void afe_ui_tabs(cui_ctx *ui, afe_app *a);         /* ui_tabs.c */
+void afe_ui_path_bar(cui_ctx *ui, afe_app *a);
+void afe_ui_status_bar(cui_ctx *ui, afe_app *a);
+void afe_ui_sidebar(cui_ctx *ui, afe_app *a);
+void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p);
+void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p);
+void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
+void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
+void afe_quicklook_frame(cui_ctx *ui, afe_app *a);      /* ui_quicklook.c：快速预览的面板，对话框那一层 */
+void afe_ui_note(cui_ctx *ui, afe_app *a);
+
+/* 行内右键菜单（列表与图标视图共用）。
+ * 右键菜单挂在"上一个交互控件"上，菜单的最小宽度取自那个控件上一帧的宽度：
+ * 传 narrow_anchor = true 时先放一个同 id 的 1×1 占位，把记录下来的宽度改写成 1，
+ * 整行宽的点击面才不会把菜单撑满一行 */
+void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narrow_anchor);
+
+/* 文件区域的外壳（列表、图标视图共用）。CUI 的右键菜单只会从"鼠标正压着的那个控件"上弹出来，
+ * 而文件区域里空白的地方原本什么控件都没有，所以最底下垫一块不画任何东西的画布当落点。
+ * 成对调用：afe_ui_file_area_begin(ui, a) → 内容 → afe_ui_file_area_end(ui, a, p)，
+ * 收尾时画空白处的右键菜单（新建文件夹、粘贴、刷新……） */
+void afe_ui_file_area_begin(cui_ctx *ui, afe_app *a);
+void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p);
+
+#endif /* AFE_H */

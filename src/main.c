@@ -1,0 +1,1119 @@
+/*
+ * main.c —— 入口：参数、字体、主循环、性能统计、自测注入
+ *
+ * 主循环不设 continuous：没有输入、没有动画时 CUI 的事件循环直接睡眠，
+ * 进程不产生帧，也就不占 CPU。状态栏里的"累计 N 帧"就是这个意思。
+ */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "afe.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#if defined(__APPLE__)
+#include <CoreFoundation/CoreFoundation.h>
+#include <CoreGraphics/CoreGraphics.h>    /* 自测造一份样本 PDF 用 */
+#endif
+
+static double now_ms(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* ------------------------------------------------------------------ */
+/* 字体：给四个字体角色都挂上 CJK fallback，否则中文是豆腐块             */
+/* ------------------------------------------------------------------ */
+
+static void load_cjk_font(cui_ctx *ui) {
+    const char *env = getenv("AFE_FONT");
+    const char *candidates[] = {
+        env,
+        "fonts/NotoSansSC-Regular.otf",
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/Library/Fonts/Arial Unicode.ttf",
+        NULL,
+    };
+    for (int i = 0; i < (int)(sizeof candidates / sizeof *candidates); i++) {
+        const char *path = candidates[i];
+        if (!path || !*path || access(path, R_OK) != 0) continue;
+        cui_font f = cui_font_load_file(ui, path);
+        if (f <= 0) continue;                      /* 失败返回 -1 */
+        cui_font_add_fallback(ui, CUI_FONT_BODY, f);
+        cui_font_add_fallback(ui, CUI_FONT_MEDIUM, f);
+        cui_font_add_fallback(ui, CUI_FONT_DISPLAY, f);
+        cui_font_add_fallback(ui, CUI_FONT_MONO, f);
+        fprintf(stderr, "afe: 中文字体 = %s\n", path);
+        return;
+    }
+    fprintf(stderr, "afe: 没找到可用的中文字体，中文会显示成方块。\n"
+                    "     放一份 fonts/NotoSansSC-Regular.otf，或设 AFE_FONT 指向一个 TrueType 字体。\n");
+}
+
+/* ------------------------------------------------------------------ */
+/* 性能统计                                                            */
+/* ------------------------------------------------------------------ */
+
+#define PERF_WINDOW 60
+
+static void perf_push(afe_app *a, double ms) {
+    static double win[PERF_WINDOW];
+    static int n, pos;
+    win[pos] = ms;
+    pos = (pos + 1) % PERF_WINDOW;
+    if (n < PERF_WINDOW) n++;
+    double sum = 0, max = 0;
+    for (int i = 0; i < n; i++) { sum += win[i]; if (win[i] > max) max = win[i]; }
+    a->frame_ms_avg = sum / n;
+    a->frame_ms_max = max;
+    /* 头几帧要加载字体、预热缓存，不代表日常使用：稳定期里的峰值另外记一个 */
+    if (a->frames >= 10 && ms > a->frame_ms_max_steady) a->frame_ms_max_steady = ms;
+    a->frames++;
+}
+
+/* ------------------------------------------------------------------ */
+/* 自测：按帧注入合成输入，配合 CUI_SCREENSHOT 验证交互                 */
+/* ------------------------------------------------------------------ */
+
+/* 自测用的样本文件，只造在沙盒里（快速预览要用真的图片和 PDF 才能验证解码）：
+ *   sample.bmp   64×48 的小图。BMP 不压缩、好写：上半是从红到青的渐变（带绿），
+ *                下半是从红到蓝的渐变（不带绿）。左上角那个点必须是带绿的，解倒了就不是
+ *   sample.pdf   三页，每页顶上一条红带、左下一个蓝方块、中间一个绿圆。PDF 的 y 朝上，
+ *                红带写在 y 大的地方，渲染出来应该在上面
+ *   notes.txt    文本：有中文、有空行、有 tab、有一行很长，一共 44 行
+ *   song.mp3     假的，只有 100 个字节：预览只能给信息
+ *   broken.pdf   随机字节：读不出来，预览应该说打不开 */
+static void selftest_make_media(const char *dir) {
+    char path[AFE_PATH_MAX];
+    enum { W = 64, H = 48, STRIDE = W * 3 };
+    uint32_t total = 54 + STRIDE * H;
+    uint8_t *bmp = calloc(1, total);
+    if (bmp) {
+        bmp[0] = 'B';
+        bmp[1] = 'M';
+        memcpy(bmp + 2, &total, 4);
+        bmp[10] = 54;                                /* 像素从哪里开始 */
+        uint32_t header = 40;
+        memcpy(bmp + 14, &header, 4);
+        int32_t w = W, h = H;
+        memcpy(bmp + 18, &w, 4);
+        memcpy(bmp + 22, &h, 4);
+        uint16_t planes = 1, bits = 24;
+        memcpy(bmp + 26, &planes, 2);
+        memcpy(bmp + 28, &bits, 2);
+        for (int row = 0; row < H; row++) {          /* BMP 从下往上存：文件里第一行是图片最下面一行 */
+            int y = H - 1 - row;
+            for (int x = 0; x < W; x++) {
+                uint8_t *px = bmp + 54 + (size_t)row * STRIDE + x * 3;   /* 依次是 B G R */
+                px[0] = (uint8_t)(255 - x * 4);
+                px[1] = y < H / 2 ? 255 : 0;
+                px[2] = (uint8_t)(x * 4);
+            }
+        }
+        snprintf(path, sizeof path, "%s/sample.bmp", dir);
+        FILE *fp = fopen(path, "wb");
+        if (fp) { fwrite(bmp, 1, total, fp); fclose(fp); }
+        free(bmp);
+    }
+
+#if defined(__APPLE__)
+    snprintf(path, sizeof path, "%s/sample.pdf", dir);
+    CFStringRef cfs = CFStringCreateWithFileSystemRepresentation(NULL, path);
+    CFURLRef url = cfs ? CFURLCreateWithFileSystemPath(NULL, cfs, kCFURLPOSIXPathStyle, false) : NULL;
+    if (cfs) CFRelease(cfs);
+    if (url) {
+        /* 纸是 300×200 的横版（不说的话默认是 Letter 竖版，画的东西就挤在左下角了）*/
+        CGRect paper = CGRectMake(0, 0, 300, 200);
+        CGContextRef pdf = CGPDFContextCreateWithURL(url, &paper, NULL);
+        if (pdf) {
+            for (int page = 1; page <= 3; page++) {
+                CGPDFContextBeginPage(pdf, NULL);
+                CGContextSetRGBFillColor(pdf, 1, 0, 0, 1);
+                CGContextFillRect(pdf, CGRectMake(0, 160, 300, 40));       /* 顶上一条红带 */
+                CGContextSetRGBFillColor(pdf, 0, 0, 1, 1);
+                CGContextFillRect(pdf, CGRectMake(20, 20, 60, 60));        /* 左下一个蓝方块 */
+                CGContextSetRGBFillColor(pdf, 0, 0.8, 0, 1);
+                CGContextFillEllipseInRect(pdf, CGRectMake(120, 60, 80, 80));
+                CGPDFContextEndPage(pdf);
+            }
+            CGPDFContextClose(pdf);
+            CGContextRelease(pdf);
+        }
+        CFRelease(url);
+    }
+#endif
+
+    snprintf(path, sizeof path, "%s/notes.txt", dir);
+    FILE *fp = fopen(path, "w");
+    if (fp) {
+        fputs("第一行：中文\n\n带\t制表符的一行\n", fp);
+        for (int i = 0; i < 600; i++) fputc('x', fp);
+        fputc('\n', fp);
+        for (int i = 1; i <= 40; i++) fprintf(fp, "第 %d 行\n", i);
+        fclose(fp);
+    }
+    /* seq0 … seq5：宽度各不一样的小图。连着快速换项目时，最后贴出来的必须是最后那一项的 */
+    for (int i = 0; i < 6; i++) {
+        enum { SW = 64, SH = 48 };
+        int w = SW + i, stride = (w * 3 + 3) / 4 * 4;
+        uint32_t total = 54 + stride * SH;
+        uint8_t *b = calloc(1, total);
+        if (!b) break;
+        b[0] = 'B';
+        b[1] = 'M';
+        memcpy(b + 2, &total, 4);
+        b[10] = 54;
+        uint32_t header = 40;
+        memcpy(b + 14, &header, 4);
+        int32_t w32 = w, h32 = SH;
+        memcpy(b + 18, &w32, 4);
+        memcpy(b + 22, &h32, 4);
+        uint16_t planes = 1, bits = 24;
+        memcpy(b + 26, &planes, 2);
+        memcpy(b + 28, &bits, 2);
+        for (size_t p = 54; p < total; p++) b[p] = (uint8_t)(i * 40);
+        snprintf(path, sizeof path, "%s/seq%d.bmp", dir, i);
+        FILE *sf = fopen(path, "wb");
+        if (sf) { fwrite(b, 1, total, sf); fclose(sf); }
+        free(b);
+    }
+
+    snprintf(path, sizeof path, "%s/song.mp3", dir);
+    fp = fopen(path, "wb");
+    if (fp) { for (int i = 0; i < 100; i++) fputc(i & 0xFF, fp); fclose(fp); }
+    snprintf(path, sizeof path, "%s/broken.pdf", dir);
+    fp = fopen(path, "wb");
+    if (fp) { for (int i = 0; i < 400; i++) fputc((i * 37) & 0xFF, fp); fclose(fp); }
+}
+
+/* 自测：点菜单栏上叫 label 的那一项，把菜单打开（菜单要等淡入结束才点得准，后面的事等到第 200 帧）*/
+static void selftest_open_menu(cui_ctx *ui, uint64_t frame, const char *label) {
+    if (frame == 100) {
+        cui_push_id(ui, "menubar");
+        cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));    /* 菜单栏那一项上一帧的矩形 */
+        cui_pop_id(ui);
+        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    }
+    if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+}
+
+/* 自测：右键点第 tab 个标签页，等菜单出来（第 200 帧），把鼠标挪到「跳转到收藏的文件夹」上，级联菜单就展开了 */
+static void selftest_tab_jump(cui_ctx *ui, afe_app *a, uint64_t frame, int tab) {
+    if (frame == 100) {
+        cui_rect r = a->tab_rects[tab];
+        cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
+    }
+    if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+    if (frame == 200) {
+        cui_rect r = a->dbg_fav[0];
+        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    }
+}
+
+/* 自测：第 at 帧把鼠标挪到一个上一帧的矩形中间，下一帧按下左键，再下一帧松开 */
+static void selftest_click_rect(cui_ctx *ui, cui_rect r, uint64_t frame, uint64_t at) {
+    if (frame == at) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    if (frame == at + 1) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+    if (frame == at + 2) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+}
+
+/* 自测：文件区域里一块空白处的坐标。where：
+ *   0 内容下面的空白（窗口够高时）
+ *   1 图标视图里某一排格子右边的空当（从最后一排往上，找露在外面的那一排）
+ *   2 文件区域的最下面（贴着状态栏） */
+static cui_vec2 selftest_blank_point(cui_ctx *ui, afe_app *a, int where) {
+    cui_rect r = a->dbg_list;                    /* 文件区域上一帧的矩形 */
+    cui_vec2 m = { r.x + r.w * 0.5f, r.y + r.h - 12.0f };
+    afe_pane *p = afe_active(a);
+    if (where == 1 && p->grid_cols > 0) {
+        /* 小窗口里最后一排可能在可视区下面，所以从最后一排往上找：这一排要露在外面，右边也要真的有空当 */
+        int cols = p->grid_cols;
+        int rows = (p->dir.view_count + cols - 1) / cols;
+        float right = r.x + r.w, y = r.y + 20.0f;
+        for (int row = rows - 1; row >= 0; row--) {
+            int last = p->dir.view_count - row * cols;               /* 这一排有几个格子 */
+            if (last > cols) last = cols;
+            right = r.x + 10.0f + (float)last * (AFE_GRID_CELL_W + AFE_GRID_GAP) - AFE_GRID_GAP;   /* 最右边那个格子的右边缘 */
+            y = r.y + 10.0f + (float)row * AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f;
+            if (y < r.y + r.h - 4.0f && right < r.x + r.w - 14.0f) break;
+        }
+        if (right >= r.x + r.w - 14.0f) { right = r.x + r.w; y = r.y + 20.0f; }   /* 每一排都排到了边：点右边的留白 */
+        m.x = (right + r.x + r.w - 10.0f) * 0.5f;                    /* 格子和右边的留白之间 */
+        m.y = y;
+    } else if (where == 2) {
+        m.y = r.y + r.h - 4.0f;
+    }
+    return m;
+}
+
+/* 自测：第 at 帧把鼠标挪到一块空白处，下一帧按下右键，再下一帧松开 */
+static void selftest_blank_right_click(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, int where) {
+    if (frame == at) {
+        cui_vec2 m = selftest_blank_point(ui, a, where);
+        cui_input_mouse_move(ui, m.x, m.y);
+    }
+    if (frame == at + 1) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    if (frame == at + 2) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+}
+
+/* 自测：打开「前往文件夹」，等对话框淡入完（第 100 帧）把 text 打进去，第 130 帧回车 */
+static void selftest_goto(cui_ctx *ui, afe_app *a, uint64_t frame, const char *text) {
+    if (frame == 5) { afe_goto_open(a); a->dump_after = 220; }
+    if (frame == 100) cui_input_text(ui, text);
+    if (frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+    if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+}
+
+static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame) {
+    if (!what) return;
+    a->selftest = true;
+    const char *arg = getenv("AFE_SELFTEST_ARG");    /* 第二个文件夹：粘贴、移动的目标 */
+    if (!arg) arg = afe_active(a)->dir.path;
+    /* 会动文件的场景只在当前目录确实是调用方指定的沙盒时才跑（AFE_SELFTEST_IN 是起始文件夹）：
+     * 启动目录不对的时候宁可不跑，也别在别处拷贝、删除 */
+    const char *in = getenv("AFE_SELFTEST_IN");
+    bool in_src = in && !strcmp(in, afe_active(a)->dir.path);
+    bool in_dst = !strcmp(arg, afe_active(a)->dir.path);
+
+    /* AFE_DUMP_VIEW：把当前视图、后台任务进度和设置打到标准输出，给 selftest.sh 核对。
+     * VIEW 行是统计，其后每行一个项目，选中的前面带 *；JOB 行是还在跑的后台任务；
+     * BM 行是收藏夹里的文件夹；SET 行是设置里的值；TERM 行是终端表（装没装、命令对不对得上）；
+     * TAB 行是开着的标签页；NOTE 行是最近一次提示条的内容。
+     * 默认等到第 40 帧之后、且没有要盯的后台任务的第一帧再打（结果不依赖机器快慢）；
+     * 设了 AFE_DUMP_FRAME 就在那一帧准时打，用来看进行中的进度 */
+    bool dump_now = false;
+    if (getenv("AFE_DUMP_VIEW")) {
+        if (getenv("AFE_DUMP_FRAME")) dump_now = (long)frame == atol(getenv("AFE_DUMP_FRAME"));
+        else if (frame >= 40 && (long)frame >= a->dump_after && !a->dumped && !afe_jobs_waiting(a)) { dump_now = true; a->dumped = true; }
+    }
+    if (dump_now) {
+        afe_pane *p = afe_active(a);
+        printf("VIEW %d %.3f %.3f %.3f %.3f\n", p->dir.view_count, p->dir.load_ms,
+               a->frame_ms_avg, a->frame_ms_max, a->frame_ms_max_steady);
+        for (int r = 0; r < p->dir.view_count && r < 500; r++) {
+            int i = p->dir.view[r];
+            printf("%s%s\n", p->sel.flags[i] ? "* " : "", afe_entry_name(&p->dir, i));
+        }
+        for (afe_job *j = a->jobs; j; j = j->app_next) {
+            uint64_t db = 0, tb = 0;
+            int di = 0, ti = 0;
+            bool measured = false;
+            afe_job_read(j, &db, &tb, &di, &ti, &measured);
+            printf("JOB %s | %llu / %llu 字节 | %d / %d 项 | %s\n", j->title,
+                   (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
+        }
+        for (int i = 0; i < a->bookmark_count; i++) printf("BM %s\n", a->bookmarks[i].path);
+        printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
+        printf("SET show_perf=%d\n", a->show_perf);
+        printf("SET settings_open=%d\n", a->dlg_settings);
+        printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
+        printf("SET session_restore=%d\n", afe_session_restore_on(a));
+        printf("SET tab_menu_open=%d\n", a->dbg_fg[0]);
+        /* 「前往文件夹」的对话框还开没开、里面是什么、上次回车时说了什么 */
+        printf("SET goto_open=%d\n", a->dlg_goto);
+        printf("SET goto_err=%s\n", a->goto_err);
+        printf("SET goto_text=%s\n", a->goto_text);
+        /* 标签页右键菜单的级联菜单、菜单栏的「收藏夹」菜单这一帧画出来没有（看它们第一项的矩形）；
+         * bmname 是每个收藏在菜单里显示的名字 */
+        printf("SET jump=%d\n", a->dbg_fav[1].h > 0);
+        printf("SET favmenu=%d\n", a->dbg_fav[2].h > 0);
+        for (int i = 0; i < a->bookmark_count; i++) {
+            char label[AFE_NAME_MAX + 96];
+            afe_bookmark_label(a, i, label, sizeof label);
+            printf("SET bmname%d=%s\n", i, label);
+        }
+        /* 个人收藏里现在进侧栏的那几项，按顺序 */
+        char fav[128];
+        size_t used = 0;
+        fav[0] = 0;
+        for (int i = 0; i < afe_favorite_count; i++)
+            if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
+        printf("SET fav=%s\n", fav);
+        printf("SET blankmenu=%d\n", a->dbg_menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
+        printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图 */
+        /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
+        printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
+               a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->dbg_q,
+               (int)(a->ql.zoom * 1000.0f));
+        /* TAB <序号> <是不是开着的 0/1> <锁没锁 0/1> <颜色序号> <文件夹> */
+        for (int i = 0; i < a->tab_count; i++)
+            printf("TAB %d %d %d %d %s\n", i, i == a->tab_active, a->tabs[i].locked, a->tabs[i].color,
+                   a->tabs[i].dir.path);
+        /* <序号> <名字> <bundle id> <装没装> <命令里带着自己的 bundle id> */
+        for (int i = 0; i < afe_terminal_count; i++)
+            printf("TERM %d %s %s %d %d\n", i, afe_terminals[i].label, afe_terminals[i].bundle,
+                   (a->term_found & (1u << i)) != 0,
+                   strstr(afe_terminals[i].command, afe_terminals[i].bundle) != NULL);
+        if (a->note[0]) printf("NOTE %s\n", a->note);
+        fflush(stdout);
+    }
+    cui_rect r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){0, 0, 0, 0};
+    cui_rect r1 = a->dbg_row_count > 1 ? a->dbg_row[1] : r;
+    float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
+    float cx1 = r1.x + r1.w * 0.5f, cy1 = r1.y + r1.h * 0.5f;
+
+    if (!strcmp(what, "click")) {
+        if (frame == 10) cui_input_mouse_move(ui, cx, cy);
+        if (frame == 11) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 12) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "menu")) {
+        if (frame == 10) cui_input_mouse_move(ui, cx1, cy1);
+        if (frame == 11) { cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true); }
+        if (frame == 12) { cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false); }
+    } else if (!strcmp(what, "open")) {
+        if (frame == 10) cui_input_mouse_move(ui, cx, cy);
+        if (frame == 11 || frame == 13) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 12 || frame == 14) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "grid")) {
+        if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
+    } else if (!strcmp(what, "hidden")) {
+        if (frame == 5) afe_toggle_hidden(a);
+    } else if (!strcmp(what, "query")) {
+        if (frame == 5) afe_set_query(a, "e");
+    } else if (!strcmp(what, "dialog")) {
+        if (frame == 5) afe_new_folder(a);
+    } else if (!strcmp(what, "tabs")) {
+        if (frame == 5) afe_new_tab(a);
+    } else if (!strcmp(what, "shortcuts")) {
+        if (frame == 5) a->dlg_shortcuts = true;
+    } else if (!strcmp(what, "sort")) {
+        if (frame == 5) afe_sort_click(a, AFE_SORT_MTIME);
+    } else if (!strcmp(what, "empty")) {
+        if (frame == 5) afe_set_query(a, "zzz-no-such-file");
+    }
+    else if (!strcmp(what, "cut")) {                 /* 以下都会动文件，见上面的 in_src / in_dst */
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, true); }
+    } else if (!strcmp(what, "gridcut")) {           /* 图标视图里剪切项的样子 */
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, true); }
+        if (frame == 6) afe_set_view(a, AFE_VIEW_GRID);
+    } else if (!strcmp(what, "copy")) {
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
+        if (in_src && frame == 8) afe_go(a, arg, true);
+        if (in_dst && frame == 12) afe_paste(a);
+    } else if (!strcmp(what, "move")) {
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, true); }
+        if (in_src && frame == 8) afe_go(a, arg, true);
+        if (in_dst && frame == 12) afe_paste(a);
+    } else if (!strcmp(what, "cancel")) {          /* 粘贴后过一会儿点"取消" */
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
+        if (in_src && frame == 8) afe_go(a, arg, true);
+        if (in_dst && frame == 12) afe_paste(a);
+        if (frame == 24) afe_job_cancel(a->jobs);
+    } else if (!strcmp(what, "conflict")) {
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
+        if (in_src && frame == 10) afe_paste(a);
+    } else if (!strcmp(what, "keepboth")) {
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
+        if (in_src && frame == 10) afe_paste(a);
+        if (frame == 14) afe_paste_resolve(a, AFE_CONFLICT_KEEP_BOTH);
+    } else if (!strcmp(what, "duplicate")) {
+        if (in_src && frame == 5) { afe_select_by_name(a, "报告.pdf"); afe_duplicate(a); }
+    } else if (!strcmp(what, "delete")) {
+        if (in_src && frame == 5) { afe_select_all(a); afe_delete(a); }
+    } else if (!strcmp(what, "deletego")) {
+        if (in_src && frame == 5) { afe_select_by_name(a, "a.txt"); afe_delete(a); }
+        if (frame == 8) afe_delete_confirm(a);
+    } else if (!strcmp(what, "newfile")) {
+        if (in_src && frame == 5) afe_new_file(a);
+    }
+    /* 收藏夹：把第一行（sub 文件夹）按住拖到侧栏上再松手；(60, 300) 在侧栏里。
+     * 书签文件由 AFE_BOOKMARKS_FILE 指到沙盒里，不会动到真的 */
+    else if (!strcmp(what, "drag")) {
+        if (in_src && frame == 10) cui_input_mouse_move(ui, cx, cy);
+        if (in_src && frame == 11) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (in_src && frame == 12) cui_input_mouse_move(ui, 60, 300);
+        if (in_src && frame == 16) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "dragmid")) {         /* 拖到侧栏上、还没松手：用来看浮层 */
+        if (in_src && frame == 10) cui_input_mouse_move(ui, cx, cy);
+        if (in_src && frame == 11) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (in_src && frame == 12) cui_input_mouse_move(ui, 60, 300);
+    } else if (!strcmp(what, "dragfile")) {        /* 把第二行（a.txt）拖到侧栏上：文件加不了 */
+        if (in_src && frame == 10) cui_input_mouse_move(ui, cx1, cy1);
+        if (in_src && frame == 11) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (in_src && frame == 12) cui_input_mouse_move(ui, 60, 300);
+        if (in_src && frame == 16) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "finderdrop")) {      /* 访达拖进来两个东西，落在侧栏上 */
+        if (in_src && frame == 10) {
+            static char p1[AFE_PATH_MAX], p2[AFE_PATH_MAX];
+            snprintf(p1, sizeof p1, "%s/sub", in);
+            snprintf(p2, sizeof p2, "%s/a.txt", in);
+            const char *paths[2] = {p1, p2};
+            cui_input_file_hover(ui, true, 60, 300);
+            cui_input_file_drop(ui, paths, 2, 60, 300);
+        }
+    } else if (!strcmp(what, "finderhover")) {     /* 访达的文件正拖着悬在侧栏上 */
+        if (frame >= 10 && frame <= 60) cui_input_file_hover(ui, true, 60, 300);
+    } else if (!strcmp(what, "finderout")) {       /* 访达拖进来的东西落在了列表上，不在侧栏上 */
+        if (in_src && frame == 10) {
+            static char p1[AFE_PATH_MAX];
+            snprintf(p1, sizeof p1, "%s/sub", in);
+            const char *paths[1] = {p1};
+            cui_input_file_drop(ui, paths, 1, 700, 500);
+        }
+    } else if (!strcmp(what, "bmremove")) {        /* 加两个书签，再移除第一个 */
+        if (in_src && frame == 5) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            afe_bookmarks_add(a, in);
+            afe_bookmarks_add(a, sub);
+            afe_bookmarks_save(a);
+        }
+        if (frame == 8) afe_bookmarks_remove(a, 0);
+    }
+    /* 设置与终端。都不会真的把终端打开：命令用的是 touch、true、sleep。
+     * 以下凡是启动命令的都只在自己的沙盒里跑（in_src）*/
+    else if (!strcmp(what, "settings")) {        /* 设置对话框的样子（截图）*/
+        if (frame == 5) afe_settings_open(a);
+    } else if (!strcmp(what, "termscan")) {      /* 装了哪些终端 */
+        if (frame == 5) afe_terminal_scan(a);
+    } else if (!strcmp(what, "setpick")) {       /* 在设置框里点一个第三方终端的单选项。
+                                                 * 截图模式头几十帧跑得飞快，对话框那时还在淡入，
+                                                 * 所以等到第 100 帧再点，转储也要等点击之后 */
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        if (frame == 100) {
+            cui_rect r = a->dbg_row[2];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "setkey")) {         /* ⌘, 打开设置 */
+        if (frame == 5) cui_input_key(ui, CUI_KEY_COMMA, true, CUI_MOD_PRIMARY);
+        if (frame == 6) cui_input_key(ui, CUI_KEY_COMMA, false, CUI_MOD_PRIMARY);
+    } else if (!strcmp(what, "setterm")) {
+        if (frame == 5) afe_settings_set(a, "terminal", afe_terminals[1].command);
+    } else if (!strcmp(what, "setperf")) {
+        if (frame == 5) afe_set_show_perf(a, false);
+    } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        if (frame == 100) {
+            cui_rect r = a->dbg_row[5];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "places")) {          /* 设置里关掉三项之后的侧栏（截图）*/
+        if (frame == 5) {
+            afe_set_place_hidden(a, 3, true);
+            afe_set_place_hidden(a, 6, true);
+            afe_set_place_hidden(a, 7, true);
+        }
+    } else if (!strcmp(what, "placesall")) {      /* 个人收藏全关掉：连「个人收藏」这个标题也不显示（截图）*/
+        if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
+    } else if (!strcmp(what, "setsessionclick")) {   /* 在设置框里点掉"启动时恢复上次的标签页"（同 setpick，要等淡入结束）*/
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        if (frame == 100) {
+            cui_rect r = a->dbg_row[4];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "termopen")) {      /* 给的是文件：在它所在的文件夹里执行 */
+        if (in_src && frame == 5) {
+            char file[AFE_PATH_MAX];
+            snprintf(file, sizeof file, "%s/sub/inner.txt", in);
+            afe_settings_set(a, "terminal", "/usr/bin/touch {path}/标记6.txt");
+            afe_terminal_open(a, file);
+        }
+    } else if (!strcmp(what, "termrun")) {       /* 各种写法的命令，{path} 都换得对 */
+        if (in_src && frame == 5) {
+            static char dir[AFE_PATH_MAX], file[AFE_PATH_MAX], cmd[AFE_SET_VALUE_MAX];
+            snprintf(dir, sizeof dir, "%s/it's $HOME \"q\" (x)", in);
+            afe_launch_command(a, "/usr/bin/touch {path}/标记1.txt", dir, "测试", NULL, false);
+            afe_launch_command(a, "/usr/bin/touch \"{path}/标记 2.txt\"", dir, "测试", NULL, false);
+            afe_launch_command(a, "'/usr/bin/touch' {path}/标记3.txt", dir, "测试", NULL, false);
+            afe_launch_command(a, "/usr/bin/touch {path}/it\\'s.txt", dir, "测试", NULL, false);
+            snprintf(cmd, sizeof cmd, "/usr/bin/touch -r %s/a.txt", in);   /* 没写 {path}：路径放最后 */
+            snprintf(file, sizeof file, "%s/b.txt", in);
+            afe_launch_command(a, cmd, file, "测试", NULL, false);
+        }
+    } else if (!strcmp(what, "termfail")) {      /* 命令跑起来了但没成功：把它自己的报错拿到提示条里 */
+        if (in_src && frame == 5) afe_launch_command(a, "/usr/bin/touch /afe-no-such-dir/x", in, "打开终端", NULL, false);
+    } else if (!strcmp(what, "termnoprogram")) {
+        if (in_src && frame == 5) afe_launch_command(a, "/afe/no/such/program {path}", in, "打开终端", NULL, false);
+    } else if (!strcmp(what, "termquote")) {     /* 引号没成对：根本不启动 */
+        if (in_src && frame == 5) afe_launch_command(a, "/usr/bin/touch \"abc", in, "打开终端", NULL, false);
+    } else if (!strcmp(what, "termsuccess")) {   /* 设置里的"试一下"：成功也说一声 */
+        if (in_src && frame == 5) afe_launch_command(a, "/usr/bin/true", in, "打开终端", NULL, true);
+    } else if (!strcmp(what, "termmissing")) {   /* 选中的终端已经不在了：挑一个这台机器上没装的 */
+        static bool done;
+        if (in_src && frame == 5) afe_terminal_scan(a);
+        if (in_src && frame > 5 && frame < 80 && !done && !a->term_scanning) {
+            for (int i = 0; i < afe_terminal_count; i++) {
+                if (a->term_found & (1u << i)) continue;
+                afe_settings_set(a, "terminal", afe_terminals[i].command);
+                afe_terminal_open(a, in);
+                break;
+            }
+            done = true;
+        }
+    } else if (!strcmp(what, "termopenfail")) { /* 自己改的命令里应用不存在：把 open 的话转给用户 */
+        if (in_src && frame == 5) {
+            afe_settings_set(a, "terminal", "open -b com.example.no-such-terminal {path}");
+            afe_terminal_open(a, in);
+        }
+    }
+    /* 标签页。只读目录、不动文件：in 是起始文件夹（第一个标签页），arg 是第二个 */
+    else if (!strcmp(what, "tablook")) {         /* 三个标签页：锁定的、带颜色的（截图）*/
+        if (frame == 5) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
+            afe_tab_insert(a, arg, 2);
+            afe_tab_insert(a, sub, 1);           /* 现在开着的是它 */
+            a->tabs[0].locked = true;            /* 直接改，不要提示条 */
+            a->tabs[0].color = 4;
+            a->tabs[1].color = 1;
+            a->tabs[2].color = 6;
+        }
+    } else if (!strcmp(what, "tabmenu")) {       /* 右键点第一个标签页，再点菜单里的"关闭其他标签页" */
+        if (frame == 5 || frame == 6) afe_new_tab(a);
+        if (frame == 5) a->dump_after = 230;
+        if (frame == 100) {
+            cui_rect r = a->tab_rects[0];
+            cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        if (frame == 200) {
+            cui_rect r = a->dbg_row[3];          /* 菜单项"关闭其他标签页"上一帧的矩形 */
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 201) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 202) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "tablock")) {       /* 锁定的标签页里打开文件夹：另开一个标签页 */
+        if (frame == 5) a->tabs[0].locked = true;
+        if (frame == 8) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
+            afe_go(a, sub, true);
+        }
+        if (frame == 14) afe_up(a);              /* 新开的那个没锁：它自己回上一级，不再多开 */
+        if (frame == 20) a->tabs[0].locked = false;
+        if (frame == 24) afe_switch_tab(a, 0);
+        if (frame == 28) {                       /* 解除锁定以后，它自己进去 */
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
+            afe_go(a, sub, true);
+        }
+    } else if (!strcmp(what, "tabclose")) {      /* 成批关闭：锁定的不动 */
+        if (frame == 5) {
+            char sub[AFE_PATH_MAX], home[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
+            const char *h = getenv("HOME");
+            snprintf(home, sizeof home, "%s", h ? h : "/");
+            afe_tab_insert(a, arg, 1);           /* [SRC, DST*] */
+            a->tabs[1].locked = true;
+            afe_tab_insert(a, home, 2);          /* [SRC, DST(锁), home*] */
+            afe_tab_insert(a, sub, 3);           /* [SRC, DST(锁), home, sub*] */
+        }
+        if (frame == 10) afe_close_tabs(a, 2, AFE_CLOSE_LEFT);    /* home 左边的 SRC 关了，锁定的 DST 留着 */
+        if (frame == 14) afe_close_tabs(a, 1, AFE_CLOSE_RIGHT);   /* home 右边的 sub 关了 */
+        if (frame == 18) afe_close_tabs(a, 0, AFE_CLOSE_OTHERS);  /* 只剩锁定的 DST */
+        if (frame == 22) afe_close_tabs(a, 0, AFE_CLOSE_LEFT);    /* 左边什么都没有 */
+    } else if (!strcmp(what, "tabdup")) {        /* 复制标签页；挪动标签页时开着的跟着走 */
+        if (frame == 5) afe_tab_insert(a, arg, 1);          /* [SRC, DST*] */
+        if (frame == 8) afe_duplicate_tab(a, 0);            /* [SRC, SRC*, DST]：复制出来的开在它右边 */
+        if (frame == 14) afe_move_tab(a, 1, 2);             /* [SRC, DST, SRC*]：拖的就是开着的那页 */
+        if (frame == 20) {                                  /* [SRC*, SRC, DST]：挪别的标签页，开着的只是被挤到旁边 */
+            afe_switch_tab(a, 0);
+            afe_move_tab(a, 2, 0);
+        }
+    } else if (!strcmp(what, "tabpick")) {       /* 挑颜色的那排色块（截图）*/
+        if (frame == 5) {
+            afe_set_tab_color(a, 0, 3);
+            a->tab_color_tab = 0;
+            cui_popover_open(ui, "tabcolor");
+        }
+    } else if (!strcmp(what, "tabcolor")) {      /* 点第 5 块色块：颜色选上，色块收起 */
+        if (frame == 5) {
+            a->tab_color_tab = 0;
+            cui_popover_open(ui, "tabcolor");
+            a->dump_after = 230;
+        }
+        if (frame == 200) {
+            cui_rect r = a->dbg_row[3];
+            cui_input_mouse_move(ui, r.x + 3 + 5 * 30 + 11, r.y + 14);   /* 色块的排法见 ui_tabs.c */
+        }
+        if (frame == 201) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 202) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "tabdrop") || !strcmp(what, "tabdropend") || !strcmp(what, "tabdropfile")) {
+        /* 把列表第一行（sub 文件夹，tabdropfile 是 a.txt）拖到标签栏上 */
+        bool onto_tab = !strcmp(what, "tabdrop"), file = !strcmp(what, "tabdropfile");
+        if (frame == 5) { afe_new_tab(a); a->dump_after = 230; }   /* [SRC, home*] */
+        if (frame == 6) afe_switch_tab(a, 0);
+        if (frame == 100) {
+            cui_rect r = a->dbg_row[file];     /* 第一行是 sub，第二行是 a.txt */
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) {
+            if (onto_tab) {
+                cui_rect r = a->tab_rects[0];    /* 压在第一个标签页上：开在它右边 */
+                cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
+            } else {                             /* 标签栏右边的空白处：开在最后 */
+                cui_rect s = a->tab_strip;
+                cui_input_mouse_move(ui, s.x + s.w - 60, s.y - 16);
+            }
+        }
+        if (frame == 106) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "tabfinderdrop")) { /* 访达拖一个文件夹进来，落在第一个标签页上 */
+        if (frame == 5) { afe_new_tab(a); a->dump_after = 230; }   /* [SRC, home*] */
+        if (frame == 60) {
+            static char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);   /* in 是起始文件夹（第一个标签页）；现在开着的是后加的那个 */
+            const char *paths[1] = { sub };
+            cui_rect r = a->tab_rects[0];
+            cui_input_file_drop(ui, paths, 1, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
+        }
+    } else if (!strcmp(what, "tabdropmid")) {    /* 拖着文件夹悬在标签栏上（截图浮层）*/
+        if (frame == 5) afe_new_tab(a);
+        if (frame == 6) afe_switch_tab(a, 0);
+        if (frame == 100) {
+            cui_rect r = a->dbg_row[0];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) {
+            cui_rect r = a->tab_rects[0];
+            cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
+        }
+    }
+    /* 收藏夹。只读目录、不动别的文件，但要往收藏里加几项：书签文件由 AFE_BOOKMARKS_FILE 指到沙盒里，
+     * 所以这些场景只在起始文件夹确实是调用方指定的（in_src）时才跑。in 是第一个标签页的文件夹，arg 是第二个 */
+    else if (!strcmp(what, "favmenu")) {          /* 菜单栏的「收藏夹」：点一个收藏，开着的标签页就过去 */
+        if (in_src && frame == 5) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            afe_bookmarks_add(a, sub);
+            afe_bookmarks_add(a, arg);
+            afe_bookmarks_save(a);
+            a->dump_after = 260;
+        }
+        selftest_open_menu(ui, frame, "收藏夹");
+        selftest_click_rect(ui, a->dbg_fav[2], frame, 200);
+    } else if (!strcmp(what, "favkey")) {         /* ⌘B：收藏，再按一次取消；侧栏里本来就有的收藏不了 */
+        static bool armed = false;
+        if (in_src && frame == 5) armed = true;   /* 只在自己的沙盒里按 ⌘B */
+        if (armed && (frame == 10 || frame == 40 || frame == 60 || frame == 90))
+            cui_input_key(ui, CUI_KEY_B, true, CUI_MOD_PRIMARY);
+        if (armed && (frame == 11 || frame == 41 || frame == 61 || frame == 91))
+            cui_input_key(ui, CUI_KEY_B, false, CUI_MOD_PRIMARY);
+        if (armed && frame == 30) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            afe_go(a, sub, true);
+        }
+        if (armed && frame == 80) {
+            const char *home = getenv("HOME");
+            afe_go(a, home ? home : "/", true);
+        }
+        if (armed && frame == 110) afe_go(a, in, true);
+        if (frame == 5) a->dump_after = 150;
+    } else if (!strcmp(what, "favopen") || !strcmp(what, "favjump") || !strcmp(what, "favclose") ||
+               !strcmp(what, "favstay") || !strcmp(what, "favempty") || !strcmp(what, "favjumplock")) {
+        /* 标签页的右键菜单 → 鼠标停在「跳转到收藏的文件夹」上，级联菜单就展开了。
+         * 两个标签页 [起始文件夹, 个人文件夹*]，右键点的是没开着的第一个：跳转过去以后要切到它 */
+        bool empty = !strcmp(what, "favempty");
+        if (in_src && frame == 5) {
+            if (!empty) {
+                char sub[AFE_PATH_MAX];
+                snprintf(sub, sizeof sub, "%s/sub", in);
+                afe_bookmarks_add(a, sub);
+                afe_bookmarks_add(a, arg);
+                afe_bookmarks_save(a);
+            }
+            afe_new_tab(a);
+            a->tabs[0].locked = !strcmp(what, "favjumplock");
+            a->dump_after = 330;
+        }
+        selftest_tab_jump(ui, a, frame, 0);
+        if (!strcmp(what, "favjump") || !strcmp(what, "favjumplock"))
+            selftest_click_rect(ui, a->dbg_fav[1], frame, 260);                             /* 级联菜单的第一项 */
+        if (!strcmp(what, "favstay")) selftest_click_rect(ui, a->dbg_fav[0], frame, 260);   /* 「跳转到」这一项本身 */
+        if (!strcmp(what, "favempty")) selftest_click_rect(ui, a->dbg_fav[3], frame, 260);  /* 「收藏这个文件夹」 */
+        if (!strcmp(what, "favclose") && frame == 260) {                                    /* 挪到别的菜单项上 */
+            cui_rect r = a->dbg_row[3];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+    } else if (!strcmp(what, "favmany")) {        /* 收藏得多了，级联菜单里要滚动：滚到底，点最后一项 */
+        if (in_src && frame == 5) {
+            afe_bookmarks_add(a, in);             /* 起始文件夹自己也收藏了：底下就不列「收藏这个文件夹」*/
+            const char *dir = getenv("AFE_SELFTEST_FAV");   /* 里面是 f01、f02……（selftest.sh 建的）*/
+            for (int i = 1; i <= 40 && dir; i++) {
+                char p[AFE_PATH_MAX];
+                snprintf(p, sizeof p, "%s/f%02d", dir, i);
+                if (afe_op_is_dir(p)) afe_bookmarks_add(a, p);
+            }
+            afe_bookmarks_save(a);
+            afe_new_tab(a);
+            a->dump_after = 360;
+        }
+        selftest_tab_jump(ui, a, frame, 0);
+        if (frame == 240) {                                /* 鼠标挪进级联菜单（停在第一项上）*/
+            cui_rect r = a->dbg_fav[1];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 260) cui_input_scroll(ui, 0, -40);     /* 滚到底 */
+        selftest_click_rect(ui, a->dbg_fav[3], frame, 300); /* 最后一项 */
+    } else if (!strcmp(what, "favedge")) {        /* 标签页开到右边了：右键菜单贴着窗口右缘，级联菜单改往左展开（截图）*/
+        if (in_src && frame == 5) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            afe_bookmarks_add(a, sub);
+            afe_bookmarks_add(a, arg);
+            afe_bookmarks_save(a);
+            const char *dir = getenv("AFE_SELFTEST_FAV");
+            for (int i = 1; i <= 7 && dir; i++) {         /* 连同起始文件夹一共 8 个标签页 */
+                char p[AFE_PATH_MAX];
+                snprintf(p, sizeof p, "%s/f%02d", dir, i);
+                if (afe_op_is_dir(p)) afe_tab_insert(a, p, -1);
+            }
+            a->dump_after = 330;
+        }
+        selftest_tab_jump(ui, a, frame, a->tab_count - 1);
+    } else if (!strcmp(what, "favmenutoggle")) {  /* 菜单栏「收藏夹」里的「收藏当前文件夹」，点两次 */
+        if (frame == 5) a->dump_after = 440;
+        selftest_open_menu(ui, frame, "收藏夹");
+        selftest_click_rect(ui, a->dbg_fav[4], frame, 200);   /* 收藏 */
+        if (frame == 300) {                                   /* 菜单收起以后再打开一次 */
+            cui_push_id(ui, "menubar");
+            cui_rect r = cui_get_rect(ui, cui_make_id(ui, "收藏夹"));
+            cui_pop_id(ui);
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 301) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 302) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        selftest_click_rect(ui, a->dbg_fav[4], frame, 380);   /* 取消收藏 */
+    } else if (!strcmp(what, "favlabels")) {      /* 两个同名的收藏：名字里带上上一级才分得清 */
+        if (in_src && frame == 5) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            afe_bookmarks_add(a, sub);
+            snprintf(sub, sizeof sub, "%s/sub", arg);
+            afe_bookmarks_add(a, sub);
+            afe_bookmarks_add(a, arg);
+            afe_bookmarks_save(a);
+        }
+    }
+    /* 前往文件夹。只读目录、不动文件：输入的路径都指到沙盒里（in 是起始文件夹，arg 是第二个）。
+     * 每个场景打开对话框、打字、回车，看开出来的标签页对不对 */
+    else if (!strcmp(what, "gotoabs") || !strcmp(what, "gotospace") || !strcmp(what, "gotoquote") ||
+             !strcmp(what, "gotorel") || !strcmp(what, "gotorelname") || !strcmp(what, "gototilde") ||
+             !strcmp(what, "gotodot") || !strcmp(what, "gotobad") || !strcmp(what, "gotoempty") || !strcmp(what, "gotofile") ||
+             !strcmp(what, "gotohidden") || !strcmp(what, "gotofull") || !strcmp(what, "gotokey")) {
+        static char text[AFE_PATH_MAX + 16];
+        static bool armed = false;
+        if (in_src && frame == 5) armed = true;      /* 开满标签页之后当前目录就不是起始文件夹了，先把许可记下来 */
+        if (in_src && frame == 5) {
+            if (!strcmp(what, "gotoabs"))            snprintf(text, sizeof text, "%s/", arg);
+            else if (!strcmp(what, "gotospace"))      snprintf(text, sizeof text, "  %s  ", arg);
+            else if (!strcmp(what, "gotoquote"))      snprintf(text, sizeof text, "\"%s\"", arg);
+            else if (!strcmp(what, "gotorel"))        snprintf(text, sizeof text, "./sub/../sub/");
+            else if (!strcmp(what, "gotorelname"))    snprintf(text, sizeof text, "sub");
+            else if (!strcmp(what, "gotodot"))         snprintf(text, sizeof text, "./.hid");
+            else if (!strcmp(what, "gototilde"))      snprintf(text, sizeof text, "~");
+            else if (!strcmp(what, "gotobad"))        snprintf(text, sizeof text, "/no/such/dir/");
+            else if (!strcmp(what, "gotofile"))       snprintf(text, sizeof text, "%s/a.txt", in);
+            else if (!strcmp(what, "gotohidden"))     snprintf(text, sizeof text, "%s/.hid/.secret", in);
+            else if (!strcmp(what, "gotofull"))       snprintf(text, sizeof text, "%s", arg);
+            else                                     text[0] = 0;
+        }
+        if (in_src && frame == 5 && !strcmp(what, "gotofull"))
+            for (int i = 0; i < AFE_MAX_TABS - 1; i++) afe_tab_insert(a, arg, -1);   /* 把标签页开满 */
+        if (frame == 5 && !strcmp(what, "gotokey")) { /* 用 ⌘⇧G 打开，不走函数 */
+            cui_input_key(ui, CUI_KEY_G, true, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+            a->dump_after = 220;
+            snprintf(text, sizeof text, "%s", arg);
+        }
+        if (frame == 6 && !strcmp(what, "gotokey")) cui_input_key(ui, CUI_KEY_G, false, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
+        if (frame == 7 && !strcmp(what, "gotokey")) cui_input_key(ui, CUI_KEY_NONE, false, 0);   /* 松开 ⌘⇧，不然打进去的字被当成快捷键 */
+        if (!strcmp(what, "gotokey")) {
+            if (frame == 100) cui_input_text(ui, text);
+            if (frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+            if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+        } else {
+            selftest_goto(ui, a, frame, armed ? text : "");
+        }
+    } else if (!strcmp(what, "gotodotdot")) {     /* 在起始文件夹的 sub 里输入 ..：开的是上一级 */
+        static bool armed = false;
+        if (in_src && frame == 5) {                /* 进了 sub 以后当前目录就不是起始文件夹了，先把许可记下来 */
+            armed = true;
+            a->dump_after = 220;
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            afe_go(a, sub, true);
+        }
+        if (armed && frame == 8) afe_goto_open(a);
+        if (armed && frame == 100) cui_input_text(ui, "..");
+        if (armed && frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+        if (armed && frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+    } else if (!strcmp(what, "gotolook")) {       /* 对话框刚打开、还没输入的样子（截图）*/
+        if (frame == 5) afe_goto_open(a);
+    } else if (!strcmp(what, "gomenu")) {         /* 菜单栏的「前往」菜单（截图：里面有「前往文件夹…」）*/
+        if (frame == 5) a->dump_after = 190;
+        selftest_open_menu(ui, frame, "前往");
+    } else if (!strncmp(what, "blank", 5)) {
+        /* 空白处的右键菜单（文件区域里没有行、没有格子的地方）：右键 → 菜单里点一项 → 看结果。
+         * 会往磁盘上写东西的场景和别的场景一样，只在沙盒里动手（in_src）*/
+        static bool armed = false;
+        bool grid = !strcmp(what, "blankgrid") || !strcmp(what, "blankgridopen");   /* 一开始就在图标视图里右键 */
+        bool later_grid = !strcmp(what, "blankview") || !strcmp(what, "blankviewesc");   /* 菜单开着的时候换成图标视图 */
+        bool edge = !strcmp(what, "blankedge");
+        bool paste = !strcmp(what, "blankpaste") || !strcmp(what, "blanknopaste");
+        bool dialog = !strcmp(what, "blanknew") || !strcmp(what, "blankempty") || !strcmp(what, "blankgrid");
+        bool file = !strcmp(what, "blankfile");
+        if (in_src && frame == 5) {
+            armed = true;
+            a->dump_after = dialog || file || paste ? 400 : 220;
+            if (grid) afe_set_view(a, AFE_VIEW_GRID);
+            if (!strcmp(what, "blanksel")) afe_select_all(a);
+            if (!strcmp(what, "blankpaste")) { afe_select_all(a); afe_clip_copy(a, false); }
+        }
+        if (armed && in_src && !strcmp(what, "blankpaste") && frame == 8) afe_go(a, arg, true);
+        bool here = armed && (in_src || (paste && in_dst));         /* 此刻在沙盒里，可以动手 */
+        if (!strcmp(what, "blankclear")) {                          /* 没有菜单的时候，左键点空白处照旧取消选择 */
+            if (frame == 5) a->dump_after = 60;
+            if (frame == 10) cui_input_mouse_move(ui, cx, cy);
+            if (frame == 11) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == 12) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+            if (frame == 20) { cui_vec2 m = selftest_blank_point(ui, a, 0); cui_input_mouse_move(ui, m.x, m.y); }
+            if (frame == 21) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == 22) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        } else {
+            selftest_blank_right_click(ui, a, frame, 100, edge ? 2 : grid ? 1 : 0);
+            /* 菜单项上一帧的矩形：第 200 帧挪过去，202 帧松开左键 */
+            if (here && dialog) selftest_click_rect(ui, a->dbg_menu[0], frame, 200);   /* 新建文件夹 */
+            if (here && !strcmp(what, "blankfile")) selftest_click_rect(ui, a->dbg_menu[1], frame, 200);
+            if (here && paste) selftest_click_rect(ui, a->dbg_menu[2], frame, 200);
+            /* 对话框是第 202 帧打开的，等它淡入（100 帧左右）再回车 */
+            if (here && (dialog || !strcmp(what, "blankfile")) && (frame == 320 || frame == 321))
+                cui_input_key(ui, CUI_KEY_ENTER, frame == 320, 0);
+        }
+        if (!strcmp(what, "blankkeys")) {                           /* 键盘：菜单弹在鼠标旁边，哪一项都没高亮；
+                                                                * ↓ 高亮第一项，回车选中「新建文件夹」，再回车建出来 */
+            if (frame == 150 || frame == 151) cui_input_key(ui, CUI_KEY_DOWN, frame == 150, 0);
+            if (frame == 160 || frame == 161) cui_input_key(ui, CUI_KEY_ENTER, frame == 160, 0);
+            if (frame == 280 || frame == 281) cui_input_key(ui, CUI_KEY_ENTER, frame == 280, 0);
+        }
+        if (!strcmp(what, "blanksel") && (frame == 150 || frame == 151))   /* 选了一片，右键空白处，按 Esc 关菜单：选择不该丢 */
+            cui_input_key(ui, CUI_KEY_ESCAPE, frame == 150, 0);
+        if (later_grid && frame == 150) afe_set_view(a, AFE_VIEW_GRID);   /* 菜单开着换视图：菜单还得有人画，Esc 还能关 */
+        if (!strcmp(what, "blankviewesc")) {
+            if (frame == 5) a->dump_after = 260;
+            if (frame == 200 || frame == 201) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 200, 0);
+        }
+    }
+    /* 快速预览：选中一项按空格。样本文件由 selftest_make_media 造（只造在沙盒里） */
+    else if (!strcmp(what, "qlimg") || !strcmp(what, "qlpdf") || !strcmp(what, "qltext") || !strcmp(what, "qlfolder") ||
+             !strcmp(what, "qlinfo") || !strcmp(what, "qlbad") || !strcmp(what, "qlnav") || !strcmp(what, "qlpdfkeys") ||
+             !strcmp(what, "qlclosefast") || !strcmp(what, "qlwheel") || !strcmp(what, "qlzoom") ||
+             !strcmp(what, "qlfast")) {
+        /* AFE_QL_NAME：不看样本，预览起始文件夹里指定的这一项（人眼看真实文件的效果时用）*/
+        const char *custom = getenv("AFE_QL_NAME");
+        const char *pick = custom ? custom : !strcmp(what, "qlfast") ? "seq0.bmp" :
+                           !strcmp(what, "qlimg") || !strcmp(what, "qlwheel") ? "sample.bmp" :
+                           !strcmp(what, "qlpdf") || !strcmp(what, "qlpdfkeys") ? "sample.pdf" :
+                           !strcmp(what, "qltext") ? "notes.txt" : !strcmp(what, "qlfolder") ? "sub" :
+                           !strcmp(what, "qlinfo") ? "song.mp3" : !strcmp(what, "qlbad") ? "broken.pdf" : "a.txt";
+        if (in_src && !custom && frame == 5) selftest_make_media(in);   /* 造完样本要重新读一遍目录才看得见 */
+        if (frame == 6 && !custom) afe_reload(a);
+        if (frame == 8) afe_select_by_name(a, pick);
+        if (frame == 20) cui_input_key(ui, CUI_KEY_SPACE, true, 0);
+        if (frame == 21) cui_input_key(ui, CUI_KEY_SPACE, false, 0);
+        if (frame == 5) a->dump_after = 260;
+        if (!strcmp(what, "qlnav") && frame == 100) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+        if (!strcmp(what, "qlnav") && frame == 101) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+        if (!strcmp(what, "qlclosefast")) {                  /* 还没读完就关掉：晚回来的结果要扔掉 */
+            if (frame == 24) cui_input_key(ui, CUI_KEY_SPACE, true, 0);
+            if (frame == 25) cui_input_key(ui, CUI_KEY_SPACE, false, 0);
+        }
+        if (!strcmp(what, "qlpdfkeys") || !strcmp(what, "qlwheel") || !strcmp(what, "qlzoom")) {
+            /* 等内容出来，鼠标放到画面上滚滚轮：PDF 是翻页，图片是缩放 */
+            if (frame == 150) {
+                cui_rect r = a->dbg_ql;
+                cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+            }
+            if (frame == 151) cui_input_scroll(ui, 0, -3);
+        }
+        if (!strcmp(what, "qlfast") && frame >= 22 && frame <= 40 && !(frame % 2))   /* 第一张还没解完就连着按 5 次 ↓ */
+            cui_input_key(ui, CUI_KEY_DOWN, !(frame % 4), 0);
+        if (!strcmp(what, "qlzoom")) {                      /* 按住 ⌘ 滚轮：PDF 也是缩放，滚到画面中偏下的地方 */
+            if (frame == 151) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_PRIMARY);
+            if (frame == 160) cui_input_scroll(ui, 0, 6);
+            if (frame == 161) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+        }
+        if (!strcmp(what, "qlpdfkeys") && frame == 220) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+        if (!strcmp(what, "qlpdfkeys") && frame == 221) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+    } else if (!strcmp(what, "restore")) {       /* 什么都不做：看启动时恢复了哪些标签页 */
+    } else if (!strcmp(what, "session")) {       /* 三个标签页，锁一个、涂两个颜色：存盘，下次原样恢复 */
+        if (frame == 5) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
+            a->tabs[0].locked = true;
+            afe_set_tab_color(a, 0, 4);
+            afe_tab_insert(a, arg, 1);
+            afe_tab_insert(a, sub, 2);
+            afe_set_tab_color(a, 2, 1);
+            afe_switch_tab(a, 1);                /* 最后开着的是第二个 */
+        }
+    } else if (!strcmp(what, "setsession")) {    /* 把"启动时恢复上次的标签页"关掉 */
+        if (frame == 5) afe_settings_set(a, "session_restore", "0");
+    } else if (!strcmp(what, "termfg")) {        /* 跑在前台不退出的命令 */
+        /* 结果打成 FG <过了 3 秒还等不等它> <头 0.6 秒的帧数> <之后 1.2 秒的帧数> <它退出后任务表里还剩几个>：
+         *   等着它的时候界面每 16 ms 醒一次（帧数多）；过了 3 秒就不该再醒（帧数接近 0），
+         *   而它退出之后子进程要被收掉、任务从表里摘掉（剩 0 个）。
+         * cui_request_wakeup 每帧只记最早的那一个：后台任务每帧申请的 16 ms 会把这里约的长唤醒冲掉，
+         * 所以要等到"它已经被标记成不用等了"的那一帧才约下一次，那时只剩我这一份。
+         * 这个场景不能带 --shot：截图模式会一直出帧，量不出"空闲时醒不醒"。
+         * 不截图的隐藏窗口启动后只走 3 帧就睡了，所以要赶在第 2 帧把命令发出去 */
+        static double t0, t2, t3;
+        static int f1, f2, phase;
+        if (in_src && frame == 2) {
+            t0 = now_ms();
+            /* 没写 {path} 的命令会把路径补在最后，所以要包一层 sh：直接写 sleep 4 会变成 sleep 4 / */
+            afe_launch_command(a, "/bin/sh -c \"sleep 4\" {path}", "/", "测试：前台命令", NULL, false);
+        }
+        if (in_src && frame > 2) {
+            double t = (now_ms() - t0) / 1000.0;
+            bool given_up = a->jobs && __atomic_load_n(&a->jobs->foreground, __ATOMIC_RELAXED);
+            if (getenv("AFE_TRACE")) fprintf(stderr, "TRACE t=%.3f frame=%llu phase=%d jobs=%d given_up=%d redraw=%d\n", t, (unsigned long long)frame, phase, a->jobs != NULL, given_up, cui_needs_redraw(ui));
+            if (phase == 0 && t >= 1.0) {
+                f1 = (int)frame; phase = 1;
+            } else if (phase == 1 && t >= 1.6) {
+                a->dbg_fg[0] = (int)frame - f1;
+                phase = 2;
+            } else if (phase == 2 && (given_up || t >= 6.0)) {
+                a->dbg_fg[1] = given_up ? 1 : 0;     /* 到 6 秒还没放弃也算 0，下面几项照样量 */
+                f2 = (int)frame; t2 = t;
+                phase = 3;
+                cui_request_wakeup(ui, 1.3f);
+            } else if (phase == 3 && t >= t2 + 1.2) {
+                a->dbg_fg[2] = (int)frame - f2;
+                t3 = t;
+                phase = 4;
+                cui_request_wakeup(ui, 0.6f);
+            } else if (phase == 4 && t >= t3 + 0.4) {
+                int left = 0;
+                for (afe_job *j = a->jobs; j; j = j->app_next) left++;
+                printf("FG %d %d %d %d\n", a->dbg_fg[1], a->dbg_fg[0], a->dbg_fg[2], left);
+                fflush(stdout);
+                phase = 5;
+                cui_request_wakeup(ui, 1.0f);
+            } else if (phase == 5) {
+                cui_app_quit(NULL);
+            } else if (phase >= 3) {
+                cui_request_wakeup(ui, 0.2f);        /* 约的那次来早了：再约一次，别让测试卡死 */
+            }
+        }
+    }
+    /* 放在最后：场景代码还要用上一帧记下的矩形，清早了就读到 0 */
+    memset(a->dbg_fav, 0, sizeof a->dbg_fav);   /* 这几格只说明"上一帧画没画"，每帧重新记 */
+    memset(a->dbg_menu, 0, sizeof a->dbg_menu);
+}
+
+static void usage(const char *argv0) {
+    printf("用法: %s [目录] [选项]\n"
+           "  目录              启动时打开的文件夹（默认主目录）\n"
+           "  --shot <png>      渲染若干帧后截图并退出（等价于 CUI_SCREENSHOT）\n"
+           "  --hidden          不显示窗口（配合 --shot 做离屏自检）\n"
+           "  --help            显示这段说明\n"
+           "环境变量:\n"
+           "  AFE_FONT          中文字体路径（TrueType；CFF 的 .ttc 读不了）\n"
+           "  AFE_SELFTEST      自测场景名，配合 --shot 使用\n"
+           "  AFE_SELFTEST_ARG  自测用的第二个文件夹（粘贴、移动的目标）\n"
+           "  AFE_TEST_SIZE     自测用的窗口大小，比如 760x480（看小窗口里的排布）\n"
+           "  AFE_BOOKMARKS_FILE  收藏夹的存盘位置（默认在 ~/Library/Application Support/ai-file-explorer/）\n"
+           "  AFE_SETTINGS_FILE  设置的存盘位置（和收藏夹在同一个文件夹里，叫 settings.conf）\n"
+           "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
+           "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"
+           "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时跟着系统）\n",
+           argv0);
+}
+
+int main(int argc, char **argv) {
+    const char *start = NULL;
+    const char *shot = NULL;
+    bool hidden = false;
+
+    for (int i = 1; i < argc; i++) {
+        if (!strcmp(argv[i], "--help") || !strcmp(argv[i], "-h")) { usage(argv[0]); return 0; }
+        else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
+        else if (!strcmp(argv[i], "--hidden")) hidden = true;
+        else if (argv[i][0] == '-') { fprintf(stderr, "未知选项: %s\n", argv[i]); usage(argv[0]); return 2; }
+        else start = argv[i];
+    }
+    if (shot) setenv("CUI_SCREENSHOT", shot, 1);
+    if (getenv("AFE_HIDDEN")) hidden = true;
+
+    /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页一律指到写不了的地方，
+     * 免得哪个场景忘了把环境变量指到沙盒，就把测试数据写进用户真的文件 */
+    if (shot || getenv("AFE_SELFTEST")) {
+        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE"};
+        for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
+            if (!getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
+    }
+
+    static afe_app app;
+    afe_app_init(&app, start);
+
+    /* 自测用：AFE_TEST_SIZE=760x480 把窗口画成别的大小，看小窗口里的排布 */
+    int win_w = 1280, win_h = 800;
+    {
+        const char *size = getenv("AFE_TEST_SIZE");
+        int w, h;
+        if (size && sscanf(size, "%dx%d", &w, &h) == 2 && w >= 760 && h >= 480) { win_w = w; win_h = h; }
+    }
+    cui_app *ca = cui_app_create(&(cui_app_desc){
+        .title = "AI 文件管理器",
+        .width = win_w, .height = win_h,
+        .min_width = 760, .min_height = 480,
+        .accent = CUI_ACCENT_BLUE,
+        .follow_system_theme = true,
+        .hidden = hidden,
+    });
+    if (!ca) { fprintf(stderr, "afe: 无法创建窗口\n"); afe_app_free(&app); return 1; }
+
+    /* 自测、截图用：AFE_THEME=light|dark 不跟着系统，固定成某一种主题 */
+    const char *theme = getenv("AFE_THEME");
+    if (theme) {
+        cui_app_follow_system_theme(ca, false);
+        cui_set_theme(cui_app_ui(ca), !strcmp(theme, "light") ? CUI_THEME_LIGHT : CUI_THEME_DARK);
+    }
+
+    const char *selftest = getenv("AFE_SELFTEST");
+    bool fonts_done = false;
+    char title[512] = "";
+
+    while (cui_app_frame(ca)) {
+        cui_ctx *ui = cui_app_ui(ca);
+        app.ui = ui;
+        if (!fonts_done) { load_cjk_font(ui); fonts_done = true; }
+
+        selftest_step(ui, &app, selftest, cui_frame_count(ui));
+
+        double t0 = now_ms();
+        afe_ui_frame(ui, &app);
+        perf_push(&app, now_ms() - t0);
+
+        /* 窗口标题跟着当前目录走，只在变了的时候写 */
+        afe_pane *p = afe_active(&app);
+        char want[512];
+        snprintf(want, sizeof want, "%s — AI 文件管理器", p->dir.path);
+        if (strcmp(want, title)) {
+            snprintf(title, sizeof title, "%s", want);
+            cui_app_set_title(ca, title);
+        }
+    }
+
+    afe_quicklook_release(&app);    /* 预览占着的贴图要在图形环境还在的时候放掉 */
+    cui_app_destroy(ca);
+    afe_app_free(&app);
+    return 0;
+}
