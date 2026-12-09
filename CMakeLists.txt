@@ -50,7 +50,8 @@ set(AFE_SOURCES
   src/view_grid.c
   src/ui_dialogs.c
   src/ui_settings.c
-  src/menu.c)
+  src/menu.c
+  src/marquee.c)
 
 if(APPLE)
   list(APPEND AFE_SOURCES src/native_mac.m)

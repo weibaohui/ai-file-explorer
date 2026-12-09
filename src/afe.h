@@ -233,6 +233,25 @@ typedef struct afe_ql {
     float fit;                      /* 整幅放下时的缩放（ui_quicklook.c 每帧按画面大小更新）*/
 } afe_ql;
 
+/* 框选（marquee.c）：在文件区域的空白处按下左键、拖出一个矩形，矩形碰到的项目都被选中 */
+typedef struct {
+    bool pending;       /* 在空白处按下了左键，还没挪出框来 */
+    bool active;        /* 矩形正在画 */
+    bool additive;      /* 按着 ⌘ 或 ⇧：原来选中的留着，矩形碰到的并进去 */
+    float x0, y0;       /* 按下的位置（窗口坐标）*/
+    float y_press;      /* 按下那一刻列表滚到了哪：矩形的一个角记在内容上，跟着行一起滚 */
+    bool have_scroll;   /* y_press 量到了没有 */
+    cui_rect rect;      /* 这一帧的矩形（窗口坐标，已经裁在可见范围里）*/
+    uint8_t *base;      /* 按下那一刻的选择（按条目下标），Esc 取消时还原；NULL 没有 */
+    int count;          /* base 有几个字节 */
+    int cursor, anchor; /* 按下那一刻的光标和锚点 */
+    uint64_t gen, pane; /* 按下那一刻这个页签的读取代号和身份：变了就对不上号，框选作废 */
+    bool probed;        /* 已经让它滚过一次了 */
+    bool instant;       /* 列表的滚动是一步到位的（系统设了"减少动效"）；不然是平滑过去的 */
+    bool probe_set;     /* probe 记上了（没到头、下一帧看得出它到没到的时候才是 true）*/
+    float probe;        /* 上一次让它滚到哪：下一帧看它到没到，就知道是哪一种 */
+} afe_marquee;
+
 typedef struct afe_app {
     cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
     afe_pane tabs[AFE_MAX_TABS];
@@ -248,6 +267,7 @@ typedef struct afe_app {
     afe_bookmark bookmarks[AFE_BOOKMARKS_MAX];   /* 收藏夹：拖到侧栏的、⌘B 收藏的文件夹 */
     int bookmark_count;
     afe_drag drag;                    /* 正在进行的应用内拖动 */
+    afe_marquee mq;                   /* 正在进行的框选 */
     afe_ql ql;                        /* 快速预览 */
     afe_setting settings[AFE_SETTINGS_MAX];
     int setting_count;
@@ -317,6 +337,10 @@ typedef struct afe_app {
     cui_rect dbg_fav[3];
     int dbg_key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
     int dbg_title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
+    bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（ui_dialogs.c 的 afe_ui_file_area_begin 写）*/
+    cui_rect dbg_ctx[4];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」上一帧的矩形 */
+    int dbg_argv;                    /* 自测用：最近一次 afe_launch_argv 带了几个参数 */
+    cui_rect dbg_del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
@@ -396,6 +420,7 @@ void afe_job_read(const afe_job *j, uint64_t *done_bytes, uint64_t *total_bytes,
 enum {
     AFE_PEND_NONE = 0,
     AFE_PEND_OPEN_ITEM,
+    AFE_PEND_OPEN_SELECTED,        /* 把选中的都打开（选了几项时右键菜单里的「打开」）*/
     AFE_PEND_GO,
     AFE_PEND_SORT,
     AFE_PEND_RELOAD,
@@ -534,6 +559,9 @@ void afe_launch_command(afe_app *a, const char *command, const char *path,
                         const char *what, const char *hint, bool success_msg);
 /* 同上，用的是设置里选定的终端。path 是文件夹时就在它里面开，是文件时在它所在的文件夹里开 */
 void afe_terminal_open(afe_app *a, const char *path);
+/* 同 afe_launch_command，只是直接给参数表（不经 shell，也没有 {path}）：一条命令要带好几个路径时用它 */
+void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *what,
+                     const char *hint, bool success_msg);
 
 /* 拖到标签栏上：返回值 >= 0 是鼠标压着的标签页序号，AFE_TAB_STRIP_EMPTY 是在标签栏的空白处，
  * AFE_TAB_STRIP_NONE 是不在标签栏上 */
@@ -605,6 +633,8 @@ void afe_up(afe_app *a);
 void afe_reload(afe_app *a);
 void afe_open_item(afe_app *a, int item);
 void afe_open_path(afe_app *a, const char *path);
+void afe_open_selected(afe_app *a);      /* 「打开」：只选了一项就打开它，选了几项就都打开 */
+void afe_defer_open_selected(afe_app *a); /* 同上，留到下一帧开头（在菜单里选的）*/
 
 /* 刷新一个页签。select 为 NULL 时尽量保住原来的选中项；不为 NULL 时读完后改选这些名字
  * （函数接管数组，调用后别再用）*/
@@ -620,6 +650,11 @@ void afe_select_range(afe_app *a, int item);
 void afe_select_all(afe_app *a);
 void afe_clear_selection(afe_app *a);
 void afe_select_by_name(afe_app *a, const char *name);
+/* 框选时每一帧调用：选中的 = base（按下那一刻的选择；加选时才带着，否则 NULL）并上 hit 说圈住的那些
+ * （视图里的第 first 到 last 个项目）。光标落在圈住的第一项上，锚点在最后一项；一项都没圈住就是 -1 */
+typedef bool (*afe_view_hit_fn)(int view_index, void *user);
+void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last, afe_view_hit_fn hit, void *user);
+void afe_restore_selection(afe_app *a, afe_pane *p, const uint8_t *flags, int cursor, int anchor);
 void afe_move_cursor(afe_app *a, int delta_rows, bool extend);
 void afe_cursor_to(afe_app *a, int item, bool extend);
 
@@ -706,6 +741,13 @@ void afe_defer_bookmark_toggle(afe_app *a, const char *path);
 /* 让第 tab 个标签页去某个文件夹（先切到它）。右键菜单里用：菜单收起的这几帧里标签页数组还会被画 */
 void afe_defer_tab_go(afe_app *a, int tab, const char *path);
 void afe_defer_tab_open(afe_app *a, const char *path, const char *select_name);   /* 新开标签页，同上 */
+
+/* 框选（marquee.c）。视图每帧的开头调 afe_marquee_frame，结尾调 afe_file_area_mouse */
+void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p);   /* 矩形跟着鼠标走、算选中项；拖出可见范围就自动滚动 */
+void afe_file_area_mouse(cui_ctx *ui, afe_app *a, afe_pane *p); /* 文件区域里按下了左键：点空白处取消选择，从空白处开始框选 */
+void afe_marquee_draw(cui_ctx *ui, afe_app *a);                 /* 画那个矩形（放在文件区域的叠层里）*/
+void afe_marquee_cancel(afe_app *a);                             /* Esc：还原成按下那一刻的选择 */
+void afe_marquee_abort(afe_app *a);                              /* 结束框选，选择就这样留着（退出时也调它）*/
 
 /* 用上一帧矩形做命中测试（表头、空白区这类没有交互控件的地方用） */
 typedef struct { bool hovered, clicked, right_clicked; } afe_hit;

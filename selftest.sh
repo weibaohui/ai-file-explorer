@@ -30,7 +30,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # VIEW <项数> <读盘毫秒> <平均帧毫秒> <峰值帧毫秒> <稳定期峰值帧毫秒>，其后每行一个项目，
 # 选中的前面带 *；JOB 行是后台任务，BM 行是收藏夹里的文件夹，SET / TERM 行是设置和终端表，NOTE 行是提示条，
 # QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打），
-# lights / title / ttools / tsearch / tgear 是红黄绿按钮和标题栏那一行的矩形，thits 是那一行上按鼠标算不算空白处。
+# lights / title / ttools / tsearch / tgear 是红黄绿按钮和标题栏那一行的矩形，thits 是那一行上按鼠标算不算空白处，
+# vis 是上一帧看得见的行，sel 是选了几项，mq 是框选的矩形在不在画，rename_open 是重命名对话框开没开，reveal 是在访达中显示的命令带了几个参数。
 # AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
@@ -138,6 +139,43 @@ set -- $line
 check "$2" "40000" "条目数"
 echo "    读盘 $3 ms · 平均帧 $4 ms · 稳定期峰值帧 $6 ms"
 awk -v m="$6" 'BEGIN { exit !(m < 25) }' && ok "最慢的一帧不到 25 ms：读取确实在后台线程上" || bad "有一帧卡了 $6 ms，读取占了界面线程"
+
+echo "框选：在文件区域的空白处按下左键、拖出一个矩形，碰到的项目被选中"
+make_src
+out=$(run marquee "$SRC" 240)                                # 从下面的空白拖到第四行上
+check "$(selected "$out")" "sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "列表视图：矩形碰到的行从第四行往下都选中了"
+check "$(setting "$out" mq)$(setting "$out" sel)" "06" "松手以后矩形没了，选着的留着"
+out=$(run marqueehold "$SRC" 240)                            # 一直按着不松
+check "$(setting "$out" mq)$(setting "$out" sel)" "16" "按着的时候矩形在画，选中的跟着矩形变"
+out=$(run marqueeadd "$SRC" 240)                             # 按着 ⌘ 框选
+check "$(selected "$out")" "* sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "按着 ⌘：原来选着的那一行留着，矩形碰到的并进去"
+out=$(run marqueegrid "$SRC" 240)                            # 图标视图：从第二排格子右边的空当拖到第一排的第三个格子上
+check "$(selected "$out")" "sub a.txt * b.txt * link * script.sh * 报告.pdf * 文件 2.txt 文件 10.txt 照片.jpg " "图标视图：矩形碰到哪几个格子就是哪几个"
+out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
+check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
+out=$(run marqueescroll "$BIG" 760)                          # 大目录：从左边的留白按下去，拖到文件区域下面
+set -- $(setting "$out" vis)
+[ "$1" -ge 10 ] && ok "拖到文件区域下面：列表自己往下滚（滚到了第 $1 行）" || bad "拖出可见范围没有自动滚动（还在第 $1 行）"
+set -- $(setting "$out" sel)
+[ "$1" -ge 12 ] && ok "滚过去的项目都留在选择里（选着 $1 项）" || bad "滚动的时候选择没跟上（只选着 $1 项）"
+out=$(run marqueescrollinstant "$BIG" 760)                   # 减少动效：滚动是一步到位的
+set -- $(setting "$out" vis)
+[ "$1" -ge 10 ] && ok "系统设了「减少动效」时也会自动滚动（滚到了第 $1 行）" || bad "减少动效时拖出可见范围没有自动滚动（还在第 $1 行）"
+
+echo "多选以后右键：菜单里的动作作用在全部选中项上"
+make_src
+mkdir -p "$SRC/f1" "$SRC/f2"                                 # 两个文件夹：「打开」时各开一个标签页
+out=$(run multidel "$SRC" 480)                               # 框选三项 → 右键 →「彻底删除…」→ 确认
+check "$(sorted "$SRC")" "a.txt b.txt f1 f2 link script.sh sub 报告.pdf " "框选出来的三项，右键菜单里一次都删了"
+check "$(note_of "$out")" "已删除 3 项" "并且说了一声"
+out=$(run multirename "$SRC" 480)                            # 选了两项，点「重命名」
+check "$(setting "$out" rename_open)" "0" "选了好几项时「重命名」是灰的：点了不出对话框"
+out=$(run menurename "$SRC" 480)                             # 对照：只选一项
+check "$(setting "$out" rename_open)" "1" "只选一项时照旧点得出对话框"
+out=$(run multiopen "$SRC" 480)                              # 两个文件夹一起「打开」
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC/f1 TAB 1 1 0 0 $SRC/f2 " "第一个开在当前标签页里，第二个开成新标签页"
+out=$(run multireveal "$SRC" 480)                            # 「在访达中显示」（自测不真的去开访达）
+check "$(setting "$out" reveal)" "4" "一条命令带上两个路径：访达里一次都选中"
 
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src
@@ -534,6 +572,12 @@ run tabmenu "$SRC" 150 >/dev/null                            # 标签栏的右�
 echo "    $SHOTS/tabmenu.png"
 run tabpick "$SRC" >/dev/null                                # 挑颜色
 echo "    $SHOTS/tabpick.png"
+run marqueehold "$SRC" 240 >/dev/null                        # 框选拖到一半：矩形和被选中的行
+echo "    $SHOTS/marqueehold.png"
+run marqueegridhold "$SRC" 240 >/dev/null                    # 图标视图里框选
+echo "    $SHOTS/marqueegridhold.png"
+(AFE_THEME=light run marqueehold "$SRC" 240 "$SRC" marqueehold-light >/dev/null)
+echo "    $SHOTS/marqueehold-light.png"
 run tabdropmid "$SRC" 130 >/dev/null                         # 拖着文件夹悬在标签栏上
 echo "    $SHOTS/tabdropmid.png"
 mkdir -p "$DST/sub"

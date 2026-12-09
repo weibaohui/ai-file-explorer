@@ -109,6 +109,33 @@ void afe_select_all(afe_app *a) {
     sel_recount(p);
 }
 
+void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last, afe_view_hit_fn hit, void *user) {
+    afe_pane *p = afe_active(a);
+    sel_reserve(&p->sel, p->dir.count);
+    if (base) memcpy(p->sel.flags, base, (size_t)p->dir.count * sizeof *p->sel.flags);
+    else memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
+    p->sel.cursor = p->sel.anchor = -1;
+    if (first < 0) first = 0;
+    if (last > p->dir.view_count) last = p->dir.view_count;
+    for (int r = first; r < last; r++) {
+        if (!hit(r, user)) continue;
+        int i = p->dir.view[r];
+        p->sel.flags[i] = true;
+        if (p->sel.cursor < 0) p->sel.cursor = i;
+        p->sel.anchor = i;
+    }
+    sel_recount(p);
+}
+
+void afe_restore_selection(afe_app *a, afe_pane *p, const uint8_t *flags, int cursor, int anchor) {
+    if (!flags) return;
+    sel_reserve(&p->sel, p->dir.count);
+    memcpy(p->sel.flags, flags, (size_t)p->dir.count * sizeof *p->sel.flags);
+    p->sel.cursor = cursor < p->dir.count ? cursor : -1;
+    p->sel.anchor = anchor < p->dir.count ? anchor : -1;
+    sel_recount(p);
+}
+
 void afe_select_by_name(afe_app *a, const char *name) {
     afe_pane *p = afe_active(a);
     for (int i = 0; i < p->dir.count; i++) {
@@ -400,6 +427,7 @@ void afe_app_free(afe_app *a) {
     for (int i = 0; i < a->tab_count; i++) afe_pane_free(&a->tabs[i]);
     a->tab_count = 0;
     afe_clip_clear(a);
+    afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -564,6 +592,43 @@ void afe_open_item(afe_app *a, int item) {
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
     afe_open_path(a, full);
+}
+
+/* 一次最多让系统打开这么多文件：选了几百个的时候右键「打开」，不能一下子冒出几百个窗口来 */
+#define AFE_OPEN_MAX 20
+
+void afe_open_selected(afe_app *a) {
+    afe_pane *p = afe_active(a);
+    if (p->sel.count < 1) return;
+    if (p->sel.count == 1) { afe_open_item(a, p->sel.cursor); return; }
+    /* 选了好几项（视图顺序）：文件交给系统打开；文件夹各开一个标签页——第一个开在当前标签页里，
+     * 其余的开在它右边。路径要先收下来：一进文件夹，这里的目录就换了 */
+    static char dirs[AFE_MAX_TABS][AFE_PATH_MAX];
+    int nd = 0, opened = 0, failed = 0, skipped = 0;
+    for (int r = 0; r < p->dir.view_count; r++) {
+        int i = p->dir.view[r];
+        if (!p->sel.flags[i]) continue;
+        char full[AFE_PATH_MAX];
+        afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));
+        if (p->dir.items[i].is_dir) {
+            if (nd < AFE_MAX_TABS) snprintf(dirs[nd++], sizeof dirs[0], "%s", full);
+        } else if (opened + failed < AFE_OPEN_MAX) {
+            if (afe_op_open(full)) opened++;
+            else failed++;
+        } else {
+            skipped++;
+        }
+    }
+    for (int k = 0; k < nd; k++) {
+        if (k == 0) afe_open_path(a, dirs[k]);
+        else if (afe_tab_insert(a, dirs[k], a->tab_active + k) < 0) break;
+    }
+    if (failed || skipped) {
+        char msg[160];
+        if (failed) snprintf(msg, sizeof msg, "有 %d 个文件打不开", failed);
+        else snprintf(msg, sizeof msg, "一次最多打开 %d 个文件，其余 %d 个没有打开", AFE_OPEN_MAX, skipped);
+        afe_note(a, msg, CUI_TONE_WARNING);
+    }
 }
 
 void afe_open_path(afe_app *a, const char *path) {
@@ -916,6 +981,8 @@ void afe_reveal_path(afe_app *a, const char *path) {
     afe_launch_command(a, "/usr/bin/open -R {path}", path, "在访达中显示", NULL, false);
 }
 
+#define AFE_REVEAL_MAX 60        /* 一次最多在访达里显示这么多项（参数表的长度有限）*/
+
 void afe_reveal(afe_app *a) {
     afe_pane *p = afe_active(a);
     const char *target = p->dir.path;
@@ -923,6 +990,33 @@ void afe_reveal(afe_app *a) {
     if (p->sel.cursor >= 0) {
         afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, p->sel.cursor));
         target = full;
+    }
+    /* 选了好几项：一条 open -R 带上全部路径，访达里一次都选中 */
+    if (p->sel.count > 1) {
+        int n = p->sel.count > AFE_REVEAL_MAX ? AFE_REVEAL_MAX : p->sel.count;
+        char (*paths)[AFE_PATH_MAX] = malloc((size_t)n * sizeof *paths);
+        if (paths) {
+            const char *argv[AFE_REVEAL_MAX + 3];
+            int argc = 0;
+            argv[argc++] = "/usr/bin/open";
+            argv[argc++] = "-R";
+            for (int r = 0; r < p->dir.view_count && argc - 2 < n; r++) {
+                int i = p->dir.view[r];
+                if (!p->sel.flags[i]) continue;
+                int k = argc++ - 2;
+                afe_path_join(paths[k], AFE_PATH_MAX, p->dir.path, afe_entry_name(&p->dir, i));
+                argv[k + 2] = paths[k];
+            }
+            argv[argc] = NULL;
+            afe_launch_argv(a, argv, argc, "在访达中显示", NULL, false);
+            free(paths);
+            if (p->sel.count > n) {
+                char msg[96];
+                snprintf(msg, sizeof msg, "选中的项目太多，访达里只显示了前 %d 个", n);
+                afe_note(a, msg, CUI_TONE_WARNING);
+            }
+            return;
+        }
     }
     afe_reveal_path(a, target);
 }
@@ -1329,6 +1423,7 @@ void afe_defer_sort(afe_app *a, afe_sort_key key) {
 }
 
 void afe_defer_reload(afe_app *a) { a->pend_kind = AFE_PEND_RELOAD; }
+void afe_defer_open_selected(afe_app *a) { a->pend_kind = AFE_PEND_OPEN_SELECTED; }
 
 void afe_defer_remove_bookmark(afe_app *a, int index) {
     a->pend_kind = AFE_PEND_REMOVE_BOOKMARK;
@@ -1356,6 +1451,7 @@ void afe_defer_tab_open(afe_app *a, const char *path, const char *select_name) {
 static void drain_pending(afe_app *a) {
     switch (a->pend_kind) {
     case AFE_PEND_OPEN_ITEM: afe_open_item(a, a->pend_item); break;
+    case AFE_PEND_OPEN_SELECTED: afe_open_selected(a); break;
     case AFE_PEND_GO:        afe_go(a, a->pend_path, true); break;
     case AFE_PEND_SORT:      afe_sort_click(a, a->pend_key); break;
     case AFE_PEND_RELOAD:    afe_reload(a); break;
@@ -1382,6 +1478,11 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     /* 拖动进行中不响应别的快捷键：Esc 是取消拖动（同访达），不是取消选择 */
     if (afe_dragging(a)) {
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) afe_drag_cancel(a);
+        return;
+    }
+    /* 左键在文件区域按着（框选）：Esc 是取消框选、还原成按下时的选择，别的快捷键先不响应 */
+    if (a->mq.pending || a->mq.active) {
+        if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) afe_marquee_cancel(a);
         return;
     }
     if (cui_wants_keyboard(ui)) return;             /* 正在输入框里打字 */

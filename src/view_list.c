@@ -11,6 +11,8 @@
  * 表头没有交互控件，用上一帧矩形手动命中（只在没有弹层时生效）。
  * 整个区域包在 afe_ui_file_area_begin / afe_ui_file_area_end 里：底下垫着空白处右键的落点，
  * 收尾时画那儿的右键菜单（ui_dialogs.c）。
+ * 框选（在空白处按下左键拖动）在 marquee.c：每帧开头 afe_marquee_frame 先更新选择（这一帧画出来
+ * 的行就是对的），结尾 afe_file_area_mouse 接住鼠标按下。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -147,6 +149,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
 /* ------------------------------------------------------------------ */
 
 void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p) {
+    afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的行就是对的 */
     list_header(ui, a, p);
     cui_separator(ui);
 
@@ -213,8 +216,5 @@ void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p) {
         p->page_rows = last - first;
     }
     afe_ui_file_area_end(ui, a, p);
-
-    /* 点空白处取消选择（行已经消费过点击时不重复处理） */
-    afe_hit h = afe_hit_rect(ui, "filearea");
-    if (afe_input_free(ui, a) && h.clicked && !p->row_clicked) afe_clear_selection(a);
+    afe_file_area_mouse(ui, a, p);              /* 左键按在空白处：取消选择，或者开始框选 */
 }

@@ -194,6 +194,7 @@ typedef struct afe_launch {
     int spawn_err;                 /* posix_spawnp 的错误码，0 表示启动起来了 */
     int missing;                   /* status 为 -4 时：afe_terminals 里的序号 */
     char output[512];              /* 它写到输出上的头一段 */
+    char *args[62];                /* afe_launch_argv 给的参数表（每个都是拷贝，launch_done 里放掉）；args[0] 为 NULL 时走上面的 command */
 } afe_launch;
 
 static double now_ms(void) {
@@ -206,7 +207,12 @@ static void launch_work(afe_job *j) {
     afe_launch *l = j->user;
     char buf[16384];
     char *argv[64];
-    int argc = split_command(l->command, l->path, argv, 64, buf, sizeof buf);
+    int argc;
+    if (l->args[0]) {
+        for (argc = 0; l->args[argc]; argc++) argv[argc] = l->args[argc];
+    } else {
+        argc = split_command(l->command, l->path, argv, 64, buf, sizeof buf);
+    }
     if (argc <= 0) { l->status = -2; return; }
     snprintf(l->prog, sizeof l->prog, "%s", argv[0]);
 
@@ -318,6 +324,7 @@ static void launch_done(afe_job *j) {
             afe_note(a, msg, CUI_TONE_DANGER);
         }
     }
+    for (int i = 0; i < 62 && l->args[i]; i++) free(l->args[i]);
     free(l);
     free(j);
 }
@@ -340,6 +347,34 @@ void afe_launch_command(afe_app *a, const char *command, const char *path,
     l->what = what ? what : "启动程序";
     l->hint = hint;
     l->success_msg = success_msg;
+    afe_job *job = afe_job_run(a, launch_work, launch_done, l, l->what);
+    if (job) job->kind = AFE_JOB_LAUNCH;         /* 状态栏不画：一两百毫秒的事 */
+}
+
+void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *what,
+                     const char *hint, bool success_msg) {
+    if (!argv || argc < 1 || argc > 62 || !argv[0]) {
+        afe_note(a, "命令是空的，或者引号没有成对", CUI_TONE_DANGER);
+        return;
+    }
+    afe_launch *l = calloc(1, sizeof *l);
+    if (!l) { fprintf(stderr, "afe: out of memory\n"); abort(); }
+    for (int i = 0; i < argc; i++) {
+        l->args[i] = strdup(argv[i] ? argv[i] : "");
+        if (!l->args[i]) { fprintf(stderr, "afe: out of memory\n"); abort(); }
+    }
+    l->a = a;
+    l->what = what ? what : "启动程序";
+    l->hint = hint;
+    l->success_msg = success_msg;
+    /* 自测只记下参数，不真的去开访达（会在用户屏幕上弹出窗口）。启动和等待那一套同 afe_launch_command，
+     * 那边有专门的自测 */
+    if (a->selftest) {
+        a->dbg_argv = argc;
+        for (int i = 0; i < argc; i++) free(l->args[i]);
+        free(l);
+        return;
+    }
     afe_job *job = afe_job_run(a, launch_work, launch_done, l, l->what);
     if (job) job->kind = AFE_JOB_LAUNCH;         /* 状态栏不画：一两百毫秒的事 */
 }
