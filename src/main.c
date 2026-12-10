@@ -1486,7 +1486,9 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
     else if (!strcmp(what, "qlimg") || !strcmp(what, "qlpdf") || !strcmp(what, "qltext") || !strcmp(what, "qlfolder") ||
              !strcmp(what, "qlinfo") || !strcmp(what, "qlbad") || !strcmp(what, "qlnav") || !strcmp(what, "qlpdfkeys") ||
              !strcmp(what, "qlclosefast") || !strcmp(what, "qlwheel") || !strcmp(what, "qlzoom") ||
-             !strcmp(what, "qlfast")) {
+             !strcmp(what, "qlfast") || !strcmp(what, "qldelete") || !strcmp(what, "qldeletelast") ||
+             !strcmp(what, "qldeletehold") || !strcmp(what, "qldeletecmd") || !strcmp(what, "qldeletealt") ||
+             !strcmp(what, "qldeletemulti") || !strcmp(what, "qldeletemoved")) {
         /* AFE_QL_NAME：不看样本，预览起始文件夹里指定的这一项（人眼看真实文件的效果时用）*/
         const char *custom = getenv("AFE_QL_NAME");
         const char *pick = custom ? custom : !strcmp(what, "qlfast") ? "seq0.bmp" :
@@ -1523,6 +1525,39 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         }
         if (!strcmp(what, "qlpdfkeys") && frame == 220) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
         if (!strcmp(what, "qlpdfkeys") && frame == 221) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+        /* 下面这些会按 delete 键挪走文件：同别的会动文件的场景一样，只在沙盒里跑（见上面的 in_src）。
+         * 预览、选中不动文件，不用管 */
+        if (in_src && !strcmp(what, "qldelete")) {             /* delete 键：正在预览的这一项移到废纸篓，接着预览挨着的那一项 */
+            if (frame == 100) cui_input_key(ui, CUI_KEY_BACKSPACE, true, 0);   /* 键盘上那个 delete 键 */
+            if (frame == 101) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);
+            if (frame == 150) cui_input_key(ui, CUI_KEY_DELETE, true, 0);      /* 外接键盘上的 del */
+            if (frame == 151) cui_input_key(ui, CUI_KEY_DELETE, false, 0);
+        }
+        if (in_src && !strcmp(what, "qldeletelast") && (frame == 100 || frame == 101)) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
+        if (in_src && !strcmp(what, "qldeletehold")) {        /* 按住不松：系统隔一会儿重复一次按下，中间没有松开 */
+            if (frame >= 100 && frame <= 160 && !(frame % 4)) cui_input_key(ui, CUI_KEY_BACKSPACE, true, 0);
+            if (frame == 180) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);
+        }
+        if (!strcmp(what, "qldeletemulti") && frame == 8)     /* 上面选中的是 pick，再连选一项：两项都选中，光标在后一项上 */
+            afe_move_cursor(a, 1, true);
+        if (in_src && !strcmp(what, "qldeletemulti") && (frame == 100 || frame == 101)) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
+        if (in_src && (!strcmp(what, "qldeletecmd") || !strcmp(what, "qldeletealt"))) {
+            /* 按着 ⌘ 按 delete：⌘⌫、⌘del 同 delete 键。⌘⌥⌫ 是彻底删除，不归快速预览，什么都不该动 */
+            bool alt = !strcmp(what, "qldeletealt");
+            int mod = alt ? CUI_MOD_PRIMARY | CUI_MOD_ALT : CUI_MOD_PRIMARY;
+            cui_key k1 = alt ? CUI_KEY_DELETE : CUI_KEY_BACKSPACE, k2 = alt ? CUI_KEY_BACKSPACE : CUI_KEY_DELETE;
+            if (frame == 99) cui_input_key(ui, CUI_KEY_NONE, false, mod);
+            if (frame == 100) cui_input_key(ui, k1, true, mod);
+            if (frame == 101) cui_input_key(ui, k1, false, 0);
+            if (frame == 102) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+            if (frame == 149) cui_input_key(ui, CUI_KEY_NONE, false, mod);
+            if (frame == 150) cui_input_key(ui, k2, true, mod);
+            if (frame == 151) cui_input_key(ui, k2, false, 0);
+            if (frame == 152) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+        }
+        if (!strcmp(what, "qldeletemoved") && frame == 60)     /* 光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是原来那一项 */
+            afe_move_cursor(a, 1000000, false);
+        if (in_src && !strcmp(what, "qldeletemoved") && (frame == 100 || frame == 101)) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
     } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统

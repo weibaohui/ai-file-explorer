@@ -267,6 +267,8 @@ typedef struct afe_ql {
     uint64_t gen;                   /* 每换一个要预览的项目加一；比它旧的后台结果都扔掉 */
     afe_job *job;                   /* 正在为它干活的后台任务，NULL 没有。换了项目就叫它别干了 */
     bool loading;                   /* 内容还在后台读 */
+    bool resync;                    /* 正在预览的这一项刚移到了废纸篓：列表重新读完以后换成光标落上的那一项 */
+    bool del_held;                  /* delete 键按着没松：松开以前不再删下一项 */
     /* 图片：一张贴图。PDF：现在显示的贴图在 pages 里 */
     cui_texture tex;  int tex_w, tex_h;
     afe_ql_page pages[AFE_QL_PAGES];
@@ -808,7 +810,10 @@ void afe_sidebar_drop_paths(afe_app *a, const char *const *paths, int count);
 /* 空格：开着就关；没开就预览光标所在的那一项（什么都没选中时提示一声）*/
 void afe_quicklook_toggle(afe_app *a);
 void afe_quicklook_close(afe_app *a);
-/* 面板开着时的按键（空格/esc 关闭，方向键换项目或翻页，+ - 0 1 缩放），别的按键都拦下。
+/* 面板开着的时候按 delete 键：正在预览的这一项移到废纸篓，不弹确认框；接着预览挨着的那一项
+ * （下一项，删的是最后一项就是上一项），文件夹空了就收起来。挪走的只有正在看的这一项 */
+void afe_quicklook_trash(afe_app *a);
+/* 面板开着时的按键（空格/esc 关闭，方向键换项目或翻页，+ - 0 1 缩放，delete 移到废纸篓），别的按键都拦下。
  * 要在其它快捷键之前调用 */
 void afe_quicklook_keys(cui_ctx *ui, afe_app *a);
 /* PDF 翻到第 page 页（1 起）；不在范围内就不动 */
