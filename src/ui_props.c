@@ -74,8 +74,6 @@ static void size_section(cui_ctx *ui, afe_app *a) {
                 afe_fmt_size(bytes, sz, sizeof sz);
                 with_commas((uint64_t)items, cnt, sizeof cnt);
                 cui_textf(ui, "正在统计…已经看了 %s 项，%s", cnt, sz);
-                cui_text(ui, "文件夹很大，或者在网络盘上时，要多等一会儿。关掉这个面板就不统计了",
-                         .size = 12, .color = CUI_COLOR_TEXT_MUTED);
             } else if (done) {
                 char sz[32], disk[32], bytes[32], files[32], dirs[32];
                 afe_fmt_size(ps->size.bytes, sz, sizeof sz);
@@ -87,15 +85,13 @@ static void size_section(cui_ctx *ui, afe_app *a) {
                     with_commas(ps->size.bytes, bytes, sizeof bytes);
                     cui_textf(ui, "%s（%s 字节，磁盘占用 %s）", sz, bytes, disk);
                 }
-                cui_textf(ui, "共 %s 个文件、%s 个文件夹，连各层子文件夹都算在内", files, dirs);
+                cui_textf(ui, "共 %s 个文件、%s 个文件夹", files, dirs);
                 if (ps->size.unreadable > 0) {
-                    snprintf(buf2, sizeof buf2, "有 %d 项没读到（没有权限，或者统计的时候它变了），没算在内",
-                             ps->size.unreadable);
+                    snprintf(buf2, sizeof buf2, "%d 项没读到，没算在内", ps->size.unreadable);
                     cui_text(ui, buf2, .size = 12, .color = CUI_COLOR_WARNING);
                 }
             } else {
-                cui_text(ui, "还没有统计。点右边的按钮，把里面所有的文件（连各层子文件夹）加起来",
-                         .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
+                cui_text(ui, "还没有统计", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
             }
         }
         if (a->selftest) ps->dbg_btn = cui_get_rect(ui, cui_make_id(ui, label));   /* 上一帧的矩形 */

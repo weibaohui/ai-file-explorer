@@ -172,7 +172,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_DELETE:     afe_delete(a); break;
     case AFE_M_CLOSE_TAB:                           /* 同访达：关掉开着的标签页；只剩这一张就关窗口（⌘W 从来如此）*/
         if (a->tab_count > 1) afe_close_tab(a, a->tab_active);
-        else cui_app_quit(NULL);
+        else if (!afe_native_resident_close_last()) cui_app_quit(NULL);   /* 常驻时收进状态栏，程序不退 */
         break;
     case AFE_M_COPY:       afe_clip_copy(a, false); break;
     case AFE_M_CUT:        afe_clip_copy(a, true); break;

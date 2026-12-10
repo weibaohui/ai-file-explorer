@@ -24,6 +24,7 @@
 
 @class AfeMenuTarget;
 @class AfeMenuDelegate;
+@class AfeStatusTarget;
 
 static NSWindow *g_window = nil;      /* CUI 建的窗口 */
 static NSView *g_view = nil;          /* 它的内容视图（CUIView）*/
@@ -32,6 +33,9 @@ static AfeMenuTarget *g_target = nil;
 static NSMenu *g_services = nil;      /* 「服务」子菜单只能建一次：AppKit 往里面填别家提供的服务 */
 static bool g_ctrl_held;              /* 上一记 ⌃ 点在这里被截了下来：它对应的松开也得在这里收，不然 CUI 以为左键一直按着 */
 static int g_ctrl_taken;             /* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
+static bool g_resident = false;       /* 常驻状态栏：程序坞里不放图标，关窗口只是收起来 */
+static NSStatusItem *g_status = nil;  /* 状态栏右上角的那个图标（常驻时才有）*/
+static AfeStatusTarget *g_status_target = nil;   /* 状态栏图标的点击目标（button.target 是弱引用，得自己持有）*/
 
 /* menu.c 的修饰键 ↔ NSEvent 的标志 */
 static NSEventModifierFlags mac_mods(unsigned m) {
@@ -104,6 +108,27 @@ static void append_system_items(NSMenu *menu) {
 @end
 
 static char kDelegateKey;    /* 代理只被菜单弱引用，挂在菜单上保住它 */
+
+/* 窗口代理：挡在 CUI 的窗口代理（cui_app_cocoa.m 的 CUIPlat）前面。CUI 把"关窗口"当成退出
+ * （windowShouldClose 里 running = false），常驻模式下这一下该是收起来，所以在代理里截住；
+ * 其余的代理方法原样转给 CUI 的那个。CUIPlat 由 app->plat 持有，这里弱引用它 */
+@interface AfeWinProxy : NSProxy
+@end
+@implementation AfeWinProxy {
+    __weak id _real;
+}
+- (instancetype)initWithReal:(id)real {
+    _real = real;
+    return self;
+}
+- (BOOL)windowShouldClose:(NSWindow *)w {
+    if (g_resident) { [w orderOut:nil]; return NO; }    /* 收进状态栏，程序接着跑 */
+    return [(id)_real windowShouldClose:w];
+}
+- (BOOL)respondsToSelector:(SEL)s { return [_real respondsToSelector:s]; }
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)s { return [(id)_real methodSignatureForSelector:s]; }
+- (void)forwardInvocation:(NSInvocation *)inv { [inv invokeWithTarget:_real]; }
+@end
 
 static NSMenu *make_menu(int menu, NSString *title) {
     NSMenu *m = [[NSMenu alloc] initWithTitle:title];
@@ -223,6 +248,63 @@ static void install_ctrl_click(void) {
     }];
 }
 
+/* 状态栏图标的点击目标：窗口开着而且是最前面的，收起来；否则调出来 */
+@interface AfeStatusTarget : NSObject
+@end
+@implementation AfeStatusTarget
+- (void)clicked:(id)sender {
+    (void)sender;
+    NSWindow *w = g_window;
+    if (!w) return;
+    if (w.isVisible && w.isKeyWindow) { [w orderOut:nil]; return; }
+    [NSApp activateIgnoringOtherApps:YES];
+    [w makeKeyAndOrderFront:nil];
+    if (g_app && g_app->ui) cui_request_redraw(g_app->ui);    /* 藏了一阵的窗口，回来先画一帧 */
+}
+@end
+
+/* 开或关常驻。开：应用换成就算 accessory 的激活策略（程序坞里不放图标、系统菜单栏里也不显示
+ * 本应用的菜单，快捷键照旧走 SetMainMenu 装进去的那套主菜单），状态栏右上角加一个文件夹图标；
+ * 关：换回普通应用，图标拿掉。设置里的开关（state.c 的 afe_set_resident）实时调它 */
+void afe_native_set_resident(bool on) {
+    @autoreleasepool {
+        if (!NSApp) return;
+        g_resident = on;
+        /* 只在真的要换的时候才调 setActivationPolicy：对一个本来就是 Regular 的应用再设一次
+         * Regular，AppKit 会打乱主菜单的状态，⌘ 组合键就认不到菜单项了（nkeyclose 踩过）*/
+        NSApplicationActivationPolicy want = on ? NSApplicationActivationPolicyAccessory
+                                                : NSApplicationActivationPolicyRegular;
+        if (NSApp.activationPolicy != want) [NSApp setActivationPolicy:want];
+        if (on && !g_status) {
+            g_status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
+            NSButton *b = g_status.button;
+            NSImage *icon = [NSImage imageWithSystemSymbolName:@"folder"
+                                          accessibilityDescription:@"AI 文件浏览器"];
+            if (icon) { icon.template = YES; b.image = icon; }
+            b.target = (g_status_target = [[AfeStatusTarget alloc] init]);   /* target 是 weak，自己持有 */
+            b.action = @selector(clicked:);
+            b.toolTip = @"AI 文件浏览器";
+        } else if (!on && g_status) {
+            [[NSStatusBar systemStatusBar] removeStatusItem:g_status];
+            g_status = nil;
+            g_status_target = nil;
+        }
+    }
+}
+
+/* ⌘W 关到最后一页（menu.c 的 AFE_M_CLOSE_TAB）：常驻时把窗口收起来就算了，返回 true 表示
+ * 这一下不用退出；不常驻返回 false，menu.c 照旧 cui_app_quit */
+bool afe_native_resident_close_last(void) {
+    if (!g_resident || !g_window) return false;
+    [g_window orderOut:nil];
+    return true;
+}
+
+bool afe_native_window_visible(void) { return g_window.isVisible; }
+
+/* 自测：常驻的原生这头换过去了没有（状态栏图标在、激活策略换过）*/
+bool afe_native_test_resident_active(void) { return g_resident && g_status != nil; }
+
 bool afe_native_init(cui_app *ca, afe_app *a) {
     @autoreleasepool {
         if (!NSApp || !ca) return false;
@@ -230,6 +312,14 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         g_view = g_window.contentView;
         g_app = a;
         install_menu_bar();
+        /* CUI 给窗口设了它自己的代理（windowShouldClose = 退出）。常驻模式要在这一下之前
+         * 拦住：换成我们的代理挡在前面，别的代理方法原样转过去。挂在窗口上保住代理 */
+        id real = g_window.delegate;
+        if (real) {
+            AfeWinProxy *proxy = (AfeWinProxy *)[[AfeWinProxy alloc] initWithReal:real];
+            objc_setAssociatedObject(g_window, &kDelegateKey, proxy, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            g_window.delegate = (id<NSWindowDelegate>)proxy;
+        }
         hide_title_bar();
         install_title_drag();
         install_ctrl_click();

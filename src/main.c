@@ -409,6 +409,10 @@ static void dump_view(afe_app *a, uint64_t frame) {
     }
     printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
     printf("SET show_perf=%d\n", a->show_perf);
+    printf("SET resident=%d\n", afe_resident_on(a));        /* 常驻状态栏开着没有 */
+    printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
+    printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
+    printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
     /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
      * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
      * 最近 60 帧里最慢的一帧、当前文件夹所在磁盘的可用空间（没有这项信息时最后一栏是 -1）*/
@@ -1115,6 +1119,16 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 122) cui_input_key(ui, CUI_KEY_NONE, false, 0);
     } else if (!strcmp(what, "nkeyclose")) {      /* 只剩一张标签页时按 ⌘W：关窗口（程序退出，截不到图）*/
         if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
+    } else if (!strcmp(what, "residentclose")) {  /* 常驻：⌘W 关最后一张只是把窗口收起来，程序还在（转储打得出来就是还活着）*/
+        if (frame == 5) a->dump_after = 150;
+        if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
+        if (frame == 62) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    } else if (!strcmp(what, "residentset")) {    /* 设置里的「常驻系统状态栏」：勾选框画出来了（dbg_resident 有矩形）。
+                                                   * 切换走真的 afe_set_resident（和勾选框同一个入口）：存盘 + 当场换
+                                                   * 激活策略。设置框按时间淡入，先等它稳；点选框的坐标是滚动区
+                                                   * 内容系的，合成鼠标点击对不上面板，所以不走点击 */
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 150; }
+        if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
     } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
         if (frame == 5) a->dump_after = 120;
         if (frame == 60) selftest_title_hits(a);
@@ -1813,10 +1827,16 @@ int main(int argc, char **argv) {
     /* 输入法的候选窗、系统菜单栏里的菜单是 macOS 按应用自己的外观画的：界面的明暗换了，它们也得跟着换。
      * 要排在 afe_native_init 后面——它记下了窗口 */
     afe_native_appearance(follow_system, theme == CUI_THEME_DARK);
+    /* 常驻状态栏：程序坞里不放图标、关窗口只是收起来（默认开着，设置里可以关）。
+     * 要排在 afe_native_init 后面——它把窗口代理换好了 */
+    afe_native_set_resident(afe_resident_on(&app));
 
     const char *selftest = getenv("AFE_SELFTEST");
     bool fonts_done = false;
     char title[512] = "";
+
+    /* 动画默认全关（对人是"飞快"）：第一帧之前就设，弹簧、渐变、过渡都一步到位 */
+    cui_set_reduced_motion(cui_app_ui(ca), !afe_anim_on(&app));
 
     while (cui_app_frame(ca)) {
         cui_ctx *ui = cui_app_ui(ca);

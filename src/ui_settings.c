@@ -82,13 +82,22 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
     if (!a->dlg_settings) return;
     afe_pane *p = afe_active(a);
 
-    cui_dialog(ui, "设置", &a->dlg_settings, .width = 560,
-               .description = "改了马上生效，关掉以后也记得住") {
+    cui_dialog(ui, "设置", &a->dlg_settings, .width = 560) {
         /* 正文放在能滚动的区域里。对话框最高只有窗口减 48 那么高，窗口矮的时候下半截会被截掉、够不着；
          * 现在能滚出来看，底下的「好」一直在 */
         cui_scroll(ui, .id = "setbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 6) {
+                /* 常驻放最顶上：不用滚动就看得见、点得着 */
+                bool resident = afe_resident_on(a);
+                if (cui_checkbox(ui, "常驻系统状态栏", &resident)) afe_set_resident(a, resident);
+                if (a->selftest) { a->dbg_resident = cui_get_rect(ui, cui_last_id(ui)); a->dbg_resident_id = cui_last_id(ui); }
+
+                cui_box(ui, .height = CUI_PX(8));
                 appearance_section(ui, a);      /* 外观：浅色还是深色、主题色 */
+
+                cui_box(ui, .height = CUI_PX(8));
+                bool anim = afe_anim_on(a);
+                if (cui_checkbox(ui, "动画效果", &anim)) afe_set_anim(a, anim);
 
                 cui_box(ui, .height = CUI_PX(8));
                 cui_label(ui, "在终端中打开");
@@ -123,13 +132,10 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                 char err[128];
                 const char *error = afe_command_check(a->set_cmd, err, sizeof err) ? NULL : err;
                 int flags = cui_input(ui, "termcmd", a->set_cmd, sizeof a->set_cmd,
-                                      .label = "命令", .error = error,
-                                      .hint = "{path} 会换成文件夹的路径。按空白拆成参数后直接执行，不经过 shell，"
-                                              "所以路径里有空格或引号也没关系");
+                                      .label = "命令", .error = error);
                 if (flags & (CUI_CHANGED | CUI_SUBMITTED)) save_command(a);
 
                 cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-                    cui_text(ui, "试的时候会真的把终端打开", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
                     cui_spacer(ui);
                     if (cui_button(ui, "用当前文件夹试一下", .icon = CUI_ICON_PLAY)) {
                         save_command(a);
@@ -142,15 +148,12 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
 
                 cui_box(ui, .height = CUI_PX(8));
                 cui_label(ui, "状态栏");
-                if (cui_checkbox(ui, "显示内存占用", &a->show_perf,
-                                 .description = "状态栏右下角的内存占用量。点它能看到本程序的 CPU 占用、读盘耗时、帧耗时和可用空间"))
-                    afe_set_show_perf(a, a->show_perf);
+                if (cui_checkbox(ui, "显示内存占用", &a->show_perf)) afe_set_show_perf(a, a->show_perf);
 
                 cui_box(ui, .height = CUI_PX(8));
                 cui_label(ui, "标签页");
                 bool restore = afe_session_restore_on(a);
-                if (cui_checkbox(ui, "启动时恢复上次的标签页", &restore,
-                                 .description = "记着上次开着哪些文件夹、哪些锁定了、是什么颜色"))
+                if (cui_checkbox(ui, "启动时恢复上次的标签页", &restore))
                     afe_settings_set(a, "session_restore", restore ? "1" : "0");
                 if (a->selftest) a->dbg_row[4] = cui_get_rect(ui, cui_last_id(ui));   /* 自测要去点它 */
 
