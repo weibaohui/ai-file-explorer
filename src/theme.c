@@ -21,6 +21,7 @@
 
 #include "afe.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -67,16 +68,30 @@ void afe_theme_apply(afe_app *a) {
     }
 }
 
+/* 存不进去时说一声。设置里的项数有上限（afe_settings_set 返回 false）：新加的一项存不下来，
+ * 已经在的项照常能改、能删 */
+static void note_full(afe_app *a, const char *what) {
+    char msg[128];
+    snprintf(msg, sizeof msg, "设置里的项数到上限了，%s存不下来：删掉几条不用的设置再试", what);
+    afe_note(a, msg, CUI_TONE_WARNING);
+}
+
 void afe_theme_set(afe_app *a, int mode) {
     if (mode < 0 || mode >= AFE_THEME_COUNT) mode = AFE_THEME_SYSTEM;
-    afe_settings_set(a, "theme", mode == AFE_THEME_SYSTEM ? "" : k_modes[mode]);   /* 默认的不存 */
-    afe_theme_apply(a);
+    /* 存不进去就不换：换了就和存着的不一样，设置框里标的、下次启动用的都还是原来那种 */
+    if (afe_settings_set(a, "theme", mode == AFE_THEME_SYSTEM ? "" : k_modes[mode]))   /* 默认的不存 */
+        afe_theme_apply(a);
+    else
+        note_full(a, "明暗");
 }
 
 void afe_theme_set_accent(afe_app *a, cui_accent accent) {
     if ((int)accent < 0 || accent >= CUI_ACCENT_COUNT) accent = AFE_ACCENT_DEFAULT;
-    afe_settings_set(a, "accent", accent == AFE_ACCENT_DEFAULT ? "" : cui_accent_name(accent));
-    if (a->ui) cui_set_accent(a->ui, accent);
+    if (afe_settings_set(a, "accent", accent == AFE_ACCENT_DEFAULT ? "" : cui_accent_name(accent))) {
+        if (a->ui) cui_set_accent(a->ui, accent);
+    } else {
+        note_full(a, "主题色");
+    }
 }
 
 /* 代表每种主题色的色块画成什么颜色：CUI 里那种主题色在那种明暗下的值，浅色一行、深色一行，下标是 cui_accent 减一

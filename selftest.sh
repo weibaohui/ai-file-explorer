@@ -566,6 +566,24 @@ check "$(setting "$out" theme)|$(propf "$out" accent 1)" "dark 1|rose" "设置�
 printf 'theme = purple\naccent = chartreuse\n' >> "$SANDBOX/settings.conf"   # 同一项出现两次，以后面的为准
 out=$(run none "$SRC")
 check "$(setting "$out" theme | cut -d' ' -f1)|$(propf "$out" accent 1)" "system|blue" "写得不对的按默认的算：跟着系统、蓝色"
+# 设置里的项数有上限（64 项，一条打开方式的规则占一项）。满了以后新加的一项存不下来：这时不换（换了就和存着的不一样），
+# 说一声；已经在里的项照常能改
+full_conf() {                                              # 写满 $1 项打开方式的规则
+    i=0
+    while [ "$i" -lt "$1" ]; do printf 'open.r%02d = /Applications/X%02d.app\n' "$i" "$i"; i=$((i + 1)); done
+}
+{ full_conf 64; } > "$SANDBOX/settings.conf"               # 64 项，没有 theme、accent
+out=$(run themedark "$SRC" 160)
+check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "设置里的项数到上限了：明暗存不下来，就不换"
+check "$(note_of "$out")" "设置里的项数到上限了，明暗存不下来：删掉几条不用的设置再试" "并且说一声"
+out=$(run accentgreen "$SRC" 160)
+check "$(propf "$out" accent 1)|$(grep -c '^accent = ' "$SANDBOX/settings.conf")" "blue|0" "主题色也一样：存不下来就不换"
+check "$(note_of "$out")" "设置里的项数到上限了，主题色存不下来：删掉几条不用的设置再试" "（说一声的也是主题色这句）"
+{ full_conf 63; printf 'theme = light\n'; } > "$SANDBOX/settings.conf"   # 同样是 64 项，可 theme 已经在里头了
+out=$(run themedark "$SRC" 160)
+check "$(setting "$out" theme)|$(sed -n 's/^theme = //p' "$SANDBOX/settings.conf")" "dark 1|dark" "已经在里的项照常能改"
+out=$(run themesystem "$SRC" 160)
+check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
 echo "配置文件放在个人文件夹下的 .ai-file-explorer 里；原来放在 ~/Library/Application Support/ai-file-explorer/ 的，头一回启动时挪过来"
