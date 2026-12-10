@@ -1,0 +1,147 @@
+/*
+ * ai_journal.c —— 操作记录：改盘上的东西以前先落一笔
+ *
+ * 一次任务一份 JSON，放在 ~/.ai-file-explorer/ai-tasks/<任务编号>.json：每一项原来的名字、
+ * 新的名字、模型的理由、文件的身份（设备号、inode、大小、修改时间）和做到了哪一步。
+ * 动手以前先写一份全是「待办」的，之后每改一项再写一次，撤销也一样。这样改到一半断电、
+ * 被强制退出，都能对着记录知道改到了哪一步、把改过的改回去（第一版还不在界面里做这件事，
+ * 记录先留着，历史和恢复界面是下一阶段的）。
+ *
+ * 写不下来就不动任何文件。写法是先写临时文件、fsync、再改名顶替，不会留下半份。
+ * 文件里只有名字，没有密钥、没有正文。最多留 50 份，多的从最旧的删起。
+ */
+#include "ai_internal.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
+#include <yyjson.h>
+
+bool afe_ai_journal_dir(char *out, size_t cap) {
+    const char *e = getenv("AFE_AI_TASKS_DIR");         /* 自测把它指到沙盒里 */
+    if (e && *e) { snprintf(out, cap, "%s", e); return true; }
+    const char *home = getenv("HOME");
+    snprintf(out, cap, "%s/.ai-file-explorer/ai-tasks", home ? home : "");
+    return home && *home;
+}
+
+static const char *status_name(int s) {
+    switch (s) {
+    case AFE_AI_S_PENDING: return "pending";
+    case AFE_AI_S_DONE: return "done";
+    case AFE_AI_S_FAILED: return "failed";
+    case AFE_AI_S_SKIPPED: return "skipped";
+    case AFE_AI_S_UNDONE: return "undone";
+    case AFE_AI_S_UNDO_FAILED: return "undo_failed";
+    default: return "?";
+    }
+}
+
+static int by_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+
+/* 记录太多时把最旧的删掉。文件名是「t-< unix 秒 >-<序号>.json」，按名字排就是按时间排 */
+static void prune(const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    char (*names)[64] = calloc(1024, sizeof *names);
+    int n = 0;
+    struct dirent *e;
+    if (names) {
+        while ((e = readdir(d)) && n < 1024) {
+            size_t l = strlen(e->d_name);
+            if (l <= 5 || l >= 64 || strcmp(e->d_name + l - 5, ".json")) continue;
+            snprintf(names[n++], sizeof *names, "%s", e->d_name);
+        }
+    }
+    closedir(d);
+    if (!names || n <= AFE_AI_JOURNAL_MAX) { free(names); return; }
+    qsort(names, (size_t)n, sizeof *names, by_name);
+    for (int i = 0; i < n - AFE_AI_JOURNAL_MAX; i++) {
+        char path[AFE_PATH_MAX];
+        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        (void)unlink(path);
+    }
+    free(names);
+}
+
+static int write_all(int fd, const char *s, size_t n) {
+    while (n) {
+        ssize_t w = write(fd, s, n);
+        if (w < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        s += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+#define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
+
+bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
+                         char *file_out, size_t cap, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    char dir[AFE_PATH_MAX];
+    if (!afe_ai_journal_dir(dir, sizeof dir)) { SAY("找不到个人文件夹，操作记录没地方放"); return false; }
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) { SAY("建不了放操作记录的文件夹（%s）", strerror(errno)); return false; }
+
+    yyjson_mut_doc *md = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *jroot = yyjson_mut_obj(md), *ops = yyjson_mut_arr(md);
+    yyjson_mut_doc_set_root(md, jroot);
+    yyjson_mut_obj_add_str(md, jroot, "id", id);
+    yyjson_mut_obj_add_str(md, jroot, "root", root);
+    yyjson_mut_obj_add_str(md, jroot, "state", state);
+    yyjson_mut_obj_add_int(md, jroot, "time", (int64_t)time(NULL));
+    for (int i = 0; i < n && md && jroot && ops; i++) {
+        const afe_ai_row *r = &rows[i];
+        yyjson_mut_val *o = yyjson_mut_obj(md);
+        if (!o) break;
+        yyjson_mut_obj_add_str(md, o, "from", r->from);
+        yyjson_mut_obj_add_str(md, o, "to", r->to);
+        yyjson_mut_obj_add_str(md, o, "reason", r->reason ? r->reason : "");
+        if (r->have_fp) {
+            yyjson_mut_val *fp = yyjson_mut_obj(md);
+            yyjson_mut_obj_add_int(md, fp, "dev", (int64_t)r->fp.dev);
+            yyjson_mut_obj_add_uint(md, fp, "ino", (uint64_t)r->fp.ino);
+            yyjson_mut_obj_add_int(md, fp, "size", (int64_t)r->fp.size);
+            yyjson_mut_obj_add_int(md, fp, "mtime_s", r->fp.mtime_s);
+            yyjson_mut_obj_add_int(md, fp, "mtime_ns", (int64_t)r->fp.mtime_ns);
+            yyjson_mut_obj_add_val(md, o, "fp", fp);
+        }
+        yyjson_mut_obj_add_str(md, o, "status", status_name(r->status));
+        yyjson_mut_obj_add_str(md, o, "error", r->error ? r->error : "");
+        yyjson_mut_arr_append(ops, o);
+    }
+    if (md && jroot && ops) yyjson_mut_obj_add_val(md, jroot, "ops", ops);
+    char *json = md ? yyjson_mut_write(md, YYJSON_WRITE_PRETTY, NULL) : NULL;
+    yyjson_mut_doc_free(md);
+    if (!json) { SAY("内存不够，写不出操作记录"); return false; }
+
+    char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
+    snprintf(file, sizeof file, "%s/%s.json", dir, id);
+    snprintf(tmp, sizeof tmp, "%s.tmp", file);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    bool ok = fd >= 0;
+    if (ok) {
+        ok = write_all(fd, json, strlen(json)) == 0 && fsync(fd) == 0;
+        if (close(fd) != 0) ok = false;
+    }
+    if (ok && rename(tmp, file) != 0) ok = false;
+    free(json);
+    if (!ok) {
+        int e = errno;
+        (void)unlink(tmp);
+        SAY("操作记录写不进 %s（%s）", dir, strerror(e));
+        return false;
+    }
+    prune(dir);
+    if (file_out && cap) snprintf(file_out, cap, "%s", file);
+    return true;
+}

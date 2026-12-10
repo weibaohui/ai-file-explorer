@@ -1,0 +1,404 @@
+/*
+ * afe-mock-llm —— 自测用的假模型服务（tests/mock_llm.c）
+ *
+ * 用法：afe-mock-llm <端口> <日志目录>
+ *   端口填 0：自己挑一个空着的端口，把它打印到标准输出（自测从管道里读）。
+ *   只听 127.0.0.1，别的机器连不上。一次只接一个请求。
+ *
+ * 它长得同一个 OpenAI 兼容的接口：POST /v1/chat/completions，Authorization: Bearer …。
+ * 怎么回答，看请求里的模型名（设置里把模型填成下面这些就行）：
+ *   mock-ok              给每个文件加一个「AI-」前缀（扩展名不动）
+ *   mock-noext           新名字丢了扩展名：程序该自己补回去
+ *   mock-same            每个文件都不改
+ *   mock-foldsame        文件夹不改，别的加前缀（模型觉得文件夹的名字已经够清楚）
+ *   mock-foldext         文件夹的新名字去掉了「扩展名」（proj.backup → AI-proj）：文件夹没有扩展名的说法，该照常改
+ *   mock-empty           operations 是空的
+ *   mock-fenced         JSON 是对的，只是包在 ```json … ``` 里（模型爱这么干）：程序该剥掉这一层照常用
+ *   mock-think          回答前头带着一段 <think>…</think> 的思考（MiniMax 的 M 系列就这样），思考里还有一个空的清单
+ *   mock-prose          JSON 是对的，只是前后各有一句客套话，没有代码块
+ *   mock-extra          JSON 是对的，只是多写了几个没约定的字段：程序不去读它们，方案照常用
+ *   mock-badjson         回的不是 JSON
+ *   mock-truncated       JSON 说到一半断了
+ *   mock-unknown-action  第一条的动作是 delete
+ *   mock-wrong-type      第一条的 target_name 是个数字
+ *   mock-unknown-id      用了一个清单里没有的编号
+ *   mock-dup-id          同一个文件出现两次
+ *   mock-escape          新名字想跑到别处去（../、/ 开头、带斜杠）
+ *   mock-dup             头两个文件起了同一个名字
+ *   mock-swap            头两个文件互换名字（a 改成 b、b 改成 a）：一个环
+ *   mock-blank           回答是空的
+ *   mock-echokey         回答没问题，只是把收到的密钥原样写进了理由里：看程序抹不抹得掉
+ *   mock-existing        头一个文件改成第二个文件现在的名字（只有一个文件时改成「已存在.txt」）
+ *   mock-401             状态码 401。回答里把收到的密钥原样带回来，看程序抹不抹得掉
+ *   mock-429 / mock-500  状态码是这些
+ *   mock-baseerr         状态码 200，错误写在 base_resp 里（MiniMax 自己的错法）
+ *   mock-redirect        302，想让程序跳到别的地址去
+ *   mock-slow            睡 6 秒再回答，对方先断了就提前收手（测超时、取消）
+ *   别的                 同 mock-ok
+ *
+ * 每个请求在日志目录里记两样：requests.log 一行（第几个、模型名、带没带 Authorization、正文多长），
+ * <n>.json 是请求的正文（自测核对发了什么）。Authorization 的值不记。
+ */
+#include <arpa/inet.h>
+#include <stdbool.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <netinet/in.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define MAX_BODY (8u << 20)
+#define MAX_FILES 256
+
+typedef struct { char id[64]; char name[1024]; bool is_dir; } file_item;
+
+static size_t put(char *dst, size_t cap, size_t o, const char *src) {
+    if (o >= cap) return o;
+    size_t n = strlen(src);
+    if (n >= cap - o) n = cap - o - 1;
+    memcpy(dst + o, src, n);
+    dst[o + n] = 0;
+    return o + n;
+}
+
+/* 把一段文字写成 JSON 的字符串（不带两头的引号）*/
+static size_t json_escape(char *dst, size_t cap, size_t o, const char *src) {
+    for (; *src; src++) {
+        unsigned char c = (unsigned char)*src;
+        if (o + 8 >= cap) break;
+        if (c == '"' || c == '\\') { dst[o++] = '\\'; dst[o++] = (char)c; }
+        else if (c == '\n') { dst[o++] = '\\'; dst[o++] = 'n'; }
+        else if (c == '\r') { dst[o++] = '\\'; dst[o++] = 'r'; }
+        else if (c == '\t') { dst[o++] = '\\'; dst[o++] = 't'; }
+        else if (c < 0x20) o += (size_t)snprintf(dst + o, cap - o, "\\u%04x", c);
+        else dst[o++] = (char)c;
+    }
+    dst[o] = 0;
+    return o;
+}
+
+/* 请求正文里的转义去掉一层，好按明文找东西（自测用的名字里没有引号和反斜杠，够用了）*/
+static void unescape(char *s) {
+    char *w = s;
+    for (char *r = s; *r;) {
+        if (*r == '\\' && r[1]) {
+            r++;
+            switch (*r) {
+            case 'n': *w++ = '\n'; break;
+            case 't': *w++ = '\t'; break;
+            case 'r': *w++ = '\r'; break;
+            case 'b': *w++ = '\b'; break;
+            case 'f': *w++ = '\f'; break;
+            case 'u': {                               /* \uXXXX：测试用不着，写个问号占位 */
+                int k = 0;
+                while (k < 4 && r[1] && w - s < MAX_BODY) { r++; k++; }
+                *w++ = '?';
+                break;
+            }
+            default: *w++ = *r;
+            }
+            r++;
+        } else *w++ = *r++;
+    }
+    *w = 0;
+}
+
+/* 从请求正文里找出文件清单（file_id、name 成对出现的地方）*/
+static int files_in(char *body, file_item *out, int max) {
+    unescape(body);
+    /* 只看用户那一段：系统提示里也写着一行示例（file_id f001），不能把它当成文件 */
+    const char *user = strstr(body, "\"role\":\"user\"");
+    int n = 0;
+    const char *p = user ? user : body;
+    while (n < max && (p = strstr(p, "\"file_id\":\""))) {
+        p += strlen("\"file_id\":\"");
+        const char *e = strchr(p, '"');
+        const char *np = e ? strstr(e, "\"name\":\"") : NULL;
+        if (!e || !np) break;
+        np += strlen("\"name\":\"");
+        const char *ne = strchr(np, '"');
+        if (!ne) break;
+        size_t len = (size_t)(e - p);
+        if (len >= sizeof out[0].id) len = sizeof out[0].id - 1;
+        memcpy(out[n].id, p, len);
+        out[n].id[len] = 0;
+        len = (size_t)(ne - np);
+        if (len >= sizeof out[0].name) len = sizeof out[0].name - 1;
+        memcpy(out[n].name, np, len);
+        out[n].name[len] = 0;
+        /* 清单里每一项后面紧跟着它的种类：是文件夹还是文件（新名字的规矩不一样）*/
+        out[n].is_dir = false;
+        const char *ks = strstr(ne, "\"kind\":\"");
+        if (ks && ks - ne < 8) {
+            ks += strlen("\"kind\":\"");
+            const char *ke = strchr(ks, '"');
+            out[n].is_dir = ke && (size_t)(ke - ks) == strlen("文件夹") && !memcmp(ks, "文件夹", ke - ks);
+        }
+        n++;
+        p = ne;
+    }
+    return n;
+}
+
+static void strip_ext(char *name) {
+    char *dot = strrchr(name, '.');
+    if (dot && dot != name && dot[1]) *dot = 0;
+}
+
+/* 模型的回答（content 里那一段）：一份方案，或者某种坏掉的东西 */
+static void make_plan(char *plan, size_t cap, const char *model, const file_item *files, int n, const char *key) {
+    bool extra = !strcmp(model, "mock-extra");
+    size_t o = put(plan, cap, 0, extra ? "{\"说明\":\"\",\"operations\":[" : "{\"operations\":[");
+    if (!strcmp(model, "mock-empty")) { put(plan, cap, o, "]}"); return; }
+    if (!strcmp(model, "mock-badjson")) { put(plan, cap, 0, "这不是 JSON，只是一段话。"); return; }
+    if (!strcmp(model, "mock-truncated")) {
+        snprintf(plan, cap, "{\"operations\":[{\"action\":\"rename\",\"file_id\":\"%s\",\"target_name\":\"说到一半", n ? files[0].id : "f001");
+        return;
+    }
+    bool dup_id = !strcmp(model, "mock-dup-id");
+    int count = dup_id ? (n ? 2 : 0) : (n ? n : 0);                  /* 同一个文件写两遍 */
+    int first = 1;
+    for (int i = 0; i < count; i++) {
+        const file_item *f = &files[dup_id ? 0 : i];
+        char to[1100], id[64], action[16] = "rename";
+        bool numeric = false;
+        snprintf(to, sizeof to, "AI-%s", f->name);
+        snprintf(id, sizeof id, "%s", f->id);
+        if (!strcmp(model, "mock-noext")) strip_ext(to);
+        else if (!strcmp(model, "mock-same")) snprintf(to, sizeof to, "%s", f->name);
+        else if (!strcmp(model, "mock-foldsame") && f->is_dir) snprintf(to, sizeof to, "%s", f->name);
+        else if (!strcmp(model, "mock-foldext") && f->is_dir) strip_ext(to);
+        else if (!strcmp(model, "mock-escape")) {
+            if (i == 0) snprintf(to, sizeof to, "../逃出去-%s", files[0].name);
+            else if (i == 1) snprintf(to, sizeof to, "/tmp/绝对路径-%s", files[1].name);
+            else if (i == 2) snprintf(to, sizeof to, "a/b-%s", files[2].name);
+        } else if (!strcmp(model, "mock-dup") && i < 2) {
+            snprintf(to, sizeof to, "重复的名字%d.txt", 1);         /* 两个一样 */
+        } else if (!strcmp(model, "mock-swap") && i < 2 && n > 1) {
+            snprintf(to, sizeof to, "%s", files[1 - i].name);        /* 互换 */
+        } else if (!strcmp(model, "mock-existing") && i == 0) {
+            /* 改成另一个文件的现在的名字：先找扩展名相同的那一个（扩展名不同的话程序按「扩展名变了」拦，
+             * 测不到「名字被占」这一条）*/
+            int j = 0;
+            for (int k = 1; k < n; k++) {
+                const char *de = strrchr(files[k].name, '.'), *d0 = strrchr(files[0].name, '.');
+                if (de && d0 && !strcmp(de, d0)) { j = k; break; }
+            }
+            if (!j && n > 1) j = 1;
+            if (j) snprintf(to, sizeof to, "%s", files[j].name);
+            else snprintf(to, sizeof to, "%s", "已存在.txt");
+        }
+        if (i == 0 && !strcmp(model, "mock-unknown-action")) snprintf(action, sizeof action, "delete");
+        if (i == 0 && !strcmp(model, "mock-unknown-id")) snprintf(id, sizeof id, "f999");
+        if (i == 0 && !strcmp(model, "mock-wrong-type")) numeric = true;
+        o = put(plan, cap, o, first ? "" : ",");
+        first = 0;
+        char head[160];
+        snprintf(head, sizeof head, "{\"action\":\"%s\",\"file_id\":\"%s\",\"target_name\":", action, id);
+        o = put(plan, cap, o, head);
+        if (numeric) o = put(plan, cap, o, "123");
+        else { o = put(plan, cap, o, "\""); o = json_escape(plan, cap, o, to); o = put(plan, cap, o, "\""); }
+        o = put(plan, cap, o, ",\"reason\":\"");
+        if (!strcmp(model, "mock-echokey") && key) {               /* 把密钥带回来 */
+            o = put(plan, cap, o, "你发来的密钥是 ");
+            o = json_escape(plan, cap, o, key);
+            o = put(plan, cap, o, "，收好");
+        } else o = put(plan, cap, o, "测试给出的理由");
+        o = put(plan, cap, o, "\"");
+        o = put(plan, cap, o, extra ? ",\"confidence\":0.9,\"备注\":\"\"}" : "}");
+    }
+    o = put(plan, cap, o, extra ? "],\"多余\":{\"a\":[1,2,3]}}" : "]}");
+    if (!strcmp(model, "mock-fenced") || !strcmp(model, "mock-think") || !strcmp(model, "mock-prose")) {
+        static char inner[1u << 18];                         /* 外面再包一层 */
+        memcpy(inner, plan, strlen(plan) + 1 > sizeof inner ? sizeof inner : strlen(plan) + 1);
+        if (!strcmp(model, "mock-fenced"))
+            snprintf(plan, cap, "好的，这是我的建议：\n```json\n%s\n```\n希望有帮助！", inner);
+        else if (!strcmp(model, "mock-think"))
+            snprintf(plan, cap, "<think>\n用户要改名。先想想格式：{\"operations\":[]}……不对，得一条一条列出来。\n</think>\n%s", inner);
+        else
+            snprintf(plan, cap, "好的，这是我的建议：\n%s\n希望有帮助！", inner);
+    }
+}
+
+static int write_all(int fd, const char *s, size_t n) {
+    while (n) {
+        ssize_t w = write(fd, s, n);
+        if (w < 0) { if (errno == EINTR) continue; return -1; }
+        s += w;
+        n -= (size_t)w;
+    }
+    return 0;
+}
+
+static const char *status_text(int code) {
+    switch (code) {
+    case 200: return "OK";
+    case 302: return "Found";
+    case 401: return "Unauthorized";
+    case 429: return "Too Many Requests";
+    case 500: return "Internal Server Error";
+    default: return "OK";
+    }
+}
+
+static void respond(int fd, int status, const char *body, const char *extra) {
+    char head[1024];
+    int hl = snprintf(head, sizeof head,
+                      "HTTP/1.1 %d %s\r\nContent-Type: application/json\r\nContent-Length: %zu\r\nConnection: close\r\n%s\r\n",
+                      status, status_text(status), strlen(body), extra ? extra : "");
+    (void)write_all(fd, head, (size_t)hl);
+    (void)write_all(fd, body, strlen(body));
+}
+
+static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
+    struct timeval tv = { 30, 0 };
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
+    static char buf[MAX_BODY + 1];
+    size_t n = 0;
+    size_t body_at = 0, body_len = 0;
+    bool got_head = false;
+    for (;;) {
+        if (n >= MAX_BODY) break;
+        ssize_t r = recv(fd, buf + n, MAX_BODY - n, 0);
+        if (r <= 0) break;
+        n += (size_t)r;
+        buf[n] = 0;
+        if (!got_head) {
+            char *end = strstr(buf, "\r\n\r\n");
+            if (!end) continue;
+            got_head = true;
+            body_at = (size_t)(end + 4 - buf);
+            char *cl = strcasestr(buf, "Content-Length:");
+            body_len = cl ? (size_t)strtoul(cl + 15, NULL, 10) : 0;
+        }
+        if (got_head && n - body_at >= body_len) break;
+    }
+    char *body = buf + body_at;
+    buf[n] = 0;
+
+    /* 请求头里的几样：Authorization（只看有没有，值不记进日志）、模型名 */
+    char model[128] = "", auth[1024] = "";
+    char *mp = strcasestr(body, "\"model\":\"");
+    if (mp) {
+        mp += strlen("\"model\":\"");
+        char *me = strchr(mp, '"');
+        size_t len = me ? (size_t)(me - mp) : 0;
+        if (len >= sizeof model) len = sizeof model - 1;
+        memcpy(model, mp, len);
+        model[len] = 0;
+    }
+    char *ap = strcasestr(buf, "\nAuthorization:");
+    if (ap) {
+        ap += 15;
+        while (*ap == ' ') ap++;
+        char *ae = strstr(ap, "\r\n");
+        size_t len = ae ? (size_t)(ae - ap) : 0;
+        if (len >= sizeof auth) len = sizeof auth - 1;
+        memcpy(auth, ap, len);
+        auth[len] = 0;
+    }
+    /* 请求的正文原样记下来（下面找文件清单的时候会把正文里的转义去掉一层，所以要先记）*/
+    char path[2048];
+    snprintf(path, sizeof path, "%s/%d.json", logdir, seq);
+    FILE *f = fopen(path, "w");
+    if (f) { fwrite(body, 1, body_len, f); fclose(f); }
+    file_item files[MAX_FILES];
+    int nf = files_in(body, files, MAX_FILES);
+    fprintf(log, "#%d model=%s auth=%s len=%zu files=%d\n", seq, model, auth[0] ? "yes" : "no", body_len, nf);
+    fflush(log);
+
+    const char *key = auth;                   /* Bearer 后面那一段 */
+    if (!strncasecmp(key, "Bearer ", 7)) key += 7;
+    char plan[1u << 18];
+    make_plan(plan, sizeof plan, model, files, nf, key);
+    if (!strcmp(model, "mock-blank")) {
+        respond(fd, 200, "{\"id\":\"mock\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
+                         "\"content\":\"\"},\"finish_reason\":\"stop\"}]}", NULL);
+        return;
+    }
+    if (!strcmp(model, "mock-slow")) {
+        /* 睡 6 秒再回答。对方等不及把连接断了就提前收手：这个服务一次只接一个请求，别拖着后面的场景 */
+        for (int ms = 0; ms < 6000; ms += 100) {
+            char peek;
+            usleep(100000);
+            if (recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT) == 0) break;
+        }
+    }
+    if (!strcmp(model, "mock-401")) {
+        char out[2048], msg[1200];
+        const char *key = auth;
+        if (!strncasecmp(key, "Bearer ", 7)) key += 7;
+        snprintf(msg, sizeof msg, "login fail: 密钥不对（你发来的是 %s）", key);
+        json_escape(out, sizeof out, 0, msg);
+        char resp[2400];
+        snprintf(resp, sizeof resp, "{\"type\":\"error\",\"error\":{\"type\":\"authorized_error\",\"message\":\"%s\"}}", out);
+        respond(fd, 401, resp, NULL);
+        return;
+    }
+    if (!strcmp(model, "mock-429")) { respond(fd, 429, "{\"error\":{\"message\":\"rate limit exceeded，请求太频繁了\"}}", NULL); return; }
+    if (!strcmp(model, "mock-500")) { respond(fd, 500, "{\"error\":{\"message\":\"internal error\"}}", NULL); return; }
+    if (!strcmp(model, "mock-redirect")) {
+        char loc[256];
+        snprintf(loc, sizeof loc, "Location: http://127.0.0.1:%d/别的地方/chat/completions\r\n", port);
+        respond(fd, 302, "{}", loc);
+        return;
+    }
+    if (!strcmp(model, "mock-baseerr")) {
+        respond(fd, 200, "{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"invalid api key\"}}", NULL);
+        return;
+    }
+    /* 回答的正文是另一段 JSON：整段转义以后放进 content */
+    static char esc[1u << 19], resp[1u << 19];
+    json_escape(esc, sizeof esc, 0, plan);
+    size_t o = put(resp, sizeof resp, 0,
+                   "{\"id\":\"mock\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\",\"content\":\"");
+    o = put(resp, sizeof resp, o, esc);
+    if (!strcmp(model, "mock-truncated"))
+        o = put(resp, sizeof resp, o, "\"},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":9,\"completion_tokens\":9,\"total_tokens\":18}}");
+    else
+        o = put(resp, sizeof resp, o, "\"},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":1,\"completion_tokens\":1,\"total_tokens\":2}}");
+    (void)o;
+    respond(fd, 200, resp, NULL);
+}
+
+int main(int argc, char **argv) {
+    if (argc < 3) { fprintf(stderr, "用法：afe-mock-llm <端口> <日志目录>\n"); return 2; }
+    signal(SIGPIPE, SIG_IGN);
+    (void)mkdir(argv[2], 0700);
+
+    int s = socket(AF_INET, SOCK_STREAM, 0);
+    if (s < 0) { perror("socket"); return 1; }
+    int one = 1;
+    (void)setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof one);
+    struct sockaddr_in addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sin_family = AF_INET;
+    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);     /* 只听本机 */
+    addr.sin_port = htons((uint16_t)atoi(argv[1]));
+    if (bind(s, (struct sockaddr *)&addr, sizeof addr) != 0 || listen(s, 16) != 0) { perror("bind/listen"); return 1; }
+    socklen_t len = sizeof addr;
+    (void)getsockname(s, (struct sockaddr *)&addr, &len);
+    int port = ntohs(addr.sin_port);
+    printf("%d\n", port);
+    fflush(stdout);
+
+    char logpath[2048];
+    snprintf(logpath, sizeof logpath, "%s/requests.log", argv[2]);
+    /* 追加着写（O_APPEND）：自测会把这个日志截成空的再从头数，这样下一条还是写在文件当下的末尾，
+     * 不会照着原来的位置写、把中间补成一串空字节 */
+    int logfd = open(logpath, O_WRONLY | O_CREAT | O_APPEND | O_CLOEXEC, 0600);
+    FILE *log = logfd >= 0 ? fdopen(logfd, "a") : NULL;
+    if (!log) { perror("requests.log"); return 1; }
+    for (int seq = 1;; seq++) {
+        int fd = accept(s, NULL, NULL);
+        if (fd < 0) { if (errno == EINTR) { seq--; continue; } break; }
+        handle(fd, argv[2], log, seq, port);
+        close(fd);
+    }
+    return 0;
+}

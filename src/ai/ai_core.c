@@ -1,0 +1,105 @@
+/*
+ * ai_core.c —— AI 模块对外的入口：建、放、每帧接进根布局、自测的转储
+ *
+ * 模块里的状态都收在一个 afe_ai 里（afe_app.ai）。界面别的地方只在四个地方碰到它：
+ * 标题栏的按钮（afe_ai_toolbar）、行的右键菜单（afe_ai_menu）、设置框（afe_ai_settings）、
+ * 根布局最后的那一块（afe_ai_frame）。没开面板的时候这些地方什么都不画，
+ * 界面同没带 AI 的构建一模一样。
+ *
+ * 空闲：面板开着但没有任务在跑的时候，这里不申请任何唤醒，事件循环照常睡眠。
+ * 只有后台任务在跑的那一会儿才由任务那套机制定时醒来看进度。
+ */
+#include "ai_internal.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void afe_ai_init(afe_app *a) {
+    afe_ai *ai = calloc(1, sizeof *ai);
+    if (!ai) return;                 /* 建不出来就当这次没带 AI：菜单里的入口是灰的，别的照常 */
+    ai->opt_strategy = AFE_AI_STRAT_PLAIN;
+    a->ai = ai;
+}
+
+void afe_ai_release(afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    /* 还在跑的叫停。进程都要退出了，它们的收尾不会再跑：请求、任务连同它们各一份的拷贝就不放了。
+     * 改名改到一半的那一个：等它把手上的这一项做完、操作记录跟上再走（最多等两秒） */
+    if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }
+    if (ai->ping) { afe_job_cancel(ai->ping); afe_job_unwatch(ai->ping); ai->ping = NULL; }
+    afe_ai_workers_wait(2000);
+    afe_ai_task_free(ai->task);
+    free(ai);
+    a->ai = NULL;
+}
+
+void afe_ai_frame(cui_ctx *ui, afe_app *a) {
+    if (a->ai && a->ai->panel) afe_ai_panel(ui, a);
+}
+
+void afe_ai_toolbar(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    cui_box(ui, .id = "aibtn", .dir = CUI_STACK) {     /* 套一层：拖窗口的判断（afe_title_blank）要知道它占哪儿 */
+        if (cui_icon_button(ui, CUI_ICON_SPARKLES, .tooltip = "AI 面板：让模型帮选中的项目起名字", .selected = ai->panel))
+            afe_ai_panel_toggle(a);
+    }
+    ai->dbg_btn = cui_get_rect(ui, cui_make_id(ui, "aibtn"));
+}
+
+cui_rect afe_ai_button_rect(const afe_app *a) {
+    return a->ai ? a->ai->dbg_btn : (cui_rect){ 0, 0, 0, 0 };
+}
+
+bool afe_ai_busy(const afe_app *a) {
+    const afe_ai *ai = a->ai;
+    return ai && ai->task && ai->task->state == AFE_AI_EXECUTING;
+}
+
+static void set_str(const char *key, const char *value) { printf("SET %s=%s\n", key, value); }
+static void set_int(const char *key, long value) { printf("SET %s=%ld\n", key, value); }
+
+/* 自测的转储。密钥本身不打印，只说有没有、多长 */
+void afe_ai_dump(const afe_app *a) {
+    const afe_ai *ai = a->ai;
+    if (!ai) { set_str("ai", "off"); return; }
+    afe_ai_cfg c;
+    afe_ai_cfg_load(a, &c);
+    char host[256] = "";
+    bool url_ok = afe_ai_url_check(c.url, host, sizeof host, NULL, 0);
+    set_int("ai.enabled", c.enabled);
+    set_str("ai.url", c.url);
+    set_str("ai.model", c.model);
+    set_str("ai.host", url_ok ? host : "!");
+    set_int("ai.keylen", c.key[0] ? (long)strlen(c.key) : 0);
+    set_int("ai.panel", ai->panel);
+    set_int("ai.ping", ai->ping ? 1 : ai->ping_ok ? 2 : 3);   /* 1 在测，2 上一次测通了，3 上一次没测通 */
+    set_str("ai.pingmsg", ai->ping_msg);
+    set_int("ai.menurow", ai->dbg_row.h > 0);
+    set_int("ai.menuitem", ai->dbg_item.h > 0);
+    set_int("ai.menuready", ai->menu_drawn ? ai->ready : -1);   /* -1：还没画过这个菜单 */
+    set_str("ai.menuhint", ai->menu_drawn ? ai->hint : "-");
+    set_int("ai.busy", afe_ai_busy(a));
+
+    const afe_ai_task *t = ai->task;
+    set_int("ai.task", t ? 1 : 0);
+    if (!t) return;
+    printf("SET ai.state=%s n=%d ops=%d sel=%d rev=%d aprev=%d ok=%d failed=%d skipped=%d batch=%d/%d sendtext=%d strategy=%d\n",
+           afe_ai_state_name(t->state), t->n, t->op_n, afe_ai_task_selected(t), t->revision, t->approved_revision,
+           t->ok, t->failed, t->skipped, t->batch, t->batches, t->send_text, t->strategy);
+    printf("SET ai.msg=%s\n", t->message[0] ? t->message : ai->err[0] ? ai->err : "-");
+    int undoable = 0;                                           /* 还改着名字的项数：大于 0 才有「撤销改名」可点 */
+    for (int i = 0; i < t->op_n; i++) undoable += t->ops[i].status == AFE_AI_S_DONE;
+    set_int("ai.undo", undoable);
+    set_int("ai.ms", t->an_ms);                                 /* 分析用了多久（毫秒）*/
+    printf("SET ai.journal=%s\n", t->journal[0] ? t->journal : "-");
+    for (int i = 0; i < t->op_n; i++) {
+        const afe_ai_op *op = &t->ops[i];
+        /* why：方案阶段核对出来的问题；err：动手以后这一项的结果说明（改成了、为什么没改）。都没有是 - */
+        printf("AIOP %d from=%s to=%s sel=%d conflict=%s status=%d err=%s why=%s\n", i, op->from, op->to,
+               op->selected ? 1 : 0, afe_ai_conflict_name(op->conflict), op->status,
+               op->error[0] ? op->error : "-", op->why[0] ? op->why : "-");
+    }
+}

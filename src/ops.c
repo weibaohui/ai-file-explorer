@@ -106,6 +106,39 @@ bool afe_op_rename(const char *path, const char *new_name, char *err, size_t err
     return true;
 }
 
+/* 在 dirfd（已经打开的文件夹）里把 from 改名成 to：to 已经有了就失败，绝不盖掉别人的东西。
+ * 两个名字都是这个文件夹里的，不带斜杠。给 AI 改名用：它改的是后台想出来、用户点过头的名字，
+ * 「先查一遍在不在、再 rename」中间有一条缝，这中间冒出来的同名文件会被 rename 悄悄盖掉；
+ * RENAME_EXCL 让内核自己来判，没有这条缝（只差大小写的改名照常成功，不存在的目标才建）。
+ * 返回 false 时 err 里是原因 */
+bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, size_t errcap) {
+    if (!from || !*from || !to || !*to || strchr(from, '/') || strchr(to, '/') ||
+        !strcmp(to, ".") || !strcmp(to, "..")) {
+        snprintf(err, errcap, "名字无效");
+        return false;
+    }
+    if (strlen(to) > 255) { snprintf(err, errcap, "名称太长"); return false; }
+#if defined(__APPLE__)
+    if (renameatx_np(dirfd, from, dirfd, to, RENAME_EXCL) != 0) {
+        if (errno == EEXIST) snprintf(err, errcap, "已经有同名的项目了");
+        else snprintf(err, errcap, "重命名失败：%s", strerror(errno));
+        return false;
+    }
+    return true;
+#else
+    /* 别的系统没有 RENAME_EXCL：退回到「查一遍再改名」，这条缝只能先留着 */
+    if (fstatat(dirfd, to, &(struct stat){0}, AT_SYMLINK_NOFOLLOW) == 0) {
+        snprintf(err, errcap, "已经有同名的项目了");
+        return false;
+    }
+    if (renameat(dirfd, from, dirfd, to) != 0) {
+        snprintf(err, errcap, "重命名失败：%s", strerror(errno));
+        return false;
+    }
+    return true;
+#endif
+}
+
 void afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap) {
     char path[AFE_PATH_MAX], head[AFE_NAME_MAX], ext[64];
     /* base 和 out 经常是同一块缓冲（就地改名）：先把两半拆下来，再往 out 里写 */

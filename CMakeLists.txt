@@ -28,6 +28,10 @@ if(APPLE)
   enable_language(OBJC)
 endif()
 
+# AI 文件管理（右键菜单里的「AI 智能操作」）。关掉（cmake -DAFE_ENABLE_AI=OFF）就不编 AI 的代码
+# 和 yyjson，右键菜单、工具栏、设置框里都没有 AI 的入口，普通浏览不受影响
+option(AFE_ENABLE_AI "带上 AI 文件管理功能（智能重命名）" ON)
+
 set(AFE_SOURCES
   src/main.c
   src/state.c
@@ -60,14 +64,55 @@ set(AFE_SOURCES
   src/menu.c
   src/marquee.c)
 
+set(AFE_LIBS cui Threads::Threads)
+
+if(AFE_ENABLE_AI)
+  # AI 模块：src/ai/ 里是模型请求、方案校验、执行和日志；src/ui_ai_*.c 是界面。
+  # 网络用系统自带的 NSURLSession（src/ai/ai_http_mac.m，Objective-C），不多装 libcurl；
+  # JSON 用带进仓库的 yyjson。不带 AI 的构建里这些都不编，换成 ai_stub.c 里的空实现
+  list(APPEND AFE_SOURCES
+    src/ai/ai_config.c
+    src/ai/ai_client.c
+    src/ai/ai_extract.c
+    src/ai/ai_plan.c
+    src/ai/ai_task.c
+    src/ai/ai_journal.c
+    src/ai/ai_core.c
+    src/ui_ai_menu.c
+    src/ui_ai_panel.c
+    src/ui_ai_settings.c)
+  add_subdirectory(third_party/yyjson)
+  list(APPEND AFE_LIBS yyjson)
+  if(APPLE)
+    # 比较文件名用不用分大小写的写法（CoreFoundation）；系统自带的，不用另外装
+    list(APPEND AFE_LIBS "-framework CoreFoundation")
+  endif()
+  if(APPLE)
+    list(APPEND AFE_SOURCES src/ai/ai_http_mac.m)
+    set_source_files_properties(src/ai/ai_http_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  else()
+    # 别的平台还没有网络实现：请求一律报「这个平台还不支持」
+    list(APPEND AFE_SOURCES src/ai/ai_http_none.c)
+  endif()
+  set(AFE_DEFS AFE_ENABLE_AI=1)          # 给 src 里自己的代码看：这一次构建带了 AI
+  # 自测用的假模型服务：只听本机回环地址，按请求里的模型名决定怎么回答（见文件头的说明）
+  add_executable(afe-mock-llm tests/mock_llm.c)
+  target_compile_options(afe-mock-llm PRIVATE -Wall -Wextra -Wno-unused-parameter)
+else()
+  list(APPEND AFE_SOURCES src/ai/ai_stub.c)
+endif()
+
 if(APPLE)
   list(APPEND AFE_SOURCES src/native_mac.m)
   set_source_files_properties(src/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 endif()
 
 add_executable(ai-file-explorer ${AFE_SOURCES})
+if(AFE_DEFS)
+  target_compile_definitions(ai-file-explorer PRIVATE ${AFE_DEFS})
+endif()
 
-target_link_libraries(ai-file-explorer PRIVATE cui Threads::Threads)
+target_link_libraries(ai-file-explorer PRIVATE ${AFE_LIBS})
 target_compile_options(ai-file-explorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # terminal.c 按 bundle id 查"这个应用装了没"，用的是 LaunchServices（纯 C 接口）；

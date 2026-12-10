@@ -7,6 +7,7 @@
 #endif
 
 #include "afe.h"
+#include "ai/ai.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -28,8 +29,8 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
     if (r.w <= 0 || r.h <= 0) return false;
     if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return false;
     if (afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
-    cui_rect in[3] = { a->title.tools, a->title.search, a->title.gear };
-    for (int i = 0; i < 3; i++)
+    cui_rect in[4] = { a->title.tools, a->title.search, a->title.gear, afe_ai_button_rect(a) };
+    for (int i = 0; i < 4; i++)
         if (in[i].w > 0 && in[i].h > 0 && x >= in[i].x && x < in[i].x + in[i].w && y >= in[i].y && y < in[i].y + in[i].h)
             return false;
     return true;
@@ -83,6 +84,7 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
             }
         }
         cui_spacer(ui);
+        afe_ai_toolbar(ui, a);                   /* AI 面板的开关（不带 AI 的构建里什么都不画）*/
         int flags = cui_search(ui, "search", p->query, sizeof p->query,
                                .placeholder = "过滤当前文件夹", .width = CUI_PX(220),
                                .clearable = true, .autofocus = a->focus_search);
@@ -128,6 +130,7 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
     int shown = 0;
     for (afe_job *j = a->jobs; j; j = j->app_next) {
         if (j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK || j->kind == AFE_JOB_PROPS) continue;   /* 启动终端、读预览、读属性这类一闪而过的事，不用画 */
+        if (j->kind == AFE_JOB_AI) continue;                   /* AI 的进度画在它自己的面板里 */
         if (j->kind == AFE_JOB_LOAD) {
             cui_status_bar_text(ui, j->title, .icon = CUI_ICON_FOLDER);
             continue;

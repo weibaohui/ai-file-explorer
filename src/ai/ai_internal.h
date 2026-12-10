@@ -1,0 +1,249 @@
+/*
+ * ai_internal.h —— AI 模块内部共用的类型和函数
+ *
+ * 只有 src/ai/ 里的各个文件和 src/ui_ai_*.c 用；程序别的地方只认 ai.h。
+ *
+ * 一条数据流，从上到下：
+ *   选中的项目（afe_pane）→ 文件清单（afe_ai_task.files：编号、名字、种类、大小、修改时间。
+ *   真实的文件夹只在任务的 root 里有一份，发给模型的是编号）→ 模型 → 方案（编号 + 新名字）
+ *   → 逐条核对（ai_plan.c：名字合不合法、会不会撞名、文件还是不是分析时的那一个）
+ *   → 用户在面板里过目、改、勾选 → 「确认重命名」→ 后台先写下操作记录（ai_journal.c），
+ *   再逐项改名（不覆盖任何已有的项目）→ 刷新文件夹 → 出结果，能撤销。
+ */
+#ifndef AFE_AI_INTERNAL_H
+#define AFE_AI_INTERNAL_H
+
+#include "ai.h"
+#include <sys/stat.h>
+#include <sys/types.h>
+
+#define AFE_AI_MAX_FILES   200     /* 一个任务最多带这么多文件 */
+#define AFE_AI_BATCH        40     /* 一次请求带几个文件：分批发，请求和回答都不会太长 */
+#define AFE_AI_REASON_MAX   96     /* 一条建议的理由最多这么长（字节）*/
+#define AFE_AI_HEAD_MAX    1024    /* 附带正文时每个文件最多读这么多字节 */
+#define AFE_AI_KEY_MAX     256
+#define AFE_AI_JOURNAL_MAX  50     /* 操作记录最多留这么多份，多的从最旧的删 */
+
+/* ------------------------------------------------------------------ */
+/* 配置（ai_config.c）                                                 */
+/* ------------------------------------------------------------------ */
+typedef struct afe_ai_cfg {
+    bool enabled;
+    char url[256];                 /* 接口地址，不带结尾的 /chat/completions */
+    char model[64];
+    char key[AFE_AI_KEY_MAX];      /* 明文，只在本进程和设置文件里 */
+    char effort[16];               /* 思考力度 low / medium / high；none 是不传 */
+} afe_ai_cfg;
+
+void afe_ai_cfg_load(const afe_app *a, afe_ai_cfg *c);        /* 从设置里读，没填的补上默认值 */
+const char *afe_ai_default_url(void);                         /* 没填接口地址时用的 */
+const char *afe_ai_default_model(void);                       /* 没填模型时用的 */
+bool afe_ai_ready(const afe_app *a);                          /* 开关开着，地址和模型有效，密钥不为空 */
+/* 接口地址合不合规矩：https；http 只许本机回环地址；不带用户名密码、? 和 #。
+ * 合规矩时 host 里写上「主机名」或「主机名:端口」（面板上告诉用户数据发去哪里），返回 true */
+bool afe_ai_url_check(const char *url, char *host, size_t hostcap, char *err, size_t errcap);
+int  afe_ai_timeout(void);                                     /* 一次请求最多等几秒 */
+
+/* ------------------------------------------------------------------ */
+/* 网络（ai_http_mac.m）                                               */
+/* ------------------------------------------------------------------ */
+#include "ai_http.h"
+
+/* ------------------------------------------------------------------ */
+/* 模型请求（ai_client.c）                                             */
+/* ------------------------------------------------------------------ */
+/* 发一轮对话，把回答的正文放进 *text（malloc 的，调用方放掉）。
+ * 出错时 err 里是给用户看的一句话，已经把密钥从服务端的原话里抹掉 */
+bool afe_ai_chat(const afe_ai_cfg *c, const char *system, const char *user, int max_tokens,
+                 const volatile int *cancel, char **text, char *err, size_t errcap);
+/* 「测试连接」：同一次最短的对话。成功时 err 是空的 */
+bool afe_ai_ping(const afe_ai_cfg *c, const volatile int *cancel, char *err, size_t errcap);
+
+/* ------------------------------------------------------------------ */
+/* 正文（ai_extract.c）                                                */
+/* ------------------------------------------------------------------ */
+/* 这个文件适不适合把正文开头附上：只有几种纯文本文档，不是隐藏文件，也不太大 */
+bool afe_ai_text_file(const char *name, uint64_t size);
+/* 读文件的开头（最多 cap - 1 个字节）。不是完整的 UTF-8、或者看着像二进制返回 false */
+bool afe_ai_read_head(int dfd, const char *name, char *out, size_t cap);
+
+/* ------------------------------------------------------------------ */
+/* 任务：文件清单、方案、状态                                          */
+/* ------------------------------------------------------------------ */
+/* 文件的「指纹」：改名前对一遍，确认还是分析时的那一个文件（中间被换掉、改过内容的不动）*/
+typedef struct afe_ai_fp {
+    dev_t dev;  ino_t ino;
+    off_t size;
+    int64_t mtime_s;  long mtime_ns;
+} afe_ai_fp;
+
+typedef struct afe_ai_file {
+    char id[8];                    /* f001、f002……给模型看的编号 */
+    char name[AFE_NAME_MAX];
+    uint8_t kind;                  /* afe_kind */
+    uint64_t size;
+    int64_t mtime;                 /* 秒 */
+    afe_ai_fp fp;  bool have_fp;   /* 工作线程里 stat 来的 */
+    char head[AFE_AI_HEAD_MAX + 4];/* 正文开头；没附就是空的 */
+} afe_ai_file;
+
+/* 方案里的一条，核对的结果也在上面 */
+enum { AFE_AI_C_NONE = 0, AFE_AI_C_ILLEGAL, AFE_AI_C_SAME, AFE_AI_C_TAKEN, AFE_AI_C_DUP, AFE_AI_C_EXT, AFE_AI_C_GONE };
+enum { AFE_AI_S_PENDING = 0, AFE_AI_S_DONE, AFE_AI_S_FAILED, AFE_AI_S_SKIPPED, AFE_AI_S_UNDONE, AFE_AI_S_UNDO_FAILED };
+
+typedef struct afe_ai_op {
+    int file;                      /* files 里的下标 */
+    char from[AFE_NAME_MAX], to[AFE_NAME_MAX];
+    char orig_to[AFE_NAME_MAX];    /* 模型给的建议（原样留着，「重置」用它）*/
+    char reason[AFE_AI_REASON_MAX];
+    afe_ai_fp fp;  bool have_fp;
+    int conflict;                  /* AFE_AI_C_*，0 是没问题（这一项不能改）*/
+    char why[128];                 /* 有问题时的一句说明 */
+    int disk;  char disk_why[96];  /* 上一次连磁盘一起核对时查出来的问题（文件不在了、名字被占）。
+                                    * 用户改名字只重新算不用碰磁盘的那几项，这两样留着 */
+    bool selected;                 /* 用户勾上的才改 */
+    int status;                    /* AFE_AI_S_* */
+    char error[128];               /* 失败的原因 */
+} afe_ai_op;
+
+typedef struct afe_ai_opres { int status; char error[128]; } afe_ai_opres;   /* 工作线程里的结果 */
+
+enum {
+    AFE_AI_CREATED = 0,            /* 清单建好了，等用户选命名策略、开始分析 */
+    AFE_AI_ANALYZING,              /* 后台在问模型 */
+    AFE_AI_REVIEWING,              /* 方案出来了，等用户过目 */
+    AFE_AI_EXECUTING,              /* 后台在改名 */
+    AFE_AI_DONE, AFE_AI_PARTIAL,   /* 改完了：全都成了 / 有几项没成 */
+    AFE_AI_FAILED,                 /* 分析没成，或者一项都没改 */
+    AFE_AI_CANCELLED,              /* 分析叫停了 */
+    AFE_AI_RECOVERY,               /* 改到一半操作记录写不进去了：剩下的没做，能撤销 */
+};
+enum { AFE_AI_STRAT_PROJECT = 0, AFE_AI_STRAT_DATE, AFE_AI_STRAT_PLAIN, AFE_AI_STRAT_COUNT };
+
+typedef struct afe_ai_task {
+    uint64_t seq;                  /* 每建一个任务加一：后台回来时靠它认任务（放掉以后的内存会被重新分配，指针会对不上）*/
+    char id[48];                   /* 操作记录的文件名用它 */
+    char root[AFE_PATH_MAX];       /* 这些文件所在的文件夹 */
+    int state;
+    int strategy;  char project[64];  bool send_text;   /* 用户选的 */
+    afe_ai_file *files;  int n;
+    afe_ai_op *ops;  int op_n;
+    int revision;                  /* 用户每改一笔方案加一：批下来的方案认这个号 */
+    int approved_revision;
+    int batch, batches;            /* 分析到第几批 */
+    char message[320];             /* 失败、出错时说一声 */
+    int ok, failed, skipped;
+    int an_ms;                     /* 分析用了多久（毫秒）：报性能用 */
+    char journal[AFE_PATH_MAX];    /* 操作记录的文件；空是没有 */
+    uint64_t pane_uid;             /* 完成以后要刷新的页签 */
+} afe_ai_task;
+
+/* 模型给的一条建议 */
+typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI_REASON_MAX]; } afe_ai_sugg;
+
+struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
+    bool panel;                    /* 右边的面板开着 */
+    afe_ai_task *task;             /* 现在这个任务；NULL 没有 */
+    afe_job *job;                  /* 正在给它干活的后台任务 */
+    int opt_strategy;  char opt_project[64];  bool opt_text;   /* 开始分析那一屏里选的 */
+    int scroll;                    /* 预览列表滚到了哪 */
+    char err[192];                 /* 点「确认」时拦下来的原因 */
+    /* 级联菜单「AI 智能操作 ›」（同 afe_openwith 里的那一套）*/
+    bool open, dismiss, btn;  int wait;  uint64_t last_frame;  cui_rect box;
+    bool menu_drawn;              /* 这个菜单画出来过没有（自测的转储用）*/
+    bool ready;                   /* 上一次画菜单的时候「智能重命名…」能不能点 */
+    char hint[128];               /* 那时它下面的一行说明 */
+    /* 设置框里正在编辑的三项；s_filled：打开设置框时已经抄过一次 */
+    char s_url[256], s_model[64], s_key[AFE_AI_KEY_MAX];
+    bool s_filled;
+    bool reveal;                   /* 设置框画出来以后要把 AI 那一栏滚进可见范围 */
+    cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */
+    cui_rect dbg_sec;              /* 自测：那一栏上一帧的矩形 */
+    afe_job *ping;  bool ping_ok;  char ping_msg[192];   /* 「测试连接」 */
+    /* 自测：上一帧各块的矩形（高为 0 是这一帧没画出来）*/
+    cui_rect dbg_btn;              /* 标题栏里的 AI 按钮 */
+    cui_rect dbg_start, dbg_confirm, dbg_undo, dbg_reset, dbg_cancel, dbg_done;   /* 面板里的几个按钮 */
+    cui_rect dbg_text;              /* 「附带文本文件的开头」那个勾选框 */
+    cui_rect dbg_chk, dbg_edit;    /* 方案里第一行的勾选框、新名字的输入框（上一帧的矩形）*/
+    cui_id dbg_chk0;               /* 那个勾选框的编号（画完它以后才知道）*/
+    cui_rect dbg_row;              /* 右键菜单里「AI 智能操作」那一项 */
+    cui_rect dbg_item, dbg_item2;  /* 级联菜单里的「智能重命名…」「AI 设置…」*/
+    cui_rect dbg_test;             /* 设置框里的「测试连接」*/
+    cui_rect dbg_switch;           /* 设置框里的「启用 AI 功能」*/
+    cui_rect dbg_url;              /* 设置框里的接口地址 */
+};
+
+/* ------------------------------------------------------------------ */
+/* ai_plan.c：读方案、核对                                             */
+/* ------------------------------------------------------------------ */
+/* 把模型的回答读成建议，写进 out（最多 max 条）。只是没建议返回 0，有建议返回条数。
+ * 回答不合法（不是 JSON、不是规定的格式、动作不认识、字段的类型不对、编号不存在、
+ * 同一个文件出现两次、条数超了）就整体不要，返回 -1，err 里说原因 */
+int  afe_ai_plan_parse(const char *text, const afe_ai_file *files, int n, int base,
+                       afe_ai_sugg *out, int max, char *err, size_t errcap);
+/* 把 s 截短到 cap - 1 个字节以内，不切断一个汉字（buf 至少有 cap 这么大）*/
+void afe_ai_cut_utf8(char *s, size_t cap);
+/* 名字能不能当文件名用：不能时 why 里说原因 */
+bool afe_ai_name_ok(const char *s, char *why, size_t cap);
+/* 文件的建议丢了扩展名、或者把扩展名写成了别的：换回原来的（文件夹没有扩展名的说法，原样保留）*/
+void afe_ai_op_fix_ext(afe_ai_op *op, uint8_t kind);
+/* 核对整个方案，有问题的那一条标出来、去掉勾选。
+ * dfd >= 0（打开着的那个文件夹）时连磁盘一起看：名字是不是已经被占了、文件还在不在、还是不是
+ * 分析时的那一个。只能在后台线程上调。dfd < 0 只做不用碰磁盘的那几项（用户每敲一个字都会调，
+ * 在界面线程上）；上一次在磁盘上查出来的问题原样留着 */
+void afe_ai_plan_validate(afe_ai_task *t, int dfd);
+void afe_ai_fp_of(const struct stat *st, afe_ai_fp *fp);
+bool afe_ai_fp_same(const afe_ai_fp *a, const afe_ai_fp *b);
+const char *afe_ai_state_name(int state);
+const char *afe_ai_conflict_name(int c);
+
+/* 清单里能改名的项目在盘上该长什么样：普通文件或者文件夹（替身在建清单时就挡掉了，
+ * 这里挡的是别的东西冒名，比如被换成fifo）。核对、执行用的都是它 */
+static inline bool afe_ai_rename_stat_ok(const struct stat *st) {
+    return S_ISREG(st->st_mode) || S_ISDIR(st->st_mode);
+}
+
+/* ------------------------------------------------------------------ */
+/* ai_journal.c：操作记录                                              */
+/* ------------------------------------------------------------------ */
+/* 改盘上的东西之前先写它，之后每改一项再写一次，撤销也靠它。
+ * 写在 ~/.ai-file-explorer/ai-tasks/<任务编号>.json（自测用 AFE_AI_TASKS_DIR 指到沙盒里）。
+ * 后台线程只拿自己那份拷贝来写（任务本身只在界面线程上碰），所以传进来的是一行一项的值 */
+typedef struct afe_ai_row {
+    const char *from, *to, *reason;
+    afe_ai_fp fp;  bool have_fp;
+    int status;                    /* AFE_AI_S_* */
+    const char *error;
+} afe_ai_row;
+bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
+                         char *file_out, size_t cap, char *err, size_t errcap);
+bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
+
+/* ------------------------------------------------------------------ */
+/* ai_task.c：一个任务从头到尾                                         */
+/* ------------------------------------------------------------------ */
+void afe_ai_task_begin(afe_app *a, afe_pane *p);       /* 右键菜单里的「智能重命名…」*/
+void afe_ai_task_start(afe_app *a);                    /* 「开始分析」：后台去问模型 */
+void afe_ai_task_cancel(afe_app *a);                   /* 叫停分析 */
+void afe_ai_task_confirm(afe_app *a);                  /* 「确认重命名」：后台去改 */
+void afe_ai_task_undo(afe_app *a);                     /* 「撤销」：后台改回去 */
+void afe_ai_task_dismiss(afe_app *a);                  /* 「完成」、收起面板：这个任务不要了 */
+void afe_ai_workers_wait(int ms);                       /* 等还在跑的工作线程收手（最多 ms 毫秒）：退出的时候用 */
+void afe_ai_task_toggle(afe_app *a, int i, bool on);   /* 勾上、去掉一项 */
+void afe_ai_task_select_all(afe_app *a, bool on);     /* 全选、全不选（有问题的那几项选不上）*/
+void afe_ai_task_blur(afe_app *a, int i);             /* 第 i 项的输入框失焦：补上丢掉的扩展名 */
+void afe_ai_task_edited(afe_app *a, int i, const char *name);   /* 用户改了第 i 项的新名字 */
+void afe_ai_task_reset(afe_app *a);                    /* 「重置」：回到模型给的建议 */
+void afe_ai_task_free(afe_ai_task *t);
+int  afe_ai_task_selected(const afe_ai_task *t);       /* 勾上了几项 */
+
+/* 自测：改名的时候每改一项睡这么久（毫秒），好在中途点「叫停」。平时是 0 */
+extern int afe_ai_test_delay_ms;
+
+/* ------------------------------------------------------------------ */
+/* 界面（ui_ai_panel.c）                                               */
+/* ------------------------------------------------------------------ */
+void afe_ai_panel(cui_ctx *ui, afe_app *a);            /* 右边那一整块（afe_ai_frame 调）*/
+void afe_ai_panel_toggle(afe_app *a);                  /* 开关面板 */
+
+#endif /* AFE_AI_INTERNAL_H */
