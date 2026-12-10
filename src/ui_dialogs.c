@@ -26,33 +26,38 @@ void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narro
         cui_box(ui, .id = "", .width = CUI_PX(1), .height = CUI_PX(1));
     }
     if (!cui_context_menu_begin(ui, "ctx")) return;
-    /* 右键时这一行已经选中。只选了它一个，「打开」开的就是它；连别的项目一起选着，「打开」和
-     * 后面那些动作都作用在全部选中项上 */
-    bool one = p->sel.count <= 1;
-    if (cui_menu_item(ui, "打开", .icon = CUI_ICON_EXTERNAL_LINK, .shortcut = K_CMD "↓")) {
-        if (one) afe_defer_open_item(a, item);
-        else afe_defer_open_selected(a);       /* 要进文件夹，得等这一帧画完 */
+    /* 菜单项包在一个滚动容器里：弹出层最高 420 像素，项数多的菜单（文件夹上右键有十四项）
+     * 不够放，超出面板的部分会画到背景外面去；装进滚动容器后出滚动条，滚一滚都够得着。
+     * 项数少的菜单容器就是内容自己的高度，看不出差别（同「打开方式 ›」的应用列表、设置框的正文）*/
+    cui_scroll(ui, .id = "ctxbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0) {
+        /* 右键时这一行已经选中。只选了它一个，「打开」开的就是它；连别的项目一起选着，「打开」和
+         * 后面那些动作都作用在全部选中项上 */
+        bool one = p->sel.count <= 1;
+        if (cui_menu_item(ui, "打开", .icon = CUI_ICON_EXTERNAL_LINK, .shortcut = K_CMD "↓")) {
+            if (one) afe_defer_open_item(a, item);
+            else afe_defer_open_selected(a);       /* 要进文件夹，得等这一帧画完 */
+        }
+        afe_ui_openwith_menu(ui, a, p, item);      /* 「打开方式 ›」：鼠标停上去，右边展开能打开它的应用 */
+        if (p->dir.items[item].is_dir && cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) {
+            char full[AFE_PATH_MAX];
+            afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
+            afe_terminal_open(a, full);
+        }
+        if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal(a);
+        /* 属性：只选了一个文件夹的时候才有（权限、位置、时间，大小点了才在后台统计）*/
+        if (one && p->dir.items[item].is_dir && cui_menu_item(ui, "属性", .icon = CUI_ICON_INFO)) afe_properties(a);
+        cui_menu_separator(ui);
+        /* 右键时这一行已经选中，下面的动作都作用在选中项上 */
+        if (cui_menu_item(ui, "拷贝", .icon = CUI_ICON_COPY, .shortcut = K_CMD "C")) afe_clip_copy(a, false);
+        if (cui_menu_item(ui, "剪切", .icon = CUI_ICON_SCISSORS, .shortcut = K_CMD "X")) afe_clip_copy(a, true);
+        if (cui_menu_item(ui, "制作副本", .icon = CUI_ICON_LAYERS, .shortcut = K_CMD "D")) afe_duplicate(a);
+        if (cui_menu_item(ui, "拷贝路径", .icon = CUI_ICON_LINK, .shortcut = K_OPT K_CMD "C")) afe_copy_path(a);
+        cui_menu_separator(ui);
+        /* 选了好几项时重命名是灰的：一次只能改一个名字 */
+        if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = !one)) afe_rename(a);
+        if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true)) afe_trash(a);
+        if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true)) afe_delete(a);
     }
-    afe_ui_openwith_menu(ui, a, p, item);      /* 「打开方式 ›」：鼠标停上去，右边展开能打开它的应用 */
-    if (p->dir.items[item].is_dir && cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) {
-        char full[AFE_PATH_MAX];
-        afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
-        afe_terminal_open(a, full);
-    }
-    if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal(a);
-    /* 属性：只选了一个文件夹的时候才有（权限、位置、时间，大小点了才在后台统计）*/
-    if (one && p->dir.items[item].is_dir && cui_menu_item(ui, "属性", .icon = CUI_ICON_INFO)) afe_properties(a);
-    cui_menu_separator(ui);
-    /* 右键时这一行已经选中，下面的动作都作用在选中项上 */
-    if (cui_menu_item(ui, "拷贝", .icon = CUI_ICON_COPY, .shortcut = K_CMD "C")) afe_clip_copy(a, false);
-    if (cui_menu_item(ui, "剪切", .icon = CUI_ICON_SCISSORS, .shortcut = K_CMD "X")) afe_clip_copy(a, true);
-    if (cui_menu_item(ui, "制作副本", .icon = CUI_ICON_LAYERS, .shortcut = K_CMD "D")) afe_duplicate(a);
-    if (cui_menu_item(ui, "拷贝路径", .icon = CUI_ICON_LINK, .shortcut = K_OPT K_CMD "C")) afe_copy_path(a);
-    cui_menu_separator(ui);
-    /* 选了好几项时重命名是灰的：一次只能改一个名字 */
-    if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = !one)) afe_rename(a);
-    if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true)) afe_trash(a);
-    if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true)) afe_delete(a);
     if (a->selftest) {
         a->dbg_ctx[0] = cui_get_rect(ui, cui_make_id(ui, "打开"));
         a->dbg_ctx[1] = cui_get_rect(ui, cui_make_id(ui, "在访达中显示"));
@@ -86,22 +91,25 @@ void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p) {
     cui_canvas(ui, "blank", CUI_PX(0), CUI_PX(0), NULL, NULL, 0);
     afe_marquee_draw(ui, a);                     /* 框选的矩形，盖在行的上面 */
     if (cui_context_menu_begin(ui, "blankctx")) {
-        /* 空白处的菜单说的是"当前这个文件夹"：新建、粘贴都落在这里，不动已经选中的项目 */
-        if (cui_menu_item(ui, "新建文件夹", .icon = CUI_ICON_FOLDER, .shortcut = K_S K_CMD "N")) afe_new_folder(a);
-        if (cui_menu_item(ui, "新建文件", .icon = CUI_ICON_FILE, .shortcut = K_OPT K_CMD "N")) afe_new_file(a);
-        cui_menu_separator(ui);
-        if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V",
-                          .disabled = !a->clip.valid || a->clip.count == 0)) afe_paste(a);
-        cui_menu_separator(ui);
-        if (cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) afe_terminal_open(a, p->dir.path);
-        cui_menu_separator(ui);
-        if (cui_menu_item(ui, "刷新", .icon = CUI_ICON_REFRESH_CW, .shortcut = K_CMD "R")) afe_reload(a);
-        if (cui_menu_item(ui, "显示隐藏文件", .icon = CUI_ICON_EYE, .shortcut = K_S K_CMD ".", .checked = p->show_hidden))
-            afe_toggle_hidden(a);
-        if (a->selftest) {
-            a->dbg_menu[0] = cui_get_rect(ui, cui_make_id(ui, "新建文件夹"));
-            a->dbg_menu[1] = cui_get_rect(ui, cui_make_id(ui, "新建文件"));
-            a->dbg_menu[2] = cui_get_rect(ui, cui_make_id(ui, "粘贴"));
+        /* 空白处的菜单说的是"当前这个文件夹"：新建、粘贴都落在这里，不动已经选中的项目。
+         * 菜单项同样包在滚动容器里（理由同行内的那个菜单）*/
+        cui_scroll(ui, .id = "blankbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0) {
+            if (cui_menu_item(ui, "新建文件夹", .icon = CUI_ICON_FOLDER, .shortcut = K_S K_CMD "N")) afe_new_folder(a);
+            if (cui_menu_item(ui, "新建文件", .icon = CUI_ICON_FILE, .shortcut = K_OPT K_CMD "N")) afe_new_file(a);
+            cui_menu_separator(ui);
+            if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V",
+                              .disabled = !a->clip.valid || a->clip.count == 0)) afe_paste(a);
+            cui_menu_separator(ui);
+            if (cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) afe_terminal_open(a, p->dir.path);
+            cui_menu_separator(ui);
+            if (cui_menu_item(ui, "刷新", .icon = CUI_ICON_REFRESH_CW, .shortcut = K_CMD "R")) afe_reload(a);
+            if (cui_menu_item(ui, "显示隐藏文件", .icon = CUI_ICON_EYE, .shortcut = K_S K_CMD ".", .checked = p->show_hidden))
+                afe_toggle_hidden(a);
+            if (a->selftest) {
+                a->dbg_menu[0] = cui_get_rect(ui, cui_make_id(ui, "新建文件夹"));
+                a->dbg_menu[1] = cui_get_rect(ui, cui_make_id(ui, "新建文件"));
+                a->dbg_menu[2] = cui_get_rect(ui, cui_make_id(ui, "粘贴"));
+            }
         }
         cui_context_menu_end(ui);
         a->menu_open_frame = cui_frame_count(ui);

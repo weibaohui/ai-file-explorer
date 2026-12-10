@@ -50,7 +50,9 @@ static void prop_row(cui_ctx *ui, const char *label, const char *value, bool mon
         cui_box(ui, .width = CUI_PX(LABEL_W)) {
             cui_text(ui, label, .size = 13, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
         }
-        cui_text(ui, value, .size = 13, .font = mono ? CUI_FONT_MONO : CUI_FONT_BODY);
+        /* 值带宽度约束才会折行——长路径（mono，没有空格）不给宽度的话按自然宽度
+         * 一行画出去，超出面板右缘 */
+        cui_text(ui, value, .size = 13, .font = CUI_FONT_BODY, .width = CUI_PX(320));
     }
 }
 
@@ -73,25 +75,28 @@ static void size_section(cui_ctx *ui, afe_app *a) {
                 char sz[32], cnt[32];
                 afe_fmt_size(bytes, sz, sizeof sz);
                 with_commas((uint64_t)items, cnt, sizeof cnt);
-                cui_textf(ui, "正在统计…已经看了 %s 项，%s", cnt, sz);
+                snprintf(buf2, sizeof buf2, "正在统计…已经看了 %s 项，%s", cnt, sz);
+                cui_text(ui, buf2, .size = 13, .width = CUI_FILL);
             } else if (done) {
                 char sz[32], disk[32], bytes[32], files[32], dirs[32];
                 afe_fmt_size(ps->size.bytes, sz, sizeof sz);
                 afe_fmt_size(ps->size.disk, disk, sizeof disk);
                 with_commas((uint64_t)ps->size.files, files, sizeof files);
                 with_commas((uint64_t)ps->size.dirs, dirs, sizeof dirs);
-                if (ps->size.bytes < 1024) cui_textf(ui, "%s（磁盘占用 %s）", sz, disk);
+                if (ps->size.bytes < 1024) snprintf(buf2, sizeof buf2, "%s（磁盘占用 %s）", sz, disk);
                 else {
                     with_commas(ps->size.bytes, bytes, sizeof bytes);
-                    cui_textf(ui, "%s（%s 字节，磁盘占用 %s）", sz, bytes, disk);
+                    snprintf(buf2, sizeof buf2, "%s（%s 字节，磁盘占用 %s）", sz, bytes, disk);
                 }
-                cui_textf(ui, "共 %s 个文件、%s 个文件夹", files, dirs);
+                cui_text(ui, buf2, .size = 13, .width = CUI_FILL);
+                snprintf(buf2, sizeof buf2, "共 %s 个文件、%s 个文件夹", files, dirs);
+                cui_text(ui, buf2, .size = 13, .width = CUI_FILL);
                 if (ps->size.unreadable > 0) {
                     snprintf(buf2, sizeof buf2, "%d 项没读到，没算在内", ps->size.unreadable);
                     cui_text(ui, buf2, .size = 12, .color = CUI_COLOR_WARNING);
                 }
             } else {
-                cui_text(ui, "还没有统计", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
+                cui_text(ui, "还没有统计", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY, .width = CUI_FILL);
             }
         }
         if (a->selftest) ps->dbg_btn = cui_get_rect(ui, cui_make_id(ui, label));   /* 上一帧的矩形 */
@@ -110,62 +115,66 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
     const afe_props_info *in = &ps->info;
     char buf[AFE_PATH_MAX + 64];
     cui_dialog(ui, "属性", &a->dlg_props, .width = 600) {
-        cui_column(ui, .width = CUI_FILL, .gap = 10) {
-            cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER) {
-                cui_icon(ui, afe_kind_icon(AFE_KIND_FOLDER), 34, afe_kind_color(ui, AFE_KIND_FOLDER));
-                cui_column(ui, .width = CUI_FILL, .gap = 2) {
-                    cui_label(ui, afe_path_last(ps->path));
-                    cui_text(ui, "文件夹", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-                }
-            }
-            cui_separator(ui);
-
-            if (ps->state == AFE_PROPS_LOADING) {
-                cui_text(ui, "正在读取…", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
-            } else if (ps->state == AFE_PROPS_FAILED) {
-                const char *why = in->err == ENOENT ? "它已经不在了"
-                                : in->err == EACCES ? "没有权限"
-                                : in->err == ENOTDIR ? "它现在不是一个文件夹"
-                                : in->err == EAGAIN ? "系统这会儿起不了新的线程" : strerror(in->err);
-                char msg[256];
-                snprintf(msg, sizeof msg, "读不到这个文件夹：%s", why);
-                cui_text(ui, msg, .size = 13, .color = CUI_COLOR_DANGER);
-            } else {
-                if (in->is_link) {
-                    snprintf(buf, sizeof buf, "替身（指向 %s）", in->target[0] ? in->target : "?");
-                    prop_row(ui, "种类", buf, true);
-                }
-                afe_path_parent(ps->path, buf, sizeof buf);
-                prop_row(ui, "位置", buf, true);
-                fmt_abs_time(in->birth, buf, sizeof buf);
-                prop_row(ui, "创建时间", buf, false);
-                fmt_abs_time(in->mtime, buf, sizeof buf);
-                prop_row(ui, "修改时间", buf, false);
-                if (in->direct < 0) snprintf(buf, sizeof buf, "没有权限数");
-                else {
-                    char n[24];
-                    with_commas((uint64_t)in->direct, n, sizeof n);
-                    snprintf(buf, sizeof buf, "直接包含 %s 项", n);
-                }
-                prop_row(ui, "包含", buf, false);
-                char mode[12];
-                afe_mode_string(in->mode, mode);
-                snprintf(buf, sizeof buf, "%s（%o）", mode, (unsigned)(in->mode & 07777));
-                prop_row(ui, "权限", buf, true);
-                snprintf(buf, sizeof buf, "%s（%s）", in->owner, access_word((unsigned)(in->mode >> 6) & 7));
-                prop_row(ui, "所有者", buf, false);
-                snprintf(buf, sizeof buf, "%s（%s）", in->group, access_word((unsigned)(in->mode >> 3) & 7));
-                prop_row(ui, "群组", buf, false);
-                prop_row(ui, "其他用户", access_word((unsigned)in->mode & 7), false);
-                if (in->hidden || in->locked) {
-                    snprintf(buf, sizeof buf, "%s%s%s", in->hidden ? "隐藏项目" : "", in->hidden && in->locked ? "、" : "",
-                             in->locked ? "已锁定（改不了、删不掉）" : "");
-                    prop_row(ui, "标记", buf, false);
+        /* 正文包在滚动容器里（同设置框的正文）：窗口矮的时候对话框被压到只剩屏幕减 48，
+         * 行数多的属性装不下，不滚的话底下的行和「计算大小」按钮会画到面板外面去 */
+        cui_scroll(ui, .id = "propsbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
+            cui_column(ui, .width = CUI_FILL, .gap = 10) {
+                cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER) {
+                    cui_icon(ui, afe_kind_icon(AFE_KIND_FOLDER), 34, afe_kind_color(ui, AFE_KIND_FOLDER));
+                    cui_column(ui, .width = CUI_FILL, .gap = 2) {
+                        cui_label(ui, afe_path_last(ps->path));
+                        cui_text(ui, "文件夹", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                    }
                 }
                 cui_separator(ui);
-                size_section(ui, a);
+
+                if (ps->state == AFE_PROPS_LOADING) {
+                    cui_text(ui, "正在读取…", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
+                } else if (ps->state == AFE_PROPS_FAILED) {
+                    const char *why = in->err == ENOENT ? "它已经不在了"
+                                    : in->err == EACCES ? "没有权限"
+                                    : in->err == ENOTDIR ? "它现在不是一个文件夹"
+                                    : in->err == EAGAIN ? "系统这会儿起不了新的线程" : strerror(in->err);
+                    char msg[256];
+                    snprintf(msg, sizeof msg, "读不到这个文件夹：%s", why);
+                    cui_text(ui, msg, .size = 13, .color = CUI_COLOR_DANGER);
+                } else {
+                    if (in->is_link) {
+                        snprintf(buf, sizeof buf, "替身（指向 %s）", in->target[0] ? in->target : "?");
+                        prop_row(ui, "种类", buf, true);
+                    }
+                    afe_path_parent(ps->path, buf, sizeof buf);
+                    prop_row(ui, "位置", buf, true);
+                    fmt_abs_time(in->birth, buf, sizeof buf);
+                    prop_row(ui, "创建时间", buf, false);
+                    fmt_abs_time(in->mtime, buf, sizeof buf);
+                    prop_row(ui, "修改时间", buf, false);
+                    if (in->direct < 0) snprintf(buf, sizeof buf, "没有权限数");
+                    else {
+                        char n[24];
+                        with_commas((uint64_t)in->direct, n, sizeof n);
+                        snprintf(buf, sizeof buf, "直接包含 %s 项", n);
+                    }
+                    prop_row(ui, "包含", buf, false);
+                    char mode[12];
+                    afe_mode_string(in->mode, mode);
+                    snprintf(buf, sizeof buf, "%s（%o）", mode, (unsigned)(in->mode & 07777));
+                    prop_row(ui, "权限", buf, true);
+                    snprintf(buf, sizeof buf, "%s（%s）", in->owner, access_word((unsigned)(in->mode >> 6) & 7));
+                    prop_row(ui, "所有者", buf, false);
+                    snprintf(buf, sizeof buf, "%s（%s）", in->group, access_word((unsigned)(in->mode >> 3) & 7));
+                    prop_row(ui, "群组", buf, false);
+                    prop_row(ui, "其他用户", access_word((unsigned)in->mode & 7), false);
+                    if (in->hidden || in->locked) {
+                        snprintf(buf, sizeof buf, "%s%s%s", in->hidden ? "隐藏项目" : "", in->hidden && in->locked ? "、" : "",
+                                 in->locked ? "已锁定（改不了、删不掉）" : "");
+                        prop_row(ui, "标记", buf, false);
+                    }
+                    cui_separator(ui);
+                    size_section(ui, a);
+                }
             }
-        }
+            }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "好", .variant = a->props.size_state == AFE_SIZE_RUNNING ? CUI_BUTTON_SECONDARY
                                                                                           : CUI_BUTTON_PRIMARY))
