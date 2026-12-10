@@ -42,7 +42,9 @@ jobs:
       - uses: actions/checkout@v5
 
       # 界面库 CUI 不在这个仓库里，按本地构建的同样布局（-DCUI_DIR）拉一份。
-      # 钉在 commit 上保证构建可复现；要跟进 CUI 的新改动就更新这个 SHA
+      # 钉在 commit 上保证构建可复现；要跟进 CUI 的新改动就更新这个 SHA。
+      # 注意：本地的 CUI 还有两个修复（菜单高度、对话框滚动）没进 yappologistic/CUI，
+      # 没有推送权限；等 fork 或者上游合并后再更新这里的 SHA
       - uses: actions/checkout@v5
         with:
           repository: yappologistic/CUI
