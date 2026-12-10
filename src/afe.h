@@ -663,8 +663,11 @@ void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab);     /* 标签页右键�
 /* ------------------------------------------------------------------ */
 /* settings.c —— 设置的读写，以及用户数据文件的公共读写                */
 /* ------------------------------------------------------------------ */
-/* 用户数据目录下的一个文件。自测用环境变量 env 把它指到沙盒里，免得动到真的 */
+/* 用户数据目录下的一个文件：个人文件夹下的 .ai-file-explorer/ 里。自测用环境变量 env 把它指到沙盒里，免得动到真的 */
 void afe_user_data_file(const char *env, const char *name, char *out, size_t cap);
+/* 存放的位置换过（从 ~/Library/Application Support/ai-file-explorer/ 挪到 ~/.ai-file-explorer/）。
+ * 启动的时候、读这几个文件之前调一次：旧位置上的挪到新的位置，新的位置上已经有了的不动 */
+void afe_user_data_upgrade(void);
 /* 写文件的两个半截：begin 建好目录、打开旁边的临时文件；end 关掉它并改名顶替正式文件
  * （写到一半出错不会留下半份） */
 FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap);

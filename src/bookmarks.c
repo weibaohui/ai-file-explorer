@@ -2,7 +2,7 @@
  * bookmarks.c —— 收藏夹：把文件夹拖到侧栏上、或在里面按 ⌘B，就多一项
  *
  * 存成一行一个路径的纯文本，默认在
- *   ~/Library/Application Support/ai-file-explorer/bookmarks.txt
+ *   ~/.ai-file-explorer/bookmarks.txt
  * 名字每次从路径里取，不另外存：改起来只有一个来源。文件不在就当没有收藏，
  * 存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
  * 这里只管增删和存盘，界面上怎么画在 ui_sidebar.c 和 ui_favorites.c，怎么拖进来在 drag.c。
