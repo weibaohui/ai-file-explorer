@@ -57,6 +57,27 @@ build/ai-file-explorer [要打开的文件夹]
 
 系统里没有可用的中文字体时，`build.sh` 会把 Noto Sans SC（约 16 MB）下载到 `fonts/`。
 
+想要能双击运行的 .app，用 `pack.sh` 把编译产物装进 bundle（带图标、字体，ad-hoc 签名）：
+
+```sh
+./pack.sh
+open dist/ai-file-explorer.app
+```
+
+## 自动构建
+
+GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），
+在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；
+打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。
+
+下载 zip 解压后把 ai-file-explorer.app 拖进「应用程序」就能用。构建没有苹果开发者签名（ad-hoc 签名），
+第一次打开如果被拦，右键点它选「打开」，或者：
+
+```sh
+xattr -cr /Applications/ai-file-explorer.app
+```
+
+
 ## 自测
 
 ```sh

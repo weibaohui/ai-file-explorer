@@ -1,0 +1,96 @@
+name: build
+
+# macOS 自动构建：每次 push / PR 编出 arm64、x64、universal 三个包，传成
+# workflow artifacts；打 v* tag 时再挂到 GitHub Release 上。打包（.app 组装、
+# ad-hoc 签名、zip）统一走仓库里的 pack.sh，本地跑 ./pack.sh 出来的东西一样。
+# 参考：weibaohui/skillboard 的 build.yml + CUI 自己的 ci.yml。
+#
+# 签名是 ad-hoc 的（CI 里没有苹果开发者证书，也没做公证）：下载的 zip 带着
+# quarantine 标记，第一次打开要右键「打开」，或 xattr -cr 去掉标记。
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: macos-15
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 一台 macos-15 机器交叉编出所有切片；universal 的包在两种
+          # 芯片的 Mac 上都能直接跑。DEPLOYMENT_TARGET 11.0 与
+          # assets/Info.plist 里的 LSMinimumSystemVersion 保持一致
+          - { name: macos-arm64,     osx_arch: arm64 }
+          - { name: macos-x64,       osx_arch: x86_64 }
+          - { name: macos-universal, osx_arch: "arm64;x86_64" }
+
+    steps:
+      - uses: actions/checkout@v5
+
+      # 界面库 CUI 不在这个仓库里，按本地构建的同样布局（-DCUI_DIR）拉一份。
+      # 钉在 commit 上保证构建可复现；要跟进 CUI 的新改动就更新这个 SHA
+      - uses: actions/checkout@v5
+        with:
+          repository: yappologistic/CUI
+          ref: 5f1f2f0439cbe31f2b42175553859ded51610ac4
+          path: CUI
+
+      # PR 的 ref_name 长得像 "17/merge"，带斜杠进不了文件名，先捋平
+      - name: Compute package ref
+        shell: bash
+        env:
+          REF: ${{ github.ref_name }}
+        run: echo "PKG_REF=${REF//\//-}" >> "$GITHUB_ENV"
+
+      - name: Configure & build
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+            -DCUI_DIR="$GITHUB_WORKSPACE/CUI" \
+            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }} \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
+          cmake --build build --parallel
+
+      # 字体缺失时 pack.sh 会自己下载；打包出来的 .app 里带上字体和图标。
+      # PKG_REF 由上面的步骤写进 $GITHUB_ENV，pack.sh 直接读环境变量
+      - name: Package .app
+        run: ./pack.sh
+
+      # 冒烟：用 .app 里的那个可执行文件离屏截一张图——证明 bundle 里的
+      # 字体、Info.plist、签名都没问题（stderr 会打出中文字体路径）
+      - name: Smoke test (offscreen screenshot)
+        run: |
+          ./dist/ai-file-explorer.app/Contents/MacOS/ai-file-explorer \
+            --hidden --shot smoke.png
+          test -s smoke.png
+
+      - name: Upload workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ai-file-explorer-${{ matrix.name }}
+          path: dist/ai-file-explorer-*.zip
+          if-no-files-found: error
+
+      - name: Upload to GitHub Release (tags only)
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/ai-file-explorer-*
+          tag: ${{ github.ref }}
+          release_name: Release ${{ github.ref_name }}
+          overwrite: true
+          file_glob: true

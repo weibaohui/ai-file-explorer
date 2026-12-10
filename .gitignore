@@ -7,12 +7,16 @@
 !/README.md
 !/CMakeLists.txt
 !/build.sh
+!/pack.sh
 !/selftest.sh
+!/.github/
+!/assets/
 !/src/
 
 # 下面这些是被上面那条规则挡住的，列出来是为了说明原因：
 #   build/      构建产物：可执行文件、CMake 缓存（里面有这台电脑的绝对路径）、
 #               自测截图、改动前的源码备份
+#   dist/       pack.sh 打出来的 .app 和 zip（发版用的包在 GitHub Release 上）
 #   fonts/      build.sh 下载的中文字体（约 16 MB）
 #   scratch/    早期的试验原型
 #   shots/      截图目录
@@ -20,6 +24,7 @@
 
 # src/ 里的杂物也不进
 **/.DS_Store
+**/__pycache__/
 **/*~
 **/*.orig
 **/*.swp
