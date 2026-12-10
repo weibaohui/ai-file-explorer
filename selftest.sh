@@ -18,8 +18,11 @@ SRC=$SANDBOX/src
 DST=$SANDBOX/dst
 BIG=$SANDBOX/big
 
-# 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的
-real_sum0=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
+# 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的。
+# 现在在 ~/.ai-file-explorer/，以前在 ~/Library/Application Support/ai-file-explorer/，两处连文件名带内容一起看
+real_sum() { { ls -A "$HOME/.ai-file-explorer" "$HOME/Library/Application Support/ai-file-explorer" 2>/dev/null; \
+               cat "$HOME/.ai-file-explorer/"* "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null; } | md5 -q; }
+real_sum0=$(real_sum)
 
 pass=0; fail=0
 ok()   { pass=$((pass + 1)); echo "  ✓ $1"; }
@@ -43,7 +46,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
 # 书签、设置、上次的标签页三个文件也指到沙盒里（AFE_BOOKMARKS_FILE、AFE_SETTINGS_FILE、
-# AFE_SESSION_FILE），不会动到真的。
+# AFE_SESSION_FILE），不会动到真的。只有「配置文件放在哪」那一节反过来：家目录换成一个假的，
+# 三个文件不给环境变量，让程序按默认的位置去找（下面有 datarun）。
 # 截图叫 <场景名>.png；第 5 个参数给了就用它当文件名。
 # 启动时指定哪个文件夹：默认就是起始文件夹；第 4 个参数给了别的就打开别的，给个空的就是不指定
 # （只有不指定才会恢复上次的标签页）。每次启动之前把上次的标签页清掉，场景都从一张标签页开始；
@@ -543,6 +547,53 @@ out=$(run none "$SRC")
 check "$(setting "$out" theme | cut -d' ' -f1)|$(propf "$out" accent 1)" "system|blue" "写得不对的按默认的算：跟着系统、蓝色"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
+echo "配置文件放在个人文件夹下的 .ai-file-explorer 里；原来放在 ~/Library/Application Support/ai-file-explorer/ 的，头一回启动时挪过来"
+FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.ai-file-explorer/…」去找，找到的、写的都是沙盒里的
+OLDDATA="$FAKEHOME/Library/Application Support/ai-file-explorer"
+NEWDATA=$FAKEHOME/.ai-file-explorer
+seed_old() {                                              # 旧的位置上放着三个文件
+    mkdir -p "$OLDDATA"
+    printf 'theme = dark\n' > "$OLDDATA/settings.conf"
+    printf '%s\n' "$SRC/sub" > "$OLDDATA/bookmarks.txt"
+    printf '%s|1|4\n%s|0|0\nactive 1\n' "$SRC" "$SRC/sub" > "$OLDDATA/session.txt"
+}
+lsnames() { ls -A "$1" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }   # 一个目录里有哪些文件（名字），没有这个目录就是空的
+# 同 run，只是家目录换成上面那个假的，三个文件不给环境变量（给的是空的）：程序就按默认的位置去找。
+# 不指定文件夹启动，为的是看上次的标签页恢复得对不对
+datarun() {
+    HOME=$FAKEHOME AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
+    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= CUI_SCREENSHOT_FRAMES=${2:-90} \
+    "$APP" --hidden --shot "$SHOTS/${3:-$1}.png" 2>/dev/null | sed -n '/^VIEW/,$p'
+}
+seed_old
+out=$(datarun restore 90 datahome)
+check "$(setting "$out" theme)" "dark 1" "旧位置的设置挪到了 ~/.ai-file-explorer/，启动时就照它来"
+check "$(marks "$out")" "BM $SRC/sub " "收藏夹也挪过来了"
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "上次开着的标签页也挪过来了，恢复得和原来一样"
+check "$(lsnames "$NEWDATA")" "bookmarks.txt session.txt settings.conf " "三个文件都在新的位置上了"
+[ ! -e "$OLDDATA" ] && ok "旧目录空了：连目录一起删掉" || bad "旧目录还在（里面还有：$(lsnames "$OLDDATA")）"
+rm -rf "$FAKEHOME"
+seed_old
+printf '别的东西\n' > "$OLDDATA/notes.txt"              # 旧目录里还有用户自己的文件
+mkdir -p "$NEWDATA"
+printf 'theme = light\n' > "$NEWDATA/settings.conf"     # 新的位置上用户已经放了一份设置
+out=$(datarun restore 90 datahome-keep)
+check "$(setting "$out" theme)" "light 0" "新的位置上已经有了的文件不盖掉：用的还是它"
+check "$(marks "$out")" "BM $SRC/sub " "别的文件照常挪过来"
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "（标签页的记录也是）"
+check "$(cat "$OLDDATA/settings.conf")" "theme = dark" "被剩下的那个旧文件原样留着，用户自己处理"
+check "$(lsnames "$OLDDATA")" "notes.txt settings.conf " "旧目录里还有别的东西：目录不删，别的东西不动"
+rm -rf "$FAKEHOME"
+mkdir -p "$FAKEHOME"
+out=$(datarun restore 90 datahome-empty)
+check "$(setting "$out" theme | cut -d' ' -f1)|$(tabs "$out")" "system|TAB 0 1 0 0 $FAKEHOME " "旧的位置上什么都没有：照常启动，全按默认值"
+seed_old
+out=$(run none "$SRC")                                    # 三个文件由环境变量指到沙盒里（自测都这么跑）：旧位置的一个都不碰
+check "$(lsnames "$OLDDATA")" "bookmarks.txt session.txt settings.conf " "文件被指到别处的时候，旧位置的不动"
+check "$(setting "$out" theme | cut -d' ' -f1)" "system" "也不去读旧位置的"
+rm -rf "$FAKEHOME"
+make_src
+
 echo "侧栏的「个人收藏」：在设置里挑着显示"
 make_src
 # 个人收藏里这台机器上有哪几项，逗号分隔（和程序判断的条件一样：个人文件夹下有这个文件夹才有）。
@@ -864,8 +915,8 @@ check "${4:-x}" "0" "它退出后：子进程收掉了，任务从表里摘掉"
 check "$zombies" "0" "进程表里没有僵尸进程"
 
 echo "自测没有动到用户真的配置文件"
-real_sum1=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
-check "$real_sum1" "$real_sum0" "~/Library/Application Support/ai-file-explorer/ 里的东西前后一样"
+real_sum1=$(real_sum)
+check "$real_sum1" "$real_sum0" "~/.ai-file-explorer/ 和原来 ~/Library/Application Support/ai-file-explorer/ 里的东西前后一样"
 
 echo
 echo "界面场景（只截图，供人眼复查）"
@@ -988,7 +1039,7 @@ echo "    $SHOTS/theme-settings-green.png"
 run accentgreendark "$SRC" 160 "$SRC" theme-green-dark >/dev/null             # 深色、绿色主题色下的文件列表
 echo "    $SHOTS/theme-green-dark.png"
 
-real_sum2=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
+real_sum2=$(real_sum)
 check "$real_sum2" "$real_sum0" "截图场景也没动到用户真的配置文件"
 echo
 echo "全部完成：通过 $pass 项，失败 $fail 项。截图在 $SHOTS"

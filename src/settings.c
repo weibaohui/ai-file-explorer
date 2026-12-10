@@ -2,12 +2,13 @@
  * settings.c —— 设置的读写
  *
  * 存成纯文本，一行一项"键 = 值"，默认在
- *   ~/Library/Application Support/ai-file-explorer/settings.conf
+ *   ~/.ai-file-explorer/settings.conf
  * 不认识的键原样留着：以后加的新设置、用户手动加的，存盘时都不会被冲掉。
  * 文件不在就全按默认值；存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
  *
- * 用户数据目录下的几个文件（书签、设置）用的都是同一套读写，公共的部分放在这里：
- * afe_user_data_file 算出文件在哪，afe_user_data_begin / end 负责先写临时文件再改名。
+ * 用户数据目录下的几个文件（书签、设置、上次的标签页）用的都是同一套读写，公共的部分放在这里：
+ * afe_user_data_file 算出文件在哪，afe_user_data_begin / end 负责先写临时文件再改名，
+ * afe_user_data_upgrade 管换过存放位置以后把旧位置的文件挪过来。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -21,11 +22,46 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+/* 这几个文件都放在个人文件夹下的 .ai-file-explorer 里（Finder 里要按 ⇧⌘. 才看得见）。
+ * AFE_DATA_DIR_OLD 是以前的位置：macOS 给应用程序放数据的地方 */
+#define AFE_DATA_DIR     ".ai-file-explorer"
+#define AFE_DATA_DIR_OLD "Library/Application Support/ai-file-explorer"
+
 void afe_user_data_file(const char *env, const char *name, char *out, size_t cap) {
     const char *e = getenv(env);                /* 自测时指到沙盒里，别动真的 */
     if (e && *e) { snprintf(out, cap, "%s", e); return; }
     const char *home = getenv("HOME");
-    snprintf(out, cap, "%s/Library/Application Support/ai-file-explorer/%s", home ? home : "", name);
+    snprintf(out, cap, "%s/" AFE_DATA_DIR "/%s", home ? home : "", name);
+}
+
+/* 存放的位置换过：原来在 ~/Library/Application Support/ai-file-explorer/，现在在 ~/.ai-file-explorer/。
+ * 启动的时候、读这几个文件之前调一次，把旧位置上的挪过来：
+ *   新的位置上已经有同名文件的不动它，旧的也留给用户自己处理；
+ *   三个文件里哪一个被环境变量指到别处了，旧位置的那个就不去碰（自测就是这么跑的，动不到真的）；
+ *   挪完旧目录空了，就连目录一起删掉；里面还有别的文件就原样留着。
+ * 挪不过去（没权限、不在同一个卷上）就留在原地，什么都不会丢 */
+void afe_user_data_upgrade(void) {
+    static const struct { const char *env, *name; } files[] = {
+        { "AFE_BOOKMARKS_FILE", "bookmarks.txt" },
+        { "AFE_SETTINGS_FILE",  "settings.conf" },
+        { "AFE_SESSION_FILE",   "session.txt" },
+    };
+    const char *home = getenv("HOME");
+    if (!home || !*home) return;
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        const char *e = getenv(files[i].env);
+        if (e && *e) continue;
+        char neu[AFE_PATH_MAX], dir[AFE_PATH_MAX], old[AFE_PATH_MAX];
+        afe_user_data_file(files[i].env, files[i].name, neu, sizeof neu);
+        if (!afe_path_parent(neu, dir, sizeof dir)) continue;
+        snprintf(old, sizeof old, "%s/" AFE_DATA_DIR_OLD "/%s", home, files[i].name);
+        if (access(old, F_OK) != 0 || access(neu, F_OK) == 0) continue;
+        (void)mkdir(dir, 0755);                 /* 新的目录还没有：建出来（已经在了也没关系）*/
+        (void)rename(old, neu);
+    }
+    char olddir[AFE_PATH_MAX];
+    snprintf(olddir, sizeof olddir, "%s/" AFE_DATA_DIR_OLD, home);
+    (void)rmdir(olddir);                        /* 只有空目录删得掉 */
 }
 
 FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap) {

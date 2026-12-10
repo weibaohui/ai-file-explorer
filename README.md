@@ -61,4 +61,6 @@ build/ai-file-explorer [要打开的文件夹]
 
 ## 数据存在哪
 
-收藏夹、设置、上次开着的标签页，都存在 `~/Library/Application Support/ai-file-explorer/` 下。`settings.conf` 是一行一项「键 = 值」的纯文本，可以手动改（比如打开方式的规则 `open.<扩展名> = 应用的路径`），重新启动后生效。外观也是这里的一两项：`theme = dark` 或 `light`（不写就跟着系统），`accent` 是主题色的名字，比如 `accent = green`（不写就是蓝色）。
+收藏夹、设置、上次开着的标签页，都存在个人文件夹下的 `~/.ai-file-explorer/` 里（Finder 里按 ⇧⌘. 才看得见）：`bookmarks.txt`、`settings.conf`、`session.txt`。`settings.conf` 是一行一项「键 = 值」的纯文本，可以手动改（比如打开方式的规则 `open.<扩展名> = 应用的路径`），重新启动后生效。外观也是这里的一两项：`theme = dark` 或 `light`（不写就跟着系统），`accent` 是主题色的名字，比如 `accent = green`（不写就是蓝色）。
+
+以前这几个文件放在 `~/Library/Application Support/ai-file-explorer/`。换成这个版本以后第一次启动，会把那边的挪过来（这边已经有的不盖掉），不用自己搬。
