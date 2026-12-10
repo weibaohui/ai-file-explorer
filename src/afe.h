@@ -229,9 +229,42 @@ typedef struct {
 typedef struct afe_transfer afe_transfer;   /* 一次粘贴/副本，定义在后面 */
 
 /* 收藏夹：把文件夹拖到侧栏上、或按 ⌘B，就多一项；在侧栏的「个人收藏」里列出来，
- * 存成文本文件，下次启动还在。名字每次从路径里取，不另外存 */
+ * 存成文本文件，下次启动还在。名字可以自己起（ui_bookmarks.c 的管理窗口里）；没起的就是文件夹名，不另外存。
+ * 文件里的顺序就是侧栏、菜单里的顺序，管理窗口里能挪 */
 #define AFE_BOOKMARKS_MAX 64
-typedef struct afe_bookmark { char path[AFE_PATH_MAX]; } afe_bookmark;
+typedef struct afe_bookmark { char path[AFE_PATH_MAX]; char name[AFE_NAME_MAX]; } afe_bookmark;
+
+/* 「收藏夹」管理窗口（ui_bookmarks.c）。清单还是 afe_app.bookmarks 那一份，这里只有窗口自己的状态 */
+typedef struct afe_bmgr {
+    bool open;                      /* 窗口开着 */
+    int sel;                        /* 选中的是第几个收藏，-1 没选中 */
+    char search[128];               /* 只列名字或路径里有这些字的 */
+    int shown[AFE_BOOKMARKS_MAX];   /* 这一帧列出来的是第几个收藏（按顺序）*/
+    int shown_n;
+    char edit_name[AFE_NAME_MAX];   /* 下面两栏正在编辑的：选中的那一项的名字、路径 */
+    char edit_path[AFE_PATH_MAX];
+    int editing;                    /* 上面两栏抄的是第几个收藏的，-1 还没抄（换了选中项要重抄）*/
+    char path_err[96];              /* 路径那一栏回车时的问题，写在那一栏下面 */
+    uint64_t exists, checked;       /* 位 i：第 i 个收藏的文件夹还在 / 这一项已经看过。没看过的不下结论 */
+    afe_job *check;                 /* 后台正在看它们在不在，NULL 没有 */
+    bool recheck;                   /* 路径、清单变了：这一趟看完还得再看一遍 */
+    uint64_t check_gen;             /* 清单每变一回加一：比它旧的结果都不要 */
+    char picked[AFE_PATH_MAX];      /* 系统的选择框刚挑回来的文件夹（空的就是还没挑回来）*/
+    int picking_for;                /* 挑它是为了什么：-1 加一个新的，其余是改第几个收藏的路径 */
+    bool reveal;                    /* 要把选中的那一行滚进可见范围 */
+    bool del_held;                  /* delete 键按着没松：松开以前不再删下一项 */
+    uint64_t clicked;               /* 上一次点中一行是第几帧（点两下进那个文件夹）*/
+    int clicked_row;
+    cui_id row_id;                  /* 上一帧选中的那一行的编号，和它是第几个收藏（滚进可见范围用）*/
+    int row_id_for;
+    float row_h;                    /* 上一帧量到的一行有多高 */
+    /* 自测用：上一帧每一行的矩形（高为 0 就是这一帧没画出来），和几个按钮、输入框的矩形 */
+    cui_rect dbg_rows[AFE_BOOKMARKS_MAX];
+    cui_rect dbg_add, dbg_remove, dbg_up, dbg_down, dbg_pick, dbg_name, dbg_path, dbg_search, dbg_close;
+    cui_rect dbg_side[8], dbg_side_menu; /* 侧栏里头 8 个收藏、它们的右键菜单里「管理收藏夹…」上一帧的矩形 */
+    int checks;                     /* 一共看过几回（自测量「平时不看」用）*/
+    int dbg_pick_todo;              /* 自测用：AFE_SELFTEST_PICK 里还剩几个没用的 */
+} afe_bmgr;
 
 /* 设置（settings.c）：一项是一个字符串，够不够用看以后——现在只存终端命令和一个开关 */
 #define AFE_SETTINGS_MAX   64       /* 最多记这么多项（打开方式的规则一条占一项）*/
@@ -360,6 +393,7 @@ typedef struct afe_app {
     afe_job *jobs;                    /* 运行中的后台任务，最新的在最前 */
     afe_bookmark bookmarks[AFE_BOOKMARKS_MAX];   /* 收藏夹：拖到侧栏的、⌘B 收藏的文件夹 */
     int bookmark_count;
+    afe_bmgr bmgr;                   /* 「收藏夹」管理窗口（开着的时候它是模态的）*/
     afe_drag drag;                    /* 正在进行的应用内拖动 */
     afe_marquee mq;                   /* 正在进行的框选 */
     afe_openwith ow;                  /* 打开方式 */
@@ -449,8 +483,9 @@ typedef struct afe_app {
     /* 自测用：收藏夹相关的上一帧矩形（ui_favorites.c 写；高为 0 就是这一帧没画出来）。
      *   [0] 标签页右键菜单里的「跳转到收藏的文件夹」
      *   [1] 级联菜单里的第一项（级联菜单开没开，看它的高）
-     *   [2] 级联菜单最底下那一行（收藏多了要在里面滚动时是最后一项，平时是「收藏这个文件夹」）*/
-    cui_rect dbg_fav[3];
+     *   [2] 级联菜单里最后一个收藏的下一行（收藏多了要在里面滚动时是最后一个收藏，平时是「收藏这个文件夹」）
+     *   [3] 级联菜单最底下的「管理收藏夹…」*/
+    cui_rect dbg_fav[4];
     int dbg_key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
     int dbg_title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
     bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（ui_dialogs.c 的 afe_ui_file_area_begin 写）*/
@@ -593,6 +628,7 @@ enum {
     AFE_PEND_TAB_OPEN,             /* 新开一个标签页：pend_path 是文件夹，pend_name 是到了以后要选中的那一项（空的不选）*/
     AFE_PEND_OPENWITH_SETTINGS,    /* 打开设置框，让「打开方式」那一栏的扩展名先填好：pend_name 是扩展名（空的不填）*/
     AFE_PEND_AI_SETTINGS,          /* 打开设置框，滚到「AI」那一栏（右键菜单里的「AI 设置…」）*/
+    AFE_PEND_BMGR,                 /* 打开「收藏夹」管理窗口：pend_item 是先选中的那一个，-1 不选 */
 };
 
 /* ------------------------------------------------------------------ */
@@ -678,10 +714,23 @@ bool afe_bookmarks_add(afe_app *a, const char *path);   /* 只加进内存，满
 void afe_bookmarks_remove(afe_app *a, int index);       /* 从内存摘掉并存盘 */
 bool afe_sidebar_has(const afe_app *a, const char *path);   /* 内置位置或收藏里已经有了 */
 int afe_bookmark_index(const afe_app *a, const char *path);   /* 这个路径是第几个收藏，-1 是没收藏 */
-/* 在菜单里显示的名字：就是文件夹名；几个收藏同名、分不清时，前面带上上一级的文件夹（"c › sub"）*/
+/* 在菜单里显示的名字：自己起过的就是它；没起的就是文件夹名，几个收藏同名、分不清时，
+ * 前面带上上一级的文件夹（"c › sub"）*/
 void afe_bookmark_label(const afe_app *a, int index, char *buf, size_t cap);
 const char *afe_bookmark_icon(const char *path);     /* 收藏的项目用哪个图标（.app 用盒子，别的用文件夹）*/
 void afe_bookmark_toggle(afe_app *a, const char *path);   /* ⌘B：没收藏就收藏，收藏了就取消；结果用提示条说一声 */
+/* 管理窗口里的增、改、排序（ui_bookmarks.c）。改了都存盘 */
+bool afe_bookmarks_set_name(afe_app *a, int index, const char *name);   /* 自己起的名字，空的就是用文件夹名 */
+bool afe_bookmarks_set_path(afe_app *a, int index, const char *path);   /* 换一个文件夹。已经收藏过的、侧栏里本来就有的不换 */
+bool afe_bookmarks_move(afe_app *a, int index, int delta);              /* 挪一格（-1 / 1）。已经在头上或尾上返回 false */
+int  afe_bookmarks_add_path(afe_app *a, const char *path);              /* 加一个，返回它的序号；已经有了、侧栏里本来就有的返回 -1，满了返回 -2 */
+
+/* ------------------------------------------------------------------ */
+/* ui_bookmarks.c —— 「收藏夹」的管理窗口：增删改查、挪顺序               */
+/* ------------------------------------------------------------------ */
+void afe_bmgr_open(afe_app *a, int index);    /* 打开窗口，先选中第 index 个（-1 就留着上回选中的）*/
+void afe_ui_bookmarks(cui_ctx *ui, afe_app *a);   /* 每帧一次：窗口没开就什么都不画 */
+void afe_bmgr_release(afe_app *a);            /* 退出 */
 
 /* ------------------------------------------------------------------ */
 /* ui_favorites.c —— 收藏夹的列表：标签页右键菜单里的级联菜单（系统菜单栏的「收藏夹」菜单在 menu.c，列的也是这一份）*/
@@ -982,6 +1031,7 @@ void afe_defer_sort(afe_app *a, afe_sort_key key);
 void afe_defer_reload(afe_app *a);
 /* 侧栏正在挨个画收藏：移除要留到下一帧开头，别在遍历中途改数组 */
 void afe_defer_remove_bookmark(afe_app *a, int index);
+void afe_defer_bmgr(afe_app *a, int index);              /* 打开「收藏夹」管理窗口，先选中第 index 个（-1 不选）*/
 /* 菜单正在挨个画收藏：收藏 / 取消收藏同样留到下一帧开头 */
 void afe_defer_bookmark_toggle(afe_app *a, const char *path);
 /* 让第 tab 个标签页去某个文件夹（先切到它）。右键菜单里用：菜单收起的这几帧里标签页数组还会被画 */
@@ -1028,7 +1078,7 @@ enum {
     AFE_M_COPY, AFE_M_CUT, AFE_M_PASTE, AFE_M_DUPLICATE, AFE_M_COPY_PATH, AFE_M_SELECT_ALL, AFE_M_CLEAR_SEL,
     AFE_M_FILTER, AFE_M_VIEW_LIST, AFE_M_VIEW_GRID, AFE_M_TOGGLE_HIDDEN, AFE_M_TOGGLE_PERF,
     AFE_M_BACK, AFE_M_FORWARD, AFE_M_UP, AFE_M_GOTO, AFE_M_HOME, AFE_M_DESKTOP, AFE_M_ROOT, AFE_M_RELOAD,
-    AFE_M_BM_TOGGLE, AFE_M_SHORTCUTS,
+    AFE_M_BM_TOGGLE, AFE_M_BM_MANAGE, AFE_M_SHORTCUTS,
     AFE_M_BM_FIRST = 64
 };
 
@@ -1060,6 +1110,9 @@ void afe_native_set_resident(bool on);                        /* 开或关（换
 bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
 bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
 bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
+
+/* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */
+void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path));
 
 /* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
 /* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），

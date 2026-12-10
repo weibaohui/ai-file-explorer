@@ -119,7 +119,7 @@ perm() {
 selfcpu() { echo "$1" | sed -n 's/^SET self=//p'; }             # 「运行状态」小窗里本程序自己的 CPU 占用：百分数乘了 10（-10 是还没量出来）
 pct()    { echo "$(( $1 / 10 )).$(( ${1#-} % 10 ))"; }                           # 乘了 10 的百分数写成小数
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
-selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP ' | tr '\n' ' '; }
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP ' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
@@ -841,6 +841,151 @@ out=$(favrun favmany "$SRC" 420)                             # 21 个收藏：�
 check "$(tabs "$out")" "TAB 0 1 0 0 $SANDBOX/fav/f20 TAB 1 0 0 0 $HOME " "收藏多了在级联菜单里滚动：滚到底，最后一项也点得到"
 out=$(AFE_TEST_SIZE=760x480 favrun favedge "$SRC" 400)       # 最小的窗口、标签页开到右边：菜单贴着右缘
 check "$(setting "$out" jump)$(setting "$out" tab_menu_open)" "11" "右键菜单贴着窗口右缘时，级联菜单改往左边展开"
+
+echo "「收藏夹」管理窗口：收藏了哪些文件夹一览，能加、能删、能改名字和路径、能挪顺序、能找"
+make_src
+BM=$SANDBOX/bm
+mkdir -p "$BM/alpha" "$BM/bravo" "$BM/charlie" "$BM/delta"
+# bm_seed 把收藏文件写成给的那几行（不给就是空的）；bmfile 是存盘文件里的收藏（名字前面的制表符写成 >>）；
+# bmnames 是每个收藏自己起的名字（没起的是空的）
+bm_seed() { { [ $# -gt 0 ] && printf '%s\n' "$@"; } > "$SANDBOX/bookmarks.txt"; }
+bmfile() { grep -v '^#' "$SANDBOX/bookmarks.txt" 2>/dev/null | sed "s/$(printf '\t')/ >> /g" | tr '\n' ' '; }
+bmnames() { echo "$1" | sed -n 's/^BMN \([0-9]*\) \(.*\)$/\1:\2|/p' | tr -d '\n'; }
+# 「添加…」在自测里不开系统的选择框：挑哪个由 AFE_SELFTEST_PICK 给（几个拿 | 隔开，挑一回用一个，- 是取消）
+echo "  增：用系统的选择框挑一个文件夹加进来；同一个文件夹不加两回；满了、侧栏里本来就有的都加不进去"
+bm_seed
+out=$(AFE_SELFTEST_PICK="$BM/alpha|$BM/bravo" run bmgr-open+pick+pick "$SRC" 400 "$SRC" bmgr-add)
+check "$(setting "$out" bm_open)|$(setting "$out" bm_rows)" "1|2" "窗口开着，列出来两行"
+check "$(marks "$out")" "BM $BM/alpha BM $BM/bravo " "挑了两个文件夹：按挑的顺序都加进来了"
+check "$(bmfile)" "$BM/alpha $BM/bravo " "存盘文件里也是这两行"
+check "$(setting "$out" bm_sel)|$(setting "$out" bm_path)|$(setting "$out" bm_picks)" "1|$BM/bravo|0" "刚加的那个是选中的；给的两个都用了"
+check "$(bmnames "$out")" "0:|1:|" "没起名字的就是文件夹名"
+check "$(setting "$out" bm_checks)" "3" "文件夹在不在：打开的时候看一回，每加一个再看一回，平时不看"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(AFE_SELFTEST_PICK="$BM/bravo" run bmgr-open+pick "$SRC" 300)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/bravo " "已经收藏过的文件夹不再加一遍"
+check "$(setting "$out" bm_sel)" "1" "改成选中已经有的那一个"
+check "$(note_of "$out")" "这个文件夹已经收藏过了" "说一声"
+out=$(AFE_SELFTEST_PICK="$HOME" run bmgr-open+pick "$SRC" 300)
+check "$(marks "$out")|$(note_of "$out")" "BM $BM/alpha BM $BM/bravo |「${HOME##*/}」已经在侧栏里了" "侧栏里本来就有的（个人、桌面……）不加"
+out=$(AFE_SELFTEST_PICK="-|$BM/bravo" run bmgr-open+pick "$SRC" 300)
+check "$(marks "$out")|$(setting "$out" bm_picks)" "BM $BM/alpha BM $BM/bravo |1" "选择框里取消了：什么都不加，这一个不算用过"
+out=$(AFE_SELFTEST_PICK="bm/charlie" run bmgr-open+pick "$SRC" 300)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/bravo " "不是完整路径的加不进去"
+bm_seed $(i=0; while [ "$i" -lt 64 ]; do printf '%s/f%02d ' "$BM" "$i"; i=$((i + 1)); done)
+out=$(AFE_SELFTEST_PICK="$BM/alpha" run bmgr-open+pick "$SRC" 360)
+check "$(echo "$out" | grep -c '^BM ')" "64" "已经满了（64 项）：加不进去"
+check "$(note_of "$out")" "收藏夹已满（最多 64 项）" "说一声满了"
+echo "  删：按钮，或者 delete 键；删到最后一项以后就空了"
+bm_seed "$BM/alpha" "$BM/bravo" "$BM/charlie"
+out=$(run bmgr-open:1+remove "$SRC" 300)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/charlie " "移除选中的那一个，别的还在"
+check "$(bmfile)" "$BM/alpha $BM/charlie " "存盘文件里也少了它"
+check "$(setting "$out" bm_sel)|$(setting "$out" bm_path)" "1|$BM/charlie" "删完接着选原来位置上的那一个"
+check "$(note_of "$out")" "已移除" "说一声"
+bm_seed "$BM/alpha" "$BM/bravo" "$BM/charlie"
+out=$(run bmgr-open:2+del "$SRC" 300)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/bravo " "按 delete：删掉选中的那一个"
+out=$(run bmgr-open+remove+remove+remove+remove "$SRC" 420)
+check "$(marks "$out")|$(bmfile)|$(setting "$out" bm_sel)" "||-1" "删光了：文件里空了，一项也没选中，再删也不出错"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(run bmgr-open:0+name:abcd+bs "$SRC" 360)
+check "$(bmnames "$out")|$(echo "$out" | grep -c '^BM ')" "0:abc|1:||2" "名字那一栏里打字的时候按退格，改的是字，不是删收藏"
+echo "  改：名字一敲就存，侧栏和菜单里跟着换；路径回车才存"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(run bmgr-open:0+name:工作 "$SRC" 300)
+check "$(bmnames "$out")" "0:工作|1:|" "起了名字"
+check "$(bmfile)" "$BM/alpha >> 工作 $BM/bravo " "存盘文件里：路径后面加一个制表符和名字"
+check "$(echo "$out" | sed -n 's/^SET bmname0=//p')" "工作" "侧栏、菜单里显示的就是这个名字"
+out=$(run bmgr-open:0+name:工作+name: "$SRC" 360)
+check "$(bmnames "$out")|$(bmfile)" "0:|1:||$BM/alpha $BM/bravo " "名字删空了：又是文件夹名，存盘时还是光一条路径"
+out=$(run "bmgr-open:0+name:  两个  空格  " "$SRC" 300)
+check "$(bmnames "$out")" "0:两个  空格|1:|" "名字两头的空白不要，中间的留着"
+# 改路径的每个场景都重新铺一遍：上一个场景改完是存了盘的
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(run "bmgr-open:0+path:$BM/delta+enter" "$SRC" 360)
+check "$(marks "$out")" "BM $BM/delta BM $BM/bravo " "路径那一栏回车：换成别的文件夹"
+check "$(bmfile)|$(setting "$out" bm_err)|$(setting "$out" bm_gone)" "$BM/delta $BM/bravo ||" "存了盘，换了以后重新看过它在不在"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(run "bmgr-open:0+path:bm/delta+enter" "$SRC" 360)
+check "$(setting "$out" bm_err)|$(marks "$out")" "路径要从 / 或者 ~ 写起|BM $BM/alpha BM $BM/bravo " "不是完整路径：说一声，不改"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(run "bmgr-open:0+path:$BM/bravo/+enter" "$SRC" 360)
+check "$(setting "$out" bm_err)|$(marks "$out")" "这个文件夹已经收藏过了|BM $BM/alpha BM $BM/bravo " "换成已经收藏过的那个：说一声，不改"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(run "bmgr-open:0+path:~/+enter" "$SRC" 360)
+check "$(setting "$out" bm_err)|$(marks "$out")" "「${HOME##*/}」已经在侧栏里了|BM $BM/alpha BM $BM/bravo " "~ 开头的先展开；侧栏里本来就有的不收"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(AFE_SELFTEST_PICK="$BM/delta/." run bmgr-open:1+repath "$SRC" 360)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/delta " "「更改…」挑好了就换过去（结尾的斜杠、点都规范掉）"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(AFE_SELFTEST_PICK="-" run bmgr-open:1+repath "$SRC" 360)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/bravo " "「更改…」里取消了：不改"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(AFE_SELFTEST_PICK="$BM/alpha" run bmgr-open:1+repath "$SRC" 360)
+check "$(setting "$out" bm_err)|$(marks "$out")" "这个文件夹已经收藏过了|BM $BM/alpha BM $BM/bravo " "「更改…」挑了已经收藏过的：说一声，不改"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(AFE_SELFTEST_PICK="$HOME" run bmgr-open:1+repath "$SRC" 360)
+check "$(setting "$out" bm_err)|$(marks "$out")" "「${HOME##*/}」已经在侧栏里了|BM $BM/alpha BM $BM/bravo " "「更改…」挑了侧栏里本来就有的：说一声，不改"
+echo "  查：搜索框只留名字或路径里有这些字的；不在了的文件夹标出来；点两下进那个文件夹"
+bm_seed "$BM/alpha" "$BM/bravo" "$BM/charlie" "$BM/delta"
+out=$(run bmgr-open+search:bravo "$SRC" 300)
+check "$(setting "$out" bm_shown)|$(setting "$out" bm_sel)|$(setting "$out" bm_rows)" "1|1|1" "按路径里的字找：只留相符的那一行，选中它"
+out=$(run bmgr-open:2+search:ALPHA "$SRC" 300)
+check "$(setting "$out" bm_shown)" "0" "英文字母不分大小写；原来选中的被筛掉了，改选第一个"
+out=$(run bmgr-open:0+name:工作+search:工作+search: "$SRC" 460)
+check "$(setting "$out" bm_shown)|$(setting "$out" bm_sel)" "0 1 2 3|0" "按起的名字也找得到；搜索框清空了四行都回来"
+out=$(run bmgr-open+search:zzz "$SRC" 300)
+check "$(setting "$out" bm_shown)|$(setting "$out" bm_rows)|$(setting "$out" bm_sel)" "|0|-1" "没有相符的：一行都不列，一项也不选"
+bm_seed
+out=$(run bmgr-open "$SRC" 300 "$SRC" bmgr-empty)
+check "$(setting "$out" bm_rows)|$(setting "$out" bm_sel)" "0|-1" "一个收藏也没有：窗口照样开得出来"
+bm_seed "$BM/alpha" "$BM/gone" "$BM/delta"
+out=$(run bmgr-open "$SRC" 300 "$SRC" bmgr)
+check "$(setting "$out" bm_gone)|$(setting "$out" bm_unknown)|$(setting "$out" bm_rows)" "1|0|3" "已经不在了的文件夹：标出来，一行照列"
+out=$(run bmgr-open:0+row2:0 "$SRC" 360)
+check "$(setting "$out" bm_open)|$(tabs "$out")" "0|TAB 0 1 0 0 $BM/alpha " "点两下一行：进那个文件夹，窗口关上"
+out=$(run bmgr-open+row:2 "$SRC" 300)
+check "$(setting "$out" bm_sel)|$(setting "$out" bm_path)" "2|$BM/delta" "点一行：选中它，下面的两栏换成它的"
+out=$(run bmgr-open+knext+knext "$SRC" 360)
+check "$(setting "$out" bm_sel)" "2" "按 ↓ 换选中的"
+out=$(run bmgr-open:2+kprev "$SRC" 300)
+check "$(setting "$out" bm_sel)" "1" "按 ↑"
+echo "  挪顺序：侧栏、菜单里的顺序跟着变；标出来的「不在了」也跟着挪"
+bm_seed "$BM/alpha" "$BM/gone" "$BM/delta"
+out=$(run bmgr-open:0+down "$SRC" 300)
+check "$(marks "$out")|$(setting "$out" bm_sel)|$(setting "$out" bm_gone)" "BM $BM/gone BM $BM/alpha BM $BM/delta |1|0" "下移一格"
+check "$(bmfile)" "$BM/gone $BM/alpha $BM/delta " "存盘文件里的顺序也变了"
+bm_seed "$BM/alpha" "$BM/gone" "$BM/delta"
+out=$(run bmgr-open:1+up+up+up "$SRC" 420)
+check "$(marks "$out")|$(setting "$out" bm_sel)|$(setting "$out" bm_gone)" "BM $BM/gone BM $BM/alpha BM $BM/delta |0|0" "上移到头再上移：不动"
+bm_seed "$BM/alpha" "$BM/gone" "$BM/delta"
+out=$(run bmgr-open:2+down+down "$SRC" 360)
+check "$(marks "$out")|$(setting "$out" bm_sel)" "BM $BM/alpha BM $BM/gone BM $BM/delta |2" "已经在最底下：不动"
+echo "  进得来的三处：系统菜单栏的「收藏夹」菜单、标签页右键的级联菜单、侧栏里收藏的右键菜单"
+bm_seed "$BM/alpha" "$BM/bravo"
+out=$(AFE_DUMP_MENU=1 run bmgr-menu "$SRC" 300)
+check "$(setting "$out" bm_open)" "1" "系统菜单栏 → 收藏夹 → 管理收藏夹…"
+out=$(run bmgr-tabmenu "$SRC" 420)
+check "$(setting "$out" bm_open)" "1" "标签页右键 → 跳转到收藏的文件夹 › → 管理收藏夹…：窗口开了"
+out=$(run bmgr-side:1 "$SRC" 420)
+check "$(setting "$out" bm_open)|$(setting "$out" bm_sel)" "1|1" "侧栏里第 2 个收藏上右键 → 管理收藏夹…：窗口开了，先选中的就是它"
+out=$(AFE_DUMP_MENU=1 run bmgr-open:1+close "$SRC" 300)
+check "$(setting "$out" bm_open)" "0" "点「完成」：关上"
+check "$(nitem "$out" 收藏夹 管理收藏夹…)" "b | 5 | 1 | 0" "菜单里这一项排在收藏的后面，快捷键 ⌥⌘B（窗口开着的时候菜单项本来就是灰的，所以关上了再看）"
+out=$(run bmgr-open+esc "$SRC" 300)
+check "$(setting "$out" bm_open)" "0" "按 Esc：关上"
+echo "  文件格式：早先的文件（光一条路径）照常能读；注释、空行、不是完整路径的跳过"
+bm_seed "# 注释" "" "$BM/alpha" "$(printf '%s\t%s' "$BM/bravo" 布拉沃)" "相对路径" \
+        "$(printf '%s\t  带空格  ' "$BM/charlie")" "$(printf '%s\t%s' "$BM/delta" "$(printf '字%.0s' $(seq 300))")"
+out=$(run bmgr-open "$SRC" 300)
+check "$(marks "$out")" "BM $BM/alpha BM $BM/bravo BM $BM/charlie BM $BM/delta " "注释、空行、相对路径都跳过，别的读进来"
+check "$(bmnames "$out" | cut -d'|' -f1-3)" "0:|1:布拉沃|2:带空格" "路径后面带着的名字读进来，两头的空白去掉"
+check "$(echo "$out" | sed -n 's/^BMN 3 //p' | wc -c | tr -d ' ')|$(echo "$out" | sed -n 's/^BMN 3 //p')" \
+      "511|$(printf '字%.0s' $(seq 170))" "太长的名字截到 510 个字节（连同换行 511），正好 170 个字，没切断"
+out=$(run bmgr-open:0+name:第一个 "$SRC" 300)
+check "$(bmfile)" "$BM/alpha >> 第一个 $BM/bravo >> 布拉沃 $BM/charlie >> 带空格 $BM/delta >> $(printf '字%.0s' $(seq 170)) " "改了一项存盘：别的项的名字原样留着"
+check "$(echo "$out" | sed -n 's/^BMN 3 //p' | wc -c | tr -d ' ')" "511" "截短了的名字存盘再读回来还是 510 个字节"
 
 echo "前往文件夹（⌘⇧G）：输入一个路径，在新标签页里打开"
 make_src

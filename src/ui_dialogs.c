@@ -280,6 +280,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_CMD "C / " K_CMD "X / " K_CMD "V", "拷贝 / 剪切 / 粘贴");
                 shortcut_row(ui, K_CMD "D", "制作副本");
                 shortcut_row(ui, K_CMD "B", "收藏 / 取消收藏当前文件夹");
+                shortcut_row(ui, K_OPT K_CMD "B", "管理收藏夹");
                 shortcut_row(ui, K_S K_CMD "G", "前往文件夹：输入一个路径，在新标签页里打开");
                 shortcut_row(ui, K_OPT K_CMD "C", "拷贝路径");
                 shortcut_row(ui, "F2", "重命名");
@@ -332,6 +333,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dlg_shortcuts)  dialog_shortcuts(ui, a);
     if (a->dlg_about)      dialog_about(ui, a);
     if (a->dlg_props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
+    afe_ui_bookmarks(ui, a);            /* 「收藏夹」管理窗口（ui_bookmarks.c；没开就什么都不画）*/
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */
     afe_props_frame(ui, a);               /* 属性面板已经关了的话，它的后台任务这一帧就收掉 */
 }

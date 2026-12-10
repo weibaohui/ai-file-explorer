@@ -131,6 +131,8 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
                 afe_bookmark_label(a, i, labels[i], sizeof labels[i]);
                 IT(labels[i], AFE_M_BM_FIRST + i, NULL, 0, false, i == cur);
             }
+            SEP();
+            IT("管理收藏夹…", AFE_M_BM_MANAGE, "b", MK_CMD | MK_ALT, false, false);
             break;
         }
         case AFE_MENU_HELP:
@@ -201,6 +203,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_ROOT:       afe_go(a, "/", true); break;
     case AFE_M_RELOAD:     afe_reload(a); break;
     case AFE_M_BM_TOGGLE:  afe_bookmark_toggle(a, p->dir.path); break;
+    case AFE_M_BM_MANAGE:  afe_bmgr_open(a, -1); break;
     case AFE_M_SHORTCUTS:  a->dlg_shortcuts = true; break;
     default: {
         int i = action - AFE_M_BM_FIRST;            /* 收藏夹里的第几项 */
