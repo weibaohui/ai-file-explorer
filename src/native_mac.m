@@ -426,8 +426,10 @@ bool afe_native_test_blank(float x, float y) {
     return on_title_blank(e);
 }
 
-/* 自测：隐藏模式下窗口没显示出来，AppKit 不给它派鼠标事件。要试"鼠标事件一路走到界面"的场景
+/* 自测：隐藏模式下窗口没显示出来，AppKit 不给它派鼠标事件。要试"鼠标事件一路走到视图"的场景
  * 先调这个：窗口设成全透明、不接真鼠标，再"显示"出来，屏幕上不会出现任何东西。
+ * 代价是视图从此会收真鼠标的移动（NSTrackingArea）：用户正好在这块动鼠标的话，合成输入的鼠标位置
+ * 会被冲掉。所以只在事件必须走到视图的场景里调，而且要等依赖合成位置的点击都做完了再调。
  * （想挪到屏幕外是做不到的：窗口一显示，系统就把它拉回屏幕里）*/
 void afe_native_test_show_transparent(void) {
     if (!g_window) return;
@@ -438,8 +440,9 @@ void afe_native_test_show_transparent(void) {
 
 /* 自测：带着 ⌃ 在界面坐标 (x, y) 处按下（或松开）鼠标。合成的事件排进应用的事件队列，这一帧结束后
  * CUI 的事件循环把它取出来派发，和真鼠标走的是同一条路（取事件 → 本地监视器 → 窗口）。
- * right = true 时事件是右键（⌃ 点被换成右键以后的样子）。不能直接 sendEvent：AppKit 不给没显示的窗口
- * 派鼠标事件，要先调上面的 afe_native_test_show_transparent */
+ * right = true 时事件是右键（⌃ 点被换成右键以后的样子）。不能直接 sendEvent：那样 AppKit 不给没显示的
+ * 窗口派鼠标事件。排进队列的就不一样：本地监视器排在窗口前面，窗口没显示也照常叫到——只走监视器的
+ * 场景不用显示窗口；要事件真的走到视图的，才先调上面的 afe_native_test_show_transparent */
 void afe_native_test_ctrl_click(float x, float y, bool down, bool right) {
     if (!g_window || !g_view) return;
     NSPoint inWindow = [g_view convertPoint:NSMakePoint(x, y) toView:nil];

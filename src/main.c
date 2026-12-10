@@ -1405,15 +1405,15 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         /* 按着修饰键点选（afe_click_item）。视图里的第 1 到 5 行依次是 a.txt、b.txt、link、script.sh、报告.pdf。
          *   modclickcmd / modclickshift     ⌘ 点加选、⇧ 点连选：鼠标输入直接交给 CUI。先普通点一下 a.txt，
          *                                    再按着修饰键点 link、报告.pdf（连选的是往回收：点 b.txt）
-         *   modclickctrl (grid)             ⌃ 点加选：鼠标事件排进应用的事件队列，走真的系统派发。先普通点一下
-         *                                    a.txt，⌃ 点 link、报告.pdf，再 ⌃ 点 link（去掉）。窗口全透明、不接真鼠标地
-         *                                    "显示"出来（没显示的窗口系统不派鼠标事件）：截不下来的话会直达界面
+         *   modclickctrl (grid)             ⌃ 点加选：鼠标事件排进应用的事件队列，走真的系统派发（本地监视器
+         *                                    截下来再交给界面；窗口不用显示）。先普通点一下 a.txt，⌃ 点 link、
+         *                                    报告.pdf，再 ⌃ 点 link（去掉）
          *   modclickctrlright               同上，但事件来的时候已经是右键的样子；界面这边一直不知道 ⌃ 按着
          *                                    （比如 ⌃ 是在别的程序里按下的），修饰键是监视器从事件上带过来的
          *   modclicktoggle                  ⌘ 点刚加上，很快又点一下：是把它去掉，不是双击打开
          *   modclickblank                   选着一项，⌃ 点空白处：选择留着，不弹菜单
          *   modclickoutside                 文件区域外面（状态栏上）的 ⌃ 点不归监视器管：两种样子都原样放行，
-         *                                    选择没变，什么也没弹
+         *                                    选择没变，什么也没弹（这一个窗口要显示出来，见下面）
          * menuseen：这中间右键菜单开过没有 */
         static bool armed = false;
         bool ctrl = strstr(what, "ctrl") != NULL, shift = strstr(what, "shift") != NULL;
@@ -1427,8 +1427,12 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             a->dbg_menu_seen = false;
             a->dump_after = 260;
             if (grid) afe_set_view(a, AFE_VIEW_GRID);
-            if (kind || blank || outside) afe_native_test_show_transparent();
         }
+        /* 排进队列的 ⌃ 点，本地监视器在窗口没显示出来的时候也截得到，这些场景不用显示窗口。只有「状态栏上」
+         * 那一个要让事件真的走到视图，窗口才显示出来（全透明）。可窗口一显示，视图就开始收真鼠标的移动
+         * （NSTrackingArea）：用户正好在这块动鼠标的话，合成的鼠标位置会被冲掉、点击丢失，时好时坏。
+         * 所以只给它显示，而且等它前面那下合成的点选做完了（第 42 帧）再显示 */
+        if (in_src && outside && frame == 60) afe_native_test_show_transparent();
         if (armed && in_src) {
             if (frame >= 36 && frame <= 258 && afe_menu_open(ui, a)) a->dbg_menu_seen = true;
             if (twice) {
