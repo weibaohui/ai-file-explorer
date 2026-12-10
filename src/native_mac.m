@@ -13,6 +13,8 @@
  *   打开方式（openwith.c）：问 LaunchServices 哪些应用能打开某个文件、系统默认的是哪个，
  *   以及常见位置里装了哪些应用。
  *
+ *   外观（theme.c）：界面换成浅色或深色的时候，把应用和窗口自己的外观也设过去。
+ *
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
  */
 #import <Cocoa/Cocoa.h>
@@ -232,6 +234,20 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         install_title_drag();
         install_ctrl_click();
         return true;
+    }
+}
+
+/* 应用和窗口自己的外观（theme.c 调）：follow_system 是交还给系统，不然固定成深色或浅色。界面的明暗是 CUI
+ * 自己画的，可输入法的候选窗、系统菜单栏里的菜单是 macOS 画的，按应用的外观来，得跟着一起换。
+ * CUI 问"系统现在是深是浅"看的是 NSApp 自己的外观，所以交还给系统的时候要把它设回 nil */
+void afe_native_appearance(bool follow_system, bool dark) {
+    @autoreleasepool {
+        if (@available(macOS 10.14, *)) {
+            NSAppearance *ap = nil;
+            if (!follow_system) ap = [NSAppearance appearanceNamed:dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua];
+            NSApp.appearance = ap;
+            g_window.appearance = ap;
+        }
     }
 }
 
