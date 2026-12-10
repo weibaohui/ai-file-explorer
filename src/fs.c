@@ -166,6 +166,16 @@ cui_color afe_kind_color(cui_ctx *ui, afe_kind k) {
     }
 }
 
+/* 可执行文件不按种类画：带执行位的脚本能直接跑，要和不能跑的脚本、和一般的文件一眼分得开，
+ * 所以换成终端的图标、用绿色（ls --color 里可执行文件也是绿的）。列表和图标视图都用这一对 */
+const char *afe_entry_icon(const afe_entry *e) {
+    return e->is_exec ? CUI_ICON_TERMINAL : afe_kind_icon((afe_kind)e->kind);
+}
+
+cui_color afe_entry_color(cui_ctx *ui, const afe_entry *e) {
+    return e->is_exec ? cui_color_of(ui, CUI_COLOR_SUCCESS) : afe_kind_color(ui, (afe_kind)e->kind);
+}
+
 /* ------------------------------------------------------------------ */
 /* 读目录                                                              */
 /* ------------------------------------------------------------------ */
@@ -210,7 +220,6 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
         e->name_len = (uint32_t)nl;
         e->mtime = (int64_t)st.st_mtime;
         e->is_link = S_ISLNK(st.st_mode);
-        e->is_exec = (st.st_mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
         e->is_hidden = nm[0] == '.';
 #if defined(__APPLE__)
         if (st.st_flags & UF_HIDDEN) e->is_hidden = true;
@@ -222,11 +231,16 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
                 e->is_dir = S_ISDIR(target.st_mode);
                 e->size = e->is_dir ? 0 : (uint64_t)target.st_size;
                 e->mtime = (int64_t)target.st_mtime;
+                e->mode = (uint16_t)target.st_mode;    /* 权限也记它指向的东西的：替身自己的权限位系统不看，各台机器上也不一样 */
             }
         } else {
             e->is_dir = S_ISDIR(st.st_mode);
             e->size = e->is_dir ? 0 : (uint64_t)st.st_size;
+            e->mode = (uint16_t)st.st_mode;
         }
+        /* 可执行文件：普通文件，带执行位（同 ls -F 的 *、ls --color 的绿色）。文件夹都有执行位，
+         * 那是"进得去"的意思，不算；指向的东西已经不在了的替身（mode 是 0）也不算 */
+        e->is_exec = S_ISREG(e->mode) && (e->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
         e->kind = (uint8_t)(e->is_link && !e->is_dir ? AFE_KIND_LINK : kind_of(nm, e->is_dir));
         if (e->is_dir) d->n_dirs++; else d->n_files++;
 
@@ -295,6 +309,7 @@ static bool entry_before(const afe_dir *d, int a, int b, afe_sort_key key, bool 
     case AFE_SORT_SIZE:  c = (ea->size > eb->size) - (ea->size < eb->size); break;
     case AFE_SORT_MTIME: c = (ea->mtime > eb->mtime) - (ea->mtime < eb->mtime); break;
     case AFE_SORT_KIND:  c = (int)ea->kind - (int)eb->kind; break;
+    case AFE_SORT_MODE:  c = (int)(ea->mode & 07777) - (int)(eb->mode & 07777); break;
     default: break;
     }
     const char *na = d->names + ea->name_off, *nb = d->names + eb->name_off;
@@ -412,4 +427,25 @@ void afe_fmt_time(int64_t t, char *out, size_t cap) {
         snprintf(out, cap, "%d月%d日 %02d:%02d", lt.tm_mon + 1, lt.tm_mday, lt.tm_hour, lt.tm_min);
     else
         snprintf(out, cap, "%d年%d月%d日", lt.tm_year + 1900, lt.tm_mon + 1, lt.tm_mday);
+}
+
+void afe_fmt_mode(uint16_t mode, char *out, size_t cap) {
+    if (!mode) { snprintf(out, cap, "—"); return; }
+    snprintf(out, cap, "%.3o", (unsigned)(mode & 07777));   /* 至少三位：没有权限的文件是 000 */
+}
+
+void afe_mode_string(mode_t mode, char out[12]) {
+    char type = '-';
+    if (S_ISDIR(mode)) type = 'd';
+    else if (S_ISLNK(mode)) type = 'l';
+    else if (S_ISBLK(mode)) type = 'b';
+    else if (S_ISCHR(mode)) type = 'c';
+    else if (S_ISFIFO(mode)) type = 'p';
+    else if (S_ISSOCK(mode)) type = 's';
+    out[0] = type;
+    for (int i = 0; i < 9; i++) out[1 + i] = (mode & (0400 >> i)) ? "rwx"[i % 3] : '-';
+    if (mode & S_ISUID) out[3] = (mode & S_IXUSR) ? 's' : 'S';
+    if (mode & S_ISGID) out[6] = (mode & S_IXGRP) ? 's' : 'S';
+    if (mode & S_ISVTX) out[9] = (mode & S_IXOTH) ? 't' : 'T';
+    out[10] = 0;
 }
