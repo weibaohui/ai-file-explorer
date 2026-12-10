@@ -499,10 +499,11 @@ static void dump_view(afe_app *a, uint64_t frame) {
      * 从叫停到工作线程收手隔了多久）*/
     printf("SET props=%d\n", a->dlg_props);
     printf("SET prop_path=%s\n", a->props.path);
-    printf("SET prop_info=%d|%o|%s|%s|%d|%d|%d|%lld|%lld|%d|%d|%s\n", a->props.state, (unsigned)(a->props.info.mode & 07777),
+    printf("SET prop_info=%d|%o|%s|%s|%d|%d|%d|%lld|%lld|%d|%d|%s|%llu|%d\n", a->props.state, (unsigned)(a->props.info.mode & 07777),
            a->props.info.owner, a->props.info.group, a->props.info.direct, a->props.info.hidden ? 1 : 0,
            a->props.info.locked ? 1 : 0, (long long)a->props.info.birth, (long long)a->props.info.mtime, a->props.info.err,
-           a->props.info.is_link ? 1 : 0, a->props.info.target);
+           a->props.info.is_link ? 1 : 0, a->props.info.target,
+           (unsigned long long)a->props.info.size, a->props.info.is_dir ? 1 : 0);
     printf("SET prop_size=%d|%llu|%llu|%d|%d|%d|%d|%d\n", a->props.size_state,
            (unsigned long long)a->props.size.bytes, (unsigned long long)a->props.size.disk, a->props.size.files,
            a->props.size.dirs, a->props.size.unreadable, a->props.dbg_stopped, a->props.dbg_seen);
@@ -1336,13 +1337,16 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
          *   propsgone      打开一个不在了的文件夹：面板说明读不到，「计算大小」不画
          *   propsrun       只为截图：把统计拖得很慢（每看 128 项睡 20 毫秒），截到「正在统计…」的样子
          *   propshidden    沙盒里的 .vault：名字以点开头（隐藏）、锁着（uchg）的空文件夹
-         *   propslink      沙盒里的 sublink：指回 sub 的替身，面板说的该是它指的那个文件夹 */
+         *   propslink      沙盒里的 sublink：指回 sub 的替身，面板说的该是它指的那个文件夹
+         *   propsfile      沙盒里的 a.txt：文件也有「属性」，大小是它自己的字节数，没有「计算大小」*/
         static int stage = 0, watch_after_close = -1, printed = 0, esc_sent = 0;
         static int first_stopped = 0, first_seen = 0;
         static uint64_t t1 = 0, t3 = 0, stop_at = 0, esc_frame = 0;
         static double t_run = -1.0, first_stop_ms = -1.0, first_scan_ms = 0.0;
         afe_props *ps = &a->props;
-        bool via_menu = !strcmp(what, "props"), gone = !strcmp(what, "propsgone");
+        bool via_menu = !strcmp(what, "props") || !strcmp(what, "propsfile"), gone = !strcmp(what, "propsgone");
+        bool file_props = !strcmp(what, "propsfile");
+        int ctx_row = file_props ? 2 : 0;             /* propsfile 右键第 3 行的 a.txt（sub、a.zzqq、a.txt）*/
         bool hidden_dir = !strcmp(what, "propshidden"), link_dir = !strcmp(what, "propslink");
         bool by_esc = !strcmp(what, "propsstop"), by_button = !strcmp(what, "propsstopbtn");
         if (frame == 5) {
@@ -1363,7 +1367,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         }
         if (stage == 0) {
             if (via_menu) {
-                selftest_ctx_click(ui, a, frame, 40, a->dbg_row[0], 4);   /* 右键第一行（sub）→ 第 140 帧点「属性」*/
+                cui_rect crow = a->dbg_row[0]; crow.y += (float)ctx_row * AFE_ROW_H;
+                selftest_ctx_click(ui, a, frame, 40, crow, 4);   /* 右键那一行 → 第 140 帧点「属性」*/
                 if (a->dlg_props && ps->state == AFE_PROPS_READY) { stage = 1; t1 = frame; }
             } else if (ps->state != AFE_PROPS_LOADING) {
                 stage = 1;
@@ -1371,6 +1376,9 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             }
         } else if (stage == 1) {
             if (gone) {
+                if (frame == t1 + 20) a->dump_after = frame + 3;
+            } else if (file_props || !ps->info.is_dir) {
+                /* 文件的属性：大小自己就有，没有「计算大小」按钮——直接收工打转储 */
                 if (frame == t1 + 20) a->dump_after = frame + 3;
             } else {
                 selftest_click_rect(ui, ps->dbg_btn, frame, t1 + 30);     /* 面板淡入完，点「计算大小」*/

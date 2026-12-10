@@ -120,10 +120,10 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
         cui_scroll(ui, .id = "propsbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 10) {
                 cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER) {
-                    cui_icon(ui, afe_kind_icon(AFE_KIND_FOLDER), 34, afe_kind_color(ui, AFE_KIND_FOLDER));
+                    cui_icon(ui, afe_kind_icon((afe_kind)in->kind), 34, afe_kind_color(ui, (afe_kind)in->kind));
                     cui_column(ui, .width = CUI_FILL, .gap = 2) {
                         cui_label(ui, afe_path_last(ps->path));
-                        cui_text(ui, "文件夹", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+                        cui_text(ui, afe_kind_label((afe_kind)in->kind), .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
                     }
                 }
                 cui_separator(ui);
@@ -133,10 +133,9 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                 } else if (ps->state == AFE_PROPS_FAILED) {
                     const char *why = in->err == ENOENT ? "它已经不在了"
                                     : in->err == EACCES ? "没有权限"
-                                    : in->err == ENOTDIR ? "它现在不是一个文件夹"
                                     : in->err == EAGAIN ? "系统这会儿起不了新的线程" : strerror(in->err);
                     char msg[256];
-                    snprintf(msg, sizeof msg, "读不到这个文件夹：%s", why);
+                    snprintf(msg, sizeof msg, "读不到它：%s", why);
                     cui_text(ui, msg, .size = 13, .color = CUI_COLOR_DANGER);
                 } else {
                     if (in->is_link) {
@@ -149,13 +148,15 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                     prop_row(ui, "创建时间", buf, false);
                     fmt_abs_time(in->mtime, buf, sizeof buf);
                     prop_row(ui, "修改时间", buf, false);
-                    if (in->direct < 0) snprintf(buf, sizeof buf, "没有权限数");
-                    else {
-                        char n[24];
-                        with_commas((uint64_t)in->direct, n, sizeof n);
-                        snprintf(buf, sizeof buf, "直接包含 %s 项", n);
+                    if (in->is_dir) {                /* 文件夹才数包含几项；文件的大小自己就有 */
+                        if (in->direct < 0) snprintf(buf, sizeof buf, "没有权限数");
+                        else {
+                            char n[24];
+                            with_commas((uint64_t)in->direct, n, sizeof n);
+                            snprintf(buf, sizeof buf, "直接包含 %s 项", n);
+                        }
+                        prop_row(ui, "包含", buf, false);
                     }
-                    prop_row(ui, "包含", buf, false);
                     char mode[12];
                     afe_mode_string(in->mode, mode);
                     snprintf(buf, sizeof buf, "%s（%o）", mode, (unsigned)(in->mode & 07777));
@@ -171,7 +172,20 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                         prop_row(ui, "标记", buf, false);
                     }
                     cui_separator(ui);
-                    size_section(ui, a);
+                    if (in->is_dir) {
+                        size_section(ui, a);
+                    } else {
+                        char sz[32], dk[32];
+                        afe_fmt_size(in->size, sz, sizeof sz);
+                        afe_fmt_size(in->disk, dk, sizeof dk);
+                        if (in->size < 1024) snprintf(buf, sizeof buf, "%s（磁盘占用 %s）", sz, dk);
+                        else {
+                            char by[32];
+                            with_commas(in->size, by, sizeof by);
+                            snprintf(buf, sizeof buf, "%s（%s 字节，磁盘占用 %s）", sz, by, dk);
+                        }
+                        prop_row(ui, "大小", buf, false);
+                    }
                 }
             }
             }
