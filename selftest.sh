@@ -490,12 +490,33 @@ else
     echo "    （这台机器上没装别的终端，跳过点选）"
 fi
 out=$(run setperf "$SRC")
-check "$(setting "$out" show_perf)" "0" "性能信息可以关掉"
+check "$(setting "$out" show_perf)|$(setting "$out" mempill)" "0|0" "内存占用量可以关掉：状态栏右下角不画了"
 out=$(run none "$SRC")
-check "$(setting "$out" show_perf)" "0" "重新启动后还是关着的"
+check "$(setting "$out" show_perf)|$(setting "$out" mempill)" "0|0" "重新启动后还是关着的"
 printf 'whatever = keep me\n' >> "$SANDBOX/settings.conf"
 run setterm "$SRC" >/dev/null
 check "$(sed -n 's/^whatever = //p' "$SANDBOX/settings.conf")" "keep me" "不认识的键存盘时原样留着"
+
+echo "状态栏右下角只放内存占用量；点它弹出「运行状态」：读盘耗时、帧耗时、可用空间都在里面"
+make_src
+out=$(run none "$SRC")
+check "$(setting "$out" mempill)|$(setting "$out" status_open)" "1|0" "默认画在状态栏右下角，小窗没开"
+total_mem=$(sysctl -n hw.memsize)                          # 这台机器一共有多少内存（字节）
+m=$(setting "$out" mem)
+if [ "$m" -gt 1048576 ] && [ "$m" -lt "$total_mem" ]; then
+    ok "问到的内存占用量像话（${m} 字节，这台机器一共 ${total_mem} 字节）"
+else
+    bad "问到的内存占用量不对劲：${m} 字节（这台机器一共 ${total_mem} 字节）"
+fi
+out=$(run statusclick "$SRC" 300)                          # 点那个内存占用量
+check "$(setting "$out" status_open)|$(setting "$out" mempill)" "1|1" "点它：弹出「运行状态」"
+check "$(propf "$out" perf 1)|$(propf "$out" perf 2)|$(propf "$out" perf 3)" \
+      "$(echo "$out" | head -n 1 | cut -d' ' -f3-5 | tr ' ' '|')" "小窗里的读盘耗时、帧耗时、最慢的一帧，就是转储头一行的那三个数"
+[ "$(propf "$out" perf 4)" -gt 0 ] && ok "可用空间也有一栏" || bad "可用空间那一栏不对劲：$(propf "$out" perf 4)"
+out=$(run statusesc "$SRC" 260)                            # 选着 a.txt，开着小窗按 Esc
+check "$(setting "$out" status_open)|$(selected "$out")" \
+      "0|sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "按 Esc：只收起小窗，选中的那一项不取消"
+make_src
 
 echo "外观：设置里选浅色、深色或跟着系统，再挑一种主题色；改了马上生效，下次启动还在"
 make_src                                                   # 从默认的开始：跟着系统、蓝色
@@ -927,6 +948,8 @@ for s in gridcut delete newfile dragmid; do
 done
 run settings "$SRC" 200 >/dev/null                         # 对话框要等淡入结束才看得清
 echo "    $SHOTS/settings.png"
+run statusclick "$SRC" 300 "$SRC" status >/dev/null       # 状态栏右下角的内存占用量，和点开的「运行状态」
+echo "    $SHOTS/status.png"
 for s in click menu open grid hidden query tabs shortcuts sort empty; do
     AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_SESSION_FILE=$SANDBOX/session.txt \
         "$APP" --hidden --shot "$SHOTS/$s.png" >/dev/null 2>&1

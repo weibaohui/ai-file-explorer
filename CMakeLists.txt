@@ -46,6 +46,7 @@ set(AFE_SOURCES
   src/quicklook.c
   src/ui_quicklook.c
   src/ui_shell.c
+  src/ui_status.c
   src/ui_tabs.c
   src/ui_sidebar.c
   src/ui_favorites.c

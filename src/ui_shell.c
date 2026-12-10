@@ -187,19 +187,7 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
         status_jobs(ui, a);
         cui_status_bar_spacer(ui);
 
-        if (a->show_perf) {
-            snprintf(buf, sizeof buf, "读盘 %.1f ms · 帧 %.2f ms（峰值 %.2f）· 累计 %llu 帧",
-                     p->dir.load_ms, a->frame_ms_avg, a->frame_ms_max,
-                     (unsigned long long)a->frames);
-            cui_status_bar_text(ui, buf, .icon = CUI_ICON_ACTIVITY,
-                                .tooltip = "空闲时事件循环直接睡眠，不产生帧");
-        }
-        if (p->dir.have_space) {
-            char freeb[64];
-            afe_fmt_size(p->dir.free_bytes, freeb, sizeof freeb);
-            snprintf(buf, sizeof buf, "可用 %s", freeb);
-            cui_status_bar_text(ui, buf, .icon = CUI_ICON_SERVER);
-        }
+        afe_ui_status(ui, a);                      /* 右下角只放一个：内存占用量，点它看「运行状态」（读盘耗时、帧耗时、可用空间）*/
     }
 }
 

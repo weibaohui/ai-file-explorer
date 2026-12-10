@@ -102,7 +102,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("图标视图", AFE_M_VIEW_GRID, "2", MK_CMD, false, p->view == AFE_VIEW_GRID);
             SEP();
             IT("显示隐藏文件", AFE_M_TOGGLE_HIDDEN, ".", MK_CMD | MK_SHIFT, false, p->show_hidden);
-            IT("显示性能信息", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->show_perf);
+            IT("显示内存占用", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->show_perf);
             break;
         case AFE_MENU_GO:
             IT("后退", AFE_M_BACK, "[", MK_CMD, !afe_hist_can_back(p), false);

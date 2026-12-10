@@ -142,8 +142,8 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
 
                 cui_box(ui, .height = CUI_PX(8));
                 cui_label(ui, "状态栏");
-                if (cui_checkbox(ui, "显示性能信息", &a->show_perf,
-                                 .description = "状态栏右下角的读盘耗时、帧耗时和累计帧数"))
+                if (cui_checkbox(ui, "显示内存占用", &a->show_perf,
+                                 .description = "状态栏右下角的内存占用量。点它能看到读盘耗时、帧耗时和可用空间"))
                     afe_set_show_perf(a, a->show_perf);
 
                 cui_box(ui, .height = CUI_PX(8));

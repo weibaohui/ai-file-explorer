@@ -2,7 +2,7 @@
  * main.c —— 入口：参数、字体、主循环、性能统计、自测注入
  *
  * 主循环不设 continuous：没有输入、没有动画时 CUI 的事件循环直接睡眠，
- * 进程不产生帧，也就不占 CPU。状态栏里的"累计 N 帧"就是这个意思。
+ * 进程不产生帧，也就不占 CPU。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -387,6 +387,14 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         }
         printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
         printf("SET show_perf=%d\n", a->show_perf);
+        /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
+         * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
+         * 最近 60 帧里最慢的一帧、当前文件夹所在磁盘的可用空间（没有这项信息时最后一栏是 -1）*/
+        printf("SET mempill=%d\n", a->dbg_status_pill.h > 0 ? 1 : 0);
+        printf("SET status_open=%d\n", a->status_open);
+        printf("SET mem=%lld\n", (long long)a->mem_bytes);
+        printf("SET perf=%.3f|%.3f|%.3f|%lld\n", p->dir.load_ms, a->frame_ms_avg, a->frame_ms_max,
+               p->dir.have_space ? (long long)p->dir.free_bytes : -1LL);
         printf("SET settings_open=%d\n", a->dlg_settings);
         printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
         printf("SET session_restore=%d\n", afe_session_restore_on(a));
@@ -636,6 +644,20 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) afe_settings_set(a, "terminal", afe_terminals[1].command);
     } else if (!strcmp(what, "setperf")) {
         if (frame == 5) afe_set_show_perf(a, false);
+    } else if (!strcmp(what, "statusclick")) {     /* 点状态栏右下角的内存占用量：弹出「运行状态」 */
+        if (frame == 5) a->dump_after = 160;        /* 转储要等点击以后（小窗淡入完的那一帧再看截图）*/
+        if (frame == 100) {                         /* 照上一帧记下的矩形去点 */
+            cui_rect r = a->dbg_status_pill;
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "statusesc")) {       /* 选着一项，开着「运行状态」按 Esc：只收起小窗，选中的不取消 */
+        if (frame == 5) a->dump_after = 200;
+        selftest_click_item(ui, a, frame, 20, 1, false, 0);   /* 第二行是 a.txt（第一行是文件夹 sub）*/
+        if (frame == 60) a->status_open = true;
+        if (frame == 150) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+        if (frame == 151) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
     } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
         selftest_settings_scroll(ui, a, frame, 60);     /* 那一栏在对话框的下半截：先把正文滚到底 */
