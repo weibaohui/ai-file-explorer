@@ -413,6 +413,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
+    if (a->dbg_resident.w > 0) print_rect("dbg_resident", a->dbg_resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
     /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
      * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
      * 最近 60 帧里最慢的一帧、当前文件夹所在磁盘的可用空间（没有这项信息时最后一栏是 -1）*/
