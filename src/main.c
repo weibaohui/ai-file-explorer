@@ -359,6 +359,23 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                    (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
         }
         for (int i = 0; i < a->bookmark_count; i++) printf("BM %s\n", a->bookmarks[i].path);
+        /* 每一项的权限（exec*、sortmode 场景）：视图里的顺序，一项是 名字:权限:ls -l 那一串:带不带执行位。
+         * 权限是 chmod 的写法（755、644，带 setuid 这些位的四位），指向的东西读不到的替身是「—」。
+         * execbadge：看得见的头一个可执行文件，它的「可执行」徽标上一帧画出来没有；
+         * cols：列表视图画了哪几列（位号同 afe_sort_key，窄窗口里会收起几列）；sort：按哪一列排、降不降序 */
+        printf("SET modes=");
+        for (int r = 0; r < p->dir.view_count && r < 500; r++) {
+            int i = p->dir.view[r];
+            char mode[16], rwx[12];
+            afe_fmt_mode(p->dir.items[i].mode, mode, sizeof mode);
+            afe_mode_string(p->dir.items[i].mode, rwx);
+            printf("%s%s:%s:%s:%d", r ? " " : "", afe_entry_name(&p->dir, i), mode,
+                   p->dir.items[i].mode ? rwx : "-", p->dir.items[i].is_exec ? 1 : 0);
+        }
+        printf("\n");
+        printf("SET execbadge=%d\n", a->dbg_exec.h > 0 ? 1 : 0);
+        printf("SET cols=%u\n", a->list_cols);
+        printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
         printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
         printf("SET show_perf=%d\n", a->show_perf);
         printf("SET settings_open=%d\n", a->dlg_settings);
@@ -494,6 +511,17 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) a->dlg_shortcuts = true;
     } else if (!strcmp(what, "sort")) {
         if (frame == 5) afe_sort_click(a, AFE_SORT_MTIME);
+    } else if (!strcmp(what, "sortmode") || !strcmp(what, "sortmodedesc")) {
+        /* 按「权限」列排序：点表头一次升序，sortmodedesc 再点一次降序 */
+        if (frame == 5) afe_sort_click(a, AFE_SORT_MODE);
+        if (!strcmp(what, "sortmodedesc") && frame == 6) afe_sort_click(a, AFE_SORT_MODE);
+    } else if (!strcmp(what, "execgrid") || !strcmp(what, "execnonegrid")) {
+        /* 图标视图里可执行文件的徽标（execnonegrid 换到一个没有可执行文件的文件夹：不该有徽标）*/
+        if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
+    } else if (!strcmp(what, "execclick") || !strcmp(what, "execclickgrid")) {
+        /* 点在「可执行」徽标上：和点在这一行（格子）别处一样，是选中这一项，徽标不吃掉这一下 */
+        if (frame == 5) { a->dump_after = 160; if (!strcmp(what, "execclickgrid")) afe_set_view(a, AFE_VIEW_GRID); }
+        selftest_click_rect(ui, a->dbg_exec, frame, 100);
     } else if (!strcmp(what, "empty")) {
         if (frame == 5) afe_set_query(a, "zzz-no-such-file");
     }

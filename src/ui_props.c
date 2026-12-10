@@ -9,7 +9,6 @@
 #include <errno.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/stat.h>
 #include <time.h>
 
 #define LABEL_W 88.0f              /* 左边标签那一栏的宽度 */
@@ -25,22 +24,7 @@ static void with_commas(uint64_t v, char *out, size_t cap) {
     out[used] = 0;
 }
 
-/* 权限位写成 ls -l 那一串：drwxr-xr-x。setuid、setgid、sticky 写成 s / S / t / T */
-static void mode_string(mode_t mode, char out[12]) {
-    char type = '-';
-    if (S_ISDIR(mode)) type = 'd';
-    else if (S_ISLNK(mode)) type = 'l';
-    else if (S_ISBLK(mode)) type = 'b';
-    else if (S_ISCHR(mode)) type = 'c';
-    else if (S_ISFIFO(mode)) type = 'p';
-    else if (S_ISSOCK(mode)) type = 's';
-    out[0] = type;
-    for (int i = 0; i < 9; i++) out[1 + i] = (mode & (0400 >> i)) ? "rwx"[i % 3] : '-';
-    if (mode & S_ISUID) out[3] = (mode & S_IXUSR) ? 's' : 'S';
-    if (mode & S_ISGID) out[6] = (mode & S_IXGRP) ? 's' : 'S';
-    if (mode & S_ISVTX) out[9] = (mode & S_IXOTH) ? 't' : 'T';
-    out[10] = 0;
-}
+/* 权限写成 ls -l 那一串在 fs.c（afe_mode_string），列表视图的提示也用它 */
 
 /* 一类用户（所有者、群组、其他）能干什么，同访达的说法。bits 是 rwx 三位 */
 static const char *access_word(unsigned bits) {
@@ -169,7 +153,7 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                 }
                 prop_row(ui, "包含", buf, false);
                 char mode[12];
-                mode_string(in->mode, mode);
+                afe_mode_string(in->mode, mode);
                 snprintf(buf, sizeof buf, "%s（%o）", mode, (unsigned)(in->mode & 07777));
                 prop_row(ui, "权限", buf, true);
                 snprintf(buf, sizeof buf, "%s（%s）", in->owner, access_word((unsigned)(in->mode >> 6) & 7));

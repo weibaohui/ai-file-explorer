@@ -35,6 +35,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # 打开方式（ow* 场景）：OW 行是右键菜单「打开方式 ›」里列的应用（头一行是「打开」会用的那个），
 # OWRULE 行是设置里的规则，owopen / owshown / owlist 是级联菜单开没开、画出来没有、一共几行；
 # launches / args0 / args1 是自测里启动命令的次数和头一次、最近一次的参数表（自测只记参数，不真的去开应用）。
+# 权限（exec*、sortmode 场景）：SET modes 是视图里每一项的「名字:权限:ls -l 那一串:带不带执行位」，execbadge 是看得见的
+# 头一个可执行文件的「可执行」徽标画出来没有，cols 是列表视图画了哪几列（位号同 afe_sort_key），sort 是按哪一列排的。
 # AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
@@ -58,6 +60,16 @@ tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标�
 ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
+one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
+# 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
+# 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
+# 文件夹都有执行位，但不算可执行
+perm() {
+    [ -e "$1" ] || { printf '%s:—:-:0' "$2"; return; }        # stat -L 对悬空的替身不报错，会悄悄给出替身自己的权限位，所以先看它在不在
+    m=$(stat -L -f %Mp%Lp "$1" 2>/dev/null) || { printf '%s:—:-:0' "$2"; return; }
+    printf '%s:%.3o:%s:%d' "$2" "$((0$m))" "$(stat -L -f %Sp "$1" | cut -c1-10)" \
+        "$([ -x "$1" ] && [ ! -d "$1" ] && echo 1 || echo 0)"
+}
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
 selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
@@ -89,6 +101,68 @@ echo "排序"
 make_src
 out=$(run order "$SRC")
 check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
+
+echo "权限和可执行文件：列表里每一项都写着权限（755、644），带执行位的文件旁边有「可执行」徽标"
+make_src
+want=""
+for f in sub a.txt b.txt link script.sh 报告.pdf "文件 2.txt" "文件 10.txt" 照片.jpg; do want="$want$(perm "$SRC/$f" "$f") "; done
+out=$(run none "$SRC")
+check "$(setting "$out" modes)" "${want% }" "每一项的权限同 stat 看到的一样（替身 link 算它指向的 a.txt，不是替身自己的）"
+check "$(setting "$out" execbadge)" "1" "带执行位的 script.sh：那一行画出了「可执行」徽标"
+check "$(setting "$out" cols)" "31" "窗口够宽：名称、大小、修改时间、种类、权限五列都在"
+out=$(run execclick "$SRC" 200)
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "script.sh " "点在徽标上：选中的是这一行（徽标不吃掉这一下）"
+# 各种权限的文件放在一起
+EXE=$SANDBOX/exe
+make_exe() {
+    rm -rf "$EXE"
+    mkdir -p "$EXE/dir" "$EXE/sticky"
+    printf '#!/bin/sh\necho hi\n' > "$EXE/run.sh";    chmod 755 "$EXE/run.sh"     # 带执行位的脚本
+    printf '#!/bin/sh\necho hi\n' > "$EXE/noexec.sh"; chmod 644 "$EXE/noexec.sh"   # 内容一样，没有执行位
+    printf 'x\n' > "$EXE/binary"; chmod 755 "$EXE/binary"      # 没有扩展名的可执行文件
+    printf 'x\n' > "$EXE/mine";   chmod 700 "$EXE/mine"        # 只有所有者能跑
+    printf 'x\n' > "$EXE/suid";   chmod 4755 "$EXE/suid"       # setuid：权限写成四位
+    printf 'x\n' > "$EXE/open";   chmod 666 "$EXE/open"
+    printf 'x\n' > "$EXE/locked"; chmod 600 "$EXE/locked"
+    printf 'x\n' > "$EXE/none";   chmod 000 "$EXE/none"        # 一点权限都没有
+    ln -s run.sh    "$EXE/alias-run"      # 指向可执行文件的替身：也算可执行
+    ln -s noexec.sh "$EXE/alias-no"       # 指向普通文件的替身：不算
+    ln -s dir       "$EXE/alias-dir"
+    ln -s no-such   "$EXE/broken"         # 指向的东西已经不在了
+    chmod 1777 "$EXE/sticky"
+}
+make_exe
+want=""                                                   # 视图里的顺序：文件夹在前，然后按名字
+for f in alias-dir dir sticky alias-no alias-run binary broken locked mine noexec.sh none open run.sh suid; do
+    want="$want$(perm "$EXE/$f" "$f") "
+done
+out=$(run none "$EXE")
+check "$(setting "$out" modes)" "${want% }" "每一种都同 stat 看到的一样：可执行的是 run.sh、binary、mine、suid 和指向 run.sh 的替身，别的都不是"
+check "$(one "$(setting "$out" modes)" suid)" "4755:-rwsr-xr-x:1" "带 setuid 的写成四位：4755"
+check "$(one "$(setting "$out" modes)" none)" "000:----------:0" "一点权限都没有的文件是 000，不是「—」"
+check "$(one "$(setting "$out" modes)" broken)" "—:-:0" "指向的东西已经不在了的替身：读不到权限，也不算可执行"
+check "$(one "$(setting "$out" modes)" noexec.sh)" "644:-rw-r--r--:0" "脚本没有执行位：和别的源代码一样，没有徽标"
+out=$(run sortmode "$EXE")
+check "$(setting "$out" sort)|$(selected "$out")" \
+      "4 0|alias-dir dir sticky broken none locked alias-no noexec.sh open mine alias-run binary run.sh suid " \
+      "点「权限」表头：文件夹在前，权限小的在前，权限一样的按名字"
+out=$(run sortmodedesc "$EXE")
+check "$(setting "$out" sort)|$(selected "$out")" \
+      "4 1|sticky dir alias-dir suid run.sh binary alias-run mine open noexec.sh alias-no locked none broken " \
+      "再点一次：权限大的在前（文件夹还是在前）"
+out=$(AFE_TEST_SIZE=760x480 run none "$EXE")
+check "$(setting "$out" cols)" "19" "最小的窗口里放不下五列：收起种类和修改时间，名称和权限留着"
+out=$(AFE_TEST_SIZE=900x600 run none "$EXE")
+check "$(setting "$out" cols)" "23" "稍窄一点：只收起种类"
+out=$(run execgrid "$EXE")
+check "$(setting "$out" view)|$(setting "$out" execbadge)" "1|1" "图标视图里：可执行的格子也带徽标"
+out=$(run execclickgrid "$EXE" 200)
+check "$(echo "$out" | sed -n 's/^\* //p')" "alias-run" "图标视图里点徽标：选中的也是那个格子"
+mkdir -p "$SANDBOX/plain" && printf 'x\n' > "$SANDBOX/plain/plain.txt"
+out=$(run none "$SANDBOX/plain")
+check "$(setting "$out" execbadge)" "0" "没有可执行文件的文件夹：没有徽标"
+out=$(run execnonegrid "$SANDBOX/plain")
+check "$(setting "$out" view)|$(setting "$out" execbadge)" "1|0" "图标视图里也一样"
 
 echo "拷贝（⌘C → 去别的文件夹 → ⌘V）"
 make_src
@@ -831,6 +905,19 @@ run places "$SRC" >/dev/null                                # 设置里关掉了
 echo "    $SHOTS/places.png"
 run placesall "$SRC" >/dev/null                              # 全关掉
 echo "    $SHOTS/placesall.png"
+make_exe                                                    # 可执行文件和权限列的样子
+run none "$EXE" 90 "$EXE" exec-list >/dev/null              # 列表视图
+echo "    $SHOTS/exec-list.png"
+(AFE_THEME=light run none "$EXE" 90 "$EXE" exec-list-light >/dev/null)
+echo "    $SHOTS/exec-list-light.png"
+(AFE_TEST_SIZE=760x480 run none "$EXE" 90 "$EXE" exec-list-small >/dev/null)   # 小窗口：收起两列
+echo "    $SHOTS/exec-list-small.png"
+run cut "$EXE" 90 "$EXE" exec-cut >/dev/null                # 剪切以后：徽标变成灰的
+echo "    $SHOTS/exec-cut.png"
+run execgrid "$EXE" 90 "$EXE" exec-grid >/dev/null          # 图标视图
+echo "    $SHOTS/exec-grid.png"
+(AFE_THEME=light run execgrid "$EXE" 90 "$EXE" exec-grid-light >/dev/null)
+echo "    $SHOTS/exec-grid-light.png"
 for s in tablook tabpick; do                                 # 浅色主题下再看一眼（平时跟着系统）
     rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_THEME=light AFE_SETTINGS_FILE=$SANDBOX/settings.conf \

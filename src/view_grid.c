@@ -3,6 +3,7 @@
  *
  * 每行放 N 个格子，N 由区域宽度算出来；行本身走虚拟列表，所以只构建可见的
  * 那些行。格子用 hoverable 卡片当点击面：高度自由、能右键、选中时描强调色边。
+ * 可执行文件和列表视图里一样认得出来：终端的图标、绿色的，名字底下带一个「可执行」徽标。
  * 整个区域包在 afe_ui_file_area_begin / afe_ui_file_area_end 里：底下垫着空白处右键的落点
  * （格子右边的空当、最后一排下面的空白都算），收尾时画那儿的右键菜单（ui_dialogs.c）。
  * 框选（在空白处按下左键拖动）在 marquee.c，列表视图和图标视图共用一套。
@@ -33,13 +34,20 @@ static void grid_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     });
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-        cui_color tint = afe_kind_color(ui, (afe_kind)e->kind);
+        cui_color tint = afe_entry_color(ui, e);
         cui_color fg = e->is_hidden ? cui_color_of(ui, CUI_COLOR_TEXT_MUTED)
                                     : cui_color_of(ui, CUI_COLOR_FOREGROUND);
         if (cut) { tint = cui_alpha(tint, 0.45f); fg = cui_alpha(fg, 0.45f); }
-        cui_icon(ui, afe_kind_icon((afe_kind)e->kind), 32, tint);
+        cui_icon(ui, afe_entry_icon(e), 32, tint);
         cui_text(ui, name, .size = 12, .nowrap = true, .align = CUI_TEXT_CENTER,
                  .width = CUI_FILL, .line_height = 1.3f, .color = fg);
+        /* 外面套一层是为了自测：记下徽标上一帧的矩形（同列表视图）*/
+        if (e->is_exec) {
+            cui_box(ui, .id = "exec") {
+                cui_badge(ui, "可执行", .size = CUI_SIZE_SM, .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
+            }
+            if (a->selftest && a->dbg_exec.h == 0) a->dbg_exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
+        }
     }
     cui_card_end(ui);
 
@@ -57,12 +65,24 @@ static void grid_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     if (hovered && !clicked && cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && !afe_any_dialog(a))
         afe_drag_press(ui, a, item);
     if (p->ctx_row == view_row) afe_ui_item_menu(ui, a, p, item, false);
-    cui_tooltip(ui, name);
+    /* 鼠标停在上面时的提示：名字（格子里放不下长的名字），再加上种类和权限——格子小，权限只在这儿显示。
+     * 文字只在真停在上面时才拼：每帧给几十个格子各拼一遍是白费 */
+    if (hovered) {
+        char mode[16], rwx[12], tip[AFE_NAME_MAX + 96];
+        afe_fmt_mode(e->mode, mode, sizeof mode);
+        afe_mode_string(e->mode, rwx);
+        if (e->mode) snprintf(tip, sizeof tip, "%s · %s · 权限 %s（%s）", name, afe_kind_label((afe_kind)e->kind), mode, rwx);
+        else snprintf(tip, sizeof tip, "%s · %s", name, afe_kind_label((afe_kind)e->kind));
+        cui_tooltip(ui, tip);
+    } else {
+        cui_tooltip(ui, name);     /* 没停在上面：它只拿这一下认出"鼠标已经离开" */
+    }
     cui_pop_id(ui);
 }
 
 void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的格子就是对的 */
+    a->dbg_exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用，同列表视图）*/
     if (p->dir.err || p->loading || p->dir.view_count == 0) {
         /* 后台线程正在读时只放一句静态提示，不转圈（转圈就要一直出帧）*/
         bool retry = false;

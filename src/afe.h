@@ -34,6 +34,8 @@
  *     长边 2560 像素。预览面板开着、内容不动时不申请唤醒，照样零 CPU。
  *   - 属性面板读信息、统计文件夹大小都在后台线程上，界面线程不读盘；统计进行中界面每秒
  *     只醒几次更新进度，算完、或者面板一关就不再醒（关的同时统计立刻叫停）。
+ *   - 权限、可执行这些标记都取自读目录时那一次 stat（替身本来就还要看一眼它指向的东西，
+ *     为了认出文件夹、取大小），不为它们多读盘，也不看文件内容。
  */
 #ifndef AFE_H
 #define AFE_H
@@ -62,6 +64,8 @@
 #define AFE_COL_SIZE_W  104.0f
 #define AFE_COL_DATE_W  176.0f
 #define AFE_COL_KIND_W  128.0f
+#define AFE_COL_MODE_W   64.0f   /* 权限列：755、644（等宽字体），带 setuid 这些位的写成四位 4755 */
+#define AFE_NAME_MIN    180.0f   /* 名称那一列至少这么宽：再窄就把别的列收起来（见 view_list.c）*/
 #define AFE_SIDEBAR_W   216.0f
 #define AFE_GRID_CELL_W 136.0f
 #define AFE_GRID_CELL_H 108.0f
@@ -99,10 +103,12 @@ typedef struct afe_entry {
     uint64_t size;
     int64_t  mtime;                /* 秒，UTC */
     uint8_t  kind;
-    bool is_dir, is_link, is_hidden, is_exec;
+    uint16_t mode;                 /* 权限位和类型（st_mode 的低 16 位）。替身记的是它指向的东西的；
+                                      0 是读不到（指向的东西已经不在了）*/
+    bool is_dir, is_link, is_hidden, is_exec;   /* is_exec：可执行文件，见 afe_dir_load 里的说明 */
 } afe_entry;
 
-typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_COUNT } afe_sort_key;
+typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_COUNT } afe_sort_key;
 typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID } afe_view_mode;
 
 typedef struct afe_dir {
@@ -442,6 +448,9 @@ typedef struct afe_app {
     char dbg_ow_sel_path[AFE_PATH_MAX];   /* 自测用：设置框里下拉框此刻选中的应用是哪个 */
     char dbg_ow_first_path[AFE_PATH_MAX]; /* 自测用：设置框里下拉框的选项里头一个应用是哪个 */
     bool dbg_ow_textedit;            /* 自测用：「打开方式 ›」的列表里有没有系统自带的「文本编辑」（哪台 Mac 上都有）*/
+    cui_rect dbg_exec;               /* 自测用：看得见的头一个可执行文件，它那个「可执行」徽标上一帧的矩形
+                                        * （列表视图里徽标在名称列末尾，图标视图里在名字底下。高为 0 就是这一帧没画出来）*/
+    unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
@@ -568,6 +577,14 @@ const char *afe_entry_name(const afe_dir *d, int i);
 const char *afe_kind_label(afe_kind k);
 const char *afe_kind_icon(afe_kind k);
 cui_color   afe_kind_color(cui_ctx *ui, afe_kind k);
+/* 图标和颜色按种类来，只有可执行文件例外：换成终端的图标、用醒目的颜色（两个视图共用）*/
+const char *afe_entry_icon(const afe_entry *e);
+cui_color   afe_entry_color(cui_ctx *ui, const afe_entry *e);
+/* 权限写成 chmod 的写法：755、644；带 setuid / setgid / sticky 的是四位，4755。
+ * mode 是 0（读不到）写 "—" */
+void afe_fmt_mode(uint16_t mode, char *out, size_t cap);
+/* 权限写成 ls -l 那一串：drwxr-xr-x。setuid、setgid、sticky 写成 s / S / t / T。out 至少 12 个字节 */
+void afe_mode_string(mode_t mode, char out[12]);
 void afe_fmt_size(uint64_t bytes, char *out, size_t cap);
 void afe_fmt_time(int64_t t, char *out, size_t cap);
 int  afe_view_row_of_item(const afe_dir *d, int item);
