@@ -1,0 +1,104 @@
+/*
+ * ui_ai_menu.c —— 右键菜单里的「AI 智能操作 ›」
+ *
+ * 级联菜单的做法同「打开方式 ›」（ui_openwith.c）：弹出层挂在那一项前面一个零尺寸的画布上，
+ * 鼠标停上去就展开，挪到别的项上满两帧才收起，按 Esc 只收起它。
+ *
+ * 第一版只有一件事：「智能重命名…」。指导里的后几个阶段（分析目录结构、整理目录、查重……）
+ * 以后都往这里加，所以先做成一个级联菜单。
+ *
+ * AI 没启用、没填密钥、选中里没有能改名的项：这一项灰着就够了，不另写解释。
+ */
+#include "ai/ai_internal.h"
+
+#include <stdio.h>
+#include <string.h>
+
+#define AI_LABEL    "AI 智能操作"
+#define AI_RENAME   "智能重命名…"
+#define AI_SETTINGS "AI 设置…"
+
+static bool in_rect(cui_rect r, cui_vec2 m) {
+    return r.w > 0 && r.h > 0 && m.x >= r.x && m.x < r.x + r.w && m.y >= r.y && m.y < r.y + r.h;
+}
+
+/* 选中的里面有几项能改名：文件和文件夹都算（替身不改名）*/
+static int selected_files(const afe_pane *p) {
+    int n = 0;
+    if (!p->sel.flags) return 0;
+    for (int r = 0; r < p->dir.view_count; r++) {
+        int i = p->dir.view[r];
+        if (i < 0 || i >= p->dir.count) continue;
+        if (p->sel.flags[i] && !p->dir.items[i].is_link) n++;
+    }
+    return n;
+}
+
+void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    (void)item;
+    int files = selected_files(p);
+    const char *why = NULL;
+    if (afe_ai_busy(a)) why = "AI 正在改名字";
+    else if (!afe_ai_ready(a)) why = "还没有启用 AI";
+    else if (files == 0) why = "没有能改名的项目";
+    ai->menu_drawn = true;
+    ai->ready = why == NULL;                      /* 自测的转储要看：这一项能不能点、为什么 */
+    snprintf(ai->hint, sizeof ai->hint, "%s", why ? why : "");
+
+    /* 菜单是刚打开的（或者隔了几帧才又画到这一项）：上次留下的状态都不要 */
+    uint64_t frame = cui_frame_count(ui);
+    if (frame > ai->last_frame + 1) {
+        ai->open = ai->dismiss = ai->btn = false;
+        ai->box = (cui_rect){ 0, 0, 0, 0 };
+    }
+    ai->last_frame = frame;
+
+    cui_vec2 m = cui_mouse_pos(ui);
+    cui_rect row = cui_get_rect(ui, cui_make_id(ui, AI_LABEL));    /* 这一帧它还没画：先拿到的是上一帧的 */
+    bool on_row = in_rect(row, m);
+    bool on = on_row || (ai->open && in_rect(ai->box, m));
+    if (!on) ai->dismiss = false;
+    if (on && !ai->dismiss) { ai->open = true; ai->wait = 0; }
+    else if (ai->open) ai->wait++;
+    if (ai->wait >= 2) ai->open = false;                   /* 挪到别的项上满两帧才收起 */
+    if (ai->open && cui_key_pressed(ui, CUI_KEY_ESCAPE)) { ai->open = false; ai->dismiss = true; }
+
+    /* 在这一项上面松开左键：换个编号，让它这一下点不着（菜单不收起）*/
+    bool down = cui_mouse_down(ui, CUI_MOUSE_LEFT);
+    bool swallow = !down && ai->btn && on_row;
+    ai->btn = down;
+    if (swallow) cui_push_id_int(ui, 1);
+    cui_canvas(ui, AI_LABEL, CUI_PX(0), CUI_PX(0), NULL, NULL, 0);    /* 级联菜单的锚点，见文件头 */
+    (void)cui_menu_item(ui, AI_LABEL, .icon = CUI_ICON_SPARKLES, .shortcut = "›");
+    if (swallow) cui_pop_id(ui);
+    ai->dbg_row = row;
+    ai->dbg_item = ai->dbg_item2 = (cui_rect){ 0, 0, 0, 0 };
+
+    /* 级联菜单本身：弹出层的开和关都跟着 ai->open */
+    if (ai->open && !cui_popover_is_open(ui, "aimenu")) cui_popover_open(ui, "aimenu");
+    if (!ai->open && cui_popover_is_open(ui, "aimenu")) cui_popover_close(ui, "aimenu");
+    /* 刚打开和正在收起的那几帧弹出层是有的、还没画满：照常把内容画出来，淡入淡出才连得上 */
+    if (!cui_popover_is_open(ui, "aimenu") ||
+        !cui_popover_begin(ui, "aimenu", &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 }))
+        return;
+
+    bool pick = cui_menu_item(ui, AI_RENAME, .icon = CUI_ICON_PENCIL, .disabled = why != NULL);
+    ai->dbg_item = cui_get_rect(ui, cui_make_id(ui, AI_RENAME));
+    cui_menu_separator(ui);
+    bool setup = cui_menu_item(ui, AI_SETTINGS, .icon = CUI_ICON_SETTINGS);
+    cui_rect b = ai->dbg_item, s = cui_get_rect(ui, cui_make_id(ui, AI_SETTINGS));   /* 要在弹出层的作用域里查 */
+    ai->dbg_item2 = s;
+    cui_popover_end(ui);
+    if (b.w > 0 && s.w > 0)                                      /* 两项合起来的那一块：鼠标在里面就不收起 */
+        ai->box = (cui_rect){ b.x - 8, b.y - 6, b.w + 16, (s.y + s.h) - b.y + 12 };
+
+    if (pick) {
+        ai->open = false;
+        afe_ai_task_begin(a, p);        /* 只是读选中的项目、建清单，不改列表：可以当场做 */
+    } else if (setup) {
+        ai->open = false;
+        a->pend_kind = AFE_PEND_AI_SETTINGS;   /* 菜单收起的这几帧里设置框还没画：留到下一帧开头 */
+    }
+}

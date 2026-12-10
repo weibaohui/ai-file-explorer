@@ -1,0 +1,20 @@
+/*
+ * ai_stub.c —— 不带 AI 的构建（cmake -DAFE_ENABLE_AI=OFF）里，ai.h 的那几个入口
+ *
+ * 什么也不做，afe_app.ai 一直是 NULL。程序别的地方不用管有没有带 AI，照常调。
+ * 这里不碰任何设置，也不发任何请求
+ */
+#include "ai.h"
+
+void afe_ai_init(afe_app *a) { a->ai = NULL; }
+void afe_ai_release(afe_app *a) { a->ai = NULL; }
+void afe_ai_frame(cui_ctx *ui, afe_app *a) {}
+void afe_ai_toolbar(cui_ctx *ui, afe_app *a) {}
+void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {}
+void afe_ai_settings(cui_ctx *ui, afe_app *a) {}
+void afe_ai_settings_open(afe_app *a) {}
+void afe_ai_settings_scroll_to(afe_app *a) {}
+void afe_ai_settings_reveal(cui_ctx *ui, afe_app *a) {}
+cui_rect afe_ai_button_rect(const afe_app *a) { cui_rect r = { 0, 0, 0, 0 }; return r; }
+bool afe_ai_busy(const afe_app *a) { return false; }
+void afe_ai_dump(const afe_app *a) {}

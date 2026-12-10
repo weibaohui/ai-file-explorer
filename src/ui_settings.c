@@ -10,6 +10,7 @@
 #endif
 
 #include "afe.h"
+#include "ai/ai.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -85,6 +86,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
     cui_dialog(ui, "设置", &a->dlg_settings, .width = 560) {
         /* 正文放在能滚动的区域里。对话框最高只有窗口减 48 那么高，窗口矮的时候下半截会被截掉、够不着；
          * 现在能滚出来看，底下的「好」一直在 */
+        if (a->ai) afe_ai_settings_reveal(ui, a);   /* 从右键菜单的「AI 设置…」进来：把排在最后的 AI 那一栏滚进可见范围 */
         cui_scroll(ui, .id = "setbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 6) {
                 /* 常驻放最顶上：不用滚动就看得见、点得着 */
@@ -168,6 +170,9 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                         if (a->selftest && i == AFE_DBG_FAVORITE) a->dbg_row[5] = cui_get_rect(ui, cui_last_id(ui));
                     }
                 }
+
+                /* AI 排在最后：前面几栏的位置不给它挪动 */
+                afe_ai_settings(ui, a);           /* AI：开不开、接口地址、模型、密钥（ui_ai_settings.c；不带 AI 的构建里什么都不画）*/
             }
         }
         cui_dialog_footer(ui) {

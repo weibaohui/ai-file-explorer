@@ -12,11 +12,16 @@
 !/.github/
 !/assets/
 !/src/
+# 自测用的假模型服务（tests/mock_llm.c），只在本机回环地址上听
+!/tests/
+# 带进仓库的第三方库：现在只有 yyjson（JSON 读写，MIT）
+!/third_party/
 
 # 下面这些是被上面那条规则挡住的，列出来是为了说明原因：
 #   build/      构建产物：可执行文件、CMake 缓存（里面有这台电脑的绝对路径）、
 #               自测截图、改动前的源码备份
 #   dist/       pack.sh 打出来的 .app 和 zip（发版用的包在 GitHub Release 上）
+#   build-noai/ 不带 AI 功能的那个构建（AFE_ENABLE_AI=OFF ./build.sh）的产物
 #   fonts/      build.sh 下载的中文字体（约 16 MB）
 #   scratch/    早期的试验原型
 #   shots/      截图目录

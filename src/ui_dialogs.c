@@ -9,6 +9,7 @@
 #endif
 
 #include "afe.h"
+#include "ai/ai.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,6 +57,7 @@ void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narro
         cui_menu_separator(ui);
         /* 选了好几项时重命名是灰的：一次只能改一个名字 */
         if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = !one)) afe_rename(a);
+        afe_ai_menu(ui, a, p, item);        /* 「AI 智能操作 ›」：鼠标停上去，右边展开能做的事（不带 AI 的构建里什么都不画）*/
         if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true)) afe_trash(a);
         if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true)) afe_delete(a);
     }

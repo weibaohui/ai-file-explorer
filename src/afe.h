@@ -342,8 +342,11 @@ typedef struct afe_openwith {
     char err[96];                     /* 设置框里点「添加」时的问题，写在那一行的下面 */
 } afe_openwith;
 
+typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
+
 typedef struct afe_app {
     cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
+    afe_ai *ai;                       /* AI 文件管理（面板、任务、设置里正在编辑的内容）。不带 AI 的构建里是 NULL */
     cui_app *ca;                      /* CUI 的应用（窗口、事件循环）。「跟着系统换明暗」的开关在它上面，main.c 建好后记下来（theme.c 用）*/
     afe_pane tabs[AFE_MAX_TABS];
     int tab_count, tab_active;
@@ -542,8 +545,8 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a);         /* ui_props.c */
 typedef void (*afe_job_work)(afe_job *j);   /* 在工作线程里跑：只碰磁盘和 j 上的计数，不碰界面状态 */
 typedef void (*afe_job_done)(afe_job *j);   /* 回到界面线程：收尾，并释放 user 与 j */
 
-enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS };
-/* LAUNCH、QUICKLOOK、PROPS：状态栏不画（一闪而过，或者进度画在别处）*/
+enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI };
+/* LAUNCH、QUICKLOOK、PROPS、AI：状态栏不画（一闪而过，或者进度画在别处）*/
 
 struct afe_job {
     int kind;                     /* AFE_JOB_*：状态栏据此决定画读取提示还是进度条 */
@@ -589,6 +592,7 @@ enum {
     AFE_PEND_TAB_GO,               /* pend_item：标签页的下标，pend_path：要去的文件夹 */
     AFE_PEND_TAB_OPEN,             /* 新开一个标签页：pend_path 是文件夹，pend_name 是到了以后要选中的那一项（空的不选）*/
     AFE_PEND_OPENWITH_SETTINGS,    /* 打开设置框，让「打开方式」那一栏的扩展名先填好：pend_name 是扩展名（空的不填）*/
+    AFE_PEND_AI_SETTINGS,          /* 打开设置框，滚到「AI」那一栏（右键菜单里的「AI 设置…」）*/
 };
 
 /* ------------------------------------------------------------------ */
@@ -649,6 +653,8 @@ bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap);
 bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap);   /* 新建空文件 */
 bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap);
 bool afe_op_trash(const char *path, char *err, size_t errcap);
+/* 在 dirfd（打开着的文件夹）里改名：目标已经有了就失败，绝不覆盖（给 AI 改名用，见 ops.c）*/
+bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, size_t errcap);
 /* 打开文件不在这里：见 openwith.c 的 afe_open_with（按设置里的打开方式挑应用）*/
 bool afe_op_exists(const char *path);
 bool afe_op_is_dir(const char *path);
@@ -697,6 +703,8 @@ void afe_user_data_upgrade(void);
 /* 写文件的两个半截：begin 建好目录、打开旁边的临时文件；end 关掉它并改名顶替正式文件
  * （写到一半出错不会留下半份） */
 FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap);
+/* 同上，但文件一建出来就只有本人能读写（权限 600）：给里面会放密钥的文件用（设置文件）*/
+FILE *afe_user_data_begin_private(const char *file, char *tmp, size_t tmpcap);
 void  afe_user_data_end(FILE *fp, const char *file, const char *tmp);
 
 void afe_settings_load(afe_app *a);                        /* 启动时从文件读进来 */

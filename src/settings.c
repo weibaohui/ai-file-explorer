@@ -16,6 +16,7 @@
 
 #include "afe.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -74,6 +75,22 @@ FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap) {
     return fopen(tmp, "w");
 }
 
+FILE *afe_user_data_begin_private(const char *file, char *tmp, size_t tmpcap) {
+    char dir[AFE_PATH_MAX];
+    if (!afe_path_parent(file, dir, sizeof dir)) return NULL;
+    (void)mkdir(dir, 0755);
+
+    /* 文件一建出来就是 600（open 的 mode 只对新建的文件生效，所以打开以后再补一道 chmod：
+     * 上次没写完留下的同名临时文件可能是别的权限）*/
+    snprintf(tmp, tmpcap, "%s.tmp", file);
+    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (fd < 0) return NULL;
+    (void)fchmod(fd, 0600);
+    FILE *fp = fdopen(fd, "w");
+    if (!fp) close(fd);
+    return fp;
+}
+
 void afe_user_data_end(FILE *fp, const char *file, const char *tmp) {
     if (!fp) return;
     if (fclose(fp) == 0) (void)rename(tmp, file);
@@ -100,9 +117,16 @@ static void trim(char *s) {
 static void save(const afe_app *a) {
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     afe_user_data_file("AFE_SETTINGS_FILE", "settings.conf", file, sizeof file);
-    FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
+    /* 这个文件里可能放着 AI 的密钥，所以只给本人读写（权限 600）：新建出来就是 600，以前留下的文件
+     * 在头一次存盘时跟着换成 600。不带 AI 的构建里也这样写——用带 AI 的版本存过密钥以后，
+     * 换回去用不带 AI 的版本，不能把那个文件又写回人人可读 */
+    FILE *fp = afe_user_data_begin_private(file, tmp, sizeof tmp);
     if (!fp) return;
     fprintf(fp, "# ai-file-explorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
+#ifdef AFE_ENABLE_AI
+    fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.key / ai.effort 是 AI 功能的设置：启用、接口地址、模型、密钥、思考力度\n");
+    fprintf(fp, "# ai.key 是明文存的，这个文件因此只有本人读得到；不想把密钥放在这里，把那一行删掉就行\n");
+#endif
     fprintf(fp, "# terminal 是「在终端中打开」执行的命令，{path} 会换成文件夹的路径\n");
     fprintf(fp, "# places_hidden 是个人收藏里不在侧栏显示的那几项（home desktop documents downloads applications"
                 " pictures music movies），逗号分隔\n");

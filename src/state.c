@@ -11,6 +11,7 @@
 #endif
 
 #include "afe.h"
+#include "ai/ai.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -428,6 +429,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
+    afe_ai_init(a);                   /* AI 文件管理（不带 AI 的构建里什么都不做）*/
     a->show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
     a->self_cpu = -1.0f;             /* 小窗里的 CPU 占用还没量过（量满一个整秒才有数）*/
     a->tab_menu = -1;
@@ -454,6 +456,7 @@ void afe_app_free(afe_app *a) {
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
     afe_props_release(a);            /* 属性面板的后台任务 */
+    afe_ai_release(a);               /* AI：正在跑的请求、任务 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1109,6 +1112,7 @@ void afe_settings_open(afe_app *a) {
     a->dlg_settings = true;
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */
     afe_openwith_refresh(a);         /* 打开方式的规则各用哪个应用、还在不在 */
+    afe_ai_settings_open(a);         /* AI 那一栏：把存着的值抄进输入框 */
 }
 
 void afe_note(afe_app *a, const char *msg, cui_tone tone) {
@@ -1535,6 +1539,10 @@ static void drain_pending(afe_app *a) {
         a->ow.sel = -1;
         a->ow.last_count = -1;
         break;
+    case AFE_PEND_AI_SETTINGS:                      /* 右键菜单里的「AI 设置…」：打开设置框，滚到 AI 那一栏 */
+        afe_settings_open(a);
+        afe_ai_settings_scroll_to(a);
+        break;
     default: break;
     }
     a->pend_kind = AFE_PEND_NONE;
@@ -1655,6 +1663,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
                 if (p->view == AFE_VIEW_LIST) afe_ui_list(ui, a, p);
                 else afe_ui_grid(ui, a, p);
             }
+            afe_ai_frame(ui, a);                      /* AI 面板开着的话靠在文件区域右边；没开着什么都不画 */
         }
         afe_ui_status_bar(ui, a);
       }
