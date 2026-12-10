@@ -35,6 +35,7 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打），
 # lights / title / ttools / tsearch / tgear 是红黄绿按钮和标题栏那一行的矩形，thits 是那一行上按鼠标算不算空白处，
 # vis 是上一帧看得见的行，sel 是选了几项，mq 是框选的矩形在不在画，rename_open 是重命名对话框开没开，reveal 是在访达中显示的命令带了几个参数，
+# self 是本程序自己的 CPU（百分数乘 10，-10 还没量出数）和内存（字节）——性能信息开着才会去问系统。
 # tab_pick 是给标签页挑颜色这一档的状态（1 正在挑，2 选择框开着，4 这次运行里它开出来过）。
 # 打开方式（ow* 场景）：OW 行是右键菜单「打开方式 ›」里列的应用（头一行是「打开」会用的那个），
 # OWRULE 行是设置里的规则，owopen / owshown / owlist 是级联菜单开没开、画出来没有、一共几行；
@@ -77,6 +78,8 @@ perm() {
     printf '%s:%.3o:%s:%d' "$2" "$((0$m))" "$(stat -L -f %Sp "$1" | cut -c1-10)" \
         "$([ -x "$1" ] && [ ! -d "$1" ] && echo 1 || echo 0)"
 }
+selfcpu() { echo "$1" | sed -n 's/^SET self=//p'; }             # 「运行状态」小窗里本程序自己的 CPU 占用：百分数乘了 10（-10 是还没量出来）
+pct()    { echo "$(( $1 / 10 )).$(( ${1#-} % 10 ))"; }                           # 乘了 10 的百分数写成小数
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
 selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
@@ -440,6 +443,7 @@ else
     [ "${1:-0}" -ge 5 ] && [ "${1:-0}" -le 15 ] && ok "统计进行中界面每秒只醒 $1 次（进度 120 毫秒才更新一次）" || bad "统计进行中界面每秒醒 ${1:-?} 次，太多或者没在醒"
     [ "${2:-99}" -le 4 ] && ok "关掉面板以后每秒只醒 $2 次（只剩测试自己的心跳）" || bad "关掉面板以后界面每秒还醒 ${2:-?} 次"
     check "${3:-x}" "1" "线程是叫停的"
+    [ "${7:--1}" -ge 0 ] && [ "${7:-99}" -le 20 ] && ok "关掉面板以后的 1 秒里，本程序自己的 CPU 平均只有 $(pct "${7:-0}")%（「运行状态」小窗里 CPU 占用的算法）" || bad "关掉面板以后本程序自己的 CPU 是 ${7:-?}（百分数乘 10；-9 是没量出来），空闲时不该这样"
 fi
 echo "    $SHOTS/props.png"
 echo "    $SHOTS/propsbig.png"
@@ -494,11 +498,12 @@ out=$(run setperf "$SRC")
 check "$(setting "$out" show_perf)|$(setting "$out" mempill)" "0|0" "内存占用量可以关掉：状态栏右下角不画了"
 out=$(run none "$SRC")
 check "$(setting "$out" show_perf)|$(setting "$out" mempill)" "0|0" "重新启动后还是关着的"
+check "$(setting "$out" self)" "-10" "内存占用量关着的时候不去问系统：小窗里 CPU 占用的读数是空的"
 printf 'whatever = keep me\n' >> "$SANDBOX/settings.conf"
 run setterm "$SRC" >/dev/null
 check "$(sed -n 's/^whatever = //p' "$SANDBOX/settings.conf")" "keep me" "不认识的键存盘时原样留着"
 
-echo "状态栏右下角只放内存占用量；点它弹出「运行状态」：读盘耗时、帧耗时、可用空间都在里面"
+echo "状态栏右下角只放内存占用量；点它弹出「运行状态」：CPU 占用、读盘耗时、帧耗时、可用空间都在里面"
 make_src
 out=$(run none "$SRC")
 check "$(setting "$out" mempill)|$(setting "$out" status_open)" "1|0" "默认画在状态栏右下角，小窗没开"
@@ -517,6 +522,12 @@ check "$(propf "$out" perf 1)|$(propf "$out" perf 2)|$(propf "$out" perf 3)" \
 out=$(run statusesc "$SRC" 260)                            # 选着 a.txt，开着小窗按 Esc
 check "$(setting "$out" status_open)|$(selected "$out")" \
       "0|sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "按 Esc：只收起小窗，选中的那一项不取消"
+out=$(run selfres "$SRC" 420)                                # 同样是点开它，但等 CPU 占用量满一个整秒再打（截图 selfres.png）
+cpu=$(selfcpu "$out"); cores=$(sysctl -n hw.ncpu)
+[ "$cpu" -ge 0 ] && [ "$cpu" -le $((cores * 1000 + 100)) ] && ok "小窗里本程序自己的 CPU 占用是 $(pct "$cpu")%（点开以后量的一个整秒的平均，最多不该超过 ${cores} 个核）" || bad "小窗里的 CPU 占用是 ${cpu:-空}（百分数乘 10；-10 是还没量出来），不对"
+out=$(run selfbusy "$SRC" 90)                                # 小窗开着，故意每帧空转 25 毫秒：CPU 占用该跟着上去
+cpu=$(selfcpu "$out")
+[ "$cpu" -ge 200 ] && ok "每帧空转 25 毫秒的时候 CPU 占用跟着上去：$(pct "$cpu")%" || bad "故意空转的时候 CPU 占用只有 $(pct "${cpu:-0}")%，没量准"
 make_src
 
 echo "外观：设置里选浅色、深色或跟着系统，再挑一种主题色；改了马上生效，下次启动还在"
@@ -1047,6 +1058,7 @@ run tabmenu "$SRC" 150 >/dev/null                            # 标签栏的右�
 echo "    $SHOTS/tabmenu.png"
 run tabpick "$SRC" 300 >/dev/null                            # 挑颜色：选择框开着
 echo "    $SHOTS/tabpick.png"
+echo "    $SHOTS/selfres.png"                                # 「运行状态」小窗：CPU 占用量出来了的样子（上面检查那一节已经截过）
 run marqueehold "$SRC" 240 >/dev/null                        # 框选拖到一半：矩形和被选中的行
 echo "    $SHOTS/marqueehold.png"
 run marqueegridhold "$SRC" 240 >/dev/null                    # 图标视图里框选

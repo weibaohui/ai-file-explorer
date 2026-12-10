@@ -429,6 +429,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
     a->show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
+    a->self_cpu = -1.0f;             /* 小窗里的 CPU 占用还没量过（量满一个整秒才有数）*/
     a->tab_menu = -1;
     a->tab_color_uid = 0;
     a->tab_color_open = false;

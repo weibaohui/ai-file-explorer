@@ -417,6 +417,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET mem=%lld\n", (long long)a->mem_bytes);
         printf("SET perf=%.3f|%.3f|%.3f|%lld\n", p->dir.load_ms, a->frame_ms_avg, a->frame_ms_max,
                p->dir.have_space ? (long long)p->dir.free_bytes : -1LL);
+        /* 本程序自己的 CPU 占用（selfres、selfbusy 场景）：百分数乘 10 取整（-10 是还没量出来） */
+        printf("SET self=%d\n", (int)(a->self_cpu < 0.0f ? -10.0f : a->self_cpu * 10.0f + 0.5f));
         printf("SET settings_open=%d\n", a->dlg_settings);
         printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
         printf("SET session_restore=%d\n", afe_session_restore_on(a));
@@ -681,6 +683,24 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 60) a->status_open = true;
         if (frame == 150) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
         if (frame == 151) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+    } else if (!strcmp(what, "selfres")) {      /* 「运行状态」小窗里的 CPU 占用：真的点开（同 statusclick），等读数量满一个整秒再打
+                                                 * （量的是点开以后那一个整秒，没量出来之前是「—」）。内存占用量可能在设置里关过，先打开 */
+        static double t0;                       /* 点开是哪一刻。按时间等，不看帧号：空闲的时候一帧多快看机器 */
+        if (frame == 5) { afe_set_show_perf(a, true); a->dump_after = 100000; }
+        if (frame == 100) {                     /* 照上一帧记下的矩形去点 */
+            cui_rect r = a->dbg_status_pill;
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (frame == 103) t0 = now_ms();
+        if (frame > 103 && now_ms() - t0 >= 1300.0) a->dump_after = (int)frame;
+    } else if (!strcmp(what, "selfbusy")) {     /* 同上，但小窗是直接打开的，并且从第 6 帧起每帧故意空转 25 毫秒：CPU 的读数该明显上去 */
+        if (frame == 5) { afe_set_show_perf(a, true); a->dump_after = 75; a->status_open = true; }
+        if (frame >= 6) {
+            double t = now_ms();
+            while (now_ms() - t < 25.0) { }
+        }
     } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
         selftest_settings_scroll(ui, a, frame, 60);     /* 那一栏在对话框的下半截：先把正文滚到底 */
@@ -1367,7 +1387,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
          * 唤醒当心跳。量两段：
          *   统计进行中的 1 秒里界面醒了几次（统计自己每 120 毫秒约一次，加上心跳，十次上下）
          *   关掉面板以后的 1 秒里醒了几次（只剩心跳，两三次），线程是不是收手了
-         * 结果打成 WAKE <统计中的 1 秒> <关掉以后的 1 秒> <是不是被叫停的> <停在第几项> <从关到收手多少毫秒> */
+         * 结果打成 WAKE <统计中的 1 秒> <关掉以后的 1 秒> <是不是被叫停的> <停在第几项> <从关到收手多少毫秒>
+         * <关掉以后那一秒本程序自己的平均 CPU，百分数乘 10>（就是「运行状态」小窗里 CPU 占用的算法） */
         static double t0 = 0, tc = 0, t_open = 0;
         static int f0 = 0, fc = 0, phase = 0;
         afe_props *ps = &a->props;
@@ -1390,12 +1411,15 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             a->dlg_props = false;                                      /* 关掉面板 */
             tc = now_ms();
             fc = (int)frame;
+            afe_res_restart(a);
+            afe_res_sample(a, cui_time(ui));   /* 从这一刻记起：量关掉以后的这一秒，程序自己用了多少 CPU */
             phase = 4;
-        } else if (phase == 4 && now_ms() - tc >= 1000.0) {
+        } else if (phase == 4 && now_ms() - tc >= 1020.0) {          /* 多等 20 毫秒：取样窗口要实打实满一个整秒 */
             a->dbg_fg[1] = (int)frame - fc;                            /* 关掉以后的 1 秒 */
             phase = 5;
-            printf("WAKE %d %d %d %d %.1f %d\n", a->dbg_fg[0], a->dbg_fg[1], ps->dbg_stopped, ps->dbg_seen,
-                   ps->dbg_stop_ms, a->dbg_fg[2]);
+            afe_res_sample(a, cui_time(ui));  /* 满一秒了 */
+            printf("WAKE %d %d %d %d %.1f %d %d\n", a->dbg_fg[0], a->dbg_fg[1], ps->dbg_stopped, ps->dbg_seen,
+                   ps->dbg_stop_ms, a->dbg_fg[2], (int)(a->self_cpu * 10.0f + 0.5f));
             fflush(stdout);
         } else if (phase == 5) {
             cui_app_quit(NULL);

@@ -411,6 +411,11 @@ typedef struct afe_app {
     bool status_pill_hot, status_pill_pressed;   /* 上一帧鼠标在不在那个胶囊上、按没按下（画胶囊的底色用）*/
     cui_rect dbg_status_pill;        /* 自测用：状态栏右下角那个内存占用量上一帧的矩形（没画出来就是高为 0）*/
 
+    /* 本程序自己的 CPU 占用（res.c 写）：「运行状态」小窗开着的时候才量 */
+    float self_cpu;                  /* 最近一个整秒的平均 CPU 占用（%）；-1 是还没量出来 */
+    double res_t0;                   /* 这个取样窗口从哪一刻开始（秒，cui_time）；0 还没开始 */
+    uint64_t res_cpu_ns;             /* 那一刻累计用掉的处理器时间（纳秒）*/
+
     /* 自测：记录布局矩形，供合成输入注入用 */
     bool selftest;
     bool dumped;                     /* 自测的视图转储已经打过一次 */
@@ -921,6 +926,9 @@ void afe_reveal(afe_app *a);
 void afe_reveal_path(afe_app *a, const char *path);   /* 在访达中显示指定的路径 */
 void afe_terminal(afe_app *a);        /* 在设置里选定的终端里打开当前文件夹 */
 void afe_set_show_perf(afe_app *a, bool on);     /* 状态栏右下角的内存占用量：改了就存盘 */
+void afe_res_restart(afe_app *a);                /* CPU 占用从这一刻起重新量一个整秒，读数先清掉（res.c）*/
+void afe_res_sample(afe_app *a, double now);     /* now 是此刻（秒，cui_time）。窗口还没开始就记下起点，满了一个整秒才真问系统 */
+float afe_res_wait(const afe_app *a, double now);   /* 离 CPU 的读数出来还要等几秒；已经有了（或者没在量）是 0 */
 void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
 void afe_note(afe_app *a, const char *msg, cui_tone tone);
 void afe_places_rebuild(afe_app *a);

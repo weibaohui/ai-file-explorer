@@ -187,7 +187,7 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
         status_jobs(ui, a);
         cui_status_bar_spacer(ui);
 
-        afe_ui_status(ui, a);                      /* 右下角只放一个：内存占用量，点它看「运行状态」（读盘耗时、帧耗时、可用空间）*/
+        afe_ui_status(ui, a);                      /* 右下角只放一个：内存占用量，点它看「运行状态」（CPU 占用、读盘耗时、帧耗时、可用空间）*/
     }
 }
 

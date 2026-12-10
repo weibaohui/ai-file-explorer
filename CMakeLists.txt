@@ -41,6 +41,7 @@ set(AFE_SOURCES
   src/terminal.c
   src/openwith.c
   src/props.c
+  src/res.c
   src/session.c
   src/drag.c
   src/quicklook.c
