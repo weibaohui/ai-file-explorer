@@ -97,6 +97,7 @@ run() {
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
+    AFE_SKILLS_DIR=$SANDBOX/skills \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
@@ -1453,6 +1454,7 @@ else
         AFE_SELFTEST=$1 AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_AI_EARLY=1 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
         AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=${AFE_AI_TASKS_DIR:-$SANDBOX/ai-tasks} \
+        AFE_SKILLS_DIR=${AFE_SKILLS_DIR:-$SANDBOX/skills} \
         CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/ai-work.png" "$AISRC" 2>/dev/null | sed -n '/^VIEW/,$p'
     }
     aishot() { run "$1" "$AISRC" "$2" "$AISRC" "$3" >/dev/null; echo "    $SHOTS/$3.png"; }
@@ -1542,6 +1544,18 @@ else
     else
         bad "等模型回答的时候界面卡住了：最慢的一帧 ${peak:-?} 毫秒"
     fi
+
+    # 声明式技能：skills 文件夹里 manifest.json + SKILL.md → 右键菜单项 → 后台转出 a.md。
+    # 模型用 mock-md（假模型按模型名回答：这份回答是纯 Markdown，不再包 operations 那层）
+    make_ai; ai_settings mock-md; mockclear
+    SKILLS=$SANDBOX/skills
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/convert-md"
+    printf '{"name":"转换为 Markdown","accept":["*"],"position":"bottom"}\n' > "$SKILLS/convert-md/manifest.json"
+    printf '把用户给的文件转换成 Markdown 文档，只输出转换结果。\n' > "$SKILLS/convert-md/SKILL.md"
+    out=$(airun skillrun)
+    check "$(setting "$out" ai.skills)" "1" "skills 文件夹里的技能加载成了「AI 智能操作」的菜单项"
+    [ -f "$AISRC/b.md" ] && ok "转换生成了 b.md（右键 b.txt 走真的菜单路径）" || bad "没有生成 b.md"
+    grep -q "转换结果" "$AISRC/b.md" && ok "b.md 的内容就是模型回答的那份 Markdown" || bad "b.md 的内容不对"
 
 
     echo "  撤销：倒着改回去，一个不少"

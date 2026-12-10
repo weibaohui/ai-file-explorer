@@ -1,0 +1,315 @@
+/*
+ * ai_skill.c —— 声明式技能：skills 文件夹里的 manifest.json + SKILL.md，加载成右键菜单
+ *
+ * 技能放在个人文件夹的 skills/ 里（自测用 AFE_SKILLS_DIR 指到沙盒），一个技能一个子文件夹：
+ *   manifest.json   {"name":"转换为 Markdown","accept":["*"],"position":"bottom"}
+ *   SKILL.md        任务说明，发给模型当 system
+ * 两样都在、名字和说明都不空，才加载成一个菜单项；缺一样、JSON 读不了都跳过。
+ * 技能只是提示词和菜单文案：它执行不了任何代码，也扩大不了宿主的权限（指南 M4 的红线）。
+ * 级联菜单每次打开都重新扫一遍 skills 文件夹——放进去新技能，菜单立刻就有，不用重启。
+ *
+ * 「转换为 Markdown」这类技能的执行（afe_skill_run）：选中单个文件 → 后台线程读正文
+ * （有界，二进制拒收）→ SKILL.md 当 system、文件信息和正文当 user 发给模型 → 回答就是
+ * 转换结果，存成同一个文件夹里的「原名.md」；同名的一律不盖，换下一个序号。
+ * 网络和读写都在后台线程上，界面线程只收一句「已生成 xxx.md」。
+ */
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "ai_internal.h"
+
+#include <ctype.h>
+#include <strings.h>      /* strcasecmp */
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <yyjson.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define SKILL_CONTENT_MAX (256u << 10)   /* 发给模型的正文最多这么多字节 */
+#define SKILL_MAX 12                     /* 最多加载这么多个技能（与 afe_ai 里的数组一致）*/
+
+static bool skill_dir(char *out, size_t cap) {
+    const char *e = getenv("AFE_SKILLS_DIR");         /* 自测把它指到沙盒里 */
+    if (e && *e) { snprintf(out, cap, "%s", e); return true; }
+    const char *home = getenv("HOME");
+    if (!home || !*home) return false;
+    snprintf(out, cap, "%s/.ai-file-explorer/skills", home);
+    return true;
+}
+
+/* 把扩展名规范成小写、去掉开头可能有的点 */
+static void norm_ext(char *out, size_t cap, const char *ext) {
+    while (*ext == '.') ext++;
+    size_t n = 0;
+    for (; *ext && n + 1 < cap; ext++) out[n++] = (char)tolower((unsigned char)*ext);
+    out[n] = 0;
+}
+
+/* 选中的那个文件的扩展名（小写、不带点；没有就是空串）*/
+static void item_ext(char *out, size_t cap, const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) { out[0] = 0; return; }
+    norm_ext(out, cap, dot);
+}
+
+void afe_skills_rescan(afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    ai->skill_n = 0;
+    char dir[AFE_PATH_MAX];
+    if (!skill_dir(dir, sizeof dir)) return;
+    DIR *dp = opendir(dir);
+    if (!dp) return;
+    struct dirent *de;
+    while (ai->skill_n < SKILL_MAX && (de = readdir(dp)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        char sub[AFE_PATH_MAX];
+        if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, de->d_name) >= sizeof sub) continue;
+        struct stat st;
+        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+
+        afe_ai_skill *sk = &ai->skills[ai->skill_n];
+        memset(sk, 0, sizeof *sk);
+        snprintf(sk->slug, sizeof sk->slug, "%s", de->d_name);
+
+        char file[AFE_PATH_MAX + 24];
+        snprintf(file, sizeof file, "%s/manifest.json", sub);
+        FILE *fp = fopen(file, "rb");
+        if (!fp) continue;
+        char json[4096];
+        size_t jn = fread(json, 1, sizeof json - 1, fp);
+        fclose(fp);
+        json[jn] = 0;
+
+        yyjson_doc *doc = yyjson_read(json, jn, 0);
+        if (!doc) continue;
+        yyjson_val *root = yyjson_doc_get_root(doc);
+        yyjson_val *nm = yyjson_is_obj(root) ? yyjson_obj_get(root, "name") : NULL;
+        if (!yyjson_is_str(nm) || yyjson_get_len(nm) == 0) { yyjson_doc_free(doc); continue; }
+        snprintf(sk->name, sizeof sk->name, "%s", yyjson_get_str(nm));
+        afe_ai_cut_utf8(sk->name, sizeof sk->name);
+
+        yyjson_val *acc = yyjson_obj_get(root, "accept");
+        size_t an = yyjson_is_arr(acc) ? yyjson_arr_size(acc) : 0;
+        for (size_t k = 0; k < an && sk->accept_n < 8; k++) {
+            const char *a = yyjson_get_str(yyjson_arr_get(acc, k));
+            if (!a || !*a) continue;
+            char low[16];
+            norm_ext(low, sizeof low, a);
+            if (!low[0]) continue;
+            snprintf(sk->accept[sk->accept_n], sizeof sk->accept[0], "%s", low);
+            sk->accept_n++;
+        }
+        yyjson_val *pos = yyjson_obj_get(root, "position");
+        sk->top = yyjson_is_str(pos) && !strcmp(yyjson_get_str(pos), "top");
+        yyjson_doc_free(doc);
+
+        snprintf(file, sizeof file, "%s/SKILL.md", sub);
+        fp = fopen(file, "rb");
+        if (!fp) continue;
+        size_t pn = fread(sk->prompt, 1, sizeof sk->prompt - 1, fp);
+        fclose(fp);
+        sk->prompt[pn] = 0;
+        afe_ai_cut_utf8(sk->prompt, sizeof sk->prompt);
+        if (!sk->prompt[0]) continue;                 /* 没有任务说明的技能不成菜单 */
+
+        ai->skill_n++;
+    }
+    closedir(dp);
+}
+
+int afe_skills_count(const afe_app *a) { return a->ai ? a->ai->skill_n : 0; }
+
+const char *afe_skills_name(const afe_app *a, int i) {
+    return (a->ai && i >= 0 && i < a->ai->skill_n) ? a->ai->skills[i].name : "";
+}
+
+bool afe_skills_top(const afe_app *a, int i) {
+    return a->ai && i >= 0 && i < a->ai->skill_n && a->ai->skills[i].top;
+}
+
+bool afe_skills_accept_name(const afe_app *a, int i, const char *name) {
+    char ext[16];
+    item_ext(ext, sizeof ext, name);
+    return afe_skills_accepts(a, i, ext);
+}
+
+bool afe_skills_accepts(const afe_app *a, int i, const char *ext) {
+    if (!a->ai || i < 0 || i >= a->ai->skill_n) return false;
+    const afe_ai_skill *sk = &a->ai->skills[i];
+    for (int k = 0; k < sk->accept_n; k++)
+        if (!strcmp(sk->accept[k], "*") || !strcasecmp(sk->accept[k], ext)) return true;
+    return sk->accept_n == 0;                         /* 没写 accept 就当任意文件都能用 */
+}
+
+/* ------------------------------------------------------------------ */
+/* 执行：把选中的文件转换成 .md                                          */
+/* ------------------------------------------------------------------ */
+
+typedef struct afe_skill_req {
+    afe_app *a;
+    afe_ai_cfg cfg;                   /* 点下去那一刻的配置 */
+    char dir[AFE_PATH_MAX];           /* 源文件所在的文件夹（生成的 .md 也放这里）*/
+    char src[AFE_PATH_MAX];           /* 源文件的完整路径 */
+    char name[AFE_NAME_MAX];          /* 源文件名 */
+    char stem[AFE_NAME_MAX];          /* 去掉扩展名的名字（.md 的名字从这里来）*/
+    char prompt[8192];                /* SKILL.md 的任务说明 */
+    char out[AFE_PATH_MAX];           /* 生成的 .md（成功时写上）*/
+    char mdname[AFE_NAME_MAX + 8];    /* 生成的 .md 文件名 */
+    bool ok;
+    char err[192];
+} afe_skill_req;
+
+/* 读整个文件（有界）：看着像二进制的拒收（有 NUL，或者换行回车制表之外的控制字符不止一个），
+ * 不是常规文件的也拒收。读到的按 UTF-8 在字符边界上截断。 */
+static bool skill_read_text(const char *path, char **out, size_t *out_n) {
+    *out = NULL; *out_n = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)SKILL_CONTENT_MAX) { close(fd); return false; }
+    size_t cap = (size_t)st.st_size > 0 ? (size_t)st.st_size : 1;
+    char *buf = malloc(cap + 1);
+    if (!buf) { close(fd); return false; }
+    size_t n = 0;
+    for (;;) {
+        if (n >= cap) break;
+        ssize_t k = pread(fd, buf + n, cap - n, (off_t)n);
+        if (k <= 0) break;
+        n += (size_t)k;
+    }
+    close(fd);
+    if (n == 0) { free(buf); return false; }
+    if (memchr(buf, 0, n)) { free(buf); return false; }
+    int ctrl = 0;
+    size_t check = n < 4096 ? n : 4096;               /* 和内容提取一个口径：看开头像不像文本 */
+    for (size_t i = 0; i < check; i++)
+        if ((unsigned char)buf[i] < 0x20 && buf[i] != '\n' && buf[i] != '\r' && buf[i] != '\t') ctrl++;
+    if (ctrl > 1) { free(buf); return false; }
+    buf[n] = 0;
+    *out = buf; *out_n = n;
+    return true;
+}
+
+static void skill_work(afe_job *j) {
+    afe_skill_req *r = j->user;
+    char *content = NULL;
+    size_t content_n = 0;
+    bool have_text = skill_read_text(r->src, &content, &content_n);
+
+    char size_line[64] = "大小读不出来";
+    struct stat st;
+    if (stat(r->src, &st) == 0) {
+        char sz[32];
+        afe_fmt_size((uint64_t)st.st_size, sz, sizeof sz);
+        snprintf(size_line, sizeof size_line, "%s 字节", sz);
+    }
+
+    /* user 消息：文件信息 + 正文（读不出来就直说，不装作读过）*/
+    size_t cap = content_n + 1024;
+    char *user = malloc(cap);
+    if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); return; }
+    snprintf(user, cap,
+             "文件名：%s\n大小：%s\n\n正文：\n%s",
+             r->name, size_line, have_text ? content : "（这个文件的正文读不出来，只能看到上面的信息）");
+
+    char *md = NULL;
+    char err[192];
+    r->ok = afe_ai_chat(&r->cfg, r->prompt, user, 8192, &j->cancel, &md, err, sizeof err);
+    if (r->ok && md && md[0]) {
+        /* 同名的一律不盖：挑一个没被占用的名字（原名.md、原名 2.md、原名 3.md…）*/
+        for (int seq = 1; seq < 100; seq++) {
+            if (seq == 1) snprintf(r->mdname, sizeof r->mdname, "%s.md", r->stem);
+            else snprintf(r->mdname, sizeof r->mdname, "%s %d.md", r->stem, seq);
+            snprintf(r->out, sizeof r->out, "%s/%s", r->dir, r->mdname);
+            FILE *probe = fopen(r->out, "rb");
+            if (!probe) break;                        /* 这个名字空着 */
+            fclose(probe);
+        }
+        FILE *fp = fopen(r->out, "wb");
+        if (!fp) { r->ok = false; snprintf(r->err, sizeof r->err, "写不了 %s", r->mdname); }
+        else {
+            size_t mn = strlen(md);
+            if (fwrite(md, 1, mn, fp) != mn) { r->ok = false; snprintf(r->err, sizeof r->err, "写 %s 中途出错", r->mdname); }
+            fclose(fp);
+        }
+    } else if (r->ok) {
+        r->ok = false;
+        snprintf(r->err, sizeof r->err, "模型的回答是空的");
+    }
+    if (!r->ok && !r->err[0]) snprintf(r->err, sizeof r->err, "转换没有成功");
+    free(md);
+    free(content);
+    free(user);
+}
+
+static void skill_done(afe_job *j) {
+    afe_skill_req *r = j->user;
+    afe_app *a = r->a;
+    afe_ai *ai = a->ai;
+    if (ai && ai->skill_job == j) ai->skill_job = NULL;
+    if (r->ok) {
+        char msg[AFE_PATH_MAX + 32];
+        snprintf(msg, sizeof msg, "已生成 %s", r->mdname);
+        afe_note(a, msg, CUI_TONE_SUCCESS);
+        /* 生成的 .md 落在源文件的那个文件夹里：哪个页签开着它就刷新哪个（按页签身份找回，
+         * 同 jobs.c 后台任务做完同步现场的既有机制），新文件马上出现在列表里 */
+        for (int i = 0; i < a->tab_count; i++) {
+            if (!strncmp(a->tabs[i].dir.path, r->dir, AFE_PATH_MAX)) { afe_pane_reload_uid(a, a->tabs[i].uid); break; }
+        }
+    } else {
+        afe_note(a, r->err, CUI_TONE_DANGER);
+    }
+    free(r);
+    free(j);
+}
+
+void afe_skill_run(afe_app *a, int i) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    afe_skills_rescan(a);                         /* 直接入口（自测）也先扫一遍，和菜单看到的一致 */
+    if (i < 0 || i >= ai->skill_n) { afe_note(a, "没有这个技能", CUI_TONE_WARNING); return; }
+    if (ai->skill_job) { afe_note(a, "上一次转换还在跑", CUI_TONE_WARNING); return; }
+    if (!afe_ai_ready(a)) { afe_note(a, "还没有启用 AI", CUI_TONE_WARNING); return; }
+
+    afe_pane *p = afe_active(a);
+    /* 选中的必须是一个文件（文件夹不走技能；多选不是属性面板这一路的事，这里只认一个）*/
+    int sel = -1;
+    for (int k = 0; k < p->dir.view_count && sel < 0; k++) {
+        int idx = p->dir.view[k];
+        if (idx >= 0 && idx < p->dir.count && p->sel.flags[idx]) sel = idx;
+    }
+    if (sel < 0 || p->sel.count != 1) { afe_note(a, "先选中一个文件", CUI_TONE_WARNING); return; }
+    const afe_entry *e = &p->dir.items[sel];
+    if (e->is_dir || e->is_link) { afe_note(a, "技能只认文件（文件夹和替身不走）", CUI_TONE_WARNING); return; }
+
+    char ext[16];
+    item_ext(ext, sizeof ext, afe_entry_name(&p->dir, sel));
+    if (!afe_skills_accepts(a, i, ext)) { afe_note(a, "这个技能不适用于这类文件", CUI_TONE_WARNING); return; }
+
+    afe_skill_req *r = calloc(1, sizeof *r);
+    if (!r) return;
+    r->a = a;
+    afe_ai_cfg_load(a, &r->cfg);                      /* 点下去那一刻的配置 */
+    afe_path_join(r->src, sizeof r->src, p->dir.path, afe_entry_name(&p->dir, sel));
+    afe_path_parent(r->src, r->dir, sizeof r->dir);
+    snprintf(r->name, sizeof r->name, "%s", afe_entry_name(&p->dir, sel));
+    const char *dot = strrchr(r->name, '.');
+    size_t stem_len = dot && dot != r->name ? (size_t)(dot - r->name) : strlen(r->name);
+    if (stem_len >= sizeof r->stem) stem_len = sizeof r->stem - 1;
+    memcpy(r->stem, r->name, stem_len); r->stem[stem_len] = 0;
+    snprintf(r->prompt, sizeof r->prompt, "%s", ai->skills[i].prompt);
+
+    char title[AFE_NAME_MAX + 32];
+    snprintf(title, sizeof title, "%s：%s", ai->skills[i].name, r->name);
+    afe_job *job = afe_job_run_async(a, skill_work, skill_done, r, title);
+    if (!job) { free(r); afe_note(a, "系统这会儿起不了新的线程，转换没发出去", CUI_TONE_WARNING); return; }
+    job->kind = AFE_JOB_AI;
+    ai->skill_job = job;
+}

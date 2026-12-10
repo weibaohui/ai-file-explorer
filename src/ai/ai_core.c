@@ -78,6 +78,7 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.ping", ai->ping ? 1 : ai->ping_ok ? 2 : 3);   /* 1 在测，2 上一次测通了，3 上一次没测通 */
     set_str("ai.pingmsg", ai->ping_msg);
     set_int("ai.menurow", ai->dbg_row.h > 0);
+    set_int("ai.skills", ai->skill_n);                /* 声明式技能加载了几个（skills 文件夹）*/
     set_int("ai.menuitem", ai->dbg_item.h > 0);
     set_int("ai.menuready", ai->menu_drawn ? ai->ready : -1);   /* -1：还没画过这个菜单 */
     set_str("ai.menuhint", ai->menu_drawn ? ai->hint : "-");

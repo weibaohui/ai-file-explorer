@@ -52,6 +52,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     if (frame > ai->last_frame + 1) {
         ai->open = ai->dismiss = ai->btn = false;
         ai->box = (cui_rect){ 0, 0, 0, 0 };
+        afe_skills_rescan(a);                         /* 菜单刚打开：重新扫 skills 文件夹 */
     }
     ai->last_frame = frame;
 
@@ -84,8 +85,30 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         !cui_popover_begin(ui, "aimenu", &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 }))
         return;
 
-    bool pick = cui_menu_item(ui, AI_RENAME, .icon = CUI_ICON_PENCIL, .disabled = why != NULL);
-    ai->dbg_item = cui_get_rect(ui, cui_make_id(ui, AI_RENAME));
+    /* 声明式技能：skills 文件夹里每个技能一个菜单项（manifest 的 name/accept/position）。
+     * 级联刚打开时重扫一遍 skills 文件夹：放进去新技能，菜单立刻就有。只对选中的单个文件
+     * 显示（按扩展名适用）；AI 没就绪时跟「智能重命名」一样灰着 */
+    afe_skills_rescan(a);
+    bool one_file = p->sel.count == 1 && !p->dir.items[item].is_dir && !p->dir.items[item].is_link;
+    const char *iname = afe_entry_name(&p->dir, item);
+    bool pick = false;
+    int shown = 0;
+    ai->dbg_skill_n = 0;
+    for (int pass = 0; pass < 2; pass++) {
+        for (int i = 0; i < afe_skills_count(a); i++) {
+            if (afe_skills_top(a, i) != (pass == 0)) continue;
+            if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
+            bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
+            if (shown < 4) ai->dbg_skill[shown] = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
+            if (shown < 4) ai->dbg_skill_n = shown + 1;
+            shown++;
+            if (sk_pick) { ai->open = false; afe_skill_run(a, i); }
+        }
+        if (pass == 0) {
+            pick = cui_menu_item(ui, AI_RENAME, .icon = CUI_ICON_PENCIL, .disabled = why != NULL);
+            ai->dbg_item = cui_get_rect(ui, cui_make_id(ui, AI_RENAME));
+        }
+    }
     cui_menu_separator(ui);
     bool setup = cui_menu_item(ui, AI_SETTINGS, .icon = CUI_ICON_SETTINGS);
     cui_rect b = ai->dbg_item, s = cui_get_rect(ui, cui_make_id(ui, AI_SETTINGS));   /* 要在弹出层的作用域里查 */

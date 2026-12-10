@@ -98,6 +98,11 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
     if (cui_switch(ui, "启用 AI 功能", &on))
         afe_settings_set(a, "ai.enabled", on ? "1" : "");
     ai->dbg_switch = cui_get_rect(ui, cui_last_id(ui));    /* 上一帧的矩形（自测要去点它）*/
+    if (ai->skill_n) {                                /* 声明式技能：装了几个就说几个，没有就不提 */
+        char sk[96];
+        snprintf(sk, sizeof sk, "已加载 %d 个技能（skills 文件夹里，一个技能一个子文件夹）", ai->skill_n);
+        cui_text(ui, sk, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+    }
 
     char why[200];
     bool url_ok = afe_ai_url_check(ai->s_url, NULL, 0, why, sizeof why);

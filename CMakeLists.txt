@@ -76,7 +76,8 @@ if(AFE_ENABLE_AI)
     src/ai/ai_client.c
     src/ai/ai_extract.c
     src/ai/ai_plan.c
-    src/ai/ai_task.c
+    src/ai/ai_skill.c
+  src/ai/ai_task.c
     src/ai/ai_journal.c
     src/ai/ai_core.c
     src/ui_ai_menu.c

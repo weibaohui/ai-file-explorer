@@ -141,6 +141,15 @@ typedef struct afe_ai_task {
 /* 模型给的一条建议 */
 typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI_REASON_MAX]; } afe_ai_sugg;
 
+typedef struct {
+    char name[64];                 /* 菜单文案（manifest 的 name）*/
+    char slug[64];                 /* 技能的文件夹名 */
+    char accept[8][16];            /* 适用扩展名（小写、不带点；"*" 是任意文件）*/
+    int accept_n;
+    bool top;                      /* manifest 的 position：top 排在「智能重命名」前面，默认排后面 */
+    char prompt[8192];             /* SKILL.md 的任务说明，发给模型当 system */
+} afe_ai_skill;
+
 struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
     afe_ai_task *task;             /* 现在这个任务；NULL 没有 */
@@ -160,6 +169,11 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */
     cui_rect dbg_sec;              /* 自测：那一栏上一帧的矩形 */
     afe_job *ping;  bool ping_ok;  char ping_msg[192];   /* 「测试连接」 */
+    /* 声明式技能（ai_skill.c）：skills 文件夹里的 manifest.json + SKILL.md，
+     * 级联菜单打开时重扫一遍，放进去新技能菜单立刻就有 */
+    afe_ai_skill skills[12];       /* 加载好的技能，最多 12 个 */
+    int skill_n;                   /* 加载了几个 */
+    afe_job *skill_job;            /* 正在后台转换的那个（一次一个）*/
     /* 自测：上一帧各块的矩形（高为 0 是这一帧没画出来）*/
     cui_rect dbg_btn;              /* 标题栏里的 AI 按钮 */
     cui_rect dbg_start, dbg_confirm, dbg_undo, dbg_reset, dbg_cancel, dbg_done;   /* 面板里的几个按钮 */
@@ -168,6 +182,8 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     cui_id dbg_chk0;               /* 那个勾选框的编号（画完它以后才知道）*/
     cui_rect dbg_row;              /* 右键菜单里「AI 智能操作」那一项 */
     cui_rect dbg_item, dbg_item2;  /* 级联菜单里的「智能重命名…」「AI 设置…」*/
+    cui_rect dbg_skill[4];         /* 级联菜单里的技能项（最多记 4 个）*/
+    int dbg_skill_n;               /* 这一帧画出来几个技能项 */
     cui_rect dbg_test;             /* 设置框里的「测试连接」*/
     cui_rect dbg_switch;           /* 设置框里的「启用 AI 功能」*/
     cui_rect dbg_url;              /* 设置框里的接口地址 */
@@ -215,6 +231,17 @@ typedef struct afe_ai_row {
     int status;                    /* AFE_AI_S_* */
     const char *error;
 } afe_ai_row;
+/* ------------------------------------------------------------------ */
+/* ai_skill.c：声明式技能（manifest.json + SKILL.md → 右键菜单项）       */
+/* ------------------------------------------------------------------ */
+
+void afe_skills_rescan(afe_app *a);               /* 重新扫 skills 文件夹（级联菜单每次打开都扫）*/
+int afe_skills_count(const afe_app *a);
+const char *afe_skills_name(const afe_app *a, int i);
+bool afe_skills_top(const afe_app *a, int i);
+bool afe_skills_accepts(const afe_app *a, int i, const char *ext);   /* ext：小写、不带点 */
+bool afe_skills_accept_name(const afe_app *a, int i, const char *name);   /* 按文件名查它的扩展名再问 */
+void afe_skill_run(afe_app *a, int i);            /* 点了菜单项：后台把选中的文件转成 .md */
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
                          char *file_out, size_t cap, char *err, size_t errcap);
 bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
