@@ -19,9 +19,11 @@ DST=$SANDBOX/dst
 BIG=$SANDBOX/big
 
 # 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的。
-# 现在在 ~/.ai-file-explorer/，以前在 ~/Library/Application Support/ai-file-explorer/，两处连文件名带内容一起看
-real_sum() { { ls -A "$HOME/.ai-file-explorer" "$HOME/Library/Application Support/ai-file-explorer" 2>/dev/null; \
-               cat "$HOME/.ai-file-explorer/"* "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null; } | md5 -q; }
+# 现在在 ~/.ai-file-explorer/，以前在 ~/Library/Application Support/ai-file-explorer/，两处连文件名带内容一起看；
+# 两处之间隔一行记号，文件从一处被挪到另一处也算变了（程序启动时会把旧位置的挪过去，自测的每一次启动都得把
+# 三个文件用环境变量指到沙盒里，一处都不能漏）
+real_sum() { { ls -A "$HOME/.ai-file-explorer" 2>/dev/null; cat "$HOME/.ai-file-explorer/"* 2>/dev/null; echo "= 旧位置 ="; \
+               ls -A "$HOME/Library/Application Support/ai-file-explorer" 2>/dev/null; cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null; } | md5 -q; }
 real_sum0=$(real_sum)
 
 pass=0; fail=0
@@ -904,7 +906,7 @@ check "$(keys "$out")" "2 1" "⌘W 归系统菜单，⌘T 归窗口里的界面"
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "⌘W 关掉了开着的第二张，⌘T 新开了一张"
 rm -f "$SHOTS/nkeyclose.png" "$SANDBOX/session.txt"          # 从一张标签页开始（上一个场景存下的两张不恢复）
 AFE_SELFTEST=nkeyclose AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-    AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=600 "$APP" --hidden --shot "$SHOTS/nkeyclose.png" "$SRC" >/dev/null 2>&1
+    AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=600 "$APP" --hidden --shot "$SHOTS/nkeyclose.png" "$SRC" >/dev/null 2>&1
 rc=$?
 if [ "$rc" = 0 ] && [ ! -f "$SHOTS/nkeyclose.png" ]; then
     ok "只剩一张标签页时按 ⌘W：关窗口退出，退出码是 0（没等到第 600 帧，没截到图）"
@@ -1020,7 +1022,7 @@ else bad "only.txt 没挪对"; fi
 echo "跑在前台不退出的命令：等 3 秒后界面不再守着它，它退出后不留僵尸进程（约 8 秒）"
 make_src
 AFE_SELFTEST=termfg AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-    AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$SRC" >"$SANDBOX/fg.out" 2>/dev/null &
+    AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$SRC" >"$SANDBOX/fg.out" 2>/dev/null &
 fgpid=$!
 sleep 5.3
 zombies=$(ps -axo ppid=,stat= | awk -v p="$fgpid" '$1 == p && $2 ~ /Z/' | wc -l | tr -d ' ')
@@ -1048,7 +1050,7 @@ echo "    $SHOTS/settings.png"
 run statusclick "$SRC" 300 "$SRC" status >/dev/null       # 状态栏右下角的内存占用量，和点开的「运行状态」
 echo "    $SHOTS/status.png"
 for s in click menu open grid hidden query tabs shortcuts sort empty; do
-    AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_SESSION_FILE=$SANDBOX/session.txt \
+    AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_SESSION_FILE=$SANDBOX/session.txt \
         "$APP" --hidden --shot "$SHOTS/$s.png" >/dev/null 2>&1
     echo "    $SHOTS/$s.png"
 done
@@ -1149,7 +1151,7 @@ for s in tablook tabpick; do                                 # 浅色主题下�
     frames=90
     if [ "$s" = tabpick ]; then frames=300; fi              # 选择框是从右键菜单里点出来的，第 200 帧以后才开着
     AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_THEME=light AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-        AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/$s-light.png" >/dev/null 2>&1
+        AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/$s-light.png" >/dev/null 2>&1
     echo "    $SHOTS/$s-light.png"
 done
 make_src                                                    # 外观：设置里选的明暗和主题色（设置文件也回到了默认的）
