@@ -389,7 +389,7 @@ typedef struct afe_app {
     bool note_pending;
     cui_tone note_tone;
 
-    bool show_perf;
+    bool show_perf;                 /* 状态栏右下角显示内存占用量（⌘I 切换）。键名和字段名是早先"性能信息"时候留下的 */
     bool focus_search;
     uint64_t menu_open_frame;        /* 最近一次确认右键菜单打开的帧号 */
     int menu_action;                 /* 系统菜单里刚选中的动作（menu.c），下一帧开头执行 */
@@ -399,6 +399,13 @@ typedef struct afe_app {
     double frame_ms_avg, frame_ms_max;
     double frame_ms_max_steady;      /* 启动头几帧之后的峰值：日常使用时最慢的一帧 */
     uint64_t frames;
+
+    /* 运行状态（ui_status.c）：状态栏右下角的内存占用量，和点开以后的「运行状态」小窗 */
+    bool status_open;                /* 小窗开着。CUI 那边按 Esc、点了别处把它收起来，下一帧跟着改回去 */
+    int64_t mem_bytes;               /* 这个进程现在占的内存（字节）；0 是还没问过，-1 是问不到 */
+    double mem_sampled_at;           /* 上一次问系统是什么时候（秒，cui_time） */
+    bool status_pill_hot, status_pill_pressed;   /* 上一帧鼠标在不在那个胶囊上、按没按下（画胶囊的底色用）*/
+    cui_rect dbg_status_pill;        /* 自测用：状态栏右下角那个内存占用量上一帧的矩形（没画出来就是高为 0）*/
 
     /* 自测：记录布局矩形，供合成输入注入用 */
     bool selftest;
@@ -904,7 +911,7 @@ void afe_copy_path(afe_app *a);       /* 把路径当文本拷进系统剪贴板
 void afe_reveal(afe_app *a);
 void afe_reveal_path(afe_app *a, const char *path);   /* 在访达中显示指定的路径 */
 void afe_terminal(afe_app *a);        /* 在设置里选定的终端里打开当前文件夹 */
-void afe_set_show_perf(afe_app *a, bool on);     /* 状态栏的性能信息：改了就存盘 */
+void afe_set_show_perf(afe_app *a, bool on);     /* 状态栏右下角的内存占用量：改了就存盘 */
 void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
 void afe_note(afe_app *a, const char *msg, cui_tone tone);
 void afe_places_rebuild(afe_app *a);
@@ -1021,6 +1028,8 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a);
 void afe_ui_tabs(cui_ctx *ui, afe_app *a);         /* ui_tabs.c */
 void afe_ui_path_bar(cui_ctx *ui, afe_app *a);
 void afe_ui_status_bar(cui_ctx *ui, afe_app *a);
+void afe_ui_status(cui_ctx *ui, afe_app *a);          /* ui_status.c：状态栏右下角的内存占用量，和点开以后的「运行状态」小窗。
+                                                       * 由 afe_ui_status_bar 在状态栏里、靠右的那一头调用 */
 void afe_ui_sidebar(cui_ctx *ui, afe_app *a);
 void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p);

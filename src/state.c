@@ -1588,7 +1588,13 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     if (cui_key_pressed(ui, CUI_KEY_END))        { afe_move_cursor(a, 1000000, shift); return; }
     if (cui_key_pressed(ui, CUI_KEY_ENTER))      { afe_open_item(a, p->sel.cursor); return; }
     if (cui_key_pressed(ui, CUI_KEY_BACKSPACE))  { afe_up(a); return; }
-    if (cui_key_pressed(ui, CUI_KEY_ESCAPE))     { afe_clear_selection(a); p->ctx_row = -1; return; }
+    if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
+        /* 「运行状态」小窗开着的时候 Esc 归它：CUI 画小窗的时候把它收起来，这里不取消选择 */
+        if (a->status_open) return;
+        afe_clear_selection(a);
+        p->ctx_row = -1;
+        return;
+    }
     if (cui_key_pressed(ui, CUI_KEY_SPACE)) {                /* 空格：快速预览。⌥空格才是选中 / 取消选中 */
         if (mods & CUI_MOD_ALT) afe_select_toggle(a, p->sel.cursor);
         else afe_quicklook_toggle(a);
