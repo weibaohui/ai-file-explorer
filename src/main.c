@@ -342,6 +342,169 @@ static void selftest_goto(cui_ctx *ui, afe_app *a, uint64_t frame, const char *t
     if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
 }
 
+/* 自测的转储（AFE_DUMP_VIEW）：当前视图、后台任务、设置……的快照，一行一项，给 selftest.sh 核对。
+ * 平时在场景走到点、后台任务都跑完的那一帧打（见 selftest_step 开头）；到了帧数上限还没打上的时候
+ * main.c 临走前也打一份，别让自测拿到一手空（机器特别忙时启动时检测终端的那个任务会拖过帧数上限）*/
+static void dump_view(afe_app *a, uint64_t frame) {
+    afe_pane *p = afe_active(a);
+    printf("VIEW %d %.3f %.3f %.3f %.3f\n", p->dir.view_count, p->dir.load_ms,
+           a->frame_ms_avg, a->frame_ms_max, a->frame_ms_max_steady);
+    for (int r = 0; r < p->dir.view_count && r < 500; r++) {
+        int i = p->dir.view[r];
+        printf("%s%s\n", p->sel.flags[i] ? "* " : "", afe_entry_name(&p->dir, i));
+    }
+    for (afe_job *j = a->jobs; j; j = j->app_next) {
+        uint64_t db = 0, tb = 0;
+        int di = 0, ti = 0;
+        bool measured = false;
+        afe_job_read(j, &db, &tb, &di, &ti, &measured);
+        printf("JOB %s | %llu / %llu 字节 | %d / %d 项 | %s\n", j->title,
+               (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
+    }
+    for (int i = 0; i < a->bookmark_count; i++) printf("BM %s\n", a->bookmarks[i].path);
+    /* 每一项的权限（exec*、sortmode 场景）：视图里的顺序，一项是 名字:权限:ls -l 那一串:带不带执行位。
+     * 权限是 chmod 的写法（755、644，带 setuid 这些位的四位），指向的东西读不到的替身是「—」。
+     * execbadge：看得见的头一个可执行文件，它的「可执行」徽标上一帧画出来没有；
+     * cols：列表视图画了哪几列（位号同 afe_sort_key，窄窗口里会收起几列）；sort：按哪一列排、降不降序 */
+    printf("SET modes=");
+    for (int r = 0; r < p->dir.view_count && r < 500; r++) {
+        int i = p->dir.view[r];
+        char mode[16], rwx[12];
+        afe_fmt_mode(p->dir.items[i].mode, mode, sizeof mode);
+        afe_mode_string(p->dir.items[i].mode, rwx);
+        printf("%s%s:%s:%s:%d", r ? " " : "", afe_entry_name(&p->dir, i), mode,
+               p->dir.items[i].mode ? rwx : "-", p->dir.items[i].is_exec ? 1 : 0);
+    }
+    printf("\n");
+    printf("SET execbadge=%d\n", a->dbg_exec.h > 0 ? 1 : 0);
+    printf("SET cols=%u\n", a->list_cols);
+    printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
+    /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
+     * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
+     * 色块的颜色是 theme.c 照 CUI 的表抄的，后两栏对不上就是抄错了，或者 CUI 换了色 */
+    if (a->ui) {                     /* 每一帧开头都记下了当帧的上下文；一帧都没画过就不打这两行 */
+        cui_ctx *ui = a->ui;
+        printf("SET theme=%s %d\n", afe_theme_mode_name(afe_theme_mode(a)), cui_get_theme_mode(ui) == CUI_THEME_DARK);
+        cui_accent acc = cui_get_accent(ui);
+        cui_color sw = afe_theme_swatch(ui, acc), used = cui_token_color(ui, CUI_TOKEN_ACCENT);
+        printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
+    }
+    printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
+    printf("SET show_perf=%d\n", a->show_perf);
+    /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
+     * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
+     * 最近 60 帧里最慢的一帧、当前文件夹所在磁盘的可用空间（没有这项信息时最后一栏是 -1）*/
+    printf("SET mempill=%d\n", a->dbg_status_pill.h > 0 ? 1 : 0);
+    printf("SET status_open=%d\n", a->status_open);
+    printf("SET mem=%lld\n", (long long)a->mem_bytes);
+    printf("SET perf=%.3f|%.3f|%.3f|%lld\n", p->dir.load_ms, a->frame_ms_avg, a->frame_ms_max,
+           p->dir.have_space ? (long long)p->dir.free_bytes : -1LL);
+    /* 本程序自己的 CPU 占用（selfres、selfbusy 场景）：百分数乘 10 取整（-10 是还没量出来） */
+    printf("SET self=%d\n", (int)(a->self_cpu < 0.0f ? -10.0f : a->self_cpu * 10.0f + 0.5f));
+    printf("SET settings_open=%d\n", a->dlg_settings);
+    printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
+    printf("SET session_restore=%d\n", afe_session_restore_on(a));
+    printf("SET tab_menu_open=%d\n", a->dbg_fg[0]);
+    printf("SET tab_pick=%d\n", a->dbg_tabcolor);   /* 给标签页挑颜色：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
+    /* 「前往文件夹」的对话框还开没开、里面是什么、上次回车时说了什么 */
+    printf("SET goto_open=%d\n", a->dlg_goto);
+    printf("SET goto_err=%s\n", a->goto_err);
+    printf("SET goto_text=%s\n", a->goto_text);
+    /* 标签页右键菜单的级联菜单这一帧画出来没有（看它第一项的矩形）；bmname 是每个收藏显示的名字 */
+    printf("SET jump=%d\n", a->dbg_fav[1].h > 0);
+    for (int i = 0; i < a->bookmark_count; i++) {
+        char label[AFE_NAME_MAX + 96];
+        afe_bookmark_label(a, i, label, sizeof label);
+        printf("SET bmname%d=%s\n", i, label);
+    }
+    /* 个人收藏里现在进侧栏的那几项，按顺序 */
+    char fav[128];
+    size_t used = 0;
+    fav[0] = 0;
+    for (int i = 0; i < afe_favorite_count; i++)
+        if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
+    printf("SET fav=%s\n", fav);
+    printf("SET blankmenu=%d\n", a->dbg_menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
+    printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图 */
+    printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
+    printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
+    /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
+     * 以及那一行上几个地方按鼠标算不算空白处（titlehit 场景写进 dbg_title）*/
+    {
+        cui_rect l;
+        if (afe_native_lights(&l)) print_rect("lights", l);
+        else printf("SET lights=none\n");
+        print_rect("title", a->title.row);
+        print_rect("ttools", a->title.tools);
+        print_rect("tsearch", a->title.search);
+        print_rect("tgear", a->title.gear);
+        printf("SET thits=%d\n", a->dbg_title);
+    }
+    /* 框选：上一帧看得见的行、选了几项、矩形正在不在画、矩形的形状；
+     * 多选以后右键：「重命名」点没点得出对话框、在访达中显示的那条命令带了几个参数 */
+    printf("SET vis=%d %d\n", p->vis_first, p->vis_last);
+    printf("SET sel=%d\n", p->sel.count);
+    printf("SET ctrl=%d\n", afe_native_test_ctrl_taken());        /* ⌃ 点被截下来几次（按下、松开各算一次）*/
+    printf("SET menuseen=%d\n", a->dbg_menu_seen ? 1 : 0);                     /* modclick：这中间右键菜单开过没有 */
+    printf("SET mq=%d\n", a->mq.active ? 1 : 0);
+    print_rect("mqrect", a->mq.rect);
+    /* 打开方式：右键菜单里「打开方式 ›」开没开、这一帧画出来没有、列了哪些应用（OW 行，头一行是「打开」
+     * 会用的那个）；OWRULE 行是设置里的规则（扩展名 应用）；设置框那一栏里的内容；
+     * 自测里启动命令只记参数不真的启动：launches 是几次，args0 / args1 是头一次和最近一次的参数 */
+    printf("SET owopen=%d\n", a->ow.open ? 1 : 0);
+    printf("SET owshown=%d\n", a->dbg_ow[0].rect.h > 0 ? 1 : 0);
+    printf("SET owlist=%d\n", a->dbg_ow_count);
+    printf("SET owtextedit=%d\n", a->dbg_ow_textedit ? 1 : 0);
+    for (int i = 0; i < a->dbg_ow_count && i < 12; i++) printf("OW %d %s\n", i, a->dbg_ow[i].path);
+    for (int i = 0; i < afe_open_rule_count(a); i++) {
+        char ext[40], app[AFE_PATH_MAX];
+        if (afe_open_rule_at(a, i, ext, sizeof ext, app, sizeof app)) printf("OWRULE %s %s\n", ext, app);
+    }
+    printf("SET owext=%s\n", a->ow.ext);
+    printf("SET owerr=%s\n", a->ow.err);
+    printf("SET owsel=%d\n", a->ow.sel);
+    printf("SET owselpath=%s\n", a->dbg_ow_sel_path);
+    printf("SET owfirst=%s\n", a->dbg_ow_first_path);
+    printf("SET owinst=%d\n", a->ow.installed_count);
+    printf("SET launches=%d\n", a->dbg_launches);
+    printf("SET args0=%s\n", a->dbg_args[0]);
+    printf("SET args1=%s\n", a->dbg_args[1]);
+    printf("SET ctx=%d\n", (uint64_t)frame <= a->menu_open_frame + 1 ? 1 : 0);   /* 行的右键菜单此刻开没开（上一帧还画着就是开着）*/
+    /* 属性面板（prop* 场景）：开没开、说的是哪个文件夹；基本信息（读到没有|权限位|所有者|群组|直接包含几项|
+     * 隐藏|锁着|创建时间|修改时间|读不了时的 errno|是不是替身|替身指向哪里）；大小（状态|字节|磁盘占用|文件数|文件夹数|没读到的|
+     * 最近这一次是不是被叫停的|它看了几项）；量的几个数（这一趟统计用了多久|期间界面出了多少帧|最慢的一帧|
+     * 从叫停到工作线程收手隔了多久）*/
+    printf("SET props=%d\n", a->dlg_props);
+    printf("SET prop_path=%s\n", a->props.path);
+    printf("SET prop_info=%d|%o|%s|%s|%d|%d|%d|%lld|%lld|%d|%d|%s\n", a->props.state, (unsigned)(a->props.info.mode & 07777),
+           a->props.info.owner, a->props.info.group, a->props.info.direct, a->props.info.hidden ? 1 : 0,
+           a->props.info.locked ? 1 : 0, (long long)a->props.info.birth, (long long)a->props.info.mtime, a->props.info.err,
+           a->props.info.is_link ? 1 : 0, a->props.info.target);
+    printf("SET prop_size=%d|%llu|%llu|%d|%d|%d|%d|%d\n", a->props.size_state,
+           (unsigned long long)a->props.size.bytes, (unsigned long long)a->props.size.disk, a->props.size.files,
+           a->props.size.dirs, a->props.size.unreadable, a->props.dbg_stopped, a->props.dbg_seen);
+    printf("SET prop_meas=%.0f|%d|%.3f|%.1f\n", a->dbg_props_scan_ms, a->dbg_props_scan_frames,
+           a->dbg_props_scan_peak_ms, a->props.dbg_stop_ms);
+    printf("SET rename_open=%d\n", a->dlg_rename);
+    printf("SET reveal=%d\n", a->dbg_argv);
+    if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
+    /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
+    printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
+           a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->dbg_q,
+           (int)(a->ql.zoom * 1000.0f));
+    /* TAB <序号> <是不是开着的 0/1> <锁没锁 0/1> <颜色序号> <文件夹> */
+    for (int i = 0; i < a->tab_count; i++)
+        printf("TAB %d %d %d %d %s\n", i, i == a->tab_active, a->tabs[i].locked, a->tabs[i].color,
+               a->tabs[i].dir.path);
+    /* <序号> <名字> <bundle id> <装没装> <命令里带着自己的 bundle id> */
+    for (int i = 0; i < afe_terminal_count; i++)
+        printf("TERM %d %s %s %d %d\n", i, afe_terminals[i].label, afe_terminals[i].bundle,
+               (a->term_found & (1u << i)) != 0,
+               strstr(afe_terminals[i].command, afe_terminals[i].bundle) != NULL);
+    if (a->note[0]) printf("NOTE %s\n", a->note);
+    fflush(stdout);
+}
+
 static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame) {
     if (!what) return;
     a->selftest = true;
@@ -364,164 +527,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (getenv("AFE_DUMP_FRAME")) dump_now = (long)frame == atol(getenv("AFE_DUMP_FRAME"));
         else if (frame >= 40 && (long)frame >= a->dump_after && !a->dumped && !afe_jobs_waiting(a)) { dump_now = true; a->dumped = true; }
     }
-    if (dump_now) {
-        afe_pane *p = afe_active(a);
-        printf("VIEW %d %.3f %.3f %.3f %.3f\n", p->dir.view_count, p->dir.load_ms,
-               a->frame_ms_avg, a->frame_ms_max, a->frame_ms_max_steady);
-        for (int r = 0; r < p->dir.view_count && r < 500; r++) {
-            int i = p->dir.view[r];
-            printf("%s%s\n", p->sel.flags[i] ? "* " : "", afe_entry_name(&p->dir, i));
-        }
-        for (afe_job *j = a->jobs; j; j = j->app_next) {
-            uint64_t db = 0, tb = 0;
-            int di = 0, ti = 0;
-            bool measured = false;
-            afe_job_read(j, &db, &tb, &di, &ti, &measured);
-            printf("JOB %s | %llu / %llu 字节 | %d / %d 项 | %s\n", j->title,
-                   (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
-        }
-        for (int i = 0; i < a->bookmark_count; i++) printf("BM %s\n", a->bookmarks[i].path);
-        /* 每一项的权限（exec*、sortmode 场景）：视图里的顺序，一项是 名字:权限:ls -l 那一串:带不带执行位。
-         * 权限是 chmod 的写法（755、644，带 setuid 这些位的四位），指向的东西读不到的替身是「—」。
-         * execbadge：看得见的头一个可执行文件，它的「可执行」徽标上一帧画出来没有；
-         * cols：列表视图画了哪几列（位号同 afe_sort_key，窄窗口里会收起几列）；sort：按哪一列排、降不降序 */
-        printf("SET modes=");
-        for (int r = 0; r < p->dir.view_count && r < 500; r++) {
-            int i = p->dir.view[r];
-            char mode[16], rwx[12];
-            afe_fmt_mode(p->dir.items[i].mode, mode, sizeof mode);
-            afe_mode_string(p->dir.items[i].mode, rwx);
-            printf("%s%s:%s:%s:%d", r ? " " : "", afe_entry_name(&p->dir, i), mode,
-                   p->dir.items[i].mode ? rwx : "-", p->dir.items[i].is_exec ? 1 : 0);
-        }
-        printf("\n");
-        printf("SET execbadge=%d\n", a->dbg_exec.h > 0 ? 1 : 0);
-        printf("SET cols=%u\n", a->list_cols);
-        printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
-        /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
-         * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
-         * 色块的颜色是 theme.c 照 CUI 的表抄的，后两栏对不上就是抄错了，或者 CUI 换了色 */
-        printf("SET theme=%s %d\n", afe_theme_mode_name(afe_theme_mode(a)), cui_get_theme_mode(ui) == CUI_THEME_DARK);
-        {
-            cui_accent acc = cui_get_accent(ui);
-            cui_color sw = afe_theme_swatch(ui, acc), used = cui_token_color(ui, CUI_TOKEN_ACCENT);
-            printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
-        }
-        printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
-        printf("SET show_perf=%d\n", a->show_perf);
-        /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
-         * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
-         * 最近 60 帧里最慢的一帧、当前文件夹所在磁盘的可用空间（没有这项信息时最后一栏是 -1）*/
-        printf("SET mempill=%d\n", a->dbg_status_pill.h > 0 ? 1 : 0);
-        printf("SET status_open=%d\n", a->status_open);
-        printf("SET mem=%lld\n", (long long)a->mem_bytes);
-        printf("SET perf=%.3f|%.3f|%.3f|%lld\n", p->dir.load_ms, a->frame_ms_avg, a->frame_ms_max,
-               p->dir.have_space ? (long long)p->dir.free_bytes : -1LL);
-        /* 本程序自己的 CPU 占用（selfres、selfbusy 场景）：百分数乘 10 取整（-10 是还没量出来） */
-        printf("SET self=%d\n", (int)(a->self_cpu < 0.0f ? -10.0f : a->self_cpu * 10.0f + 0.5f));
-        printf("SET settings_open=%d\n", a->dlg_settings);
-        printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
-        printf("SET session_restore=%d\n", afe_session_restore_on(a));
-        printf("SET tab_menu_open=%d\n", a->dbg_fg[0]);
-        printf("SET tab_pick=%d\n", a->dbg_tabcolor);   /* 给标签页挑颜色：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
-        /* 「前往文件夹」的对话框还开没开、里面是什么、上次回车时说了什么 */
-        printf("SET goto_open=%d\n", a->dlg_goto);
-        printf("SET goto_err=%s\n", a->goto_err);
-        printf("SET goto_text=%s\n", a->goto_text);
-        /* 标签页右键菜单的级联菜单这一帧画出来没有（看它第一项的矩形）；bmname 是每个收藏显示的名字 */
-        printf("SET jump=%d\n", a->dbg_fav[1].h > 0);
-        for (int i = 0; i < a->bookmark_count; i++) {
-            char label[AFE_NAME_MAX + 96];
-            afe_bookmark_label(a, i, label, sizeof label);
-            printf("SET bmname%d=%s\n", i, label);
-        }
-        /* 个人收藏里现在进侧栏的那几项，按顺序 */
-        char fav[128];
-        size_t used = 0;
-        fav[0] = 0;
-        for (int i = 0; i < afe_favorite_count; i++)
-            if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
-        printf("SET fav=%s\n", fav);
-        printf("SET blankmenu=%d\n", a->dbg_menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
-        printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图 */
-        printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
-        printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
-        /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
-         * 以及那一行上几个地方按鼠标算不算空白处（titlehit 场景写进 dbg_title）*/
-        {
-            cui_rect l;
-            if (afe_native_lights(&l)) print_rect("lights", l);
-            else printf("SET lights=none\n");
-            print_rect("title", a->title.row);
-            print_rect("ttools", a->title.tools);
-            print_rect("tsearch", a->title.search);
-            print_rect("tgear", a->title.gear);
-            printf("SET thits=%d\n", a->dbg_title);
-        }
-        /* 框选：上一帧看得见的行、选了几项、矩形正在不在画、矩形的形状；
-         * 多选以后右键：「重命名」点没点得出对话框、在访达中显示的那条命令带了几个参数 */
-        printf("SET vis=%d %d\n", p->vis_first, p->vis_last);
-        printf("SET sel=%d\n", p->sel.count);
-        printf("SET ctrl=%d\n", afe_native_test_ctrl_taken());        /* ⌃ 点被截下来几次（按下、松开各算一次）*/
-        printf("SET menuseen=%d\n", a->dbg_menu_seen ? 1 : 0);                     /* modclick：这中间右键菜单开过没有 */
-        printf("SET mq=%d\n", a->mq.active ? 1 : 0);
-        print_rect("mqrect", a->mq.rect);
-        /* 打开方式：右键菜单里「打开方式 ›」开没开、这一帧画出来没有、列了哪些应用（OW 行，头一行是「打开」
-         * 会用的那个）；OWRULE 行是设置里的规则（扩展名 应用）；设置框那一栏里的内容；
-         * 自测里启动命令只记参数不真的启动：launches 是几次，args0 / args1 是头一次和最近一次的参数 */
-        printf("SET owopen=%d\n", a->ow.open ? 1 : 0);
-        printf("SET owshown=%d\n", a->dbg_ow[0].rect.h > 0 ? 1 : 0);
-        printf("SET owlist=%d\n", a->dbg_ow_count);
-        printf("SET owtextedit=%d\n", a->dbg_ow_textedit ? 1 : 0);
-        for (int i = 0; i < a->dbg_ow_count && i < 12; i++) printf("OW %d %s\n", i, a->dbg_ow[i].path);
-        for (int i = 0; i < afe_open_rule_count(a); i++) {
-            char ext[40], app[AFE_PATH_MAX];
-            if (afe_open_rule_at(a, i, ext, sizeof ext, app, sizeof app)) printf("OWRULE %s %s\n", ext, app);
-        }
-        printf("SET owext=%s\n", a->ow.ext);
-        printf("SET owerr=%s\n", a->ow.err);
-        printf("SET owsel=%d\n", a->ow.sel);
-        printf("SET owselpath=%s\n", a->dbg_ow_sel_path);
-        printf("SET owfirst=%s\n", a->dbg_ow_first_path);
-        printf("SET owinst=%d\n", a->ow.installed_count);
-        printf("SET launches=%d\n", a->dbg_launches);
-        printf("SET args0=%s\n", a->dbg_args[0]);
-        printf("SET args1=%s\n", a->dbg_args[1]);
-        printf("SET ctx=%d\n", (uint64_t)frame <= a->menu_open_frame + 1 ? 1 : 0);   /* 行的右键菜单此刻开没开（上一帧还画着就是开着）*/
-        /* 属性面板（prop* 场景）：开没开、说的是哪个文件夹；基本信息（读到没有|权限位|所有者|群组|直接包含几项|
-         * 隐藏|锁着|创建时间|修改时间|读不了时的 errno|是不是替身|替身指向哪里）；大小（状态|字节|磁盘占用|文件数|文件夹数|没读到的|
-         * 最近这一次是不是被叫停的|它看了几项）；量的几个数（这一趟统计用了多久|期间界面出了多少帧|最慢的一帧|
-         * 从叫停到工作线程收手隔了多久）*/
-        printf("SET props=%d\n", a->dlg_props);
-        printf("SET prop_path=%s\n", a->props.path);
-        printf("SET prop_info=%d|%o|%s|%s|%d|%d|%d|%lld|%lld|%d|%d|%s\n", a->props.state, (unsigned)(a->props.info.mode & 07777),
-               a->props.info.owner, a->props.info.group, a->props.info.direct, a->props.info.hidden ? 1 : 0,
-               a->props.info.locked ? 1 : 0, (long long)a->props.info.birth, (long long)a->props.info.mtime, a->props.info.err,
-               a->props.info.is_link ? 1 : 0, a->props.info.target);
-        printf("SET prop_size=%d|%llu|%llu|%d|%d|%d|%d|%d\n", a->props.size_state,
-               (unsigned long long)a->props.size.bytes, (unsigned long long)a->props.size.disk, a->props.size.files,
-               a->props.size.dirs, a->props.size.unreadable, a->props.dbg_stopped, a->props.dbg_seen);
-        printf("SET prop_meas=%.0f|%d|%.3f|%.1f\n", a->dbg_props_scan_ms, a->dbg_props_scan_frames,
-               a->dbg_props_scan_peak_ms, a->props.dbg_stop_ms);
-        printf("SET rename_open=%d\n", a->dlg_rename);
-        printf("SET reveal=%d\n", a->dbg_argv);
-        if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
-        /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
-        printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
-               a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->dbg_q,
-               (int)(a->ql.zoom * 1000.0f));
-        /* TAB <序号> <是不是开着的 0/1> <锁没锁 0/1> <颜色序号> <文件夹> */
-        for (int i = 0; i < a->tab_count; i++)
-            printf("TAB %d %d %d %d %s\n", i, i == a->tab_active, a->tabs[i].locked, a->tabs[i].color,
-                   a->tabs[i].dir.path);
-        /* <序号> <名字> <bundle id> <装没装> <命令里带着自己的 bundle id> */
-        for (int i = 0; i < afe_terminal_count; i++)
-            printf("TERM %d %s %s %d %d\n", i, afe_terminals[i].label, afe_terminals[i].bundle,
-                   (a->term_found & (1u << i)) != 0,
-                   strstr(afe_terminals[i].command, afe_terminals[i].bundle) != NULL);
-        if (a->note[0]) printf("NOTE %s\n", a->note);
-        fflush(stdout);
-    }
+    if (dump_now) dump_view(a, frame);
     cui_rect r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){0, 0, 0, 0};
     cui_rect r1 = a->dbg_row_count > 1 ? a->dbg_row[1] : r;
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
@@ -1812,6 +1818,11 @@ int main(int argc, char **argv) {
             cui_app_set_title(ca, title);
         }
     }
+
+    /* --shot 到了帧数上限要退了，可后台任务还没跑完、转储一直没打（机器特别忙的时候会这样）：
+     * 临走前把现在的样子打出来，别让自测拿到空的 */
+    if (selftest && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !app.dumped)
+        dump_view(&app, cui_frame_count(cui_app_ui(ca)));
 
     afe_quicklook_release(&app);    /* 预览占着的贴图要在图形环境还在的时候放掉 */
     cui_app_destroy(ca);
