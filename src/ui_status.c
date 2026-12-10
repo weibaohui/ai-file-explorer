@@ -8,9 +8,9 @@
  * 可也不在每一帧里问（帧耗时是要量的，别让它掺进来）：最多两秒问一次，小窗刚点开的时候现问一次。
  * 界面睡着的时候不问，也不会为了刷新它把界面叫醒——没有输入、没有后台任务的时候，这些数本来就不会变。
  *
- * CPU 占用要量一个整秒才有数（res.c），只在小窗开着的时候量：刚点开那一刻起算，读数出来之前界面为它
- * 多醒一帧（每次点开最多这一帧）。这是小窗唯一一处为了取数把界面叫醒——CPU 这个数恰恰是用来看
- * 「闲着的时候费不费 CPU」的，不量一下就没有。
+ * CPU 占用只在小窗开着的时候量（res.c）。刚打开的头半秒界面本来就在为它淡入出帧，那一段不算；
+ * 从那以后量一个整秒才有数，读数出来之前界面为它多醒一帧（每次打开最多这一帧）。这是小窗唯一一处
+ * 为了取数把界面叫醒——CPU 这个数恰恰是用来看「闲着的时候费不费 CPU」的，不量一下就没有。
  *
  * 小窗用的是 CUI 的弹出层：按 Esc、点别处，CUI 自己会收起来，这里跟着把 a->status_open 改回去
  * （同 ui_favorites.c 的级联菜单）。
@@ -125,10 +125,8 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
         /* 小窗开着的时候不弹提示：鼠标还停在胶囊上，提示会盖住小窗的下半截 */
         if (!a->status_open) cui_tooltip(ui, "内存占用：点开看运行状态");
         if (r.clicked) {
-            bool opening = !a->status_open;       /* 这一下是开还是关 */
             a->status_open = !a->status_open;
             sample_memory(ui, a, true);           /* 刚点开：现问一次，小窗里的数是此刻的 */
-            if (opening) afe_res_restart(a);      /* CPU 从点开这一刻起重新量一个整秒 */
         }
         if (a->selftest) a->dbg_status_pill = cui_get_rect(ui, cui_last_id(ui));
     } else {
@@ -141,9 +139,12 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
     if (a->status_open && !open) cui_popover_open(ui, STATUS_POPOVER);
     if (!a->status_open && open) cui_popover_close(ui, STATUS_POPOVER);
 
-    /* 小窗开着才量 CPU 占用（res.c）。读数要量满一个整秒才有：出来之前隔这么久补一帧来取 */
+    /* 小窗开着才量 CPU 占用（res.c）。刚打开（点的、还是自测直接改 status_open 都算）的时候重新起算，等它淡入完了
+     * 再量一个整秒；读数出来之前隔这么久补一帧来取 */
     if (a->status_open) {
         double now = cui_time(ui);
+        if (!a->status_res_started) afe_res_restart(a, now, true);
+        a->status_res_started = true;
         afe_res_sample(a, now);
         float wait = afe_res_wait(a, now);
         if (wait > 0.0f) cui_request_wakeup(ui, wait);
@@ -178,6 +179,7 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
     }
 
     /* 画着的时候 CUI 把它收起来了（按了 Esc、点了别处，或者点了右上角的 ×）：跟着改回去。
-     * 下一帧起上面就不会再去打开它 */
+     * 下一帧起上面就不会再去打开它。收起来了，下次再开的时候 CPU 占用要重新起算 */
     if (a->status_open && !cui_popover_is_open(ui, STATUS_POPOVER)) a->status_open = false;
+    if (!a->status_open) a->status_res_started = false;
 }

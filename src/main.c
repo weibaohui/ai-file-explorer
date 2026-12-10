@@ -690,7 +690,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 150) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
         if (frame == 151) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
     } else if (!strcmp(what, "selfres")) {      /* 「运行状态」小窗里的 CPU 占用：真的点开（同 statusclick），等读数量满一个整秒再打
-                                                 * （量的是点开以后那一个整秒，没量出来之前是「—」）。内存占用量可能在设置里关过，先打开 */
+                                                 * （量的是小窗淡入完了以后那一个整秒，没量出来之前是「—」）。内存占用量可能在设置里关过，先打开 */
         static double t0;                       /* 点开是哪一刻。按时间等，不看帧号：空闲的时候一帧多快看机器 */
         if (frame == 5) { afe_set_show_perf(a, true); a->dump_after = 100000; }
         if (frame == 100) {                     /* 照上一帧记下的矩形去点 */
@@ -700,7 +700,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
         if (frame == 103) t0 = now_ms();
-        if (frame > 103 && now_ms() - t0 >= 1300.0) a->dump_after = (int)frame;
+        if (frame > 103 && now_ms() - t0 >= 1700.0) a->dump_after = (int)frame;   /* 小窗淡入半秒、再量一个整秒 */
     } else if (!strcmp(what, "selfbusy")) {     /* 同上，但小窗是直接打开的，并且从第 6 帧起每帧故意空转 25 毫秒：CPU 的读数该明显上去 */
         if (frame == 5) { afe_set_show_perf(a, true); a->dump_after = 75; a->status_open = true; }
         if (frame >= 6) {
@@ -1419,7 +1419,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             a->dlg_props = false;                                      /* 关掉面板 */
             tc = now_ms();
             fc = (int)frame;
-            afe_res_restart(a);
+            afe_res_restart(a, cui_time(ui), false);
             afe_res_sample(a, cui_time(ui));   /* 从这一刻记起：量关掉以后的这一秒，程序自己用了多少 CPU */
             phase = 4;
         } else if (phase == 4 && now_ms() - tc >= 1020.0) {          /* 多等 20 毫秒：取样窗口要实打实满一个整秒 */
