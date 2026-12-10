@@ -450,6 +450,7 @@ void afe_app_free(afe_app *a) {
     afe_clip_clear(a);
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
+    afe_props_release(a);            /* 属性面板的后台任务 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -1417,7 +1418,8 @@ void afe_delete_confirm(afe_app *a) {
 
 bool afe_any_dialog(const afe_app *a) {
     return a->dlg_new_folder || a->dlg_new_file || a->dlg_rename || a->dlg_trash || a->dlg_delete ||
-           a->dlg_conflict || a->dlg_shortcuts || a->dlg_about || a->dlg_settings || a->dlg_goto || a->ql.open;
+           a->dlg_conflict || a->dlg_shortcuts || a->dlg_about || a->dlg_settings || a->dlg_goto || a->ql.open ||
+           a->dlg_props;
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {

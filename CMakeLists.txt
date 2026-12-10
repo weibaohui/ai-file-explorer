@@ -39,6 +39,7 @@ set(AFE_SOURCES
   src/settings.c
   src/terminal.c
   src/openwith.c
+  src/props.c
   src/session.c
   src/drag.c
   src/quicklook.c
@@ -48,6 +49,7 @@ set(AFE_SOURCES
   src/ui_sidebar.c
   src/ui_favorites.c
   src/ui_openwith.c
+  src/ui_props.c
   src/view_list.c
   src/view_grid.c
   src/ui_dialogs.c

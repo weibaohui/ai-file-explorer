@@ -57,11 +57,14 @@ note_of() { echo "$1" | sed -n 's/^NOTE //p'; }               # 转储里的提�
 tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标签页：<序号> <开着的 0/1> <锁没锁 0/1> <颜色> <文件夹>
 ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
+propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
 selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
+    chmod 755 "$SRC/sub/locked" 2>/dev/null   # 属性那一节摆的"没权限"文件夹：先解锁才删得掉
+    chflags nouchg "$SRC/.vault" 2>/dev/null  # 那一节还锁了一个文件夹：先解开
     rm -rf "$SRC" "$DST"
     rm -f "$SANDBOX/bookmarks.txt" "$SANDBOX/settings.conf" "$SANDBOX/session.txt"   # 每一节都从没有书签、默认设置、一张标签页开始
     mkdir -p "$SRC/sub/deeper" "$DST"
@@ -288,6 +291,80 @@ check "$(setting "$out" ctrl)|$(setting "$out" menuseen)" "2|0" "没有弹菜单
 out=$(run modclickoutside "$SRC" 400)                          # 选着 a.txt，在状态栏上 ⌃ 点
 check "$(setting "$out" ctrl)|$(setting "$out" menuseen)" "0|0" "文件区域外面（状态栏上）的 ⌃ 点不拦，照旧交给界面"
 check "$(selected "$out")" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "选择没变"
+
+echo "文件夹的属性：右键「属性」看位置、权限、时间；点「计算大小」在后台统计，关掉面板就停"
+make_src
+# sub 里摆上：一个没权限的文件夹、两个替身（其中一个指回 sub 自己，统计不能跟进去）
+mkdir -p "$SRC/sub/locked"; printf 'secret\n' > "$SRC/sub/locked/s.txt"; chmod 000 "$SRC/sub/locked"
+ln -s ../a.txt "$SRC/sub/alias"; ln -s . "$SRC/sub/loop"
+# 答案让系统自己数：普通文件的大小之和，加上每个替身指向的那个路径的长度（替身算它自己一个"文件"）
+reg_n=$(find "$SRC/sub" 2>/dev/null -type f | wc -l | tr -d ' ')
+reg_bytes=$(find "$SRC/sub" 2>/dev/null -type f -exec stat -f %z {} + 2>/dev/null | awk '{s+=$1} END{print s+0}')
+link_n=$(find "$SRC/sub" 2>/dev/null -type l | wc -l | tr -d ' ')
+link_bytes=$(find "$SRC/sub" 2>/dev/null -type l -exec readlink {} + 2>/dev/null | awk '{s+=length($0)} END{print s+0}')
+dir_n=$(find "$SRC/sub" 2>/dev/null -mindepth 1 -type d | wc -l | tr -d ' ')
+want_bytes=$((reg_bytes + link_bytes))
+want_files=$((reg_n + link_n))
+out=$(run props "$SRC" 320)                                   # 右键 sub →「属性」→ 等读到 →「计算大小」→ 等算完
+check "$(setting "$out" props)" "1" "右键菜单里的「属性」打开了面板"
+check "$(propf "$out" prop_info 1)|$(propf "$out" prop_info 10)" "1|0" "基本信息在后台读到了"
+check "$(propf "$out" prop_info 2)|$(propf "$out" prop_info 3)|$(propf "$out" prop_info 4)" \
+      "$(stat -f %Lp "$SRC/sub")|$(stat -f %Su "$SRC/sub")|$(stat -f %Sg "$SRC/sub")" "权限位、所有者、群组同 stat 看到的一样"
+check "$(propf "$out" prop_info 5)|$(propf "$out" prop_info 6)|$(propf "$out" prop_info 7)" "5|0|0" "直接包含 5 项；不隐藏、没锁定"
+[ "$(propf "$out" prop_info 8)" -gt 0 ] && [ "$(propf "$out" prop_info 9)" -gt 0 ] && ok "创建时间、修改时间都读到了" || bad "创建时间、修改时间没读到（$(propf "$out" prop_info 8)、$(propf "$out" prop_info 9)）"
+check "$(propf "$out" prop_size 2)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 5)|$(propf "$out" prop_size 6)|$(propf "$out" prop_size 7)" \
+      "$want_bytes|$want_files|$dir_n|1|0" "大小是里面所有文件加起来的：$want_bytes 字节、$want_files 个文件（替身各算一个，不跟进去）、$dir_n 个子文件夹；没权限的那个记了一笔"
+out=$(run propsbig "$BIG" 220)                                # 四万个文件的文件夹
+big_files=$(find "$BIG" -type f | wc -l | tr -d ' ')
+big_bytes=$(find "$BIG" -type f -exec stat -f %z {} + | awk '{s+=$1} END{print s+0}')
+check "$(propf "$out" prop_size 1)|$(propf "$out" prop_size 2)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 5)|$(propf "$out" prop_size 6)" \
+      "2|$big_bytes|$big_files|0|0" "四万个文件：$big_bytes 字节、$big_files 个文件，同 find + stat 数出来的一样"
+check "$(propf "$out" prop_info 5)" "40000" "直接包含 40000 项"
+peak=$(propf "$out" prop_meas 3)
+awk -v m="$peak" 'BEGIN { exit !(m < 25) }' && ok "统计的 $(propf "$out" prop_meas 1) 毫秒里，界面最慢的一帧只有 $peak ms：界面线程没被占" || bad "有一帧卡了 $peak ms，统计占了界面线程"
+out=$(run propsstop "$BIG" 260)                               # 统计拖慢了，进行了 250 毫秒时按 Esc 关掉面板
+check "$(setting "$out" props)|$(propf "$out" prop_size 7)|$(setting "$out" prop_close_watch)" "0|1|0" "关掉面板：统计被叫停，界面也不再等它"
+seen=$(propf "$out" prop_size 8)
+[ "$seen" -gt 0 ] && [ "$seen" -lt "$big_files" ] && ok "停在半路上：看了 $seen 项就收手了（一共 $big_files 项）" || bad "没有停在半路上：看了 $seen 项"
+stopms=$(propf "$out" prop_meas 4)
+awk -v m="$stopms" 'BEGIN { exit !(m >= 0 && m < 200) }' && ok "从关掉面板到统计线程收手只隔了 $stopms 毫秒" || bad "关掉面板以后统计线程过了 $stopms 毫秒才停"
+out=$(run propsstopbtn "$BIG" 450)                           # 点面板上的「停止」，再点「计算大小」
+check "$(propf "$out" prop_first 1)" "1" "点「停止」：这一趟统计被叫停"
+seen=$(propf "$out" prop_first 2)
+[ "$seen" -gt 0 ] && [ "$seen" -lt "$big_files" ] && ok "点「停止」时看了 $seen 项就收手了（一共 $big_files 项）" || bad "点「停止」以后没有停在半路上：看了 $seen 项"
+check "$(propf "$out" prop_size 1)|$(propf "$out" prop_size 2)" "2|$big_bytes" "面板没关，再点「计算大小」这回算完了"
+out=$(run propsgone "$SRC" 300)                               # 文件夹已经不在了
+check "$(setting "$out" props)|$(propf "$out" prop_info 1)|$(propf "$out" prop_info 10)" "1|2|2" "文件夹已经不在了：面板说明读不到，面板照样开着"
+check "$(propf "$out" prop_size 1)" "0" "没有大小可算"
+mkdir -p "$SRC/.vault"; chflags uchg "$SRC/.vault"           # 名字以点开头（隐藏）、锁着（uchg）的空文件夹
+out=$(run propshidden "$SRC" 200)
+check "$(propf "$out" prop_info 6)|$(propf "$out" prop_info 7)" "1|1" "隐藏的、锁着的文件夹：两样都认出来了"
+check "$(propf "$out" prop_size 1)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 6)" "2|0|0" "空文件夹：0 个文件，什么都没漏"
+ln -s sub "$SRC/sublink"
+out=$(run propslink "$SRC" 200)                               # 替身：面板说的是它指的那个文件夹
+check "$(propf "$out" prop_info 11)|$(propf "$out" prop_info 12)" "1|sub" "认出它是替身、指向 sub"
+check "$(propf "$out" prop_size 2)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 6)" "$want_bytes|$want_files|1" "替身算的是它指的那个文件夹的大小"
+# 真实运行时（不带 --shot）界面被叫醒得多勤。这个场景不能挂住自测：最多等 15 秒，没退就按 PID 停掉
+AFE_SELFTEST=wakeprops AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 \
+    AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
+    AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$BIG" >"$SANDBOX/wake.out" 2>/dev/null &
+wakepid=$!
+i=0
+while kill -0 "$wakepid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.5; i=$((i + 1)); done
+if kill -0 "$wakepid" 2>/dev/null; then
+    kill "$wakepid" 2>/dev/null
+    bad "量唤醒频率的场景 15 秒还没退出"
+else
+    set -- $(sed -n 's/^WAKE //p' "$SANDBOX/wake.out")
+    [ "${1:-0}" -ge 5 ] && [ "${1:-0}" -le 15 ] && ok "统计进行中界面每秒只醒 $1 次（进度 120 毫秒才更新一次）" || bad "统计进行中界面每秒醒 ${1:-?} 次，太多或者没在醒"
+    [ "${2:-99}" -le 4 ] && ok "关掉面板以后每秒只醒 $2 次（只剩测试自己的心跳）" || bad "关掉面板以后界面每秒还醒 ${2:-?} 次"
+    check "${3:-x}" "1" "线程是叫停的"
+fi
+echo "    $SHOTS/props.png"
+echo "    $SHOTS/propsbig.png"
+run propsrun "$BIG" 150 >/dev/null                          # 只为截图：统计还在进行中的样子
+echo "    $SHOTS/propsrun.png"
+make_src                                                    # 把没权限的文件夹、替身清掉，下面从干净的开始
 
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src

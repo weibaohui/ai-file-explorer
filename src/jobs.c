@@ -4,7 +4,9 @@
  * 文件管理器里所有"可能很慢"的事（读大目录、拷贝、移动、删除）都放到这里跑，
  * 界面线程永远只做常数时间的工作。任务自己带进度和取消标志；界面线程每帧调
  * afe_jobs_poll：有任务在跑就申请一次唤醒（约 60 次/秒），全部结束后不再申请，
- * 事件循环照常睡眠，空闲时依然是零 CPU。
+ * 事件循环照常睡眠，空闲时依然是零 CPU。用不着看得那么勤的任务可以自己把
+ * wake_ms 调大（属性面板统计大小是 120 毫秒一次）；界面不再等哪个任务了，
+ * afe_job_unwatch 之后它跑不跑完都不再为它申请唤醒。
  *
  * 线程分工：工作函数只碰磁盘和 j 上的几个计数；界面状态只在 done 里改，
  * 而 done 永远在界面线程上被调用。
@@ -33,7 +35,8 @@ static void *thread_main(void *arg) {
     return NULL;
 }
 
-afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
+static afe_job *job_start(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title,
+                         bool allow_inline) {
     afe_job *j = calloc(1, sizeof *j);
     if (!j) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     j->work = work;
@@ -53,6 +56,13 @@ afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *use
     int rc = pthread_create(&tid, &attr, thread_main, j);
     pthread_attr_destroy(&attr);
     if (rc != 0) {
+        if (!allow_inline) {
+            /* 调用方说了不当场跑：从运行链上摘下来，把这个没跑过的任务放掉（user 还是调用方的）*/
+            for (afe_job **pp = &a->jobs; *pp; pp = &(*pp)->app_next)
+                if (*pp == j) { *pp = j->app_next; break; }
+            free(j);
+            return NULL;
+        }
         /* 起不了线程（额度用完）：就在原地跑完，宁可不流畅也不能不做 */
         fprintf(stderr, "afe: 起不了后台线程（%s），改在当前线程执行\n", strerror(rc));
         j->work(j);
@@ -64,8 +74,17 @@ afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *use
     return j;
 }
 
+afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
+    return job_start(a, work, done, user, title, true);
+}
+
+afe_job *afe_job_run_async(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
+    return job_start(a, work, done, user, title, false);
+}
+
 bool afe_job_cancelled(const afe_job *j) { return j && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED) != 0; }
 void afe_job_cancel(afe_job *j)          { if (j) __atomic_store_n(&j->cancel, 1, __ATOMIC_RELAXED); }
+void afe_job_unwatch(afe_job *j)         { if (j) __atomic_store_n(&j->foreground, 1, __ATOMIC_RELAXED); }
 
 void afe_job_add(afe_job *j, uint64_t bytes, int items) {
     if (!j) return;
@@ -88,11 +107,18 @@ void afe_job_read(const afe_job *j, uint64_t *done_bytes, uint64_t *total_bytes,
     if (measured)     *measured = __atomic_load_n(&j->measured, __ATOMIC_RELAXED) != 0;
 }
 
-bool afe_jobs_waiting(const afe_app *a) {
-    for (afe_job *j = a->jobs; j; j = j->app_next)
-        if (!__atomic_load_n(&j->foreground, __ATOMIC_RELAXED)) return true;
-    return false;
+/* 界面还要盯着的任务里，看得最勤的那个隔多久看一次（秒）；都不用盯了返回 -1 */
+static double next_wake(const afe_app *a) {
+    double best = -1.0;
+    for (afe_job *j = a->jobs; j; j = j->app_next) {
+        if (__atomic_load_n(&j->foreground, __ATOMIC_RELAXED)) continue;
+        double w = j->wake_ms > 0 ? (double)j->wake_ms / 1000.0 : (double)WAKE_INTERVAL;
+        if (best < 0.0 || w < best) best = w;
+    }
+    return best;
 }
+
+bool afe_jobs_waiting(const afe_app *a) { return next_wake(a) >= 0.0; }
 
 void afe_jobs_poll(cui_ctx *ui, afe_app *a) {
     pthread_mutex_lock(&g_lock);
@@ -112,5 +138,6 @@ void afe_jobs_poll(cui_ctx *ui, afe_app *a) {
 
     /* 还有要盯着的任务才申请唤醒。启动类任务里子进程过了等待时间还没退出的，工作线程
      * 会一直陪它到结束（可能很久），界面不用守着，空闲时照样睡眠 */
-    if (afe_jobs_waiting(a)) cui_request_wakeup(ui, WAKE_INTERVAL);
+    double wake = next_wake(a);
+    if (wake >= 0.0) cui_request_wakeup(ui, (float)wake);
 }

@@ -40,6 +40,8 @@ void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narro
         afe_terminal_open(a, full);
     }
     if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal(a);
+    /* 属性：只选了一个文件夹的时候才有（权限、位置、时间，大小点了才在后台统计）*/
+    if (one && p->dir.items[item].is_dir && cui_menu_item(ui, "属性", .icon = CUI_ICON_INFO)) afe_properties(a);
     cui_menu_separator(ui);
     /* 右键时这一行已经选中，下面的动作都作用在选中项上 */
     if (cui_menu_item(ui, "拷贝", .icon = CUI_ICON_COPY, .shortcut = K_CMD "C")) afe_clip_copy(a, false);
@@ -56,6 +58,7 @@ void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narro
         a->dbg_ctx[1] = cui_get_rect(ui, cui_make_id(ui, "在访达中显示"));
         a->dbg_ctx[2] = cui_get_rect(ui, cui_make_id(ui, "重命名"));
         a->dbg_ctx[3] = cui_get_rect(ui, cui_make_id(ui, "彻底删除…"));
+        a->dbg_ctx[4] = cui_get_rect(ui, cui_make_id(ui, "属性"));
     }
     cui_context_menu_end(ui);
     a->menu_open_frame = cui_frame_count(ui);
@@ -316,5 +319,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dlg_conflict)   dialog_conflict(ui, a);
     if (a->dlg_shortcuts)  dialog_shortcuts(ui, a);
     if (a->dlg_about)      dialog_about(ui, a);
+    if (a->dlg_props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */
+    afe_props_frame(ui, a);               /* 属性面板已经关了的话，它的后台任务这一帧就收掉 */
 }

@@ -127,7 +127,7 @@ void afe_ui_path_bar(cui_ctx *ui, afe_app *a) {
 static void status_jobs(cui_ctx *ui, afe_app *a) {
     int shown = 0;
     for (afe_job *j = a->jobs; j; j = j->app_next) {
-        if (j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK) continue;   /* 启动终端、读预览这类一闪而过的事，不用画 */
+        if (j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK || j->kind == AFE_JOB_PROPS) continue;   /* 启动终端、读预览、读属性这类一闪而过的事，不用画 */
         if (j->kind == AFE_JOB_LOAD) {
             cui_status_bar_text(ui, j->title, .icon = CUI_ICON_FOLDER);
             continue;

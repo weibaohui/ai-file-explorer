@@ -14,6 +14,7 @@
  *   drag.c    应用内拖动：把列表里的项目拖到侧栏上（收藏）或标签栏上（开新标签页），
  *             也接专访达拖进来的文件
  *   quicklook.c 快速预览：在后台解码图片、渲染 PDF、读文本和文件夹，结果交回界面线程
+ *   props.c   文件夹的「属性」：基本信息和大小都在后台线程上读，面板一关统计立刻停
  *   state.c   应用与页签状态、动作、快捷键、根布局
  *   ui_*.c    各块界面（每帧调用，即时模式）
  *   main.c    入口、字体、主循环、性能统计、自测注入
@@ -31,6 +32,8 @@
  *     也不丢：只是一个几百字节的文件，先写临时文件再改名；没有变化就不写。
  *   - 快速预览的解码、渲染、读文件都在后台线程上，界面线程只上传一张贴图；大图先缩到
  *     长边 2560 像素。预览面板开着、内容不动时不申请唤醒，照样零 CPU。
+ *   - 属性面板读信息、统计文件夹大小都在后台线程上，界面线程不读盘；统计进行中界面每秒
+ *     只醒几次更新进度，算完、或者面板一关就不再醒（关的同时统计立刻叫停）。
  */
 #ifndef AFE_H
 #define AFE_H
@@ -41,6 +44,7 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
+#include <sys/types.h>
 
 #define AFE_PATH_MAX     4096
 #define AFE_NAME_MAX      512
@@ -177,6 +181,41 @@ typedef struct afe_clip {
 } afe_clip;
 
 typedef struct afe_job afe_job;       /* 后台任务，定义在后面 */
+
+enum { AFE_PROPS_LOADING = 0, AFE_PROPS_READY, AFE_PROPS_FAILED };   /* 基本信息：在后台读着、读到了、读不了 */
+enum { AFE_SIZE_NONE = 0, AFE_SIZE_RUNNING, AFE_SIZE_DONE };         /* 大小：没算、正在算、算出来了 */
+
+typedef struct {
+    mode_t mode;                    /* 权限位 */
+    uid_t uid; gid_t gid;
+    int64_t birth, mtime;           /* 创建、修改的时间（秒）*/
+    bool is_link, hidden, locked;   /* 替身；隐藏项目；锁着的（uchg）*/
+    char owner[64], group[64];      /* 所有者、群组的名字（查不到名字就是编号）*/
+    char target[AFE_PATH_MAX];      /* 是替身时它指向哪里 */
+    int direct;                     /* 直接包含几项，数不出来是 -1 */
+    int err;                        /* 读不了时的 errno，0 是读到了 */
+} afe_props_info;
+
+typedef struct {
+    uint64_t bytes, disk;           /* 里面的文件加起来多大；在磁盘上实际占多少 */
+    int files, dirs, unreadable;    /* 几个文件、几个文件夹；没读到的项数（没权限、层级太深、中途变了）*/
+} afe_props_size;
+
+typedef struct {
+    uint32_t gen;                   /* 第几次打开面板：后台回来的结果对不上就是过期的，扔掉 */
+    char path[AFE_PATH_MAX];        /* 面板说的是哪个文件夹 */
+    int state;                      /* AFE_PROPS_* */
+    afe_props_info info;
+    afe_job *info_job;              /* 正在后台读基本信息 */
+    int size_state;                 /* AFE_SIZE_* */
+    afe_props_size size;
+    afe_job *size_job;              /* 正在后台统计大小，NULL 没在算 */
+    /* 自测：最近一次统计被叫停时看到了多少项、从叫停到工作线程收手隔了多少毫秒（-1 没量）*/
+    int dbg_stopped, dbg_seen;
+    double dbg_stop_ms;
+    cui_rect dbg_btn;               /* 「计算大小 / 停止 / 重新计算」那个按钮上一帧的矩形 */
+} afe_props;
+
 typedef struct afe_transfer afe_transfer;   /* 一次粘贴/副本，定义在后面 */
 
 /* 收藏夹：把文件夹拖到侧栏上、或按 ⌘B，就多一项；在侧栏的「个人收藏」里列出来，
@@ -309,6 +348,7 @@ typedef struct afe_app {
     afe_marquee mq;                   /* 正在进行的框选 */
     afe_openwith ow;                  /* 打开方式 */
     afe_ql ql;                        /* 快速预览 */
+    afe_props props;                  /* 文件夹的「属性」面板 */
     afe_setting settings[AFE_SETTINGS_MAX];
     int setting_count;
     unsigned term_found;              /* terminal.c 的检测结果的位图，每一位对应 afe_terminals 的一项 */
@@ -327,6 +367,7 @@ typedef struct afe_app {
     bool dlg_new_folder, dlg_new_file, dlg_rename, dlg_trash, dlg_delete, dlg_conflict, dlg_shortcuts, dlg_about;
     bool dlg_settings;
     bool dlg_goto;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
+    bool dlg_props;                  /* 「属性」面板（ui_props.c）*/
     char goto_text[AFE_PATH_MAX];    /* 里面正在输入的路径 */
     char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
     char dlg_text[AFE_NAME_MAX];
@@ -379,11 +420,17 @@ typedef struct afe_app {
     int dbg_key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
     int dbg_title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
     bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（ui_dialogs.c 的 afe_ui_file_area_begin 写）*/
-    cui_rect dbg_ctx[4];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」上一帧的矩形 */
+    cui_rect dbg_ctx[5];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」「属性」上一帧的矩形 */
     int dbg_argv;                    /* 自测用：最近一次 afe_launch_argv 带了几个参数 */
     int dbg_launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
     char dbg_args[2][1024];          /* 自测用：头一次、最近一次 afe_launch_argv 的参数表，参数之间用 | 隔开 */
     cui_rect dbg_del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
+    int dbg_props_delay_us;          /* 自测用：属性面板统计大小时每看 128 项睡这么久（把统计拖慢，好在中途叫停）*/
+    double dbg_props_cancel_ms;      /* 自测用：叫停那一刻（毫秒，props.c 的时钟）*/
+    double dbg_props_scan_start_ms;  /* 自测用：这一趟统计是哪一刻开始的（0 没在算）*/
+    double dbg_props_scan_ms;        /* 自测用：这一趟统计从头到尾用了多久 */
+    int dbg_props_scan_frames;       /* 自测用：开始时记下已经出了多少帧，收尾时换成那段时间里出的帧数 */
+    double dbg_props_scan_peak_ms;   /* 自测用：那段时间里最慢的一帧 */
     /* 自测用：「打开方式 ›」里各个应用上一帧的矩形和它们是哪个应用（ui_openwith.c 每帧重写）*/
     int dbg_ow_count;
     struct { cui_rect rect; char path[AFE_PATH_MAX]; } dbg_ow[12];
@@ -440,12 +487,25 @@ typedef struct afe_delete_req {
 } afe_delete_req;
 
 /* ------------------------------------------------------------------ */
+/* 属性面板（props.c 读信息和统计大小，ui_props.c 画面板）              */
+/* ------------------------------------------------------------------ */
+void afe_properties(afe_app *a);                           /* 右键菜单里的「属性」：说的是选中的那个文件夹 */
+void afe_props_show(afe_app *a, const char *path);         /* 打开面板，说的是这个文件夹 */
+void afe_props_close(afe_app *a);                          /* 关掉面板；正在统计的话立刻叫停 */
+void afe_props_size_start(afe_app *a);                     /* 「计算大小」 */
+void afe_props_size_stop(afe_app *a);                      /* 「停止」：面板不关，统计不算了 */
+void afe_props_frame(cui_ctx *ui, afe_app *a);             /* 每帧一次：面板已经关了就把后台任务收掉 */
+void afe_props_release(afe_app *a);                        /* 退出 */
+void afe_ui_props_dialog(cui_ctx *ui, afe_app *a);         /* ui_props.c */
+
+/* ------------------------------------------------------------------ */
 /* 后台任务（jobs.c）                                                  */
 /* ------------------------------------------------------------------ */
 typedef void (*afe_job_work)(afe_job *j);   /* 在工作线程里跑：只碰磁盘和 j 上的计数，不碰界面状态 */
 typedef void (*afe_job_done)(afe_job *j);   /* 回到界面线程：收尾，并释放 user 与 j */
 
-enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK };   /* LAUNCH、QUICKLOOK：一闪而过，状态栏不画 */
+enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS };
+/* LAUNCH、QUICKLOOK、PROPS：状态栏不画（一闪而过，或者进度画在别处）*/
 
 struct afe_job {
     int kind;                     /* AFE_JOB_*：状态栏据此决定画读取提示还是进度条 */
@@ -457,15 +517,22 @@ struct afe_job {
     volatile int foreground;      /* 启动类任务：子进程过了等待时间还没退出，界面不用再等它 */
     volatile uint64_t done_bytes, total_bytes;
     volatile int done_items, total_items;
+    int wake_ms;                  /* 界面隔多久看它一次进度（毫秒），只有界面线程碰；0 是默认的 16 */
     char title[96];               /* 进度条上的名字 */
     afe_job *next;                /* 完成队列，jobs.c 内部用 */
     afe_job *app_next;            /* a->jobs 链表，只有界面线程碰 */
 };
 
-/* 起一个线程跑 work；跑完后由最近一次 afe_jobs_poll 在界面线程上调用 done */
+/* 起一个线程跑 work；跑完后由最近一次 afe_jobs_poll 在界面线程上调用 done。
+ * 起不了线程时改为当场跑完（宁可不流畅也不能不做）*/
 afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title);
+/* 同上，但起不了线程时返回 NULL、什么都不做（user 还是调用方的）：给「可以不做的事」用，
+ * 比如统计文件夹大小——把它放到界面线程上跑会把界面卡住 */
+afe_job *afe_job_run_async(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title);
 bool afe_job_cancelled(const afe_job *j);
 void afe_job_cancel(afe_job *j);
+/* 界面不再等它了：它跑完之前也不为它申请唤醒（结果回来时照常收尾）*/
+void afe_job_unwatch(afe_job *j);
 /* 工作线程里汇报进度：bytes / items 为 0 的那一项不计 */
 void afe_job_add(afe_job *j, uint64_t bytes, int items);
 void afe_job_set_total(afe_job *j, uint64_t bytes, int items);
