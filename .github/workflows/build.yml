@@ -62,7 +62,7 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
             -DCUI_DIR="$GITHUB_WORKSPACE/CUI" \
-            -DCMAKE_OSX_ARCHITECTURES=${{ matrix.osx_arch }} \
+            -DCMAKE_OSX_ARCHITECTURES="${{ matrix.osx_arch }}" \
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build build --parallel
 
