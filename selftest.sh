@@ -434,6 +434,12 @@ ln -s sub "$SRC/sublink"
 out=$(run propslink "$SRC" 200)                               # 替身：面板说的是它指的那个文件夹
 check "$(propf "$out" prop_info 11)|$(propf "$out" prop_info 12)" "1|sub" "认出它是替身、指向 sub"
 check "$(propf "$out" prop_size 2)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 6)" "$want_bytes|$want_files|1" "替身算的是它指的那个文件夹的大小"
+# 文件的属性：a.txt（6 个字节的 "alpha\n"）也有「属性」，大小是它自己的字节数，没有「计算大小」
+out=$(run propsfile "$SRC" 220)
+check "$(propf "$out" prop_info 1)" "1" "文件右键也有「属性」：面板读到了"
+check "$(propf "$out" prop_info 13)" "6" "文件的大小是它自己的 6 字节"
+check "$(propf "$out" prop_info 14)" "0" "它是文件不是文件夹"
+check "$(propf "$out" prop_size 0)" "0" "没有「计算大小」：size_state 停在没算"
 # 真实运行时（不带 --shot）界面被叫醒得多勤。这个场景不能挂住自测：最多等 15 秒，没退就按 PID 停掉
 AFE_SELFTEST=wakeprops AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \

@@ -199,7 +199,10 @@ typedef struct {
     bool is_link, hidden, locked;   /* 替身；隐藏项目；锁着的（uchg）*/
     char owner[64], group[64];      /* 所有者、群组的名字（查不到名字就是编号）*/
     char target[AFE_PATH_MAX];      /* 是替身时它指向哪里 */
-    int direct;                     /* 直接包含几项，数不出来是 -1 */
+    int direct;                     /* 文件夹：直接包含几项，数不出来是 -1。文件没有这一说，是 -1 */
+    bool is_dir;                    /* 是文件夹还是文件（替身按它指向的东西算）*/
+    uint64_t size, disk;            /* 文件：自己的字节数、磁盘占用（文件夹这两项是 0，大小要点「计算大小」）*/
+    uint8_t kind;                   /* afe_kind：标题的图标和种类文案用它 */
     int err;                        /* 读不了时的 errno，0 是读到了 */
 } afe_props_info;
 
@@ -600,6 +603,7 @@ typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1 } afe_loa
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
 void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden);
 const char *afe_entry_name(const afe_dir *d, int i);
+afe_kind afe_kind_of(const char *name, bool is_dir);   /* 按扩展名认种类（fs.c 列表行用的同一个）*/
 const char *afe_kind_label(afe_kind k);
 const char *afe_kind_icon(afe_kind k);
 cui_color   afe_kind_color(cui_ctx *ui, afe_kind k);

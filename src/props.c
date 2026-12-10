@@ -73,7 +73,8 @@ static void info_work(afe_job *j) {
         if (n > 0) in->target[n] = 0;
         if (stat(r->path, &st) != 0) { in->err = errno; return; }      /* 替身指着的东西读不到 */
     }
-    if (!S_ISDIR(st.st_mode)) { in->err = ENOTDIR; return; }
+    in->is_dir = S_ISDIR(st.st_mode) != 0;
+    in->kind = (uint8_t)afe_kind_of(afe_path_last(r->path), in->is_dir);
 
     in->mode = st.st_mode;
     in->uid = st.st_uid;
@@ -90,6 +91,11 @@ static void info_work(afe_job *j) {
     if (st.st_flags & UF_HIDDEN) in->hidden = true;
     if (st.st_flags & (UF_IMMUTABLE | SF_IMMUTABLE)) in->locked = true;
 #endif
+    /* 文件的大小自己就有，不用算；文件夹的留在「计算大小」里慢慢数 */
+    if (!in->is_dir) {
+        in->size = (uint64_t)st.st_size;
+        in->disk = (uint64_t)st.st_blocks * 512;
+    }
 
     /* 所有者和群组：查得到名字就用名字，查不到（已经删掉的用户）就用编号 */
     struct passwd pw, *pw_res = NULL;
@@ -104,14 +110,16 @@ static void info_work(afe_job *j) {
     else
         snprintf(in->group, sizeof in->group, "%u", (unsigned)st.st_gid);
 
-    /* 直接包含几项：这个文件夹自己数一遍（子文件夹留给用户点了「计算大小」再数）*/
+    /* 文件夹直接包含几项：自己数一遍（子文件夹留给用户点了「计算大小」再数）*/
     in->direct = -1;
-    DIR *dp = opendir(r->path);
-    if (dp) {
-        int n = 0;
-        while (readdir(dp) != NULL) n++;
-        closedir(dp);
-        in->direct = n > 2 ? n - 2 : 0;
+    if (in->is_dir) {
+        DIR *dp = opendir(r->path);
+        if (dp) {
+            int n = 0;
+            while (readdir(dp) != NULL) n++;
+            closedir(dp);
+            in->direct = n > 2 ? n - 2 : 0;
+        }
     }
 }
 
@@ -341,10 +349,9 @@ void afe_properties(afe_app *a) {
     if (p->sel.count != 1) return;
     for (int i = 0; i < p->dir.count; i++) {
         if (!p->sel.flags[i]) continue;
-        if (!p->dir.items[i].is_dir) return;
         char full[AFE_PATH_MAX];
         afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));
-        afe_props_show(a, full);
+        afe_props_show(a, full);                  /* 文件和文件夹都有属性 */
         return;
     }
 }

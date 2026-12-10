@@ -81,7 +81,7 @@ static bool ext_is(const char *ext, const char *const *list) {
     return false;
 }
 
-static afe_kind kind_of(const char *name, bool is_dir) {
+afe_kind afe_kind_of(const char *name, bool is_dir) {
     static const char *const img[] = {"png","jpg","jpeg","gif","bmp","tif","tiff","webp","heic","heif","svg","ico","raw","cr2","dng",NULL};
     static const char *const aud[] = {"mp3","wav","flac","m4a","aac","ogg","aiff","aif","wma","opus","mid",NULL};
     static const char *const vid[] = {"mp4","mov","mkv","avi","wmv","flv","webm","m4v","mpg","mpeg","3gp",NULL};
@@ -241,7 +241,7 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
         /* 可执行文件：普通文件，带执行位（同 ls -F 的 *、ls --color 的绿色）。文件夹都有执行位，
          * 那是"进得去"的意思，不算；指向的东西已经不在了的替身（mode 是 0）也不算 */
         e->is_exec = S_ISREG(e->mode) && (e->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
-        e->kind = (uint8_t)(e->is_link && !e->is_dir ? AFE_KIND_LINK : kind_of(nm, e->is_dir));
+        e->kind = (uint8_t)(e->is_link && !e->is_dir ? AFE_KIND_LINK : afe_kind_of(nm, e->is_dir));
         if (e->is_dir) d->n_dirs++; else d->n_files++;
 
         /* 界面线程上的时间预算：每 64 项看一次表，超了就把读了一半的丢掉，
