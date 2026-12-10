@@ -19,6 +19,8 @@
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>    /* 自测造一份样本 PDF 用 */
+#include <limits.h>
+#include <mach-o/dyld.h>                  /* _NSGetExecutablePath：找 .app 里的字体用 */
 #endif
 
 static double now_ms(void) {
@@ -33,8 +35,24 @@ static double now_ms(void) {
 
 static void load_cjk_font(cui_ctx *ui) {
     const char *env = getenv("AFE_FONT");
+    /* 从 .app 里双击启动时工作目录不是仓库根，相对路径的 fonts/ 找不到；
+       按"可执行文件自己的位置"算出 Contents/Resources/fonts 里的那份 */
+    char bundle_path[PATH_MAX];
+    const char *bundle_font = NULL;
+#if defined(__APPLE__)
+    uint32_t len = sizeof bundle_path;
+    if (_NSGetExecutablePath(bundle_path, &len) == 0) {
+        char *slash = strrchr(bundle_path, '/');
+        if (slash) {
+            snprintf(slash, sizeof bundle_path - (size_t)(slash - bundle_path),
+                     "/../Resources/fonts/NotoSansSC-Regular.otf");
+            bundle_font = bundle_path;
+        }
+    }
+#endif
     const char *candidates[] = {
         env,
+        bundle_font,
         "fonts/NotoSansSC-Regular.otf",
         "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
         "/Library/Fonts/Arial Unicode.ttf",
