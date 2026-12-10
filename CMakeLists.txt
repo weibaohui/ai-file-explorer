@@ -55,6 +55,7 @@ set(AFE_SOURCES
   src/ui_tabs.c
   src/ui_sidebar.c
   src/ui_favorites.c
+  src/ui_bookmarks.c
   src/ui_openwith.c
   src/ui_props.c
   src/view_list.c

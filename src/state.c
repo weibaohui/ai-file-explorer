@@ -456,6 +456,7 @@ void afe_app_free(afe_app *a) {
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
     afe_props_release(a);            /* 属性面板的后台任务 */
+    afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
 }
 
@@ -1448,7 +1449,7 @@ void afe_delete_confirm(afe_app *a) {
 bool afe_any_dialog(const afe_app *a) {
     return a->dlg_new_folder || a->dlg_new_file || a->dlg_rename || a->dlg_trash || a->dlg_delete ||
            a->dlg_conflict || a->dlg_shortcuts || a->dlg_about || a->dlg_settings || a->dlg_goto || a->ql.open ||
-           a->dlg_props;
+           a->dlg_props || a->bmgr.open;
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {
@@ -1501,6 +1502,11 @@ void afe_defer_remove_bookmark(afe_app *a, int index) {
     a->pend_item = index;
 }
 
+void afe_defer_bmgr(afe_app *a, int index) {
+    a->pend_kind = AFE_PEND_BMGR;
+    a->pend_item = index;
+}
+
 void afe_defer_bookmark_toggle(afe_app *a, const char *path) {
     a->pend_kind = AFE_PEND_BOOKMARK_TOGGLE;
     snprintf(a->pend_path, sizeof a->pend_path, "%s", path ? path : "/");
@@ -1542,6 +1548,9 @@ static void drain_pending(afe_app *a) {
     case AFE_PEND_AI_SETTINGS:                      /* 右键菜单里的「AI 设置…」：打开设置框，滚到 AI 那一栏 */
         afe_settings_open(a);
         afe_ai_settings_scroll_to(a);
+        break;
+    case AFE_PEND_BMGR:                             /* 侧栏、级联菜单里的「管理收藏夹…」：打开管理窗口，先选中那一项 */
+        afe_bmgr_open(a, a->pend_item);
         break;
     default: break;
     }

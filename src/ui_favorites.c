@@ -87,7 +87,7 @@ void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab) {
      * 宽度不用指定：CUI 会保证它至少有锚点（也就是这一项）那么宽 */
     if (a->tab_jump && !cui_popover_is_open(ui, "tabjump")) cui_popover_open(ui, "tabjump");
     if (!a->tab_jump && cui_popover_is_open(ui, "tabjump")) cui_popover_close(ui, "tabjump");
-    if (a->selftest) a->dbg_fav[1] = a->dbg_fav[2] = (cui_rect){0, 0, 0, 0};
+    if (a->selftest) a->dbg_fav[1] = a->dbg_fav[2] = a->dbg_fav[3] = (cui_rect){0, 0, 0, 0};
     /* 刚打开和正在收起的那几帧弹出层是有的、还没画满：照常把内容画出来，淡入淡出才连得上 */
     if (!cui_popover_is_open(ui, "tabjump") ||
         !cui_popover_begin(ui, "tabjump", &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 }))
@@ -107,6 +107,13 @@ void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab) {
             if (a->selftest) last = cui_get_rect(ui, cui_make_id(ui, "收藏这个文件夹"));
         }
     }
+    cui_menu_separator(ui);
+    if (cui_menu_item(ui, "管理收藏夹…", .icon = CUI_ICON_SETTINGS)) {
+        a->tab_jump = false;
+        a->pend_kind = AFE_PEND_BMGR;                /* 窗口留到下一帧开头再开：这一帧还在画菜单 */
+        a->pend_item = -1;
+    }
+    if (a->selftest) a->dbg_fav[3] = cui_get_rect(ui, cui_make_id(ui, "管理收藏夹…"));
     cui_popover_end(ui);
 
     if (pick >= 0) {

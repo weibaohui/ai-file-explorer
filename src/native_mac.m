@@ -13,6 +13,8 @@
  *   打开方式（openwith.c）：问 LaunchServices 哪些应用能打开某个文件、系统默认的是哪个，
  *   以及常见位置里装了哪些应用。
  *
+ *   收藏夹的管理窗口（ui_bookmarks.c）里「添加…」「更改…」：弹出系统的选择框挑一个文件夹。
+ *
  *   外观（theme.c）：界面换成浅色或深色的时候，把应用和窗口自己的外观也设过去。
  *
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
@@ -469,6 +471,25 @@ void afe_native_app_label(const char *path, char *out, size_t cap) {
             NSString *p = [NSString stringWithUTF8String:path];
             if (p) snprintf(out, cap, "%s", app_label(p).UTF8String ?: "");
         } @catch (NSException *e) {}
+    }
+}
+
+/* 用系统的选择框挑一个文件夹（「收藏夹」管理窗口里的「添加…」「更改…」）。贴在窗口上的一张表单，
+ * 不挡着事件循环：程序照常走帧，挑好了在界面线程上调 done，给它文件系统里的路径；取消就不调 */
+void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path)) {
+    @autoreleasepool {
+        NSOpenPanel *panel = [NSOpenPanel openPanel];
+        panel.canChooseDirectories = YES;
+        panel.canChooseFiles = NO;
+        panel.allowsMultipleSelection = NO;
+        panel.canCreateDirectories = YES;
+        panel.prompt = @"选择";
+        void (^finish)(NSInteger) = ^(NSInteger result) {
+            NSString *p = result == NSModalResponseOK ? panel.URL.path : nil;
+            if (p && done) done(a, p.fileSystemRepresentation);
+        };
+        if (g_window) [panel beginSheetModalForWindow:g_window completionHandler:finish];
+        else [panel beginWithCompletionHandler:finish];
     }
 }
 
