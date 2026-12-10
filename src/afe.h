@@ -422,6 +422,8 @@ typedef struct afe_app {
     bool selftest;
     bool dumped;                     /* 自测的视图转储已经打过一次 */
     cui_rect dbg_row[6];
+    cui_rect dbg_resident;           /* 设置框里的「常驻系统状态栏」勾选框 */
+    cui_id dbg_resident_id;          /* 同上的控件编号（自测滚动到它）*/
     /* 自测用：上一帧的控件矩形，合成输入照着它去点。各格是谁写的、存的是什么：
      *   [0] [1] 列表的第一、二行      [2] 设置框里第一个第三方的终端
      *   [3] 标签栏：选色的画布，或右键菜单里的「关闭其他标签页」
@@ -932,6 +934,10 @@ void afe_res_restart(afe_app *a, double now, bool after_fade);   /* CPU 占用�
                                                                  * 等它淡入完了再起算（res.c）*/
 void afe_res_sample(afe_app *a, double now);     /* now 是此刻（秒，cui_time）。窗口还没开始就记下起点，满了一个整秒才真问系统 */
 float afe_res_wait(const afe_app *a, double now);   /* 离 CPU 的读数出来还要等几秒；已经有了（或者没在量）是 0 */
+bool afe_resident_on(const afe_app *a);          /* 常驻系统状态栏开着没有（默认开）*/
+void afe_set_resident(afe_app *a, bool on);      /* 改了就存盘，并当场切换（native_mac.m 加减状态栏图标）*/
+bool afe_anim_on(const afe_app *a);              /* 动画开着没有（默认关：一步到位）*/
+void afe_set_anim(afe_app *a, bool on);          /* 改了就存盘，并当场切换（CUI 的 reduced motion）*/
 void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
 void afe_note(afe_app *a, const char *msg, cui_tone tone);
 void afe_places_rebuild(afe_app *a);
@@ -1035,6 +1041,13 @@ int  afe_native_test_ctrl_taken(void);                          /* 自测：⌃ 
 bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
 bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
 void afe_native_appearance(bool follow_system, bool dark);    /* 应用和窗口自己的外观：交还给系统，或者固定成深色、浅色（theme.c 用）*/
+
+/* 常驻系统状态栏：程序坞里不放图标，关掉窗口（红按钮、⌘W 关到最后一页）只是收起来，
+ * 状态栏右上角的图标点一下调出或收起；⌘Q 和菜单里的退出照旧是真退出 */
+void afe_native_set_resident(bool on);                        /* 开或关（换应用的激活策略，加减状态栏图标），settings.c 的开关实时调它 */
+bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
+bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
+bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
 
 /* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
 /* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），

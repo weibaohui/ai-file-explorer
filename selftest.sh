@@ -18,6 +18,10 @@ SRC=$SANDBOX/src
 DST=$SANDBOX/dst
 BIG=$SANDBOX/big
 
+# 常驻状态栏对人默认开着；自测里按老行为跑（⌘W 关到最后一页就是退出），种成关。
+# 常驻自己的行为在下面的 residentclose / residentset 两个场景里单独开起来测
+echo 'statusbar=0' > "$SANDBOX/settings.conf"
+
 # 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的。
 # 现在在 ~/.ai-file-explorer/，以前在 ~/Library/Application Support/ai-file-explorer/，两处连文件名带内容一起看；
 # 两处之间隔一行记号，文件从一处被挪到另一处也算变了（程序启动时会把旧位置的挪过去，自测的每一次启动都得把
@@ -913,6 +917,21 @@ if [ "$rc" = 0 ] && [ ! -f "$SHOTS/nkeyclose.png" ]; then
 else
     bad "只剩一张标签页时按 ⌘W 应该正常退出（退出码 ${rc}）"
 fi
+
+# 常驻状态栏（对人是默认开；这个套件里种成关了，这两个场景自己开起来测）
+echo "常驻状态栏：⌘W 关到最后一页只是把窗口收起来，程序还在；设置里的开关存盘并当场切换"
+echo 'statusbar=1' > "$SANDBOX/settings.conf"
+out=$(run residentclose "$SRC" 400)
+check "$(setting "$out" resident)" "1" "常驻开着"
+check "$(keys "$out")" "2 0" "⌘W 归系统菜单（被常驻的关窗口逻辑接走）"
+check "$(setting "$out" winshown)" "0" "⌘W 之后窗口收起来了；程序还在（转储打得出来就是还活着）"
+echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原：下面的场景照老行为跑
+out=$(run residentset "$SRC" 600)
+check "$(setting "$out" resident)|$(setting "$out" residentnat)" "1|1" "设置里切换常驻：存盘了，原生这头也换过去了（状态栏图标在）"
+check "$(echo "$out" | grep -c '^SET dbg_resident')" "1" "设置框里的「常驻系统状态栏」勾选框画出来了"
+grep -Eq '^statusbar *= *1$' "$SANDBOX/settings.conf" && ok "存盘了（沙盒的 settings.conf 里写着 statusbar = 1）" \
+                                                      || bad "没存盘：沙盒的 settings.conf 里没有 statusbar = 1"
+echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
 
 echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"
 out=$(run titlehit "$SRC" 160)                              # 在这一行的八个地方各按一下鼠标

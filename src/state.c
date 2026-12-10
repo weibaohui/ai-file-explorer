@@ -1081,6 +1081,28 @@ void afe_set_show_perf(afe_app *a, bool on) {
     afe_settings_set(a, "show_perf", on ? "1" : "0");
 }
 
+/* 常驻系统状态栏：对人默认开着，存了 "0" 才算关（没存过的空值也是开）*/
+bool afe_resident_on(const afe_app *a) {
+    const char *v = afe_settings_get(a, "statusbar");
+    return !(v && strcmp(v, "0") == 0);
+}
+
+void afe_set_resident(afe_app *a, bool on) {
+    afe_settings_set(a, "statusbar", on ? "1" : "0");
+    afe_native_set_resident(on);     /* 当场切换：程序坞图标、状态栏图标、关窗口的行为都跟着变 */
+}
+
+/* 动画：对人默认全关（出现、过渡一步到位），存了 "1" 才开 */
+bool afe_anim_on(const afe_app *a) {
+    const char *v = afe_settings_get(a, "anim");
+    return v && strcmp(v, "1") == 0;
+}
+
+void afe_set_anim(afe_app *a, bool on) {
+    afe_settings_set(a, "anim", on ? "1" : "0");
+    cui_set_reduced_motion(a->ui, !on);   /* 当场切换：CUI 的弹簧、渐变、过渡全部一步到位 */
+}
+
 void afe_settings_open(afe_app *a) {
     /* 命令框里放当前生效的那一行：它就是设置里的值，没设过就是默认值 */
     snprintf(a->set_cmd, sizeof a->set_cmd, "%s", afe_terminal_command(a));

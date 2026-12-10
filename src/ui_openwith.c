@@ -308,8 +308,6 @@ void afe_ui_openwith_settings(cui_ctx *ui, afe_app *a) {
     if (a->ow.rows_n != afe_open_rule_count(a)) afe_openwith_refresh(a);   /* 规则是在别处改的（右键菜单里）*/
     cui_box(ui, .height = CUI_PX(8));
     cui_label(ui, "打开方式");
-    cui_text(ui, "双击、按回车打开文件时，下面这些扩展名用指定的应用打开；没写的照系统默认的。"
-                  "右键菜单的「打开方式」里也能只换一次。", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
 
     /* 下拉框的选项：常见位置里装了的应用。正要改的这条规则的应用不在其中时（装在别处，或者已经不在了），
      * 把它排在最前面，照样选得中 */
