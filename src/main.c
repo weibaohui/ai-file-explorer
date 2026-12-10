@@ -1400,6 +1400,16 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 122) cui_input_key(ui, CUI_KEY_NONE, false, 0);
     } else if (!strcmp(what, "nkeyclose")) {      /* 只剩一张标签页时按 ⌘W：关窗口（程序退出，截不到图）*/
         if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
+    } else if (!strcmp(what, "skillrun")) {       /* 声明式技能：右键 a.txt 走真的菜单路径（菜单开着=截图为
+                                                   * 证），转换走 afe_skill_run——和菜单项同一个入口。
+                                                   * 合成点击对滚动容器的坐标差是已知的脆弱点，不赌坐标 */
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;   /* 第二行：b.txt（第一行是 a.txt）*/
+                            cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        if (frame == 150) afe_skill_run(a, 0);    /* 第一个技能：转换为 Markdown */
+        if (frame == 152) a->dump_after = frame + 40;   /* 转换是后台任务：收工再打转储 */
     } else if (!strcmp(what, "residentclose")) {  /* 常驻：⌘W 关最后一张只是把窗口收起来，程序还在（转储打得出来就是还活着）*/
         if (frame == 5) a->dump_after = 150;
         if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);

@@ -152,6 +152,10 @@ static void strip_ext(char *name) {
 
 /* 模型的回答（content 里那一段）：一份方案，或者某种坏掉的东西 */
 static void make_plan(char *plan, size_t cap, const char *model, const file_item *files, int n, const char *key) {
+    if (!strcmp(model, "mock-md")) {                 /* 声明式技能用：回答就是一份 Markdown 正文 */
+        snprintf(plan, cap, "# 转换结果\n\n这是 mock-md 转换出来的 Markdown 文档。");
+        return;
+    }
     bool extra = !strcmp(model, "mock-extra");
     size_t o = put(plan, cap, 0, extra ? "{\"说明\":\"\",\"operations\":[" : "{\"operations\":[");
     if (!strcmp(model, "mock-empty")) { put(plan, cap, o, "]}"); return; }
