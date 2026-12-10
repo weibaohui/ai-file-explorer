@@ -264,6 +264,28 @@ static void selftest_click_item(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_
     if (frame == at + 3) afe_native_test_ctrl_click(x, y, false, kind == 2);
 }
 
+/* 自测：走真的路径给第 tab 个标签页选颜色——第 at 帧右键点它，菜单出来以后（at + 100 帧）点「颜色…」。
+ * 选择框这就贴着色条弹出来了，要去点色块用 selftest_tab_swatch */
+static void selftest_tab_color_open(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, int tab) {
+    if (frame == at) {
+        cui_rect r = a->tab_rects[tab];
+        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+    }
+    if (frame == at + 1) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+    if (frame == at + 2) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+    selftest_click_rect(ui, a->dbg_tabcolor_item, frame, at + 100);
+}
+
+/* 自测：第 at 帧把鼠标挪到选择框里第 swatch 块色块上（0 是"无颜色"），下一帧按下左键，再下一帧松开。
+ * 色块的排法见 ui_tabs.c 的 paint_swatches */
+static void selftest_tab_swatch(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, int swatch) {
+    cui_rect r = a->dbg_row[3];                    /* 选择框里那一排色块上一帧的矩形 */
+    r.x += 3 + (float)swatch * 30;
+    r.y += 3;
+    r.w = r.h = 22;
+    selftest_click_rect(ui, r, frame, at);
+}
+
 /* 自测：第 at 帧在矩形 on 的中间按右键，菜单弹出来以后（at + 100 帧）点菜单里的第 item 项。
  * 菜单项的矩形是上一帧的（afe_ui_item_menu 记在 dbg_ctx 里） */
 static void selftest_ctx_click(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, cui_rect on, int item) {
@@ -399,6 +421,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
         printf("SET session_restore=%d\n", afe_session_restore_on(a));
         printf("SET tab_menu_open=%d\n", a->dbg_fg[0]);
+        printf("SET tab_pick=%d\n", a->dbg_tabcolor);   /* 给标签页挑颜色：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
         /* 「前往文件夹」的对话框还开没开、里面是什么、上次回车时说了什么 */
         printf("SET goto_open=%d\n", a->dlg_goto);
         printf("SET goto_err=%s\n", a->goto_err);
@@ -794,24 +817,36 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             afe_switch_tab(a, 0);
             afe_move_tab(a, 2, 0);
         }
-    } else if (!strcmp(what, "tabpick")) {       /* 挑颜色的那排色块（截图）*/
-        if (frame == 5) {
-            afe_set_tab_color(a, 0, 3);
-            a->tab_color_tab = 0;
-            cui_popover_open(ui, "tabcolor");
+    } else if (!strcmp(what, "tabcolor")) {      /* 给标签页选颜色，走真的路径：右键 → 「颜色…」→ 点色块。两个标签页各来一次 */
+        if (frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 660; }   /* [SRC, DST*] */
+        selftest_tab_color_open(ui, a, frame, 100, 0);
+        selftest_tab_swatch(ui, a, frame, 300, 5);
+        selftest_tab_color_open(ui, a, frame, 400, 1);
+        selftest_tab_swatch(ui, a, frame, 600, 2);
+    } else if (!strcmp(what, "tabpick")) {       /* 选择框开着的样子（截图）*/
+        if (frame == 5) { afe_set_tab_color(a, 0, 3); a->dump_after = 270; }
+        selftest_tab_color_open(ui, a, frame, 100, 0);
+    } else if (!strcmp(what, "tabcoloresc")) {   /* 选择框开着的时候按 Esc：收起来，颜色不动 */
+        if (frame == 5) { afe_set_tab_color(a, 0, 4); a->dump_after = 320; }
+        selftest_tab_color_open(ui, a, frame, 100, 0);
+        if (frame == 260 || frame == 261) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 260, 0);
+    } else if (!strcmp(what, "tabcolornone")) {  /* 点第一块（无颜色）：把原来涂的颜色擦掉 */
+        if (frame == 5) { afe_set_tab_color(a, 0, 4); a->dump_after = 360; }
+        selftest_tab_color_open(ui, a, frame, 100, 0);
+        selftest_tab_swatch(ui, a, frame, 300, 0);
+    } else if (!strcmp(what, "tabcolormove")) {  /* 挑到一半前面插进来一个标签页：颜色还涂在原来那个标签页上 */
+        if (frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 460; }   /* [SRC, DST*]：给第二个挑 */
+        selftest_tab_color_open(ui, a, frame, 100, 1);
+        if (frame == 300) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", a->tabs[0].dir.path);
+            afe_tab_insert(a, sub, 0);                      /* [sub*, SRC, DST]：它挪到了第三个 */
         }
-    } else if (!strcmp(what, "tabcolor")) {      /* 点第 5 块色块：颜色选上，色块收起 */
-        if (frame == 5) {
-            a->tab_color_tab = 0;
-            cui_popover_open(ui, "tabcolor");
-            a->dump_after = 230;
-        }
-        if (frame == 200) {
-            cui_rect r = a->dbg_row[3];
-            cui_input_mouse_move(ui, r.x + 3 + 5 * 30 + 11, r.y + 14);   /* 色块的排法见 ui_tabs.c */
-        }
-        if (frame == 201) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
-        if (frame == 202) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        selftest_tab_swatch(ui, a, frame, 400, 2);
+    } else if (!strcmp(what, "tabcolorclose")) { /* 挑到一半那个标签页关掉了：选择框收起来，谁也不涂 */
+        if (frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 360; }   /* [SRC, DST*] */
+        selftest_tab_color_open(ui, a, frame, 100, 1);
+        if (frame == 300) afe_close_tab(a, 1);
     } else if (!strcmp(what, "tabdrop") || !strcmp(what, "tabdropend") || !strcmp(what, "tabdropfile")) {
         /* 把列表第一行（sub 文件夹，tabdropfile 是 a.txt）拖到标签栏上 */
         bool onto_tab = !strcmp(what, "tabdrop"), file = !strcmp(what, "tabdropfile");

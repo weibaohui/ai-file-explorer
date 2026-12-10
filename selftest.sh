@@ -34,7 +34,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # 选中的前面带 *；JOB 行是后台任务，BM 行是收藏夹里的文件夹，SET / TERM 行是设置和终端表，NOTE 行是提示条，
 # QL 行是快速预览的面板，TAB 行是开着的标签页，NMENU 行是系统菜单栏里的内容（要设 AFE_DUMP_MENU 才打），
 # lights / title / ttools / tsearch / tgear 是红黄绿按钮和标题栏那一行的矩形，thits 是那一行上按鼠标算不算空白处，
-# vis 是上一帧看得见的行，sel 是选了几项，mq 是框选的矩形在不在画，rename_open 是重命名对话框开没开，reveal 是在访达中显示的命令带了几个参数。
+# vis 是上一帧看得见的行，sel 是选了几项，mq 是框选的矩形在不在画，rename_open 是重命名对话框开没开，reveal 是在访达中显示的命令带了几个参数，
+# tab_pick 是给标签页挑颜色这一档的状态（1 正在挑，2 选择框开着，4 这次运行里它开出来过）。
 # 打开方式（ow* 场景）：OW 行是右键菜单「打开方式 ›」里列的应用（头一行是「打开」会用的那个），
 # OWRULE 行是设置里的规则，owopen / owshown / owlist 是级联菜单开没开、画出来没有、一共几行；
 # launches / args0 / args1 是自测里启动命令的次数和头一次、最近一次的参数表（自测只记参数，不真的去开应用）。
@@ -709,8 +710,22 @@ check "$(tabs "$out")" "TAB 0 1 1 0 $DST " "「关闭左侧 / 右侧 / 其他」
 check "$(note_of "$out")" "关掉了 1 个标签页，锁定的 1 个留着" "并且说了一声"
 out=$(run tabdup "$SRC")
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC TAB 2 0 0 0 $DST " "复制出来的开在它右边；挪动标签页时开着的跟着走"
-out=$(run tabcolor "$SRC" 260)                               # 右键菜单 → 颜色… → 点第 5 块色块
-check "$(tabs "$out")" "TAB 0 1 0 5 $SRC " "选的颜色记在标签页上"
+out=$(run tabcolor "$SRC" 680)                               # 右键 → 「颜色…」→ 点色块，两个标签页各来一次（走的是真的菜单）
+check "$(tabs "$out")" "TAB 0 0 0 5 $SRC TAB 1 1 0 2 $DST " "右键菜单里点「颜色…」，选择框弹出来，点了色块颜色就记在那个标签页上"
+check "$(setting "$out" tab_pick)" "4" "选完选择框收起来"
+out=$(run tabpick "$SRC" 300)                                # 点了「颜色…」、还没点色块（截图 tabpick.png）
+check "$(setting "$out" tab_pick)" "7" "选择框从右键菜单里开出来了，正开着"
+check "$(tabs "$out")" "TAB 0 1 0 3 $SRC " "没点色块之前颜色不变"
+out=$(run tabcoloresc "$SRC" 340)
+check "$(setting "$out" tab_pick)" "4" "选择框开着的时候按 Esc：收起来"
+check "$(tabs "$out")" "TAB 0 1 0 4 $SRC " "颜色没动"
+out=$(run tabcolornone "$SRC" 360)
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC " "点第一块（无颜色）：把原来涂的擦掉"
+out=$(run tabcolormove "$SRC" 480)
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/sub TAB 1 0 0 0 $SRC TAB 2 0 0 2 $DST " "挑到一半前面插进来一个标签页：颜色还涂在原来那个标签页上"
+out=$(run tabcolorclose "$SRC" 380)
+check "$(setting "$out" tab_pick)" "4" "挑到一半那个标签页关掉了：选择框收起来"
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC " "谁也没涂"
 
 echo "拖到标签栏上：文件夹开成新标签页"
 make_src
@@ -1030,7 +1045,7 @@ run tablook "$SRC" >/dev/null                                # 锁定的、带�
 echo "    $SHOTS/tablook.png"
 run tabmenu "$SRC" 150 >/dev/null                            # 标签栏的右键菜单
 echo "    $SHOTS/tabmenu.png"
-run tabpick "$SRC" >/dev/null                                # 挑颜色
+run tabpick "$SRC" 300 >/dev/null                            # 挑颜色：选择框开着
 echo "    $SHOTS/tabpick.png"
 run marqueehold "$SRC" 240 >/dev/null                        # 框选拖到一半：矩形和被选中的行
 echo "    $SHOTS/marqueehold.png"
@@ -1119,8 +1134,10 @@ echo "    $SHOTS/exec-grid.png"
 echo "    $SHOTS/exec-grid-light.png"
 for s in tablook tabpick; do                                 # 浅色主题下再看一眼（平时跟着系统）
     rm -f "$SANDBOX/session.txt"
+    frames=90
+    if [ "$s" = tabpick ]; then frames=300; fi              # 选择框是从右键菜单里点出来的，第 200 帧以后才开着
     AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_THEME=light AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-        AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden --shot "$SHOTS/$s-light.png" >/dev/null 2>&1
+        AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/$s-light.png" >/dev/null 2>&1
     echo "    $SHOTS/$s-light.png"
 done
 make_src                                                    # 外观：设置里选的明暗和主题色（设置文件也回到了默认的）

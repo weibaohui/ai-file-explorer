@@ -181,24 +181,45 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
     cui_canvas(ui, "tabstrip", CUI_FILL, CUI_PX(any ? 3 : 0), any ? paint_strip : NULL, &d, sizeof d);
     a->tab_strip = cui_get_rect(ui, cui_make_id(ui, "tabstrip"));
 
-    /* 颜色选择（从右键菜单的"颜色…"打开）：贴着色条的左端弹出来。点一块就选上并收起 */
-    bool picking = a->tab_color_tab >= 0 && a->tab_color_tab < a->tab_count;
-    if (cui_popover_is_open(ui, "tabcolor") && !picking) cui_popover_close(ui, "tabcolor");
-    /* 宽度要指定：不说的话它至少有锚点（整条标签栏）那么宽 */
-    if (picking && cui_popover_is_open(ui, "tabcolor") &&
-        cui_popover_begin(ui, "tabcolor", &(cui_popover_opts){ .placement = CUI_PLACE_BOTTOM_START,
-                                                               .width = SWATCH_ROW_W + POCKET_PAD * 2, .pad = POCKET_PAD })) {
+    /* 颜色选择（从右键菜单的"颜色…"打开）：贴着色条的左端弹出来。点一块就选上并收起。
+     *
+     * 选择框只在这里开、这里画，右键菜单的回调里开不了：CUI 按编号认弹出层，编号是"当时所在的
+     * 编号作用域 + 名字"算出来的，菜单里开的那个和这里画的那个不是同一个，开了也画不出来。
+     * 所以菜单项只记下要给哪个标签页选（tab_color_open），下一帧到了这里再开 */
+    afe_pane *ct = a->tab_color_uid ? afe_pane_by_uid(a, a->tab_color_uid) : NULL;
+    if (!ct) a->tab_color_uid = 0;                 /* 要涂的那个标签页已经关掉了：这一档收掉，不涂到别的标签页身上 */
+    bool picking = ct != NULL;
+    if (a->tab_color_open) {
+        a->tab_color_open = false;
+        if (picking) cui_popover_open(ui, "tabcolor");
+    }
+    /* 开没开、关不关，都要在 cui_popover_begin 的外面问和做：进了它的 begin/end 就换了一个编号作用域，
+     * 问到的、关掉的都不是它 */
+    bool open = cui_popover_is_open(ui, "tabcolor");
+    if (open && !picking) cui_popover_close(ui, "tabcolor");
+    /* 宽度要指定：不说的话它至少有锚点（整条标签栏）那么宽。
+     * 收起的那几帧（选了一块，或者点外面、按 Esc）也接着画，让它淡出去；淡完了才把这一档收掉 */
+    bool chosen = false;
+    if (picking && cui_popover_begin(ui, "tabcolor", &(cui_popover_opts){ .placement = CUI_PLACE_BOTTOM_START,
+                                                           .width = SWATCH_ROW_W + POCKET_PAD * 2, .pad = POCKET_PAD })) {
         float mx = cui_mouse_pos(ui).x - cui_get_rect(ui, cui_make_id(ui, "tabswatches")).x;
-        afe_swatch_paint sd = { a->tabs[a->tab_color_tab].color, swatch_at(mx) };
+        afe_swatch_paint sd = { ct->color, open ? swatch_at(mx) : -1 };
         if (a->selftest) a->dbg_row[3] = cui_get_rect(ui, cui_make_id(ui, "tabswatches"));   /* 自测要去点色块 */
         cui_canvas_result c = cui_canvas(ui, "tabswatches", CUI_PX(SWATCH_ROW_W),
                                          CUI_PX(SWATCH + 6), paint_swatches, &sd, sizeof sd);
-        if (c.clicked && sd.hover >= 0) {
-            afe_set_tab_color(a, a->tab_color_tab, sd.hover);
-            a->tab_color_tab = -1;
-            cui_popover_close(ui, "tabcolor");
+        if (open && c.clicked && sd.hover >= 0) {
+            afe_set_tab_color(a, afe_pane_index(a, ct), sd.hover);
+            chosen = true;
         }
         cui_popover_end(ui);
+    } else if (picking) {
+        a->tab_color_uid = 0;                      /* cui_popover_begin 等到淡出淡完了才返回 false */
+    }
+    if (chosen) cui_popover_close(ui, "tabcolor");
+    if (a->selftest) {
+        bool now = picking && cui_popover_is_open(ui, "tabcolor");
+        if (now) a->dbg_tabcolor |= 4;             /* 这次运行里它真开出来过 */
+        a->dbg_tabcolor = (a->tab_color_uid ? 1 : 0) | (now ? 2 : 0) | (a->dbg_tabcolor & 4);
     }
 }
 
@@ -242,8 +263,8 @@ void afe_ui_tab_menu(cui_ctx *ui, afe_app *a) {
         afe_set_tab_locked(a, k, !t->locked);
     if (cui_menu_item(ui, "复制标签页", .icon = CUI_ICON_COPY)) afe_duplicate_tab(a, k);
     if (cui_menu_item(ui, "颜色…", .icon = CUI_ICON_PALETTE)) {
-        a->tab_color_tab = k;
-        cui_popover_open(ui, "tabcolor");
+        a->tab_color_uid = t->uid;                 /* 选择框下一帧在 afe_ui_tabs 里开（那里说了为什么）*/
+        a->tab_color_open = true;
     }
     cui_menu_separator(ui);
     if (cui_menu_item(ui, "关闭标签页", .icon = CUI_ICON_X, .shortcut = K_CMD "W", .disabled = a->tab_count <= 1))
@@ -255,6 +276,7 @@ void afe_ui_tab_menu(cui_ctx *ui, afe_app *a) {
     if (cui_menu_item(ui, "关闭右侧标签页", .disabled = afe_closable_count(a, k, AFE_CLOSE_RIGHT) == 0))
         afe_close_tabs(a, k, AFE_CLOSE_RIGHT);
     if (a->selftest) a->dbg_row[3] = cui_get_rect(ui, cui_make_id(ui, "关闭其他标签页"));   /* 自测要去点它 */
+    if (a->selftest) a->dbg_tabcolor_item = cui_get_rect(ui, cui_make_id(ui, "颜色…"));    /* 同上 */
     /* 鼠标挪到别的菜单项上了：数着帧数，满两帧下一帧开头就把级联菜单收起来 */
     if (a->tab_jump) a->tab_jump_wait = on_other_item(ui, t) ? a->tab_jump_wait + 1 : 0;
     cui_context_menu_end(ui);

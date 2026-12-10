@@ -430,7 +430,8 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
     a->show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
     a->tab_menu = -1;
-    a->tab_color_tab = -1;
+    a->tab_color_uid = 0;
+    a->tab_color_open = false;
     a->ow.sel = -1;                 /* 设置框里打开方式的下拉框：还没选 */
     a->ow.last_count = -1;
     afe_places_rebuild(a);

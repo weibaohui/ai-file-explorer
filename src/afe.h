@@ -367,7 +367,9 @@ typedef struct afe_app {
     cui_rect tab_strip;               /* 标签栏下面那条色条上一帧的矩形，横贯整个窗口 */
     int tab_menu;                     /* 标签栏右键菜单说的是第几个标签页，-1 没开 */
     uint64_t tab_menu_frame;          /* 右键菜单是哪一帧打开的 */
-    int tab_color_tab;                /* 正在给哪个标签页挑颜色，-1 没有 */
+    uint64_t tab_color_uid;           /* 正在给哪个标签页挑颜色（页签的稳定身份），0 没有。认身份不认下标：挑到一半
+                                     * 标签页挪了位还涂在它身上，关掉了就谁也不涂 */
+    bool tab_color_open;              /* 右键菜单里点了「颜色…」：选择框还没开出来（见 ui_tabs.c 的 afe_ui_tabs）*/
     bool tab_jump;                    /* 标签页右键菜单里「跳转到收藏的文件夹」的级联菜单该不该开着（鼠标停在那一项上）*/
     int tab_jump_wait;                /* 鼠标挪到右键菜单的别的项上连续了几帧：满两帧才收起级联菜单，斜着往里走时不会擦着就关 */
     bool fav_btn;                     /* 上一帧左键按着没有：用来认出「在「跳转到」那一项上松开了左键」*/
@@ -442,6 +444,8 @@ typedef struct afe_app {
     int dbg_launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
     char dbg_args[2][1024];          /* 自测用：头一次、最近一次 afe_launch_argv 的参数表，参数之间用 | 隔开 */
     cui_rect dbg_del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
+    cui_rect dbg_tabcolor_item;      /* 自测用：标签页右键菜单里「颜色…」上一帧的矩形 */
+    int dbg_tabcolor;                /* 自测用：挑颜色这一档的状态：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
     int dbg_props_delay_us;          /* 自测用：属性面板统计大小时每看 128 项睡这么久（把统计拖慢，好在中途叫停）*/
     double dbg_props_cancel_ms;      /* 自测用：叫停那一刻（毫秒，props.c 的时钟）*/
     double dbg_props_scan_start_ms;  /* 自测用：这一趟统计是哪一刻开始的（0 没在算）*/
