@@ -257,6 +257,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_S "点", "从原来选的那一项连选到点的这一项");
                 shortcut_row(ui, "Enter", "打开（双击同效）");
                 shortcut_row(ui, "空格 / " K_CMD "Y", "快速预览（面板开着时方向键换项目）");
+                shortcut_row(ui, "Delete", "快速预览的面板里：正在看的这一项移到废纸篓");
                 shortcut_row(ui, K_OPT "空格", "选中 / 取消选中光标所在的项目");
                 shortcut_row(ui, K_CMD "A / Esc", "全选 / 取消选择");
                 shortcut_row(ui, K_CMD "1 / " K_CMD "2", "列表视图 / 图标视图");
@@ -272,7 +273,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_OPT K_CMD "C", "拷贝路径");
                 shortcut_row(ui, "F2", "重命名");
                 shortcut_row(ui, K_CMD "⌫ / " K_OPT K_CMD "⌫", "移到废纸篓 / 彻底删除");
-                shortcut_row(ui, K_CMD "I", "显示或隐藏性能信息");
+                shortcut_row(ui, K_CMD "I", "显示或隐藏内存占用");
                 shortcut_row(ui, K_CMD ",", "设置（比如用哪个终端）");
             }
         }

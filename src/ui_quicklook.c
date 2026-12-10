@@ -344,6 +344,7 @@ static void footer(cui_ctx *ui, afe_app *a) {
         } else {
             hint(ui, "↑ ↓ ← →", "换一项");
         }
+        hint(ui, "Delete", "移到废纸篓");
         cui_spacer(ui);
     }
 }

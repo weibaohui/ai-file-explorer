@@ -403,6 +403,7 @@ static void ql_reset(afe_app *a) {
     release_content(a);
     q->mode = AFE_QL_CLOSED;
     q->loading = q->page_loading = false;
+    q->resync = q->del_held = false;    /* 关了面板：等着换下一项的、按着的 delete 键，都不算了 */
 }
 
 static void make_base(afe_ql *q) {
@@ -467,6 +468,57 @@ void afe_quicklook_close(afe_app *a) {
 void afe_quicklook_release(afe_app *a) {
     a->ql.open = false;
     ql_reset(a);
+}
+
+/* 刚移到废纸篓的那一项：列表读完了（大目录是在后台读的），光标落在哪一项上就换成预览它，
+ * 文件夹空了就收起来 */
+static void ql_resync(afe_app *a) {
+    afe_ql *q = &a->ql;
+    afe_pane *p = afe_active(a);
+    if (!q->resync || p->loading) return;
+    q->resync = false;
+    ql_show(a, p, p->sel.cursor);
+}
+
+/* delete 键：正在预览的这一项移到废纸篓。不弹确认框——只是挪进废纸篓，拿得回来。
+ * 挪走的只有正在看的这一项，别的选中的项目不挪。
+ * 删完重新读一遍目录，选中挨着的那一项（原来那一行上的下一项，删的是最后一项就是上一项），
+ * 面板接着预览它——同面板里按方向键，选中的跟着预览走。同访达的快速预览 */
+void afe_quicklook_trash(afe_app *a) {
+    afe_ql *q = &a->ql;
+    afe_pane *p = afe_active(a);
+    if (!q->open || p->loading || q->resync || !q->name[0]) return;
+    /* 挪走的是面板里正看着的这一项（q->name），不是光标所在的那一项。光标会被挪走：后台的拷贝、移动做完时
+     * 重新读目录，把光标放到刚搬过来的项目上（state.c 的 transfer_done），面板里显示的还是原来这一项 */
+    char full[AFE_PATH_MAX], one[256];
+    afe_path_join(full, sizeof full, p->dir.path, q->name);
+    if (!afe_op_trash(full, one, sizeof one)) { afe_note(a, one, CUI_TONE_DANGER); return; }
+
+    /* 剪贴板里的项目可能刚被挪走了，别再留着（同 afe_trash_confirm）*/
+    if (a->clip.valid && !strcmp(a->clip.dir, p->dir.path)) afe_clip_clear(a);
+    char msg[AFE_NAME_MAX + 32];
+    snprintf(msg, sizeof msg, "已移到废纸篓：%s", q->name);
+    afe_note(a, msg, CUI_TONE_SUCCESS);
+
+    /* 读完目录以后选中挨着的那一项。按名字找：它也跟着没了（这中间别的程序删的）就选中原来那一行上的 */
+    afe_name_list keep;
+    memset(&keep, 0, sizeof keep);
+    int item = -1;
+    for (int i = 0; i < p->dir.count && item < 0; i++)
+        if (!strcmp(afe_entry_name(&p->dir, i), q->name)) item = i;
+    int row = item >= 0 ? afe_view_row_of_item(&p->dir, item) : -1;
+    if (row >= 0) {
+        int next_row = row + 1 < p->dir.view_count ? row + 1 : row - 1;
+        if (next_row >= 0) {
+            const char *next = afe_entry_name(&p->dir, p->dir.view[next_row]);
+            afe_names_add(&keep, next);
+            if (keep.count) keep.cursor = strdup(next);
+        }
+        keep.last_row = row;
+    }
+    afe_pane_reload(a, p, a->tab_active, &keep);
+    q->resync = true;
+    ql_resync(a);
 }
 
 /* PDF：渲染好的一页放进缓存。一共只留几页，离现在这页最远的那页让位 */
@@ -651,6 +703,19 @@ void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {
     if (!q->open) return;
     if (cui_key_pressed(ui, CUI_KEY_SPACE) || cui_key_pressed(ui, CUI_KEY_ESCAPE)) { afe_quicklook_close(a); return; }
     afe_pane *p = afe_active(a);
+    ql_resync(a);
+    if (!q->open) return;
+    /* delete 键（⌫，外接键盘上的 del 也算）和 ⌘⌫：正在预览的这一项移到废纸篓。别的组合键不归这里（⌘⌥⌫ 是彻底删除）。
+     * 按住不松只删这一项，松开再按才删下一项，免得按住了连着删 */
+    bool del_down = cui_key_down(ui, CUI_KEY_BACKSPACE) || cui_key_down(ui, CUI_KEY_DELETE);
+    if (!del_down) q->del_held = false;
+    if (cui_shortcut(ui, 0, CUI_KEY_BACKSPACE) || cui_shortcut(ui, 0, CUI_KEY_DELETE) ||
+        cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_BACKSPACE) || cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_DELETE)) {
+        if (q->del_held) return;
+        q->del_held = true;
+        afe_quicklook_trash(a);
+        return;
+    }
     bool pdf = q->mode == AFE_QL_PDF;
     if (pdf) {
         /* PDF：上下方向键和翻页键翻页，左右方向键换项目 */

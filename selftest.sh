@@ -937,6 +937,59 @@ check "$(ql "$(run qlbad "$SRC" 300)")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "�
 check "$(ql "$(run qlnav "$SRC" 300)")" "1 text b.txt 0 0 0 0 1 0 0 0" "面板开着按 ↓：换成下一项"
 check "$(ql "$(run qlclosefast "$SRC" 300)")" "0 closed a.txt 0 0 0 0 0 0 0 0" "没读完就按空格关掉：面板关了，晚回来的结果扔掉"
 check "$(ql "$(run qlfast "$SRC" 300)")" "1 image seq5.bmp 69 48 0 0 0 0 200 0" "第一张还没解完就连按 ↓：中间的结果不会盖掉最后这一项"
+# 面板开着按 delete 键：正在预览的这一项移到废纸篓，接着预览挨着的那一项。废纸篓跟着家目录走，所以这几个场景
+# 把家目录换成沙盒里的（同「配置文件放在哪」那一节的 datarun），不会挪进用户真的废纸篓
+mkdir -p "$SANDBOX/home"
+out=$(HOME=$SANDBOX/home run qldeletehold "$SRC" 300)
+check "$(ql "$out")" "1 text b.txt 0 0 0 0 1 0 0 0" "按住 delete 不松：只删了正在看的那一项，松开再按才删下一项"
+if [ -e "$SRC/b.txt" ] && [ -e "$SANDBOX/home/.Trash/a.txt" ]; then ok "a.txt 挪进了废纸篓，b.txt 还在"
+else bad "按住 delete 删得不对：废纸篓里是 $(ls -A "$SANDBOX/home/.Trash" | tr '\n' ' ')"; fi
+make_src
+out=$(HOME=$SANDBOX/home run qldelete "$SRC" 300)
+check "$(ql "$out")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "delete 键按一下、del 键按一下：a.txt、b.txt 移到了废纸篓，面板接着预览挨着的下一项"
+check "$(selected "$out")" "sub * broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
+      "列表里也没有它们了，选中的是正在预览的这一项"
+check "$(note_of "$out")" "已移到废纸篓：b.txt" "提示条里说了挪走的是哪一项"
+if [ ! -e "$SRC/b.txt" ] && [ -e "$SANDBOX/home/.Trash/b.txt" ]; then ok "b.txt：文件夹里没有了，废纸篓里有"
+else bad "b.txt 没挪对"; fi
+make_src
+out=$(HOME=$SANDBOX/home run qldeletemulti "$SRC" 300)
+check "$(ql "$out")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "选了好几项、看着其中一项按 delete：只挪走正在看的这一项，面板接着预览下一项"
+check "$(selected "$out")" "sub a.txt * broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
+      "另一项选中的（a.txt）没被挪走；读完列表以后选中的是正在预览的这一项"
+if [ -e "$SRC/a.txt" ] && [ ! -e "$SRC/b.txt" ]; then ok "挪走的只有正在看的那一项：a.txt 还在文件夹里，b.txt 不在了"
+else bad "多选的时候删得不对：文件夹里剩 $(ls -A "$SRC" | tr '\n' ' ')"; fi
+mkdir -p "$SANDBOX/qlthree"
+for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletelast "$SANDBOX/qlthree" 300)
+check "$(ql "$out")" "1 text 2.txt 0 0 0 0 1 0 0 0" "删的是最后一项：面板换成上一项"
+check "$(selected "$out")" "1.txt * 2.txt " "列表里剩下前两项，选中的是正在预览的这一项"
+for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=1.txt run qldeletecmd "$SANDBOX/qlthree" 300)
+check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "按着 ⌘ 按 delete（⌘⌫、⌘del）：同 delete 键"
+for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletealt "$SANDBOX/qlthree" 300)
+check "$(ql "$out")|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 1 0 0 0|1.txt 2.txt 3.txt " \
+      "⌘⌥⌫ 是彻底删除，面板开着也不归快速预览：什么都不动"
+mkdir -p "$SANDBOX/qlfour"
+for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt run qldeletemoved "$SANDBOX/qlfour" 300)
+check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是看着这一项：挪走的是看着的这一项"
+check "$(selected "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1.txt * 3.txt 4.txt |1.txt 3.txt 4.txt " \
+      "挪走的是面板里看着的 2.txt，不是光标所在的 4.txt；接着预览 2.txt 后面的 3.txt"
+for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done   # 摆回四项
+# 起始文件夹不是自测指定的那一处（run 会把 AFE_SELFTEST_IN 设成起始文件夹，所以这里直接启动）：预览照常，delete 键不按
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt AFE_SELFTEST=qldeletemoved AFE_SELFTEST_IN=$SANDBOX/qlthree AFE_SELFTEST_ARG=$SANDBOX/qlthree \
+      AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_SELFTEST_FAV=$SANDBOX/fav AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
+      AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=300 "$APP" --hidden --shot "$SANDBOX/qldeletemoved-off.png" "$SANDBOX/qlfour" 2>/dev/null | sed -n '/^VIEW/,$p')
+check "$(ql "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1 text 2.txt 0 0 0 0 1 0 0 0|1.txt 2.txt 3.txt 4.txt " \
+      "起始文件夹不是自测指定的那一处：预览照常，delete 键不按（不在别处动文件）"
+mkdir -p "$SANDBOX/qlone"
+printf '只有这一项\n' > "$SANDBOX/qlone/only.txt"
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=only.txt run qldeletelast "$SANDBOX/qlone" 300)
+check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这一项：删完面板收起来"
+if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
+else bad "only.txt 没挪对"; fi
 
 echo "跑在前台不退出的命令：等 3 秒后界面不再守着它，它退出后不留僵尸进程（约 8 秒）"
 make_src
@@ -1045,6 +1098,8 @@ for s in qlimg qlpdf qltext qlfolder qlinfo; do              # 快速预览：�
     run $s "$SRC" 300 >/dev/null
     echo "    $SHOTS/$s.png"
 done
+(HOME=$SANDBOX/home run qldeletehold "$SRC" 300 "$SRC" qldelete >/dev/null)   # 面板里按 delete 以后：接着预览下一项（家目录是假的，废纸篓也在沙盒里）
+echo "    $SHOTS/qldelete.png"
 run places "$SRC" >/dev/null                                # 设置里关掉了几项之后的侧栏
 echo "    $SHOTS/places.png"
 run placesall "$SRC" >/dev/null                              # 全关掉
