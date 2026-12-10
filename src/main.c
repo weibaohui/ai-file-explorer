@@ -1256,8 +1256,10 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             /* 「打开方式」这一项本身点一下：菜单和级联菜单都不收起（鼠标一直停在它上面）*/
             if (stay && (frame == 321 || frame == 322)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 321);
             if (esc && (frame == 320 || frame == 321)) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 320, 0);
-        } else if (in_src && t0 == 0 && frame >= 100 && a->dbg_ow_add[2].h > 0) {
-            /* 对话框淡入、应用列表从后台问回来以后，那一栏才有矩形：从这一帧起排后面的动作 */
+        } else if (in_src && t0 == 0 && frame >= 100 && a->dbg_ow_add[2].h > 0 && a->ow.installed_count > 0) {
+            /* 对话框淡入以后那一栏才有矩形，从这一帧起排后面的动作。还得等应用列表真的从后台问回来：
+             * 按钮不等列表就画出来了，机器特别忙时列表要到几百帧以后才回来——列表还没回来就在下拉框里
+             * 按 ↓ 和回车，什么也选不上，「添加」加不进去（installed_count 是列表回来时才有的）*/
             t0 = frame;
         }
         if (set && t0) {
