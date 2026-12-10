@@ -174,6 +174,7 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     afe_ai_skill skills[12];       /* 加载好的技能，最多 12 个 */
     int skill_n;                   /* 加载了几个 */
     afe_job *skill_job;            /* 正在后台转换的那个（一次一个）*/
+    bool skills_scanned;           /* 这一次级联打开已经扫过 skills 文件夹（关掉就清，下次再扫）*/
     /* 自测：上一帧各块的矩形（高为 0 是这一帧没画出来）*/
     cui_rect dbg_btn;              /* 标题栏里的 AI 按钮 */
     cui_rect dbg_start, dbg_confirm, dbg_undo, dbg_reset, dbg_cancel, dbg_done;   /* 面板里的几个按钮 */
@@ -242,6 +243,7 @@ bool afe_skills_top(const afe_app *a, int i);
 bool afe_skills_accepts(const afe_app *a, int i, const char *ext);   /* ext：小写、不带点 */
 bool afe_skills_accept_name(const afe_app *a, int i, const char *name);   /* 按文件名查它的扩展名再问 */
 void afe_skill_run(afe_app *a, int i);            /* 点了菜单项：后台把选中的文件转成 .md */
+void afe_skill_release(afe_app *a);               /* 退出收尾：把没跑完的转换任务叫停 */
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
                          char *file_out, size_t cap, char *err, size_t errcap);
 bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
