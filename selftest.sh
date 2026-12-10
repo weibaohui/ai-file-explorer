@@ -439,7 +439,7 @@ out=$(run propsfile "$SRC" 220)
 check "$(propf "$out" prop_info 1)" "1" "文件右键也有「属性」：面板读到了"
 check "$(propf "$out" prop_info 13)" "6" "文件的大小是它自己的 6 字节"
 check "$(propf "$out" prop_info 14)" "0" "它是文件不是文件夹"
-check "$(propf "$out" prop_size 0)" "0" "没有「计算大小」：size_state 停在没算"
+check "$(propf "$out" prop_size 1)" "0" "没有「计算大小」：size_state 停在没算"
 # 真实运行时（不带 --shot）界面被叫醒得多勤。这个场景不能挂住自测：最多等 15 秒，没退就按 PID 停掉
 AFE_SELFTEST=wakeprops AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
