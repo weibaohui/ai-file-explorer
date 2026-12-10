@@ -25,6 +25,7 @@ void afe_ai_init(afe_app *a) {
 void afe_ai_release(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
+    afe_skill_release(a);             /* 技能的转换任务一并叫停 */
     /* 还在跑的叫停。进程都要退出了，它们的收尾不会再跑：请求、任务连同它们各一份的拷贝就不放了。
      * 改名改到一半的那一个：等它把手上的这一项做完、操作记录跟上再走（最多等两秒） */
     if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }

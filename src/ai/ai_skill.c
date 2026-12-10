@@ -166,17 +166,25 @@ typedef struct afe_skill_req {
     char err[192];
 } afe_skill_req;
 
-/* 读整个文件（有界）：看着像二进制的拒收（有 NUL，或者换行回车制表之外的控制字符不止一个），
- * 不是常规文件的也拒收。读到的按 UTF-8 在字符边界上截断。 */
-static bool skill_read_text(const char *path, char **out, size_t *out_n) {
-    *out = NULL; *out_n = 0;
+/* 读整个文件（有界）。返回 false 分两种：
+ *   *binary = true：看着像二进制（有 NUL，或换行回车制表之外的控制字符不止一个）——按设计
+ *                   只发元数据，不算错误（指南：未支持格式仅使用元数据并告知用户）；
+ *   *binary = false：真的读不了（打不开、不是常规文件、太大）——err 里写明原因，调用方终止。 */
+static bool skill_read_text(const char *path, char **out, size_t *out_n, bool *binary, char *err, size_t errcap) {
+    *out = NULL; *out_n = 0; *binary = false;
+    if (err && errcap) err[0] = 0;
     int fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
+    if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
     struct stat st;
-    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > (off_t)SKILL_CONTENT_MAX) { close(fd); return false; }
+    if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); close(fd); return false; }
+    if (!S_ISREG(st.st_mode)) { snprintf(err, errcap, "它不是常规文件"); close(fd); return false; }
+    if (st.st_size > (off_t)SKILL_CONTENT_MAX) {
+        snprintf(err, errcap, "文件超过 %u KB，这一版转换不了", (unsigned)(SKILL_CONTENT_MAX >> 10));
+        close(fd); return false;
+    }
     size_t cap = (size_t)st.st_size > 0 ? (size_t)st.st_size : 1;
     char *buf = malloc(cap + 1);
-    if (!buf) { close(fd); return false; }
+    if (!buf) { snprintf(err, errcap, "内存不够，读不了这个文件"); close(fd); return false; }
     size_t n = 0;
     for (;;) {
         if (n >= cap) break;
@@ -185,13 +193,13 @@ static bool skill_read_text(const char *path, char **out, size_t *out_n) {
         n += (size_t)k;
     }
     close(fd);
-    if (n == 0) { free(buf); return false; }
-    if (memchr(buf, 0, n)) { free(buf); return false; }
+    if (n == 0) { free(buf); *binary = true; return false; }          /* 空文件：只有元数据可用 */
+    if (memchr(buf, 0, n)) { free(buf); *binary = true; return false; }
     int ctrl = 0;
     size_t check = n < 4096 ? n : 4096;               /* 和内容提取一个口径：看开头像不像文本 */
     for (size_t i = 0; i < check; i++)
         if ((unsigned char)buf[i] < 0x20 && buf[i] != '\n' && buf[i] != '\r' && buf[i] != '\t') ctrl++;
-    if (ctrl > 1) { free(buf); return false; }
+    if (ctrl > 1) { free(buf); *binary = true; return false; }
     buf[n] = 0;
     *out = buf; *out_n = n;
     return true;
@@ -201,7 +209,9 @@ static void skill_work(afe_job *j) {
     afe_skill_req *r = j->user;
     char *content = NULL;
     size_t content_n = 0;
-    bool have_text = skill_read_text(r->src, &content, &content_n);
+    bool binary = false;
+    bool have_text = skill_read_text(r->src, &content, &content_n, &binary, r->err, sizeof r->err);
+    if (!have_text && !binary) return;                /* 真的读不了：错误已经在 r->err 里，不请求模型、不建文件 */
 
     char size_line[64] = "大小读不出来";
     struct stat st;
@@ -211,7 +221,7 @@ static void skill_work(afe_job *j) {
         snprintf(size_line, sizeof size_line, "%s 字节", sz);
     }
 
-    /* user 消息：文件信息 + 正文（读不出来就直说，不装作读过）*/
+    /* user 消息：文件信息 + 正文（二进制的没有正文，直说，不装作读过）*/
     size_t cap = content_n + 1024;
     char *user = malloc(cap);
     if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); return; }
@@ -220,30 +230,42 @@ static void skill_work(afe_job *j) {
              r->name, size_line, have_text ? content : "（这个文件的正文读不出来，只能看到上面的信息）");
 
     char *md = NULL;
-    char err[192];
-    r->ok = afe_ai_chat(&r->cfg, r->prompt, user, 8192, &j->cancel, &md, err, sizeof err);
+    r->ok = afe_ai_chat(&r->cfg, r->prompt, user, 8192, &j->cancel, &md, r->err, sizeof r->err);
     if (r->ok && md && md[0]) {
-        /* 同名的一律不盖：挑一个没被占用的名字（原名.md、原名 2.md、原名 3.md…）*/
-        for (int seq = 1; seq < 100; seq++) {
+        /* 同名的一律不盖：排他创建（O_EXCL）挑一个空名字，绝不断开已有文件的连接 */
+        int out_fd = -1;
+        for (int seq = 1; seq < 100 && out_fd < 0; seq++) {
             if (seq == 1) snprintf(r->mdname, sizeof r->mdname, "%s.md", r->stem);
             else snprintf(r->mdname, sizeof r->mdname, "%s %d.md", r->stem, seq);
             snprintf(r->out, sizeof r->out, "%s/%s", r->dir, r->mdname);
-            FILE *probe = fopen(r->out, "rb");
-            if (!probe) break;                        /* 这个名字空着 */
-            fclose(probe);
+            out_fd = open(r->out, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+            if (out_fd < 0 && errno != EEXIST) {      /* 不是重名（是权限之类的）：直接失败 */
+                snprintf(r->err, sizeof r->err, "建不了 %s（%s）", r->mdname, strerror(errno));
+                break;
+            }
         }
-        FILE *fp = fopen(r->out, "wb");
-        if (!fp) { r->ok = false; snprintf(r->err, sizeof r->err, "写不了 %s", r->mdname); }
-        else {
-            size_t mn = strlen(md);
-            if (fwrite(md, 1, mn, fp) != mn) { r->ok = false; snprintf(r->err, sizeof r->err, "写 %s 中途出错", r->mdname); }
-            fclose(fp);
+        if (out_fd >= 0) {
+            size_t mn = strlen(md), written = 0;
+            bool wok = true;
+            while (written < mn) {
+                ssize_t k = write(out_fd, md + written, mn - written);
+                if (k <= 0) { wok = false; break; }
+                written += (size_t)k;
+            }
+            if (close(out_fd) != 0) wok = false;
+            if (!wok) {                               /* 半截文件拿掉，不留下假的成果 */
+                r->ok = false;
+                snprintf(r->err, sizeof r->err, "写 %s 中途出错", r->mdname);
+                unlink(r->out);
+            }
+        } else {
+            r->ok = false;
+            snprintf(r->err, sizeof r->err, "同名文档太多了，没有空名字可用");
         }
-    } else if (r->ok) {
+    } else if (r->ok || !r->err[0]) {
         r->ok = false;
         snprintf(r->err, sizeof r->err, "模型的回答是空的");
     }
-    if (!r->ok && !r->err[0]) snprintf(r->err, sizeof r->err, "转换没有成功");
     free(md);
     free(content);
     free(user);
@@ -268,6 +290,14 @@ static void skill_done(afe_job *j) {
     }
     free(r);
     free(j);
+}
+
+void afe_skill_release(afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai || !ai->skill_job) return;
+    afe_job_cancel(ai->skill_job);
+    afe_job_unwatch(ai->skill_job);                   /* 同 props：收尾那一下不再叫醒空闲循环 */
+    ai->skill_job = NULL;
 }
 
 void afe_skill_run(afe_app *a, int i) {

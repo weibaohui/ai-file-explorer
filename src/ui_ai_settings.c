@@ -56,6 +56,7 @@ static void store(afe_app *a, const char *key, const char *value, const char *de
 void afe_ai_settings_open(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
+    afe_skills_rescan(a);                         /* 打开设置时扫一遍：技能的数量是最新的 */
     afe_ai_cfg c;
     afe_ai_cfg_load(a, &c);
     snprintf(ai->s_url, sizeof ai->s_url, "%s", c.url);

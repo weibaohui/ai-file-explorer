@@ -52,7 +52,6 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     if (frame > ai->last_frame + 1) {
         ai->open = ai->dismiss = ai->btn = false;
         ai->box = (cui_rect){ 0, 0, 0, 0 };
-        afe_skills_rescan(a);                         /* 菜单刚打开：重新扫 skills 文件夹 */
     }
     ai->last_frame = frame;
 
@@ -77,9 +76,14 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     ai->dbg_row = row;
     ai->dbg_item = ai->dbg_item2 = (cui_rect){ 0, 0, 0, 0 };
 
-    /* 级联菜单本身：弹出层的开和关都跟着 ai->open */
-    if (ai->open && !cui_popover_is_open(ui, "aimenu")) cui_popover_open(ui, "aimenu");
-    if (!ai->open && cui_popover_is_open(ui, "aimenu")) cui_popover_close(ui, "aimenu");
+    /* 级联菜单本身：弹出层的开和关都跟着 ai->open。打开的那一帧扫一遍 skills 文件夹
+     * （整个弹出层只扫这一次，关掉清掉标志，下次打开再扫），放进去新技能菜单立刻就有 */
+    if (ai->open && !cui_popover_is_open(ui, "aimenu")) {
+        cui_popover_open(ui, "aimenu");
+        afe_skills_rescan(a);
+        ai->skills_scanned = true;
+    }
+    if (!ai->open && cui_popover_is_open(ui, "aimenu")) { cui_popover_close(ui, "aimenu"); ai->skills_scanned = false; }
     /* 刚打开和正在收起的那几帧弹出层是有的、还没画满：照常把内容画出来，淡入淡出才连得上 */
     if (!cui_popover_is_open(ui, "aimenu") ||
         !cui_popover_begin(ui, "aimenu", &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 }))
@@ -93,13 +97,16 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     const char *iname = afe_entry_name(&p->dir, item);
     bool pick = false;
     int shown = 0;
+    cui_rect first = { 0, 0, 0, 0 };                 /* 这一帧显示的第一个菜单项（顶技能排最前时是它）*/
     ai->dbg_skill_n = 0;
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < afe_skills_count(a); i++) {
             if (afe_skills_top(a, i) != (pass == 0)) continue;
             if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
             bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
-            if (shown < 4) ai->dbg_skill[shown] = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
+            cui_rect r = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
+            if (first.w <= 0) first = r;
+            if (shown < 4) ai->dbg_skill[shown] = r;
             if (shown < 4) ai->dbg_skill_n = shown + 1;
             shown++;
             if (sk_pick) { ai->open = false; afe_skill_run(a, i); }
@@ -114,8 +121,9 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     cui_rect b = ai->dbg_item, s = cui_get_rect(ui, cui_make_id(ui, AI_SETTINGS));   /* 要在弹出层的作用域里查 */
     ai->dbg_item2 = s;
     cui_popover_end(ui);
-    if (b.w > 0 && s.w > 0)                                      /* 两项合起来的那一块：鼠标在里面就不收起 */
-        ai->box = (cui_rect){ b.x - 8, b.y - 6, b.w + 16, (s.y + s.h) - b.y + 12 };
+    if (first.w <= 0) first = b;                                 /* 没有顶技能：起点还是「重命名」*/
+    if (first.w > 0 && s.w > 0)                                  /* 第一个菜单项到「AI 设置」：鼠标在里面就不收起 */
+        ai->box = (cui_rect){ first.x - 8, first.y - 6, first.w + 16, (s.y + s.h) - first.y + 12 };
 
     if (pick) {
         ai->open = false;
