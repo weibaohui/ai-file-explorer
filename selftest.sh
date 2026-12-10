@@ -37,6 +37,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # launches / args0 / args1 是自测里启动命令的次数和头一次、最近一次的参数表（自测只记参数，不真的去开应用）。
 # 权限（exec*、sortmode 场景）：SET modes 是视图里每一项的「名字:权限:ls -l 那一串:带不带执行位」，execbadge 是看得见的
 # 头一个可执行文件的「可执行」徽标画出来没有，cols 是列表视图画了哪几列（位号同 afe_sort_key），sort 是按哪一列排的。
+# 外观（theme*、accent* 场景）：SET theme 是设置里选的明暗（system / light / dark）和界面此刻是不是深色（1 / 0），
+# SET accent 是现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里它的色块画的颜色、界面上实际用的颜色（rrggbb）。
 # AFE_SELFTEST_FAV 指到沙盒里的 fav 文件夹（收藏很多时的场景用里面的 f01、f02……）。
 # 转储会等到后台任务都跑完才打，所以结果不依赖机器快慢。
 # AFE_SELFTEST_IN 告诉程序沙盒在哪：只有当前目录确实是它（或目标文件夹）时才会拷贝、删除。
@@ -281,7 +283,7 @@ make_src                                                    # 上面的规则留
 out=$(run owmenu "$SRC" 480)                                # 右键 → 鼠标停在「打开方式」上
 check "$(setting "$out" owopen)|$(setting "$out" owshown)" "1|1" "级联菜单展开了、画出来了"
 n=$(setting "$out" owlist)
-[ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统说能打开 .txt 的应用，列出来 $n 个" || bad "一个应用都没列出来（owlist=$n）"
+[ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统说能打开 .txt 的应用，列出来 $n 个" || bad "一个应用都没列出来（owlist=${n}）"
 case "$(ow "$out" 0)" in *.app) ok "头一行是「打开」会用的那个应用（现在是系统默认的）";; *) bad "头一行不是一个应用：$(ow "$out" 0)";; esac
 check "$(setting "$out" owtextedit)" "1" "列表里有系统自带的「文本编辑」"
 check "$(setting "$out" launches)" "0" "只是看看，没有启动任何命令"
@@ -317,7 +319,7 @@ check "$(setting "$out" launches)" "1" "扩展名不同的照片.jpg 不跟着�
 out=$(run owunknown "$SRC" 640)                             # 系统不认识的扩展名：列装了的应用
 check "$(echo "$out" | head -n 1 | cut -d' ' -f2)" "10" "现建的 a.zzqq 读进来了（原来 9 项）"
 n=$(setting "$out" owlist)
-[ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统不认识这种文件，改列装了的应用：$n 个" || bad "什么都没列出来（owlist=$n）"
+[ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统不认识这种文件，改列装了的应用：$n 个" || bad "什么都没列出来（owlist=${n}）"
 check "$(setting "$out" owtextedit)" "1" "装了的应用里有「文本编辑」"
 
 make_src                                                    # 设置框里那一栏。规则会被场景自己改来改去：每组都从干净的设置开始
@@ -490,6 +492,56 @@ check "$(setting "$out" show_perf)" "0" "重新启动后还是关着的"
 printf 'whatever = keep me\n' >> "$SANDBOX/settings.conf"
 run setterm "$SRC" >/dev/null
 check "$(sed -n 's/^whatever = //p' "$SANDBOX/settings.conf")" "keep me" "不认识的键存盘时原样留着"
+
+echo "外观：设置里选浅色、深色或跟着系统，再挑一种主题色；改了马上生效，下次启动还在"
+make_src                                                   # 从默认的开始：跟着系统、蓝色
+sys=$(setting "$(run none "$SRC")" theme)                  # 没设置过：跟着系统走，界面是系统此刻的明暗
+case "$sys" in
+    "system 0"|"system 1") ok "没设置过：跟着系统走（这台机器此刻是$([ "$sys" = "system 1" ] && echo 深 || echo 浅)色）";;
+    *) bad "没设置过：应该跟着系统走（期望「system 0」或「system 1」，实际「${sys}」）";;
+esac
+out=$(run themedark "$SRC" 160)
+check "$(setting "$out" theme)" "dark 1" "选深色：界面马上换成深色的"
+check "$(sed -n 's/^theme = //p' "$SANDBOX/settings.conf")" "dark" "并且存进了设置"
+out=$(run none "$SRC")                                     # 重新启动一次
+check "$(setting "$out" theme)" "dark 1" "下次启动还是深色"
+out=$(run themelight "$SRC" 160)
+check "$(setting "$out" theme)" "light 0" "选浅色：换成浅色的"
+if [ "$sys" = "system 1" ]; then other=light; odark=0; else other=dark; odark=1; fi   # 和系统此刻相反的那一种
+out=$(run "theme$other" "$SRC" 160)
+check "$(setting "$out" theme)" "$other $odark" "选了和系统此刻相反的那一种（${other}）：界面不跟着系统走"
+out=$(run themesystem "$SRC" 160)
+check "$(setting "$out" theme)" "$sys" "选回跟随系统：界面回到系统此刻的明暗"
+check "$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "0" "跟着系统是默认的：这一项就不用存了"
+out=$(run themeclick "$SRC" 240)                          # 在设置框里点「深色」那一段
+check "$(setting "$out" theme)|$(sed -n 's/^theme = //p' "$SANDBOX/settings.conf")" "dark 1|dark" "设置框里点「深色」：换了，也存了"
+out=$(run accentgreen "$SRC" 160)
+check "$(propf "$out" accent 1)" "green" "换一种主题色"
+check "$(sed -n 's/^accent = //p' "$SANDBOX/settings.conf")" "green" "并且存进了设置"
+out=$(run none "$SRC")                                    # 重新启动一次
+check "$(propf "$out" accent 1)" "green" "下次启动还是绿色"
+out=$(run accentblue "$SRC" 160)
+check "$(propf "$out" accent 1)|$(grep -c '^accent = ' "$SANDBOX/settings.conf")" "blue|0" "换回蓝色：蓝色是默认的，这一项就不存了"
+out=$(run accentclick "$SRC" 240)                         # 在设置框里点绿色的色块（点之前是蓝色）
+check "$(propf "$out" accent 1)|$(sed -n 's/^accent = //p' "$SANDBOX/settings.conf")" "green|green" "设置框里点色块：换了，也存了"
+# 设置里的色块是 theme.c 照 CUI 的颜色表抄的：八种主题色、深浅两种，色块画的颜色都要同界面上实际用的一模一样
+off=""
+for mode in dark light; do
+    for name in neutral violet blue green amber orange coral rose; do
+        printf 'theme = %s\naccent = %s\n' "$mode" "$name" > "$SANDBOX/settings.conf"
+        out=$(run none "$SRC")
+        sw=$(propf "$out" accent 2)
+        [ "$(propf "$out" accent 1)|$(propf "$out" accent 3)" = "$name|$sw" ] || off="$off ${name}（${mode}）"
+    done
+done
+check "$off" "" "八种主题色、深浅两种：设置里色块的颜色同界面上实际用的一模一样"
+printf 'theme = dark\naccent = rose\n' >> "$SANDBOX/settings.conf"      # 手动改设置文件
+out=$(run none "$SRC")
+check "$(setting "$out" theme)|$(propf "$out" accent 1)" "dark 1|rose" "设置文件里写 theme = dark、accent = rose 也认"
+printf 'theme = purple\naccent = chartreuse\n' >> "$SANDBOX/settings.conf"   # 同一项出现两次，以后面的为准
+out=$(run none "$SRC")
+check "$(setting "$out" theme | cut -d' ' -f1)|$(propf "$out" accent 1)" "system|blue" "写得不对的按默认的算：跟着系统、蓝色"
+make_src                                                   # 外观回到默认，下面从没有设置的开始
 
 echo "侧栏的「个人收藏」：在设置里挑着显示"
 make_src
@@ -924,6 +976,17 @@ for s in tablook tabpick; do                                 # 浅色主题下�
         AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden --shot "$SHOTS/$s-light.png" >/dev/null 2>&1
     echo "    $SHOTS/$s-light.png"
 done
+make_src                                                    # 外观：设置里选的明暗和主题色（设置文件也回到了默认的）
+run themesettings "$SRC" 240 "$SRC" theme-settings >/dev/null                 # 设置框最上面的「外观」一节
+echo "    $SHOTS/theme-settings.png"
+run themedarksettings "$SRC" 240 "$SRC" theme-settings-dark >/dev/null        # 选了深色：设置框自己也是深色的
+echo "    $SHOTS/theme-settings-dark.png"
+run themelightsettings "$SRC" 240 "$SRC" theme-settings-light >/dev/null      # 选了浅色
+echo "    $SHOTS/theme-settings-light.png"
+run accentgreendarksettings "$SRC" 240 "$SRC" theme-settings-green >/dev/null # 主题色选了绿色：那个色块外面有描边
+echo "    $SHOTS/theme-settings-green.png"
+run accentgreendark "$SRC" 160 "$SRC" theme-green-dark >/dev/null             # 深色、绿色主题色下的文件列表
+echo "    $SHOTS/theme-green-dark.png"
 
 real_sum2=$(cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null | md5 -q)
 check "$real_sum2" "$real_sum0" "截图场景也没动到用户真的配置文件"

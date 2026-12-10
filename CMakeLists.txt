@@ -37,6 +37,7 @@ set(AFE_SOURCES
   src/jobs.c
   src/bookmarks.c
   src/settings.c
+  src/theme.c
   src/terminal.c
   src/openwith.c
   src/props.c

@@ -376,6 +376,15 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         printf("SET execbadge=%d\n", a->dbg_exec.h > 0 ? 1 : 0);
         printf("SET cols=%u\n", a->list_cols);
         printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
+        /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
+         * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
+         * 色块的颜色是 theme.c 照 CUI 的表抄的，后两栏对不上就是抄错了，或者 CUI 换了色 */
+        printf("SET theme=%s %d\n", afe_theme_mode_name(afe_theme_mode(a)), cui_get_theme_mode(ui) == CUI_THEME_DARK);
+        {
+            cui_accent acc = cui_get_accent(ui);
+            cui_color sw = afe_theme_swatch(ui, acc), used = cui_token_color(ui, CUI_TOKEN_ACCENT);
+            printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
+        }
         printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
         printf("SET show_perf=%d\n", a->show_perf);
         printf("SET settings_open=%d\n", a->dlg_settings);
@@ -1492,6 +1501,32 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         }
         if (!strcmp(what, "qlpdfkeys") && frame == 220) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
         if (!strcmp(what, "qlpdfkeys") && frame == 221) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+    } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
+        /* 外观（theme.c）。名字里带着哪个词就做哪件事：
+         *   dark / light / system   换成深色、浅色、跟随系统
+         *   green / blue            主题色换成绿色、换回蓝色
+         *   settings                顺手打开设置框（看「外观」那一节的样子）
+         *   click                   在设置框里点：themeclick 点「深色」那一段，accentclick 点绿色的色块 */
+        bool swatch = !strncmp(what, "accent", 6);
+        bool dark = strstr(what, "dark") != NULL, light = strstr(what, "light") != NULL;
+        bool green = strstr(what, "green") != NULL, blue = strstr(what, "blue") != NULL;
+        bool dialog = strstr(what, "settings") != NULL || strstr(what, "click") != NULL;
+        if (frame == 5) {
+            if (dark) afe_theme_set(a, AFE_THEME_DARK);
+            else if (light) afe_theme_set(a, AFE_THEME_LIGHT);
+            else if (strstr(what, "system")) afe_theme_set(a, AFE_THEME_SYSTEM);
+            if (green) afe_theme_set_accent(a, CUI_ACCENT_GREEN);
+            else if (blue) afe_theme_set_accent(a, CUI_ACCENT_BLUE);
+            if (dialog) afe_settings_open(a);
+            a->dump_after = dialog ? 200 : 60;
+        }
+        /* 等设置框淡入完再点。选择器上一帧的矩形分三段，最后一段是「深色」；色块的矩形按下标取 */
+        if (strstr(what, "click") && frame == 150) {
+            cui_rect r = swatch ? a->dbg_accent[CUI_ACCENT_GREEN] : a->dbg_theme_seg;
+            cui_input_mouse_move(ui, r.x + r.w * (swatch ? 0.5f : 5.0f / 6.0f), r.y + r.h * 0.5f);
+        }
+        if (strstr(what, "click") && (frame == 151 || frame == 152))
+            cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 151);
     } else if (!strcmp(what, "restore")) {       /* 什么都不做：看启动时恢复了哪些标签页 */
     } else if (!strcmp(what, "session")) {       /* 三个标签页，锁一个、涂两个颜色：存盘，下次原样恢复 */
         if (frame == 5) {
@@ -1574,7 +1609,7 @@ static void usage(const char *argv0) {
            "  AFE_SETTINGS_FILE  设置的存盘位置（和收藏夹在同一个文件夹里，叫 settings.conf）\n"
            "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
            "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"
-           "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时跟着系统）\n",
+           "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时按设置里「外观」选的，没设置过就跟着系统）\n",
            argv0);
 }
 
@@ -1611,26 +1646,27 @@ int main(int argc, char **argv) {
         int w, h;
         if (size && sscanf(size, "%dx%d", &w, &h) == 2 && w >= 760 && h >= 480) { win_w = w; win_h = h; }
     }
+    /* 一开窗就是设置里选的外观：明暗和主题色在建窗口的时候就交给 CUI（建好再换，CUI 会放一段从旧到新的过渡）。
+     * 自测、截图用的 AFE_THEME=light|dark 比设置优先 */
+    bool follow_system;
+    cui_theme_mode theme = afe_theme_startup(&app, &follow_system);
     cui_app *ca = cui_app_create(&(cui_app_desc){
         .title = "AI 文件管理器",
         .width = win_w, .height = win_h,
         .min_width = 760, .min_height = 480,
-        .accent = CUI_ACCENT_BLUE,
-        .follow_system_theme = true,
+        .theme = theme, .accent = afe_theme_accent(&app),
+        .follow_system_theme = follow_system,
         .hidden = hidden,
     });
     if (!ca) { fprintf(stderr, "afe: 无法创建窗口\n"); afe_app_free(&app); return 1; }
-
-    /* 自测、截图用：AFE_THEME=light|dark 不跟着系统，固定成某一种主题 */
-    const char *theme = getenv("AFE_THEME");
-    if (theme) {
-        cui_app_follow_system_theme(ca, false);
-        cui_set_theme(cui_app_ui(ca), !strcmp(theme, "light") ? CUI_THEME_LIGHT : CUI_THEME_DARK);
-    }
+    app.ca = ca;
 
     /* 菜单在屏幕顶部的系统菜单栏里（menu.c 描述内容，native_mac.m 建出来）；窗口没有标题栏也归 native_mac.m */
     afe_menu_attach(&app);
     app.native_menu = afe_native_init(ca, &app);
+    /* 输入法的候选窗、系统菜单栏里的菜单是 macOS 按应用自己的外观画的：界面的明暗换了，它们也得跟着换。
+     * 要排在 afe_native_init 后面——它记下了窗口 */
+    afe_native_appearance(follow_system, theme == CUI_THEME_DARK);
 
     const char *selftest = getenv("AFE_SELFTEST");
     bool fonts_done = false;

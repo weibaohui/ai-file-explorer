@@ -2,7 +2,8 @@
  * ui_settings.c —— 设置对话框
  *
  * 改了马上生效、马上存盘，没有"确定"这一步：关掉对话框就是保存了。
- * 这里只管界面；值存在 afe_app.settings 里，怎么读写文件在 settings.c。
+ * 这里只管界面；值存在 afe_app.settings 里，怎么读写文件在 settings.c。外观（明暗、主题色）
+ * 怎么用上去在 theme.c。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -29,6 +30,54 @@ static int selected_terminal(const afe_app *a) {
     return afe_terminal_preset_of(a->set_cmd[0] ? a->set_cmd : afe_terminals[0].command);
 }
 
+/* ------------------------------------------------------------------ */
+/* 外观：浅色还是深色、主题色（值、怎么用上、色块的颜色都在 theme.c）      */
+/* ------------------------------------------------------------------ */
+
+static const char *const k_accent_label[CUI_ACCENT_COUNT] = { "中性", "紫色", "蓝色", "绿色", "琥珀色", "橙色", "珊瑚色", "玫红色" };
+
+typedef struct { cui_color color; bool selected; } afe_swatch;
+
+/* 一个色块：实心的圆点；选中的那个外面多一圈描边 */
+static void paint_swatch(cui_ctx *ui, cui_rect r, void *user) {
+    const afe_swatch *d = user;
+    cui_vec2 c = { r.x + r.w * 0.5f, r.y + r.h * 0.5f };
+    float rad = r.w * 0.5f - 3.0f;
+    if (d->selected) {
+        cui_draw_circle(ui, c, rad, cui_color_of(ui, CUI_COLOR_FOREGROUND));
+        cui_draw_circle(ui, c, rad - 1.5f, cui_color_of(ui, CUI_COLOR_BACKGROUND));
+        rad -= 3.5f;
+    }
+    cui_draw_circle(ui, c, rad, d->color);
+}
+
+static void appearance_section(cui_ctx *ui, afe_app *a) {
+    cui_label(ui, "外观");
+    /* 明暗：跟着系统走，或者固定成浅色、深色。一选马上就换，整个窗口连这个设置框一起换 */
+    static const char *const modes[] = { "跟随系统", "浅色", "深色" };
+    static const char *const mode_icons[] = { CUI_ICON_MONITOR, CUI_ICON_SUN, CUI_ICON_MOON };
+    int mode = afe_theme_mode(a);
+    if (cui_segmented(ui, "thememode", modes, 3, &mode, .icons = mode_icons)) afe_theme_set(a, mode);
+    if (a->selftest) a->dbg_theme_seg = cui_get_rect(ui, cui_last_id(ui));   /* 自测要去点最后一段 */
+
+    /* 主题色：一排色块，点一个就换。选中的那个外面有描边，右边写着它的名字 */
+    cui_accent cur = afe_theme_accent(a);
+    cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+        for (int i = 0; i < CUI_ACCENT_COUNT; i++) {
+            afe_swatch d = { afe_theme_swatch(ui, (cui_accent)i), i == (int)cur };
+            char id[16];
+            snprintf(id, sizeof id, "accent%d", i);
+            /* focusable：Tab 能走到色块上，回车或空格选它 */
+            cui_canvas_result r = cui_canvas_ex(ui, id, CUI_PX(28), CUI_PX(28), paint_swatch, &d, sizeof d,
+                                                &(cui_canvas_opts){ .focusable = true });
+            cui_tooltip(ui, k_accent_label[i]);
+            if (a->selftest) a->dbg_accent[i] = cui_get_rect(ui, cui_last_id(ui));
+            if (r.clicked) afe_theme_set_accent(a, (cui_accent)i);
+        }
+        cui_text(ui, k_accent_label[cur], .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+    }
+}
+
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
     if (!a->dlg_settings) return;
     afe_pane *p = afe_active(a);
@@ -39,6 +88,9 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
          * 现在能滚出来看，底下的「好」一直在 */
         cui_scroll(ui, .id = "setbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 6) {
+                appearance_section(ui, a);      /* 外观：浅色还是深色、主题色 */
+
+                cui_box(ui, .height = CUI_PX(8));
                 cui_label(ui, "在终端中打开");
                 /* 列的是检测到已经装了的终端。点一个，就是把它的默认命令填到下面的命令框里；
                  * 没装的只有"当前选的正是它"时才列出来，免得选了个不存在的却不知道 */

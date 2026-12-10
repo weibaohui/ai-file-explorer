@@ -8,6 +8,7 @@
  *   jobs.c    后台任务：一个任务一个线程，完成后回到界面线程收尾
  *   bookmarks.c 收藏夹（拖到侧栏的文件夹、⌘B 收藏的文件夹，是同一份）的增删和存盘
  *   settings.c 设置的读写（键 = 值的纯文本），也放用户数据文件的公共读写
+ *   theme.c   外观：浅色还是深色、用哪种主题色（存在设置里，改了马上生效）
  *   terminal.c "在终端中打开"用哪个终端：认得哪些、装了哪些、怎么启动
  *   openwith.c 打开方式：这类文件（按扩展名）用哪个应用打开；哪些应用能打开某个文件
  *   session.c 上次开着哪些标签页，下次启动时恢复
@@ -338,6 +339,7 @@ typedef struct afe_openwith {
 
 typedef struct afe_app {
     cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
+    cui_app *ca;                      /* CUI 的应用（窗口、事件循环）。「跟着系统换明暗」的开关在它上面，main.c 建好后记下来（theme.c 用）*/
     afe_pane tabs[AFE_MAX_TABS];
     int tab_count, tab_active;
     uint64_t next_uid;                /* 给新页签发稳定身份 */
@@ -451,6 +453,8 @@ typedef struct afe_app {
     cui_rect dbg_exec;               /* 自测用：看得见的头一个可执行文件，它那个「可执行」徽标上一帧的矩形
                                         * （列表视图里徽标在名称列末尾，图标视图里在名字底下。高为 0 就是这一帧没画出来）*/
     unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
+    cui_rect dbg_theme_seg;          /* 自测用：设置框「外观」里那一段选择器上一帧的矩形（ui_settings.c 每帧重写）*/
+    cui_rect dbg_accent[CUI_ACCENT_COUNT];   /* 自测用：主题色的色块上一帧的矩形，下标同 cui_accent */
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
@@ -671,6 +675,25 @@ const char *afe_settings_get(const afe_app *a, const char *key);   /* 没有这�
 /* 改一项并立刻存盘：已有的覆盖，没有的加在末尾；值为空就把这一项删掉。
  * 表满了存不进去时返回 false（内存里不变） */
 bool afe_settings_set(afe_app *a, const char *key, const char *value);
+
+/* ------------------------------------------------------------------ */
+/* theme.c —— 外观：浅色还是深色、用哪种主题色                           */
+/* ------------------------------------------------------------------ */
+/* 明暗有三种选法。AFE_THEME_SYSTEM 跟着系统走，没设置过的也是它 */
+enum { AFE_THEME_SYSTEM = 0, AFE_THEME_LIGHT, AFE_THEME_DARK, AFE_THEME_COUNT };
+#define AFE_ACCENT_DEFAULT CUI_ACCENT_BLUE    /* 没设置过的主题色 */
+int  afe_theme_mode(const afe_app *a);            /* 设置里选的是哪一种（AFE_THEME_*）*/
+const char *afe_theme_mode_name(int mode);        /* 设置文件里的写法：system / light / dark */
+cui_accent afe_theme_accent(const afe_app *a);    /* 设置里的主题色，没设置过就是 AFE_ACCENT_DEFAULT */
+/* 启动时建窗口用的：明暗，和要不要跟着系统走（main.c 把它们交给 cui_app_create）。
+ * 自测、截图用的 AFE_THEME=light|dark 比设置优先：固定成那一种，也不跟着系统走 */
+cui_theme_mode afe_theme_startup(const afe_app *a, bool *follow_system);
+/* 按设置把外观用上（改了设置以后调）。要在界面画着的时候调：用到的 cui_ctx、cui_app 是 main.c 记在 a->ui、a->ca 上的 */
+void afe_theme_apply(afe_app *a);
+void afe_theme_set(afe_app *a, int mode);         /* 换明暗：马上生效，并且存盘 */
+void afe_theme_set_accent(afe_app *a, cui_accent accent);   /* 换主题色：同上 */
+/* 设置里代表某种主题色的那个色块该画成什么颜色（当前明暗下的）*/
+cui_color afe_theme_swatch(cui_ctx *ui, cui_accent accent);
 
 /* ------------------------------------------------------------------ */
 /* terminal.c —— "在终端中打开"用哪个终端                               */
@@ -981,6 +1004,7 @@ void afe_native_test_show_transparent(void);                      /* 自测。�
 int  afe_native_test_ctrl_taken(void);                          /* 自测：⌃ 点被截下来几次 */
 bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
 bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
+void afe_native_appearance(bool follow_system, bool dark);    /* 应用和窗口自己的外观：交还给系统，或者固定成深色、浅色（theme.c 用）*/
 
 /* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
 /* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），
