@@ -549,6 +549,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET prop_meas=%.0f|%d|%.3f|%.1f\n", a->dbg_props_scan_ms, a->dbg_props_scan_frames,
            a->dbg_props_scan_peak_ms, a->props.dbg_stop_ms);
     printf("SET rename_open=%d\n", a->dlg_rename);
+    printf("SET ql_delete_open=%d\n", a->dlg_ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
     printf("SET reveal=%d\n", a->dbg_argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
@@ -1046,6 +1047,10 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (in_src && frame == 5) { afe_select_all(a); afe_delete(a); }
     } else if (!strcmp(what, "deletego")) {
         if (in_src && frame == 5) { afe_select_by_name(a, "a.txt"); afe_delete(a); }
+        if (frame == 8) afe_delete_confirm(a);
+    } else if (!strcmp(what, "deletefolder")) {
+        /* 选中文件夹 sub 彻底删除：里面的 deeper、inner.txt 都得跟着没 */
+        if (in_src && frame == 5) { afe_select_by_name(a, "sub"); afe_delete(a); }
         if (frame == 8) afe_delete_confirm(a);
     } else if (!strcmp(what, "newfile")) {
         if (in_src && frame == 5) afe_new_file(a);
@@ -2138,13 +2143,14 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
              !strcmp(what, "qlclosefast") || !strcmp(what, "qlwheel") || !strcmp(what, "qlzoom") ||
              !strcmp(what, "qlfast") || !strcmp(what, "qldelete") || !strcmp(what, "qldeletelast") ||
              !strcmp(what, "qldeletehold") || !strcmp(what, "qldeletecmd") || !strcmp(what, "qldeletealt") ||
+             !strcmp(what, "qldeleteperm") || !strcmp(what, "qldeletefolder") ||
              !strcmp(what, "qldeletemulti") || !strcmp(what, "qldeletemoved")) {
         /* AFE_QL_NAME：不看样本，预览起始文件夹里指定的这一项（人眼看真实文件的效果时用）*/
         const char *custom = getenv("AFE_QL_NAME");
         const char *pick = custom ? custom : !strcmp(what, "qlfast") ? "seq0.bmp" :
                            !strcmp(what, "qlimg") || !strcmp(what, "qlwheel") ? "sample.bmp" :
                            !strcmp(what, "qlpdf") || !strcmp(what, "qlpdfkeys") ? "sample.pdf" :
-                           !strcmp(what, "qltext") ? "notes.txt" : !strcmp(what, "qlfolder") ? "sub" :
+                           !strcmp(what, "qltext") ? "notes.txt" : !strcmp(what, "qlfolder") || !strcmp(what, "qldeletefolder") ? "sub" :
                            !strcmp(what, "qlinfo") ? "song.mp3" : !strcmp(what, "qlbad") ? "broken.pdf" : "a.txt";
         if (in_src && !custom && frame == 5) selftest_make_media(in);   /* 造完样本要重新读一遍目录才看得见 */
         if (frame == 6 && !custom) afe_reload(a);
@@ -2192,7 +2198,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             afe_move_cursor(a, 1, true);
         if (in_src && !strcmp(what, "qldeletemulti") && (frame == 100 || frame == 101)) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
         if (in_src && (!strcmp(what, "qldeletecmd") || !strcmp(what, "qldeletealt"))) {
-            /* 按着 ⌘ 按 delete：⌘⌫、⌘del 同 delete 键。⌘⌥⌫ 是彻底删除，不归快速预览，什么都不该动 */
+            /* 按着 ⌘ 按 delete：⌘⌫、⌘del 同 delete 键。⌘⌥⌫ 是彻底删除：只弹出确认框，磁盘不动 */
             bool alt = !strcmp(what, "qldeletealt");
             int mod = alt ? CUI_MOD_PRIMARY | CUI_MOD_ALT : CUI_MOD_PRIMARY;
             cui_key k1 = alt ? CUI_KEY_DELETE : CUI_KEY_BACKSPACE, k2 = alt ? CUI_KEY_BACKSPACE : CUI_KEY_DELETE;
@@ -2208,6 +2214,16 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (!strcmp(what, "qldeletemoved") && frame == 60)     /* 光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是原来那一项 */
             afe_move_cursor(a, 1000000, false);
         if (in_src && !strcmp(what, "qldeletemoved") && (frame == 100 || frame == 101)) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
+        if (in_src && (!strcmp(what, "qldeleteperm") || !strcmp(what, "qldeletefolder"))) {
+            /* ⌘⌥⌫：确认框在第 102 帧左右出来，第 150 帧拿 dbg_del_btn 的矩形去点真的「删除」按钮。
+             * 删完后台任务收尾：面板接着预览挨着的那一项 */
+            int mod = CUI_MOD_PRIMARY | CUI_MOD_ALT;
+            if (frame == 99) cui_input_key(ui, CUI_KEY_NONE, false, mod);
+            if (frame == 100) cui_input_key(ui, CUI_KEY_BACKSPACE, true, mod);
+            if (frame == 101) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);
+            if (frame == 102) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+            selftest_click_rect(ui, a->dbg_del_btn, frame, 150);
+        }
     } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统
@@ -2374,7 +2390,8 @@ int main(int argc, char **argv) {
     /* 输入法的候选窗、系统菜单栏里的菜单是 macOS 按应用自己的外观画的：界面的明暗换了，它们也得跟着换。
      * 要排在 afe_native_init 后面——它记下了窗口 */
     afe_native_appearance(follow_system, theme == CUI_THEME_DARK);
-    /* 常驻状态栏：关窗口只是收起来（默认开着，设置里可以关）。
+    /* 常驻状态栏：右上角一个文件夹图标，关窗口只是收起来；窗口开着时还是普通应用（屏幕顶上是
+     * 本应用的菜单栏），收起来才换成 accessory。默认开着，设置里可以关。
      * 要排在 afe_native_init 后面——它把窗口代理换好了 */
     afe_native_set_resident(afe_resident_on(&app));
 

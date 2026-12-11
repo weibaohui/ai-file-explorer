@@ -213,6 +213,21 @@ static void dialog_delete(cui_ctx *ui, afe_app *a) {
     }
 }
 
+/* 快速预览面板还开着时的那个确认框：删的是正在预览的这一项（面板不会关，确认完接着预览挨着的那一项）。
+ * 按键都在 afe_quicklook_keys 里被拦下归对话框，面板里的快捷键先不响应 */
+static void dialog_ql_delete(cui_ctx *ui, afe_app *a) {
+    afe_ql *q = &a->ql;
+    char desc[256];
+    snprintf(desc, sizeof desc, "将把正在预览的「%s」永久删除。不经过废纸篓，删了就找不回来。", q->name);
+    cui_dialog(ui, "彻底删除", &a->dlg_ql_delete, .width = 440, .description = desc) {
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) a->dlg_ql_delete = false;
+            if (a->selftest) a->dbg_del_btn = cui_get_rect(ui, cui_make_id(ui, "删除"));
+            if (cui_button(ui, "删除", .variant = CUI_BUTTON_DANGER)) afe_quicklook_delete_confirm(a);
+        }
+    }
+}
+
 /* 粘贴时撞了名字：列出前几个同名的，让用户选跳过、保留两者还是替换 */
 static void dialog_conflict(cui_ctx *ui, afe_app *a) {
     afe_transfer *t = a->pend_transfer;
@@ -269,6 +284,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, "Enter", "打开（双击同效）");
                 shortcut_row(ui, "空格 / " K_CMD "Y", "快速预览（面板开着时方向键换项目）");
                 shortcut_row(ui, "Delete", "快速预览的面板里：正在看的这一项移到废纸篓");
+                shortcut_row(ui, K_OPT K_CMD "⌫", "快速预览的面板里：正在看的这一项彻底删除（弹确认框）");
                 shortcut_row(ui, K_OPT "空格", "选中 / 取消选中光标所在的项目");
                 shortcut_row(ui, K_CMD "A / Esc", "全选 / 取消选择");
                 shortcut_row(ui, K_CMD "1 / " K_CMD "2", "列表视图 / 图标视图");
@@ -329,6 +345,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dlg_goto)       dialog_goto(ui, a);
     if (a->dlg_trash)      dialog_trash(ui, a);
     if (a->dlg_delete)     dialog_delete(ui, a);
+    if (a->dlg_ql_delete)  dialog_ql_delete(ui, a);
     if (a->dlg_conflict)   dialog_conflict(ui, a);
     if (a->dlg_shortcuts)  dialog_shortcuts(ui, a);
     if (a->dlg_about)      dialog_about(ui, a);

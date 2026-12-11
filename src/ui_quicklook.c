@@ -345,6 +345,7 @@ static void footer(cui_ctx *ui, afe_app *a) {
             hint(ui, "↑ ↓ ← →", "换一项");
         }
         hint(ui, "Delete", "移到废纸篓");
+        hint(ui, K_OPT K_CMD "⌫", "彻底删除");
         cui_spacer(ui);
     }
 }

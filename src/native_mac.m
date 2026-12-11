@@ -4,6 +4,10 @@
  *   屏幕顶部的系统菜单栏：菜单里有什么由 menu.c 用 C 描述，每个菜单在打开之前重新问一遍，
  *   选中一项就回调 menu.c。窗口里原来那一行菜单去掉了，省出一行来。
  *
+ *   常驻状态栏：右上角一个文件夹图标，左键开/收主窗口，右键弹一个小菜单（开/收窗口、设置…、
+ *   退出）。应用的身份跟着主窗口走：窗口开着就是普通应用（屏幕顶上是本应用的菜单栏），收起来
+ *   才算 accessory（程序坞里不放图标、菜单栏也收掉）。
+ *
  *   没有标题栏的窗口：内容一直画到窗口最上面，红黄绿三个按钮浮在内容上（ui_shell.c 给它们
  *   让出一块地方，工具栏排在右边）。按在那一行的空白处，就把这一下鼠标交给系统去拖窗口。
  *
@@ -287,6 +291,10 @@ static void install_ctrl_click(void) {
     (void)sender;
     hide_resident_window();
 }
+- (void)openSettings:(id)sender {
+    if (!g_window.isKeyWindow || !NSApp.isActive) [self showWindow:sender];
+    afe_menu_perform(AFE_M_SETTINGS);
+}
 - (void)showMenu:(NSStatusBarButton *)button event:(NSEvent *)event {
     NSMenu *menu = [[NSMenu alloc] init];
     bool visible = g_window.isVisible && !g_window.isMiniaturized;
@@ -294,6 +302,8 @@ static void install_ctrl_click(void) {
                                         action:visible ? @selector(hideWindow:) : @selector(showWindow:)
                                  keyEquivalent:@""];
     window.target = self;
+    NSMenuItem *settings = [menu addItemWithTitle:@"设置…" action:@selector(openSettings:) keyEquivalent:@""];
+    settings.target = self;
     [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *quit = [menu addItemWithTitle:@"退出 FileExplorer" action:@selector(terminate:) keyEquivalent:@""];
     quit.target = NSApp;
@@ -327,7 +337,7 @@ void afe_native_set_resident(bool on) {
             b.target = (g_status_target = [[AfeStatusTarget alloc] init]);   /* target 是 weak，自己持有 */
             b.action = @selector(clicked:);
             [b sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
-            b.toolTip = @"FileExplorer";
+            b.toolTip = @"FileExplorer（左键开/收主窗口，右键菜单）";
         } else if (!on && g_status) {
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status];
             g_status = nil;

@@ -417,7 +417,7 @@ typedef struct afe_app {
     bool session_dirty;               /* 开着的标签页变了，session 还没存盘 */
 
     /* 对话框 */
-    bool dlg_new_folder, dlg_new_file, dlg_rename, dlg_trash, dlg_delete, dlg_conflict, dlg_shortcuts, dlg_about;
+    bool dlg_new_folder, dlg_new_file, dlg_rename, dlg_trash, dlg_delete, dlg_ql_delete, dlg_conflict, dlg_shortcuts, dlg_about;
     bool dlg_settings;
     bool dlg_goto;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
     bool dlg_props;                  /* 「属性」面板（ui_props.c）*/
@@ -559,6 +559,7 @@ typedef struct afe_delete_req {
     char **paths;  int count;
     uint64_t pane_uid;            /* 完成后要刷新的页签 */
     afe_name_list select;         /* 删完按它恢复选中项（都找不到了就选中同一位置上的那一项）*/
+    bool ql;                      /* 快速预览里发起的：删完让面板接着预览挨着的那一项，提示条里写上名字 */
     int ok, failed;
     char error[512];
 } afe_delete_req;
@@ -987,6 +988,8 @@ void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
 void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */
 void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
 void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
+void afe_quicklook_delete(afe_app *a);          /* 快速预览里 ⌥⌘⌫：彻底删除正在预览的这一项，先弹确认框 */
+void afe_quicklook_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
 void afe_copy_path(afe_app *a);       /* 把路径当文本拷进系统剪贴板（⌥⌘C）*/
 void afe_reveal(afe_app *a);
 void afe_reveal_path(afe_app *a, const char *path);   /* 在访达中显示指定的路径 */
@@ -1113,9 +1116,10 @@ bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不
 bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
 void afe_native_appearance(bool follow_system, bool dark);    /* 应用和窗口自己的外观：交还给系统，或者固定成深色、浅色（theme.c 用）*/
 
-/* 常驻系统状态栏：关掉窗口（红按钮、⌘W 关到最后一页）只是收起来。
- * 左键点状态栏图标切换窗口，右键菜单可以退出。窗口打开时显示应用菜单。 */
-void afe_native_set_resident(bool on);                        /* 开或关（换应用的激活策略，加减状态栏图标），settings.c 的开关实时调它 */
+/* 常驻系统状态栏：右上角一个文件夹图标，关掉窗口（红按钮、⌘W 关到最后一页）只是收起来，
+ * 图标左键调出或收起主窗口，右键弹小菜单（开/收窗口、设置…、退出）；⌘Q 和菜单里的退出照旧
+ * 是真退出。应用的身份跟着主窗口走：开着是普通应用（菜单栏在），收起来才算 accessory */
+void afe_native_set_resident(bool on);                        /* 开或关（加减状态栏图标；应用的身份跟着主窗口走：开着 Regular、收起 Accessory），settings.c 的开关实时调它 */
 bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
 bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
 bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
