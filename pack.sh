@@ -2,8 +2,8 @@
 # pack.sh —— 把编译好的可执行文件组装成可以直接双击运行的 .app，打成 zip
 #
 # 本地和 GitHub Actions 都用它打包。产物在 dist/ 里：
-#   dist/ai-file-explorer.app                          双击就能跑
-#   dist/ai-file-explorer-<ref>-<架构>.zip             发出去的包
+#   dist/FileExplorer.app                          双击就能跑
+#   dist/FileExplorer-<ref>-<架构>.zip             发出去的包
 #
 # 用法:
 #   ./pack.sh                       # 打包 build/ai-file-explorer
@@ -45,7 +45,7 @@ case "$(lipo -archs "$BIN")" in
   *)       ARCH=unknown ;;
 esac
 
-APP=dist/ai-file-explorer.app
+APP=dist/FileExplorer.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
 cp "$BIN" "$APP/Contents/MacOS/ai-file-explorer"
@@ -58,8 +58,8 @@ sed "s/__VERSION__/$VER/" assets/Info.plist > "$APP/Contents/Info.plist"
 # 要右键「打开」，或者 xattr -cr 掉 quarantine
 codesign --force --sign - "$APP"
 
-ZIP=dist/ai-file-explorer-$REF-$ARCH.zip
-# --keepParent：zip 里带着 ai-file-explorer.app/ 这层文件夹，解压出来直接拖「应用程序」
+ZIP=dist/FileExplorer-$REF-$ARCH.zip
+# --keepParent：zip 里带着 FileExplorer.app/ 这层文件夹，解压出来直接拖「应用程序」
 ditto -c -k --keepParent --sequesterRsrc "$APP" "$ZIP"
 
 echo "app: $APP"

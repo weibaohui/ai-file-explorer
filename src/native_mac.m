@@ -281,11 +281,11 @@ void afe_native_set_resident(bool on) {
             g_status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
             NSButton *b = g_status.button;
             NSImage *icon = [NSImage imageWithSystemSymbolName:@"folder"
-                                          accessibilityDescription:@"AI 文件浏览器"];
+                                          accessibilityDescription:@"FileExplorer"];
             if (icon) { icon.template = YES; b.image = icon; }
             b.target = (g_status_target = [[AfeStatusTarget alloc] init]);   /* target 是 weak，自己持有 */
             b.action = @selector(clicked:);
-            b.toolTip = @"AI 文件浏览器";
+            b.toolTip = @"FileExplorer";
         } else if (!on && g_status) {
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status];
             g_status = nil;

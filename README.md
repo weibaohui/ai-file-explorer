@@ -1,4 +1,4 @@
-# ai-file-explorer
+# FileExplorer
 
 用 C99 写的 macOS 文件管理器，界面用 [CUI](https://github.com/yappologistic/CUI)（C 语言的即时模式界面库）画。
 
@@ -78,7 +78,7 @@ AI 那一块不用另外装什么：JSON 的解析和生成用 [yyjson](https://
 
 ```sh
 ./pack.sh
-open dist/ai-file-explorer.app
+open dist/FileExplorer.app
 ```
 
 ## 自动构建
@@ -87,11 +87,11 @@ GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Int
 在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；
 打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。
 
-下载 zip 解压后把 ai-file-explorer.app 拖进「应用程序」就能用。构建没有苹果开发者签名（ad-hoc 签名），
+下载 zip 解压后把 FileExplorer.app 拖进「应用程序」就能用。构建没有苹果开发者签名（ad-hoc 签名），
 第一次打开如果被拦，右键点它选「打开」，或者：
 
 ```sh
-xattr -cr /Applications/ai-file-explorer.app
+xattr -cr /Applications/FileExplorer.app
 ```
 
 ## 自测

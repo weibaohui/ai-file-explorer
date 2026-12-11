@@ -73,15 +73,15 @@ jobs:
       # 字体、Info.plist、签名都没问题（stderr 会打出中文字体路径）
       - name: Smoke test (offscreen screenshot)
         run: |
-          ./dist/ai-file-explorer.app/Contents/MacOS/ai-file-explorer \
+          ./dist/FileExplorer.app/Contents/MacOS/ai-file-explorer \
             --hidden --shot smoke.png
           test -s smoke.png
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ai-file-explorer-${{ matrix.name }}
-          path: dist/ai-file-explorer-*.zip
+          name: FileExplorer-${{ matrix.name }}
+          path: dist/FileExplorer-*.zip
           if-no-files-found: error
 
       - name: Upload to GitHub Release (tags only)
@@ -89,7 +89,7 @@ jobs:
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/ai-file-explorer-*
+          file: dist/FileExplorer-*
           tag: ${{ github.ref }}
           release_name: Release ${{ github.ref_name }}
           overwrite: true

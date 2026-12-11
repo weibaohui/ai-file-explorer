@@ -296,7 +296,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
 }
 
 static void dialog_about(cui_ctx *ui, afe_app *a) {
-    cui_dialog(ui, "关于 ai-file-explorer", &a->dlg_about, .width = 460) {
+    cui_dialog(ui, "关于 FileExplorer", &a->dlg_about, .width = 460) {
         cui_column(ui, .width = CUI_FILL, .gap = 10) {
             cui_text(ui, "一个用 C 写的 macOS 文件管理器，界面由 CUI 即时模式库驱动。",
                      .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
