@@ -2374,7 +2374,7 @@ int main(int argc, char **argv) {
     /* 输入法的候选窗、系统菜单栏里的菜单是 macOS 按应用自己的外观画的：界面的明暗换了，它们也得跟着换。
      * 要排在 afe_native_init 后面——它记下了窗口 */
     afe_native_appearance(follow_system, theme == CUI_THEME_DARK);
-    /* 常驻状态栏：程序坞里不放图标、关窗口只是收起来（默认开着，设置里可以关）。
+    /* 常驻状态栏：关窗口只是收起来（默认开着，设置里可以关）。
      * 要排在 afe_native_init 后面——它把窗口代理换好了 */
     afe_native_set_resident(afe_resident_on(&app));
 

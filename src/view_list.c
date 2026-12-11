@@ -206,9 +206,7 @@ void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p) {
         afe_ui_file_area_begin(ui, a);
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                    .justify = CUI_JUSTIFY_CENTER) {
-            if (cui_empty_state(ui, "这个文件夹打不开", .icon = CUI_ICON_TRIANGLE_ALERT,
-                                .description = strerror(p->dir.err), .action = "重试"))
-                afe_reload(a);
+            if (afe_ui_directory_error(ui, a, p->dir.err)) afe_reload(a);
         }
         afe_ui_file_area_end(ui, a, p);
         return;

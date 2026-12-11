@@ -9,6 +9,7 @@
 #include "afe.h"
 #include "ai/ai.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -197,6 +198,27 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 /* 提示条                                                              */
 /* ------------------------------------------------------------------ */
+
+bool afe_ui_directory_error(cui_ctx *ui, afe_app *a, int error) {
+#ifdef __APPLE__
+    if (error == EPERM) {
+        cui_empty_state(ui, "系统拒绝访问这个文件夹", .icon = CUI_ICON_TRIANGLE_ALERT,
+                        .description = "可在系统设置中检查此目录的访问权限。");
+        bool retry = false;
+        cui_row(ui, .gap = 8) {
+            retry = cui_button(ui, "重试");
+            if (cui_button(ui, "打开权限设置…", .variant = CUI_BUTTON_PRIMARY) &&
+                !afe_native_open_disk_access())
+                afe_note(a, "请在系统设置的「隐私与安全性」中检查文件访问权限", CUI_TONE_WARNING);
+        }
+        return retry;
+    }
+#else
+    (void)a;
+#endif
+    return cui_empty_state(ui, "这个文件夹打不开", .icon = CUI_ICON_TRIANGLE_ALERT,
+                           .description = strerror(error), .action = "重试");
+}
 
 void afe_ui_note(cui_ctx *ui, afe_app *a) {
     if (!a->note_pending) return;

@@ -38,9 +38,26 @@ static AfeMenuTarget *g_target = nil;
 static NSMenu *g_services = nil;      /* 「服务」子菜单只能建一次：AppKit 往里面填别家提供的服务 */
 static bool g_ctrl_held;              /* 上一记 ⌃ 点在这里被截了下来：它对应的松开也得在这里收，不然 CUI 以为左键一直按着 */
 static int g_ctrl_taken;             /* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
-static bool g_resident = false;       /* 常驻状态栏：程序坞里不放图标，关窗口只是收起来 */
+static bool g_resident = false;       /* 常驻状态栏：关窗口时收起来，进程继续运行 */
 static NSStatusItem *g_status = nil;  /* 状态栏右上角的那个图标（常驻时才有）*/
 static AfeStatusTarget *g_status_target = nil;   /* 状态栏图标的点击目标（button.target 是弱引用，得自己持有）*/
+static NSPanel *g_access_panel = nil;
+static NSTimer *g_access_position_timer = nil;
+
+static void set_menu_bar_visible(bool visible) {
+    NSApplicationActivationPolicy policy = visible ? NSApplicationActivationPolicyRegular
+                                                    : NSApplicationActivationPolicyAccessory;
+    /* 已是 Regular 时重复设置会干扰 AppKit 菜单快捷键。 */
+    if (NSApp.activationPolicy != policy) [NSApp setActivationPolicy:policy];
+}
+
+static void hide_resident_window(void) {
+    [g_access_position_timer invalidate];
+    g_access_position_timer = nil;
+    [g_access_panel orderOut:nil];
+    [g_window orderOut:nil];
+    set_menu_bar_visible(false);
+}
 
 /* menu.c 的修饰键 ↔ NSEvent 的标志 */
 static NSEventModifierFlags mac_mods(unsigned m) {
@@ -127,10 +144,10 @@ static char kDelegateKey;    /* 代理只被菜单弱引用，挂在菜单上保
     return self;
 }
 - (BOOL)windowShouldClose:(NSWindow *)w {
-    if (g_resident) { [w orderOut:nil]; return NO; }    /* 收进状态栏，程序接着跑 */
+    if (g_resident) { hide_resident_window(); return NO; }
     return [(id)_real windowShouldClose:w];
 }
-- (BOOL)respondsToSelector:(SEL)s { return [_real respondsToSelector:s]; }
+- (BOOL)respondsToSelector:(SEL)s { return s == @selector(windowShouldClose:) || [_real respondsToSelector:s]; }
 - (NSMethodSignature *)methodSignatureForSelector:(SEL)s { return [(id)_real methodSignatureForSelector:s]; }
 - (void)forwardInvocation:(NSInvocation *)inv { [inv invokeWithTarget:_real]; }
 @end
@@ -253,41 +270,63 @@ static void install_ctrl_click(void) {
     }];
 }
 
-/* 状态栏图标的点击目标：窗口开着而且是最前面的，收起来；否则调出来 */
+/* 状态栏图标左键切换窗口，右键显示操作菜单。 */
 @interface AfeStatusTarget : NSObject
 @end
 @implementation AfeStatusTarget
-- (void)clicked:(id)sender {
+- (void)showWindow:(id)sender {
     (void)sender;
-    NSWindow *w = g_window;
-    if (!w) return;
-    if (w.isVisible && w.isKeyWindow) { [w orderOut:nil]; return; }
+    if (!g_window) return;
+    set_menu_bar_visible(true);
+    if (g_window.isMiniaturized) [g_window deminiaturize:nil];
+    [g_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
-    [w makeKeyAndOrderFront:nil];
     if (g_app && g_app->ui) cui_request_redraw(g_app->ui);    /* 藏了一阵的窗口，回来先画一帧 */
+}
+- (void)hideWindow:(id)sender {
+    (void)sender;
+    hide_resident_window();
+}
+- (void)showMenu:(NSStatusBarButton *)button event:(NSEvent *)event {
+    NSMenu *menu = [[NSMenu alloc] init];
+    bool visible = g_window.isVisible && !g_window.isMiniaturized;
+    NSMenuItem *window = [menu addItemWithTitle:visible ? @"收起文件管理器" : @"打开文件管理器"
+                                        action:visible ? @selector(hideWindow:) : @selector(showWindow:)
+                                 keyEquivalent:@""];
+    window.target = self;
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *quit = [menu addItemWithTitle:@"退出 FileExplorer" action:@selector(terminate:) keyEquivalent:@""];
+    quit.target = NSApp;
+    [NSMenu popUpContextMenu:menu withEvent:event forView:button];
+}
+- (void)clicked:(NSStatusBarButton *)button {
+    NSEvent *event = NSApp.currentEvent;
+    if (event.type == NSEventTypeRightMouseUp ||
+        (event.type == NSEventTypeLeftMouseUp && (event.modifierFlags & NSEventModifierFlagControl))) {
+        [self showMenu:button event:event];
+    } else if (g_window.isVisible && !g_window.isMiniaturized && g_window.isKeyWindow && NSApp.isActive) {
+        [self hideWindow:button];
+    } else {
+        [self showWindow:button];
+    }
 }
 @end
 
-/* 开或关常驻。开：应用换成就算 accessory 的激活策略（程序坞里不放图标、系统菜单栏里也不显示
- * 本应用的菜单，快捷键照旧走 SetMainMenu 装进去的那套主菜单），状态栏右上角加一个文件夹图标；
- * 关：换回普通应用，图标拿掉。设置里的开关（state.c 的 afe_set_resident）实时调它 */
+/* 常驻时保留状态栏图标，窗口收起后切为后台应用；显示窗口时保留应用菜单。 */
 void afe_native_set_resident(bool on) {
     @autoreleasepool {
         if (!NSApp) return;
         g_resident = on;
-        /* 只在真的要换的时候才调 setActivationPolicy：对一个本来就是 Regular 的应用再设一次
-         * Regular，AppKit 会打乱主菜单的状态，⌘ 组合键就认不到菜单项了（nkeyclose 踩过）*/
-        NSApplicationActivationPolicy want = on ? NSApplicationActivationPolicyAccessory
-                                                : NSApplicationActivationPolicyRegular;
-        if (NSApp.activationPolicy != want) [NSApp setActivationPolicy:want];
+        set_menu_bar_visible(!on || g_window.isVisible || g_window.isMiniaturized);
         if (on && !g_status) {
             g_status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
-            NSButton *b = g_status.button;
+            NSStatusBarButton *b = g_status.button;
             NSImage *icon = [NSImage imageWithSystemSymbolName:@"folder"
                                           accessibilityDescription:@"FileExplorer"];
             if (icon) { icon.template = YES; b.image = icon; }
             b.target = (g_status_target = [[AfeStatusTarget alloc] init]);   /* target 是 weak，自己持有 */
             b.action = @selector(clicked:);
+            [b sendActionOn:NSEventMaskLeftMouseUp | NSEventMaskRightMouseUp];
             b.toolTip = @"FileExplorer";
         } else if (!on && g_status) {
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status];
@@ -301,14 +340,178 @@ void afe_native_set_resident(bool on) {
  * 这一下不用退出；不常驻返回 false，menu.c 照旧 cui_app_quit */
 bool afe_native_resident_close_last(void) {
     if (!g_resident || !g_window) return false;
-    [g_window orderOut:nil];
+    hide_resident_window();
     return true;
 }
 
 bool afe_native_window_visible(void) { return g_window.isVisible; }
 
-/* 自测：常驻的原生这头换过去了没有（状态栏图标在、激活策略换过）*/
+/* 自测：常驻时状态栏图标有没有装上。 */
 bool afe_native_test_resident_active(void) { return g_resident && g_status != nil; }
+
+/* 系统设置接收用户拖入的 .app 文件 URL。 */
+@interface AfeAccessIcon : NSImageView <NSDraggingSource>
+@property (nonatomic, strong) NSURL *appURL;
+@end
+
+@implementation AfeAccessIcon
+- (void)mouseDown:(NSEvent *)event {
+    NSDraggingItem *item = [[NSDraggingItem alloc] initWithPasteboardWriter:self.appURL];
+    [item setDraggingFrame:self.bounds contents:self.image];
+    [self beginDraggingSessionWithItems:@[item] event:event source:self];
+}
+
+- (NSDragOperation)draggingSession:(NSDraggingSession *)session
+ sourceOperationMaskForDraggingContext:(NSDraggingContext)context {
+    (void)session;
+    return context == NSDraggingContextOutsideApplication ? NSDragOperationCopy : NSDragOperationNone;
+}
+
+- (void)resetCursorRects {
+    [self addCursorRect:self.bounds cursor:NSCursor.openHandCursor];
+}
+@end
+
+static NSPanel *make_access_panel(NSURL *appURL, bool can_drag) {
+    NSPanel *panel = [[NSPanel alloc] initWithContentRect:NSMakeRect(0, 0, 320, 175)
+                                               styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
+                                                         NSWindowStyleMaskNonactivatingPanel
+                                                 backing:NSBackingStoreBuffered defer:NO];
+    panel.title = @"FileExplorer 文件访问";
+    panel.releasedWhenClosed = NO;
+    panel.floatingPanel = YES;
+    panel.hidesOnDeactivate = NO;
+    panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace;
+
+    NSStackView *stack = [NSStackView stackViewWithViews:@[]];
+    stack.orientation = NSUserInterfaceLayoutOrientationVertical;
+    stack.alignment = NSLayoutAttributeCenterX;
+    stack.spacing = 10;
+    stack.edgeInsets = NSEdgeInsetsMake(14, 16, 14, 16);
+    panel.contentView = stack;
+
+    if (can_drag && appURL) {
+        AfeAccessIcon *icon = [[AfeAccessIcon alloc] init];
+        icon.appURL = appURL;
+        NSURL *iconURL = [NSBundle.mainBundle URLForResource:@"AppIcon" withExtension:@"icns"];
+        NSImage *artwork = iconURL ? [[NSImage alloc] initWithContentsOfURL:iconURL] : nil;
+        icon.image = artwork ?: [NSWorkspace.sharedWorkspace iconForFile:appURL.path];
+        icon.imageScaling = NSImageScaleProportionallyUpOrDown;
+        icon.toolTip = @"拖动 FileExplorer 到完全磁盘访问列表";
+        [icon setAccessibilityLabel:@"FileExplorer 应用图标"];
+        [stack addArrangedSubview:icon];
+        [[icon.widthAnchor constraintEqualToConstant:56] setActive:YES];
+        [[icon.heightAnchor constraintEqualToConstant:56] setActive:YES];
+    }
+    NSString *directions = @"在「隐私与安全性」中打开「完全磁盘访问」，用「+」选中 FileExplorer.app。";
+    if (!appURL)
+        directions = @"请从已打包的 FileExplorer.app 启动，再在授权列表中用「+」选中它。";
+    else if (can_drag)
+        directions = @"将上方图标拖到「完全磁盘访问」列表，或用「+」选中 FileExplorer.app。";
+    NSTextField *instructions = [NSTextField wrappingLabelWithString:directions];
+    instructions.alignment = NSTextAlignmentCenter;
+    [stack addArrangedSubview:instructions];
+    [[instructions.widthAnchor constraintEqualToConstant:284] setActive:YES];
+
+    NSTextField *confirm = [NSTextField wrappingLabelWithString:
+        @"确认列表中的 FileExplorer 已开启。按 ⌘Q 完全退出并重开，再访问原文件夹。"];
+    confirm.alignment = NSTextAlignmentCenter;
+    confirm.textColor = NSColor.secondaryLabelColor;
+    [stack addArrangedSubview:confirm];
+    [[confirm.widthAnchor constraintEqualToConstant:284] setActive:YES];
+    [panel setContentSize:NSMakeSize(320, stack.fittingSize.height)];
+    return panel;
+}
+
+/* 只查询窗口位置和属主进程，不读取系统设置窗口的内容。 */
+static NSRect settings_window_frame(void) {
+    NSRunningApplication *settings =
+        [NSRunningApplication runningApplicationsWithBundleIdentifier:@"com.apple.systempreferences"].firstObject;
+    if (!settings) return NSZeroRect;
+    NSArray<NSDictionary *> *windows = CFBridgingRelease(CGWindowListCopyWindowInfo(
+        kCGWindowListOptionOnScreenOnly | kCGWindowListExcludeDesktopElements, kCGNullWindowID));
+    for (NSDictionary *window in windows) {
+        if ([window[(__bridge NSString *)kCGWindowOwnerPID] intValue] != settings.processIdentifier ||
+            [window[(__bridge NSString *)kCGWindowLayer] intValue] != 0) continue;
+        NSDictionary *bounds = window[(__bridge NSString *)kCGWindowBounds];
+        CGRect rect;
+        if (!bounds || !CGRectMakeWithDictionaryRepresentation((__bridge CFDictionaryRef)bounds, &rect) ||
+            rect.size.width < 300 || rect.size.height < 250) continue;
+        /* Core Graphics 从主屏左上角向下计数，AppKit 从主屏左下角向上计数。 */
+        return NSMakeRect(rect.origin.x, NSMaxY(NSScreen.screens.firstObject.frame) - CGRectGetMaxY(rect),
+                          rect.size.width, rect.size.height);
+    }
+    return NSZeroRect;
+}
+
+static NSPoint access_panel_origin(NSRect anchor, NSSize panel, bool beside) {
+    NSScreen *screen = g_window.screen ?: NSScreen.mainScreen;
+    CGFloat largest = 0;
+    for (NSScreen *candidate in NSScreen.screens) {
+        NSRect overlap = NSIntersectionRect(candidate.frame, anchor);
+        CGFloat area = overlap.size.width * overlap.size.height;
+        if (area > largest) { screen = candidate; largest = area; }
+    }
+    NSRect visible = NSInsetRect(screen.visibleFrame, 12, 12);
+    CGFloat x = NSMidX(anchor) - panel.width / 2;
+    CGFloat y = NSMidY(anchor) - panel.height / 2;
+    if (beside) {
+        x = NSMaxX(anchor) + 12;
+        y = NSMaxY(anchor) - panel.height;
+        if (x + panel.width > NSMaxX(visible)) {
+            CGFloat left = NSMinX(anchor) - 12 - panel.width;
+            if (left >= NSMinX(visible)) x = left;
+            else x = NSMaxX(anchor) - panel.width - 12;
+        }
+    }
+    return NSMakePoint(MAX(NSMinX(visible), MIN(x, NSMaxX(visible) - panel.width)),
+                       MAX(NSMinY(visible), MIN(y, NSMaxY(visible) - panel.height)));
+}
+
+static void track_settings_window(void) {
+    [g_access_position_timer invalidate];
+    /* 系统设置冷启动或切换空间时，窗口要稍后才出现。 */
+    NSTimeInterval deadline = NSProcessInfo.processInfo.systemUptime + 2;
+    __block bool placed = false;
+    g_access_position_timer = [NSTimer scheduledTimerWithTimeInterval:0.25 repeats:YES block:^(NSTimer *timer) {
+        if (placed && !g_access_panel.isVisible) {
+            [timer invalidate];
+            g_access_position_timer = nil;
+            return;
+        }
+        NSRect settings = settings_window_frame();
+        bool beside = !NSIsEmptyRect(settings);
+        if (!beside && (placed || NSProcessInfo.processInfo.systemUptime < deadline)) return;
+        NSRect anchor = beside ? settings : g_window.frame;
+        NSPoint origin = access_panel_origin(anchor, g_access_panel.frame.size, beside);
+        if (!NSEqualPoints(origin, g_access_panel.frame.origin)) [g_access_panel setFrameOrigin:origin];
+        if (!placed) {
+            [g_access_panel orderFrontRegardless];
+            placed = true;
+        }
+    }];
+    [g_access_position_timer fire];
+}
+
+bool afe_native_open_disk_access(void) {
+    NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
+    /* macOS 27.3 改用选择应用的授权流程，旧链接会打开「隐私与安全性」首页。 */
+    bool can_drag = ![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 3, 0}];
+    NSString *pane = @"x-apple.systempreferences:com.apple.preference.security";
+    if (@available(macOS 13.0, *)) pane = @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
+    NSURL *privacy = [NSURL URLWithString:pane];
+    NSURL *settings = [NSURL URLWithString:[pane stringByAppendingString:@"?Privacy_AllFiles"]];
+    bool opened = can_drag && [workspace openURL:settings];
+    if (!opened && ![workspace openURL:privacy]) return false;
+
+    if (!g_access_panel) {
+        NSURL *bundle = NSBundle.mainBundle.bundleURL;
+        NSURL *appURL = [bundle.pathExtension.lowercaseString isEqualToString:@"app"] ? bundle : nil;
+        g_access_panel = make_access_panel(appURL, can_drag);
+    }
+    track_settings_window();
+    return true;
+}
 
 bool afe_native_init(cui_app *ca, afe_app *a) {
     @autoreleasepool {
