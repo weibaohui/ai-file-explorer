@@ -39,7 +39,6 @@
 
 #define SKILL_CONTENT_MAX (256u << 10)   /* 发给模型的正文最多这么多字节 */
 #define SKILL_MAX 12                     /* 最多加载这么多个技能（与 afe_ai 里的数组一致）*/
-#define SKILL_TPL_MAX 8192               /* user 模板上限（字节），和 SKILL.md 一样；截断不切汉字 */
                                        /* 正文读不出来/像二进制时，{{content}}（和默认消息）用的说明 */
 #define SKILL_NO_TEXT "（这个文件的正文读不出来，只能看到上面的信息）"
 
