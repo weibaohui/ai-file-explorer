@@ -1554,8 +1554,51 @@ else
     printf '把用户给的文件转换成 Markdown 文档，只输出转换结果。\n' > "$SKILLS/convert-md/SKILL.md"
     out=$(airun skillrun)
     check "$(setting "$out" ai.skills)" "1" "skills 文件夹里的技能加载成了「AI 智能操作」的菜单项"
+    check "$(setting "$out" ai.skillout0)" "sibling" "没写 output 的老式技能：转储里也带着去向，按 sibling 处理"
+    check "$(setting "$out" ai.skillutpl0)" "-" "没写 user 模板的老式技能：转储里就是没有（不报默认模板）"
     [ -f "$AISRC/b.md" ] && ok "转换生成了 b.md（右键 b.txt 走真的菜单路径）" || bad "没有生成 b.md"
     grep -q "转换结果" "$AISRC/b.md" && ok "b.md 的内容就是模型回答的那份 Markdown" || bad "b.md 的内容不对"
+
+
+    # 新字段一：manifest 的 "user"（user 模板）+ "output":"clipboard"。假模型换 mock-echo
+    # （把收到的 user 消息原样带回答案里）：剪贴板里的就是它，正好断言「发给模型的就是渲染后的
+    # 模板」。剪贴板不落盘，文件夹里不该多出 .md。模板里故意留一个认不得的 {{mystery}}，
+    # 断言它原样保留；{{filename}} {{ext}} {{size}} {{content}} 都得换成真值
+    make_ai; ai_settings mock-echo; mockclear
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/to-clipboard"
+    printf '{"name":"摘出要点","accept":["*"],"user":"请处理文件 {{filename}}（扩展名 {{ext}}，{{size}}）：\\n{{content}}\\n没写过的占位符 {{mystery}} 原样保留。","output":"clipboard"}\n' > "$SKILLS/to-clipboard/manifest.json"
+    printf '把文件里的要点整理成一段话。\n' > "$SKILLS/to-clipboard/SKILL.md"
+    out=$(airun skillclip)
+    check "$(setting "$out" ai.skills)" "1" "带 user 模板的技能也加载成了菜单项"
+    check "$(setting "$out" ai.skillout0)" "clipboard" "转储里带上了 output 的值"
+    utpl=$(setting "$out" ai.skillutpl0)
+    case "$utpl" in ''|'-'|*[!0-9]*) bad "user 模板在转储里只报长度（实际「${utpl}」）";; *) ok "user 模板在转储里只报长度（${utpl} 字节），不抄内容";; esac
+    check "$(note_of "$out")" "已复制到剪贴板" "完成通知说的是「已复制到剪贴板」"
+    if [ -f "$AISRC/b.md" ]; then bad "output=clipboard 落盘了：源文件旁边出现了 b.md"; else ok "output=clipboard 不落盘：源文件旁边没有 b.md"; fi
+    check "$(sorted "$AISRC")" "$AI_FILES" "文件夹原样：一个文件都没多"
+    mockbody 1 | grep -Fq "请处理文件 b.txt（扩展名 txt，6 字节）：" && ok "发给模型的就是渲染后的模板（文件名、扩展名、大小都换了进去）" || bad "假模型收到的不是渲染后的模板"
+    mockbody 1 | grep -Fq 'bravo' && ok "{{content}} 换成了文件正文" || bad "{{content}} 没换成文件正文"
+    mockbody 1 | grep -Fq '{{mystery}}' && ok "认不得的占位符原样发给了模型" || bad "认不得的占位符被改掉了"
+    if mockbody 1 | grep -Fq '{{content}}'; then bad "{{content}} 没换掉，原样发出去了"; else ok "占位符本身没有漏出去"; fi
+    if mockbody 1 | grep -Fq '文件名：'; then bad "写了 user 模板还在发默认消息的那套字样"; else ok "写了 user 模板就不再发默认消息"; fi
+    expect=$(printf '请处理文件 b.txt（扩展名 txt，6 字节）：\nbravo\n\n没写过的占位符 {{mystery}} 原样保留。')
+    clip=$(pbpaste 2>/dev/null)
+    check "$clip" "$expect" "剪贴板里就是假模型的回答（收到的 user 消息原样带回，一字不差）"
+
+    # 新字段二：{{content}} 的二进制语义。模板技能遇上二进制文件：不装作读过，{{content}}
+    # 换成那句说明文字；没写 output 照旧按 sibling 落成旁边的 .md（mock-echo 把收到的 user
+    # 消息原样带回，所以 .md 的内容就是渲染后的模板，好核对）
+    make_ai; ai_settings mock-echo; mockclear
+    printf 'a\001b\002c' > "$AISRC/blob.bin"
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/binprobe"
+    printf '{"name":"看看这是什么","accept":["*"],"user":"看 {{filename}}：{{content}}（占位 {{mystery}}）"}\n' > "$SKILLS/binprobe/manifest.json"
+    printf '说一说这个文件是什么。\n' > "$SKILLS/binprobe/SKILL.md"
+    out=$(airun skillbin)
+    check "$(setting "$out" ai.skillout0)" "sibling" "没写 output 的技能按 sibling 处理（转储里带着）"
+    check "$(note_of "$out")" "已生成 blob.md" "二进制文件也转换：回答照旧落在旁边的 blob.md"
+    mockbody 1 | grep -Fq "看 blob.bin：（这个文件的正文读不出来，只能看到上面的信息）（占位 {{mystery}}）" && ok "{{content}} 换成了那句说明文字，二进制的字节一个没发" || bad "二进制的 {{content}} 没换成说明文字"
+    if mockbody 1 | grep -Fq 'u0001'; then bad "二进制的字节还是跟着发出去了"; else ok "二进制的字节一个都没发出去"; fi
+    grep -Fq "（这个文件的正文读不出来，只能看到上面的信息）" "$AISRC/blob.md" && ok "blob.md 里就是渲染后的模板（模型的回答）" || bad "blob.md 的内容不对"
 
 
     echo "  撤销：倒着改回去，一个不少"

@@ -15,6 +15,9 @@
  *
  *   收藏夹的管理窗口（ui_bookmarks.c）里「添加…」「更改…」：弹出系统的选择框挑一个文件夹。
  *
+ *   技能的回答进剪贴板（ai_skill.c 的 output=clipboard）：NSPasteboard 写一段字符串，
+ *   非苹果平台走 native_none.c 的空实现（一调就报失败）。
+ *
  *   外观（theme.c）：界面换成浅色或深色的时候，把应用和窗口自己的外观也设过去。
  *
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
@@ -490,6 +493,17 @@ void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *pat
         };
         if (g_window) [panel beginSheetModalForWindow:g_window completionHandler:finish];
         else [panel beginWithCompletionHandler:finish];
+    }
+}
+
+/* 技能的回答进剪贴板（ai_skill.c 的 output=clipboard，界面线程上调）：往系统剪贴板放一段文本 */
+bool afe_native_clipboard_set(const char *text) {
+    @autoreleasepool {
+        if (!text) return false;
+        NSPasteboard *pb = [NSPasteboard generalPasteboard];
+        [pb clearContents];
+        /* 正文不是合法的 UTF-8 时 stringWithUTF8String 给 nil，setString 就返回 NO：照实报失败 */
+        return [pb setString:[NSString stringWithUTF8String:text] forType:NSPasteboardTypeString] == YES;
     }
 }
 

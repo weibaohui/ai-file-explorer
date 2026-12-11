@@ -33,6 +33,9 @@
  *   mock-429 / mock-500  状态码是这些
  *   mock-baseerr         状态码 200，错误写在 base_resp 里（MiniMax 自己的错法）
  *   mock-redirect        302，想让程序跳到别的地址去
+ *   mock-md             给声明式技能用的：回答是一份纯 Markdown 正文
+ *   mock-echo           也给声明式技能用的：把收到的 user 消息原样带回答案里——
+ *                        自测好断言「发给模型的就是渲染后的模板」（从剪贴板、生成的 .md 里对答案）
  *   mock-slow            睡 6 秒再回答，对方先断了就提前收手（测超时、取消）
  *   别的                 同 mock-ok
  *
@@ -259,6 +262,38 @@ static void respond(int fd, int status, const char *body, const char *extra) {
     (void)write_all(fd, body, strlen(body));
 }
 
+/* 从请求正文里把 user 那条消息抽出来（声明式技能的对答案用）。messages 里 user 排在 system
+ * 后面，取最后一个 "content":"；字符串的边界按 JSON 的规矩认：反斜杠护住的引号不算到头，
+ * 路上的转义顺手还原。找不到返回 false */
+static bool user_message_of(const char *body, char *out, size_t cap) {
+    const char *p = NULL;
+    for (const char *q = body; (q = strstr(q, "\"content\":\"")) != NULL; q++) p = q + 11;
+    if (!p) return false;
+    size_t o = 0;
+    for (; *p && o + 1 < cap; p++) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            switch (*p) {
+            case 'n': out[o++] = '\n'; break;
+            case 't': out[o++] = '\t'; break;
+            case 'r': out[o++] = '\r'; break;
+            case 'b': out[o++] = '\b'; break;
+            case 'f': out[o++] = '\f'; break;
+            case 'u': {                               /* \uXXXX：测试用不着，写个问号占位 */
+                int k = 0;
+                while (k < 4 && p[1] && o + 1 < cap) { p++; k++; }
+                out[o++] = '?';
+                break;
+            }
+            default: out[o++] = *p;                   /* "、\\、\/ 都落在这里 */
+            }
+        } else if (*p == '"') break;                  /* 没护住的引号：消息到头了 */
+        else out[o++] = *p;
+    }
+    out[o] = 0;
+    return true;
+}
+
 static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
     struct timeval tv = { 30, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -311,6 +346,9 @@ static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
     snprintf(path, sizeof path, "%s/%d.json", logdir, seq);
     FILE *f = fopen(path, "w");
     if (f) { fwrite(body, 1, body_len, f); fclose(f); }
+    /* user 那条消息要趁转义还在的时候抽出来：files_in 马上会把 body 里的转义就地还原 */
+    static char echo_user[1u << 19];
+    bool have_user = user_message_of(body, echo_user, sizeof echo_user);
     file_item files[MAX_FILES];
     int nf = files_in(body, files, MAX_FILES);
     fprintf(log, "#%d model=%s auth=%s len=%zu files=%d\n", seq, model, auth[0] ? "yes" : "no", body_len, nf);
@@ -319,7 +357,11 @@ static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
     const char *key = auth;                   /* Bearer 后面那一段 */
     if (!strncasecmp(key, "Bearer ", 7)) key += 7;
     char plan[1u << 18];
-    make_plan(plan, sizeof plan, model, files, nf, key);
+    if (!strcmp(model, "mock-echo")) {                /* 声明式技能：答案就是收到的 user 消息 */
+        snprintf(plan, sizeof plan, "%s", have_user ? echo_user : "（mock-echo 没认出 user 消息）");
+    } else {
+        make_plan(plan, sizeof plan, model, files, nf, key);
+    }
     if (!strcmp(model, "mock-blank")) {
         respond(fd, 200, "{\"id\":\"mock\",\"choices\":[{\"index\":0,\"message\":{\"role\":\"assistant\","
                          "\"content\":\"\"},\"finish_reason\":\"stop\"}]}", NULL);
