@@ -221,19 +221,23 @@ static void print_rect(const char *name, cui_rect r) { printf("SET %s=%.0f %.0f 
 
 /* 自测：在标题栏那一行上的几个地方各按一下鼠标，记下哪些算空白处（该拖窗口的）。
  * 从低位到高位：红黄绿按钮底下、工具栏上、过滤框上、设置按钮上、过滤框和设置按钮之间、
- * 这一行的最右边、这一行的下面（标签栏）、最左边 */
+ * 这一行的最右边、这一行的下面（标签栏）、最左边、红黄绿按钮组中央 */
 static void selftest_title_hits(afe_app *a) {
     cui_rect r = a->title.row, tools = a->title.tools, s = a->title.search, g = a->title.gear;
+    cui_rect lights;
+    bool has_lights = afe_native_lights(&lights);
     float mid = r.y + r.h * 0.5f;
     float edge = r.x + r.w - 4;
-    a->dbg_title = (afe_native_test_blank(34, 14) ? 1 : 0) |
+    a->dbg_title = (afe_native_test_blank(34, r.y + r.h - 4) ? 1 : 0) |
                    (afe_native_test_blank(tools.x + tools.w * 0.5f, tools.y + tools.h * 0.5f) ? 2 : 0) |
                    (afe_native_test_blank(s.x + s.w * 0.5f, s.y + s.h * 0.5f) ? 4 : 0) |
                    (afe_native_test_blank(g.x + g.w * 0.5f, g.y + g.h * 0.5f) ? 8 : 0) |
                    (afe_native_test_blank((s.x + s.w + g.x) * 0.5f, mid) ? 16 : 0) |
                    (afe_native_test_blank(edge, mid) ? 32 : 0) |
                    (afe_native_test_blank(edge, r.y + r.h + 4) ? 64 : 0) |
-                   (afe_native_test_blank(2, mid) ? 128 : 0);
+                   (afe_native_test_blank(2, mid) ? 128 : 0) |
+                   (has_lights && afe_native_test_blank(lights.x + lights.w * 0.5f,
+                                                       lights.y + lights.h * 0.5f) ? 256 : 0);
 }
 
 /* 自测：右键点第 tab 个标签页，等菜单出来（第 200 帧），把鼠标挪到「跳转到收藏的文件夹」上，级联菜单就展开了 */
