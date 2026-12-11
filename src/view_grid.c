@@ -90,8 +90,7 @@ void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                    .justify = CUI_JUSTIFY_CENTER) {
             if (p->dir.err)
-                retry = cui_empty_state(ui, "这个文件夹打不开", .icon = CUI_ICON_TRIANGLE_ALERT,
-                                         .description = strerror(p->dir.err), .action = "重试");
+                retry = afe_ui_directory_error(ui, a, p->dir.err);
             else if (p->loading)
                 cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
                                 .description = "项目很多，或者是网络磁盘；读完会自动出现");

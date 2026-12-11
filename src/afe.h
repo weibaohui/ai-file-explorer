@@ -1123,6 +1123,7 @@ void afe_native_set_resident(bool on);                        /* 开或关（加
 bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
 bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
 bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
+bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导 */
 
 /* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */
 void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path));
@@ -1147,6 +1148,7 @@ void afe_ui_status(cui_ctx *ui, afe_app *a);          /* ui_status.c：状态栏
                                                        * 由 afe_ui_status_bar 在状态栏里、靠右的那一头调用 */
 void afe_ui_sidebar(cui_ctx *ui, afe_app *a);
 void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p);
+bool afe_ui_directory_error(cui_ctx *ui, afe_app *a, int error); /* 返回用户是否点了重试 */
 void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
