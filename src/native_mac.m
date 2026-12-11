@@ -4,6 +4,10 @@
  *   屏幕顶部的系统菜单栏：菜单里有什么由 menu.c 用 C 描述，每个菜单在打开之前重新问一遍，
  *   选中一项就回调 menu.c。窗口里原来那一行菜单去掉了，省出一行来。
  *
+ *   常驻状态栏：右上角一个文件夹图标，左键开/收主窗口，右键弹一个小菜单（开/收窗口、设置…、
+ *   退出）。应用的身份跟着主窗口走：窗口开着就是普通应用（屏幕顶上是本应用的菜单栏），收起来
+ *   才算 accessory（程序坞里不放图标、菜单栏也收掉）。
+ *
  *   没有标题栏的窗口：内容一直画到窗口最上面，红黄绿三个按钮浮在内容上（ui_shell.c 给它们
  *   让出一块地方，工具栏排在右边）。按在那一行的空白处，就把这一下鼠标交给系统去拖窗口。
  *
@@ -35,9 +39,21 @@ static AfeMenuTarget *g_target = nil;
 static NSMenu *g_services = nil;      /* 「服务」子菜单只能建一次：AppKit 往里面填别家提供的服务 */
 static bool g_ctrl_held;              /* 上一记 ⌃ 点在这里被截了下来：它对应的松开也得在这里收，不然 CUI 以为左键一直按着 */
 static int g_ctrl_taken;             /* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
-static bool g_resident = false;       /* 常驻状态栏：程序坞里不放图标，关窗口只是收起来 */
+static bool g_resident = false;       /* 常驻状态栏：关窗口只是收起来，图标留在右上角 */
 static NSStatusItem *g_status = nil;  /* 状态栏右上角的那个图标（常驻时才有）*/
 static AfeStatusTarget *g_status_target = nil;   /* 状态栏图标的点击目标（button.target 是弱引用，得自己持有）*/
+static id g_status_monitor = nil;     /* 右键状态栏图标弹菜单的本地监视器（常驻时才有）*/
+
+/* 常驻时应用的身份跟着主窗口走：窗口开着就是 Regular（程序坞有图标，屏幕顶上是本应用的菜单栏，
+ * ⌘ 快捷键也归它），收进状态栏就是 Accessory（两样都收掉，只剩右上角的图标）。不常驻就一直是
+ * Regular。只在真的要换的时候才调 setActivationPolicy：对一个本来就是 Regular 的应用再设一次
+ * Regular，AppKit 会打乱主菜单的状态，⌘ 组合键就认不到菜单项了（nkeyclose 踩过）*/
+static void sync_activation_policy(void) {
+    if (!NSApp) return;
+    NSApplicationActivationPolicy want = (g_resident && g_window && !g_window.isVisible)
+        ? NSApplicationActivationPolicyAccessory : NSApplicationActivationPolicyRegular;
+    if (NSApp.activationPolicy != want) [NSApp setActivationPolicy:want];
+}
 
 /* menu.c 的修饰键 ↔ NSEvent 的标志 */
 static NSEventModifierFlags mac_mods(unsigned m) {
@@ -124,7 +140,7 @@ static char kDelegateKey;    /* 代理只被菜单弱引用，挂在菜单上保
     return self;
 }
 - (BOOL)windowShouldClose:(NSWindow *)w {
-    if (g_resident) { [w orderOut:nil]; return NO; }    /* 收进状态栏，程序接着跑 */
+    if (g_resident) { [w orderOut:nil]; sync_activation_policy(); return NO; }    /* 收进状态栏，程序接着跑 */
     return [(id)_real windowShouldClose:w];
 }
 - (BOOL)respondsToSelector:(SEL)s { return [_real respondsToSelector:s]; }
@@ -250,33 +266,74 @@ static void install_ctrl_click(void) {
     }];
 }
 
-/* 状态栏图标的点击目标：窗口开着而且是最前面的，收起来；否则调出来 */
+/* 状态栏图标的点击目标：左键开/收主窗口，右键弹一个小菜单（开/收窗口、设置…、退出）。
+ * button.target 是弱引用，g_status_target 自己持有它 */
 @interface AfeStatusTarget : NSObject
+- (void)popup:(NSEvent *)e;        /* 右键弹菜单：本地监视器拦下右键后调它 */
 @end
 @implementation AfeStatusTarget
-- (void)clicked:(id)sender {
-    (void)sender;
-    NSWindow *w = g_window;
-    if (!w) return;
-    if (w.isVisible && w.isKeyWindow) { [w orderOut:nil]; return; }
+/* 把主窗口亮出来。先把激活策略换回 Regular，屏幕顶上的菜单栏才会跟着亮，再激活、把窗口提到最前 */
+- (void)showWindow {
+    if (!g_window) return;
+    sync_activation_policy();
     [NSApp activateIgnoringOtherApps:YES];
-    [w makeKeyAndOrderFront:nil];
+    [g_window makeKeyAndOrderFront:nil];
     if (g_app && g_app->ui) cui_request_redraw(g_app->ui);    /* 藏了一阵的窗口，回来先画一帧 */
 }
+/* 收进状态栏：窗口藏起来，应用退回 accessory（程序坞图标、菜单栏都还给系统）*/
+- (void)hideWindow {
+    if (!g_window) return;
+    [g_window orderOut:nil];
+    sync_activation_policy();
+}
+- (void)clicked:(id)sender {
+    (void)sender;
+    if (!g_window) return;
+    if (g_window.isVisible && g_window.isKeyWindow) [self hideWindow];
+    else [self showWindow];
+}
+/* 右键菜单：弹出那一刻现建，名字照当下的状态写。退出走系统的 terminate:，常驻收起窗口之后
+ * 它就是唯一的退路 */
+- (void)popup:(NSEvent *)e {
+    if (!g_status || !g_status.button) return;
+    NSMenu *m = [[NSMenu alloc] initWithTitle:@"FileExplorer"];
+    m.autoenablesItems = NO;
+    NSMenuItem *win = [[NSMenuItem alloc] initWithTitle:(g_window && g_window.isVisible) ? @"隐藏主窗口" : @"打开主窗口"
+                                                 action:@selector(flipWindow:) keyEquivalent:@""];
+    NSMenuItem *set = [[NSMenuItem alloc] initWithTitle:@"设置…" action:@selector(openSettings:) keyEquivalent:@""];
+    NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出" action:@selector(quit:) keyEquivalent:@""];
+    win.target = set.target = quit.target = self;
+    [m addItem:win];
+    [m addItem:set];
+    [m addItem:[NSMenuItem separatorItem]];
+    [m addItem:quit];
+    g_status.button.highlighted = YES;
+    [NSMenu popUpContextMenu:m withEvent:e forView:g_status.button];
+    g_status.button.highlighted = NO;
+}
+- (void)flipWindow:(id)sender {
+    (void)sender;
+    if (!g_window) return;
+    if (g_window.isVisible && g_window.isKeyWindow) [self hideWindow];
+    else [self showWindow];
+}
+- (void)openSettings:(id)sender {
+    (void)sender;
+    if (!g_window || !g_window.isKeyWindow) [self showWindow];   /* 设置画在主窗口里：先把它亮出来 */
+    afe_menu_perform(AFE_M_SETTINGS);       /* 和菜单栏里的「设置…」走同一条路，下一帧开头执行 */
+}
+- (void)quit:(id)sender { (void)sender; [NSApp terminate:self]; }
 @end
 
-/* 开或关常驻。开：应用换成就算 accessory 的激活策略（程序坞里不放图标、系统菜单栏里也不显示
- * 本应用的菜单，快捷键照旧走 SetMainMenu 装进去的那套主菜单），状态栏右上角加一个文件夹图标；
- * 关：换回普通应用，图标拿掉。设置里的开关（state.c 的 afe_set_resident）实时调它 */
+/* 开或关常驻。开：状态栏右上角加一个文件夹图标（左键开/收主窗口，右键弹菜单），应用的身份
+ * 跟着主窗口走——窗口开着是 Regular（程序坞有图标，屏幕顶上是本应用的菜单栏），收进状态栏
+ * 是 Accessory（两样都收掉，快捷键照旧走 SetMainMenu 装进去的那套主菜单）；关：图标拿掉，
+ * 换回普通应用。设置里的开关（state.c 的 afe_set_resident）实时调它 */
 void afe_native_set_resident(bool on) {
     @autoreleasepool {
         if (!NSApp) return;
         g_resident = on;
-        /* 只在真的要换的时候才调 setActivationPolicy：对一个本来就是 Regular 的应用再设一次
-         * Regular，AppKit 会打乱主菜单的状态，⌘ 组合键就认不到菜单项了（nkeyclose 踩过）*/
-        NSApplicationActivationPolicy want = on ? NSApplicationActivationPolicyAccessory
-                                                : NSApplicationActivationPolicyRegular;
-        if (NSApp.activationPolicy != want) [NSApp setActivationPolicy:want];
+        sync_activation_policy();    /* 身份跟窗口走：见上面 sync_activation_policy 的说明 */
         if (on && !g_status) {
             g_status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
             NSButton *b = g_status.button;
@@ -285,11 +342,22 @@ void afe_native_set_resident(bool on) {
             if (icon) { icon.template = YES; b.image = icon; }
             b.target = (g_status_target = [[AfeStatusTarget alloc] init]);   /* target 是 weak，自己持有 */
             b.action = @selector(clicked:);
-            b.toolTip = @"FileExplorer";
+            b.toolTip = @"FileExplorer（左键开/收主窗口，右键菜单）";
+            /* 右键图标弹菜单：本地监视器比按钮先收到这一下，拦下来自己去弹（不拦的话按钮不理右键）。
+             * 只认按在图标上的那一下，别的右键原样放行 */
+            g_status_monitor = [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskRightMouseDown
+                                                                     handler:^NSEvent *(NSEvent *e) {
+                if (g_status && e.window == g_status.button.window) {
+                    [g_status_target popup:e];
+                    return nil;      /* 这一下自己消化了，别再往下送 */
+                }
+                return e;
+            }];
         } else if (!on && g_status) {
             [[NSStatusBar systemStatusBar] removeStatusItem:g_status];
             g_status = nil;
             g_status_target = nil;
+            if (g_status_monitor) { [NSEvent removeMonitor:g_status_monitor]; g_status_monitor = nil; }
         }
     }
 }
@@ -299,6 +367,7 @@ void afe_native_set_resident(bool on) {
 bool afe_native_resident_close_last(void) {
     if (!g_resident || !g_window) return false;
     [g_window orderOut:nil];
+    sync_activation_policy();    /* 收进状态栏了：退回 accessory */
     return true;
 }
 

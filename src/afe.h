@@ -1104,9 +1104,10 @@ bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不
 bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
 void afe_native_appearance(bool follow_system, bool dark);    /* 应用和窗口自己的外观：交还给系统，或者固定成深色、浅色（theme.c 用）*/
 
-/* 常驻系统状态栏：程序坞里不放图标，关掉窗口（红按钮、⌘W 关到最后一页）只是收起来，
- * 状态栏右上角的图标点一下调出或收起；⌘Q 和菜单里的退出照旧是真退出 */
-void afe_native_set_resident(bool on);                        /* 开或关（换应用的激活策略，加减状态栏图标），settings.c 的开关实时调它 */
+/* 常驻系统状态栏：右上角一个文件夹图标，关掉窗口（红按钮、⌘W 关到最后一页）只是收起来，
+ * 图标左键调出或收起主窗口，右键弹小菜单（开/收窗口、设置…、退出）；⌘Q 和菜单里的退出照旧
+ * 是真退出。应用的身份跟着主窗口走：开着是普通应用（菜单栏在），收起来才算 accessory */
+void afe_native_set_resident(bool on);                        /* 开或关（加减状态栏图标；应用的身份跟着主窗口走：开着 Regular、收起 Accessory），settings.c 的开关实时调它 */
 bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
 bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
 bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
