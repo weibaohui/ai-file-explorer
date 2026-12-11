@@ -343,6 +343,19 @@ void afe_native_appearance(bool follow_system, bool dark) {
     }
 }
 
+/* 文件监听（watch.c）报了变动，叫醒睡在「取下一个事件」里的主循环：往事件队列里塞一个谁也不处理的
+ * 空事件，那一取马上就返回，下一帧跑起来就看见页签上的「列表过期」记号了。只在主线程上被调
+ * （FSEventStream 挂在主 runloop 上，回调本来就到主线程）*/
+void afe_native_wake(void) {
+    @autoreleasepool {
+        if (!NSApp) return;
+        NSEvent *e = [NSEvent otherEventWithType:NSEventTypeApplicationDefined
+                                        location:NSMakePoint(0, 0) modifierFlags:0 timestamp:0
+                                     windowNumber:0 context:nil subtype:0 data1:0 data2:0];
+        [NSApp postEvent:e atStart:YES];
+    }
+}
+
 /* 红黄绿按钮合起来占的地方，换成界面用的坐标（内容视图的左上角是原点，y 向下）。
  * 每一帧都会来问，量过一次就记着，窗口大小或样式变了才重量。全屏的时候没有这几个按钮
  * （进全屏、出全屏，窗口的样式都会变，所以自然就重量了）*/

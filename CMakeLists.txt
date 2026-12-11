@@ -38,6 +38,7 @@ set(AFE_SOURCES
   src/fs.c
   src/nav.c
   src/ops.c
+  src/watch.c
   src/jobs.c
   src/bookmarks.c
   src/settings.c
