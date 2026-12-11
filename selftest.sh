@@ -261,6 +261,13 @@ out=$(run deletego "$SRC")
 [ -f "$SRC/b.txt" ] && [ -d "$SRC/sub" ] && ok "别的项目没受影响" || bad "误删了别的项目"
 check "$(selected "$out")" "sub * b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "删完以后光标落到同一位置的项目上（同访达）"
 
+echo "彻底删除文件夹：文件夹也可以彻底删除，里面的东西整个跟着没"
+make_src
+out=$(run deletefolder "$SRC")
+[ ! -e "$SRC/sub" ] && ok "文件夹 sub 整个删掉了（deeper、inner.txt 也没了）" || bad "文件夹 sub 还在"
+[ -f "$SRC/a.txt" ] && ok "别的项目没受影响" || bad "误删了别的项目"
+check "$(selected "$out")" "* a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "删完以后光标落到同一位置的项目上（同访达）"
+
 echo "大目录：四万个文件，界面线程不卡，读完自动出现"
 rm -rf "$BIG"
 mkdir -p "$BIG"
@@ -1200,8 +1207,32 @@ out=$(HOME=$SANDBOX/home AFE_QL_NAME=1.txt run qldeletecmd "$SANDBOX/qlthree" 30
 check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "按着 ⌘ 按 delete（⌘⌫、⌘del）：同 delete 键"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletealt "$SANDBOX/qlthree" 300)
-check "$(ql "$out")|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 1 0 0 0|1.txt 2.txt 3.txt " \
-      "⌘⌥⌫ 是彻底删除，面板开着也不归快速预览：什么都不动"
+check "$(ql "$out")|$(setting "$out" ql_delete_open)|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 1 0 0 0|1|1.txt 2.txt 3.txt " \
+      "⌘⌥⌫ 是彻底删除：弹出确认框，点过「删除」之前什么都不动"
+for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
+# 前面的场景往废纸篓里挪过同名的东西（qldeletelast 的 3.txt 还在里面）：先清空，「废纸篓里没有」才有意义
+rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeleteperm "$SANDBOX/qlthree" 300)
+check "$(ql "$out")" "1 text 2.txt 0 0 0 0 1 0 0 0" "确认框里点「删除」：3.txt 彻底删掉了，面板接着预览挨着的 2.txt"
+check "$(selected "$out")" "1.txt * 2.txt " "列表里剩下前两项，选中的是正在预览的这一项"
+check "$(note_of "$out")" "已彻底删除：3.txt" "提示条里说了删掉的是哪一项"
+if [ ! -e "$SANDBOX/qlthree/3.txt" ] && [ ! -e "$SANDBOX/home/.Trash/3.txt" ]; then
+    ok "3.txt 没了，废纸篓里也没有（不经过废纸篓）"
+else
+    bad "3.txt 删得不对：文件夹里剩 $(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')，废纸篓里是 $(ls -A "$SANDBOX/home/.Trash" 2>/dev/null | tr '\n' ' ')"
+fi
+echo "快速预览里彻底删除文件夹"
+make_src
+out=$(HOME=$SANDBOX/home run qldeletefolder "$SRC" 300)
+check "$(ql "$out")" "1 text a.txt 0 0 0 0 1 0 0 0" "预览着文件夹 sub 按 ⌥⌘⌫、点过「删除」：整个文件夹删掉了，面板接着预览挨着的那一项"
+check "$(selected "$out")" "* a.txt b.txt broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
+      "列表里也没有它了，选中的是正在预览的这一项"
+check "$(note_of "$out")" "已彻底删除：sub" "提示条里说了删掉的是哪一项"
+if [ ! -e "$SRC/sub" ] && [ ! -e "$SANDBOX/home/.Trash/sub" ]; then
+    ok "sub 连同里面的 deeper、inner.txt 整个删掉了，废纸篓里没有"
+else
+    bad "sub 删得不对：文件夹里剩 $(ls -A "$SRC" | tr '\n' ' ')，废纸篓里是 $(ls -A "$SANDBOX/home/.Trash" 2>/dev/null | tr '\n' ' ')"
+fi
 mkdir -p "$SANDBOX/qlfour"
 for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt run qldeletemoved "$SANDBOX/qlfour" 300)

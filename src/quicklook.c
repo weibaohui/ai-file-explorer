@@ -701,14 +701,22 @@ static void ql_done(afe_job *j) {
 void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {
     afe_ql *q = &a->ql;
     if (!q->open) return;
+    if (a->dlg_ql_delete) return;   /* 彻底删除的确认框开着：按键都归对话框（Esc、回车 CUI 自己处理），面板先别动 */
     if (cui_key_pressed(ui, CUI_KEY_SPACE) || cui_key_pressed(ui, CUI_KEY_ESCAPE)) { afe_quicklook_close(a); return; }
     afe_pane *p = afe_active(a);
     ql_resync(a);
     if (!q->open) return;
-    /* delete 键（⌫，外接键盘上的 del 也算）和 ⌘⌫：正在预览的这一项移到废纸篓。别的组合键不归这里（⌘⌥⌫ 是彻底删除）。
+    /* delete 键（⌫，外接键盘上的 del 也算）和 ⌘⌫：正在预览的这一项移到废纸篓；⌥⌘⌫：彻底删除，先弹确认框。
      * 按住不松只删这一项，松开再按才删下一项，免得按住了连着删 */
     bool del_down = cui_key_down(ui, CUI_KEY_BACKSPACE) || cui_key_down(ui, CUI_KEY_DELETE);
     if (!del_down) q->del_held = false;
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_BACKSPACE) ||
+        cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_DELETE)) {
+        if (q->del_held) return;
+        q->del_held = true;
+        afe_quicklook_delete(a);
+        return;
+    }
     if (cui_shortcut(ui, 0, CUI_KEY_BACKSPACE) || cui_shortcut(ui, 0, CUI_KEY_DELETE) ||
         cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_BACKSPACE) || cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_DELETE)) {
         if (q->del_held) return;
