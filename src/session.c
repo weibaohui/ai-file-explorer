@@ -2,7 +2,7 @@
  * session.c —— 上次开着哪些标签页，下次启动时恢复
  *
  * 存成纯文本，默认在
- *   ~/.ai-file-explorer/session.txt
+ *   ~/.FileExplorer/session.txt
  * 一行一个标签页："路径 | 锁没锁 | 颜色序号"，最后一行 "active 序号" 记着当时开着哪一页。
  *
  * 开着的标签页一有变化（换文件夹、开关、挪位置、锁定、改颜色）就在那一帧结束时存盘，
@@ -34,7 +34,7 @@ void afe_session_flush(afe_app *a) {
     afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return;
-    fprintf(fp, "# ai-file-explorer 上次开着的标签页：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删\n");
+    fprintf(fp, "# FileExplorer 上次开着的标签页：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删\n");
     for (int i = 0; i < a->tab_count; i++)
         fprintf(fp, "%s|%d|%d\n", a->tabs[i].dir.path, a->tabs[i].locked ? 1 : 0, a->tabs[i].color);
     fprintf(fp, "active %d\n", a->tab_active);

@@ -6,13 +6,13 @@
 #   dist/FileExplorer-<ref>-<架构>.zip             发出去的包
 #
 # 用法:
-#   ./pack.sh                       # 打包 build/ai-file-explorer
+#   ./pack.sh                       # 打包 build/FileExplorer
 #   ./pack.sh build/其他产物        # 打包指定的可执行文件
 #   PKG_REF=v0.2.0 ./pack.sh        # 指定版本号（tag 构建时 CI 会设）
 set -e
 cd "$(dirname "$0")"
 
-BIN=${1:-build/ai-file-explorer}
+BIN=${1:-build/FileExplorer}
 if [ ! -x "$BIN" ]; then
   echo "找不到可执行文件：$BIN（先 ./build.sh 编译一个）" >&2
   exit 1
@@ -30,7 +30,7 @@ if [ ! -s fonts/NotoSansSC-Regular.otf ]; then
 fi
 
 # 版本号：tag 构建用 tag（去掉开头的 v），其余用 CMakeLists 里的
-VER=$(sed -n 's/^project(ai_file_explorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+VER=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 case "${PKG_REF:-}" in
   v[0-9]*) VER=${PKG_REF#v} ;;
 esac
@@ -48,8 +48,8 @@ esac
 APP=dist/FileExplorer.app
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
-cp "$BIN" "$APP/Contents/MacOS/ai-file-explorer"
-strip "$APP/Contents/MacOS/ai-file-explorer" 2>/dev/null || true
+cp "$BIN" "$APP/Contents/MacOS/FileExplorer"
+strip "$APP/Contents/MacOS/FileExplorer" 2>/dev/null || true
 cp fonts/NotoSansSC-Regular.otf "$APP/Contents/Resources/fonts/"
 cp assets/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 sed "s/__VERSION__/$VER/" assets/Info.plist > "$APP/Contents/Info.plist"

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.14)
-project(ai_file_explorer VERSION 0.3.0 LANGUAGES C)
+project(FileExplorer VERSION 0.3.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -113,25 +113,27 @@ else()
   list(APPEND AFE_SOURCES src/native_none.c)
 endif()
 
-add_executable(ai-file-explorer ${AFE_SOURCES})
+add_executable(FileExplorer ${AFE_SOURCES})
 if(AFE_DEFS)
-  target_compile_definitions(ai-file-explorer PRIVATE ${AFE_DEFS})
+  target_compile_definitions(FileExplorer PRIVATE ${AFE_DEFS})
 endif()
 
-target_link_libraries(ai-file-explorer PRIVATE ${AFE_LIBS})
-target_compile_options(ai-file-explorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
+target_link_libraries(FileExplorer PRIVATE ${AFE_LIBS})
+target_compile_options(FileExplorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # terminal.c 按 bundle id 查"这个应用装了没"，用的是 LaunchServices（纯 C 接口）；
 # quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）
 if(APPLE)
-  target_link_libraries(ai-file-explorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
-  # 系统菜单栏要 AppKit（native_mac.m）
-  target_link_libraries(ai-file-explorer PRIVATE "-framework Cocoa")
+  target_link_libraries(FileExplorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
+  # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
+  # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），
+  # 所以 native_mac.m 在第一次按空格的时候才 dlopen 它
+  target_link_libraries(FileExplorer PRIVATE "-framework Cocoa")
 endif()
 
 # macOS 打包成 .app，图标与 Info.plist 以后再补
 if(APPLE)
-  set_target_properties(ai-file-explorer PROPERTIES
+  set_target_properties(FileExplorer PROPERTIES
     MACOSX_BUNDLE FALSE
-    OUTPUT_NAME "ai-file-explorer")
+    OUTPUT_NAME "FileExplorer")
 endif()

@@ -2,7 +2,7 @@
  * settings.c —— 设置的读写
  *
  * 存成纯文本，一行一项"键 = 值"，默认在
- *   ~/.ai-file-explorer/settings.conf
+ *   ~/.FileExplorer/settings.conf
  * 不认识的键原样留着：以后加的新设置、用户手动加的，存盘时都不会被冲掉。
  * 文件不在就全按默认值；存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
  *
@@ -23,10 +23,11 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-/* 这几个文件都放在个人文件夹下的 .ai-file-explorer 里（Finder 里要按 ⇧⌘. 才看得见）。
- * AFE_DATA_DIR_OLD 是以前的位置：macOS 给应用程序放数据的地方 */
-#define AFE_DATA_DIR     ".ai-file-explorer"
-#define AFE_DATA_DIR_OLD "Library/Application Support/ai-file-explorer"
+/* 这几个文件都放在个人文件夹下的 .FileExplorer 里（Finder 里要按 ⇧⌘. 才看得见）。
+ * AFE_DATA_DIR_PREV 是上一版的位置（再往前是 AFE_DATA_DIR_OLD）：启动时挪过来，见 afe_user_data_upgrade */
+#define AFE_DATA_DIR      ".FileExplorer"
+#define AFE_DATA_DIR_PREV ".ai-file-explorer"
+#define AFE_DATA_DIR_OLD  "Library/Application Support/ai-file-explorer"
 
 void afe_user_data_file(const char *env, const char *name, char *out, size_t cap) {
     const char *e = getenv(env);                /* 自测时指到沙盒里，别动真的 */
@@ -35,11 +36,19 @@ void afe_user_data_file(const char *env, const char *name, char *out, size_t cap
     snprintf(out, cap, "%s/" AFE_DATA_DIR "/%s", home ? home : "", name);
 }
 
-/* 存放的位置换过：原来在 ~/Library/Application Support/ai-file-explorer/，现在在 ~/.ai-file-explorer/。
- * 启动的时候、读这几个文件之前调一次，把旧位置上的挪过来：
- *   新的位置上已经有同名文件的不动它，旧的也留给用户自己处理；
- *   三个文件里哪一个被环境变量指到别处了，旧位置的那个就不去碰（自测就是这么跑的，动不到真的）；
- *   挪完旧目录空了，就连目录一起删掉；里面还有别的文件就原样留着。
+/* 数据目录在哪儿（AI 的操作记录、技能文件夹都放在它下面） */
+void afe_user_data_dir(char *out, size_t cap) {
+    const char *home = getenv("HOME");
+    snprintf(out, cap, "%s/" AFE_DATA_DIR, home ? home : "");
+}
+
+/* 存放的位置换过两次：最早在 ~/Library/Application Support/ai-file-explorer/，后来在
+ * ~/.ai-file-explorer/，现在在 ~/.FileExplorer/。启动的时候、读这几个文件之前调一次，把旧位置上的挪过来：
+ *   上一版的位置是整个目录（里面除了三个配置文件还有 AI 的操作记录、技能）：新的位置还没有这个目录
+ *   就整个目录改名搬过去，一个文件都不落；两边都有就退一步按文件挪，新位置上已有的不盖掉，挪完旧目录
+ *   空了连目录一起删，里面还有用户自己的文件就原样留着；
+ *   更早的位置上哪一个文件还在，就照老办法一个一个挪过来，已有的不盖；
+ *   三个文件里哪一个被环境变量指到别处了（自测就是这么跑的），哪儿都不挪——动不到真的。
  * 挪不过去（没权限、不在同一个卷上）就留在原地，什么都不会丢 */
 void afe_user_data_upgrade(void) {
     static const struct { const char *env, *name; } files[] = {
@@ -51,13 +60,30 @@ void afe_user_data_upgrade(void) {
     if (!home || !*home) return;
     for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
         const char *e = getenv(files[i].env);
-        if (e && *e) continue;
-        char neu[AFE_PATH_MAX], dir[AFE_PATH_MAX], old[AFE_PATH_MAX];
-        afe_user_data_file(files[i].env, files[i].name, neu, sizeof neu);
-        if (!afe_path_parent(neu, dir, sizeof dir)) continue;
+        if (e && *e) return;
+    }
+    char dir[AFE_PATH_MAX], prev[AFE_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/" AFE_DATA_DIR, home);
+    snprintf(prev, sizeof prev, "%s/" AFE_DATA_DIR_PREV, home);
+    if (access(prev, F_OK) == 0) {
+        if (access(dir, F_OK) != 0) {
+            (void)rename(prev, dir);            /* 新的位置还没有：整个目录一次搬走 */
+        } else {
+            for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+                char from[AFE_PATH_MAX], to[AFE_PATH_MAX];
+                snprintf(from, sizeof from, "%s/%s", prev, files[i].name);
+                snprintf(to, sizeof to, "%s/%s", dir, files[i].name);
+                if (access(from, F_OK) == 0 && access(to, F_OK) != 0) (void)rename(from, to);
+            }
+            (void)rmdir(prev);                  /* 只有空目录删得掉；里面还有别的文件就原样留着 */
+        }
+    }
+    (void)mkdir(dir, 0755);                     /* 没有的话建出来（已经在了也没关系），下面按文件挪要用 */
+    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
+        char neu[AFE_PATH_MAX], old[AFE_PATH_MAX];
+        snprintf(neu, sizeof neu, "%s/%s", dir, files[i].name);
         snprintf(old, sizeof old, "%s/" AFE_DATA_DIR_OLD "/%s", home, files[i].name);
         if (access(old, F_OK) != 0 || access(neu, F_OK) == 0) continue;
-        (void)mkdir(dir, 0755);                 /* 新的目录还没有：建出来（已经在了也没关系）*/
         (void)rename(old, neu);
     }
     char olddir[AFE_PATH_MAX];
@@ -122,7 +148,7 @@ static void save(const afe_app *a) {
      * 换回去用不带 AI 的版本，不能把那个文件又写回人人可读 */
     FILE *fp = afe_user_data_begin_private(file, tmp, sizeof tmp);
     if (!fp) return;
-    fprintf(fp, "# ai-file-explorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
+    fprintf(fp, "# FileExplorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
 #ifdef AFE_ENABLE_AI
     fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.key / ai.effort 是 AI 功能的设置：启用、接口地址、模型、密钥、思考力度\n");
     fprintf(fp, "# ai.key 是明文存的，这个文件因此只有本人读得到；不想把密钥放在这里，把那一行删掉就行\n");

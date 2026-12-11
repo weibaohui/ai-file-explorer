@@ -1,5 +1,6 @@
 /*
- * ui_quicklook.c —— 快速预览的面板
+ * ui_quicklook.c —— 快速预览的自绘面板（仅 macOS 以外的平台；macOS 用系统自带的那一个，
+ * native_mac.m 接的 QLPreviewPanel，这里什么都不画）
  *
  * 面板是一个对话框：开着的时候别的输入都进不来，按键在 afe_quicklook_keys 里处理。
  * 最上面一行是项目名和几样操作（缩放、翻页、关闭），中间按类型画：
@@ -419,6 +420,7 @@ static void content(cui_ctx *ui, afe_app *a, float h) {
 }
 
 void afe_quicklook_frame(cui_ctx *ui, afe_app *a) {
+    if (a->ql.native) return;   /* macOS：面板是系统的那一个（native_mac.m），窗口里什么都不画 */
     afe_ql *q = &a->ql;
     if (!q->open) {
         /* 对话框自己关掉了（比如点了外面）：占着的内存要放掉 */

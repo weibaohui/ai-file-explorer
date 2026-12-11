@@ -1,7 +1,7 @@
 /*
  * ai_journal.c —— 操作记录：改盘上的东西以前先落一笔
  *
- * 一次任务一份 JSON，放在 ~/.ai-file-explorer/ai-tasks/<任务编号>.json：每一项原来的名字、
+ * 一次任务一份 JSON，放在 ~/.FileExplorer/ai-tasks/<任务编号>.json：每一项原来的名字、
  * 新的名字、模型的理由、文件的身份（设备号、inode、大小、修改时间）和做到了哪一步。
  * 动手以前先写一份全是「待办」的，之后每改一项再写一次，撤销也一样。这样改到一半断电、
  * 被强制退出，都能对着记录知道改到了哪一步、把改过的改回去（第一版还不在界面里做这件事，
@@ -26,9 +26,10 @@
 bool afe_ai_journal_dir(char *out, size_t cap) {
     const char *e = getenv("AFE_AI_TASKS_DIR");         /* 自测把它指到沙盒里 */
     if (e && *e) { snprintf(out, cap, "%s", e); return true; }
-    const char *home = getenv("HOME");
-    snprintf(out, cap, "%s/.ai-file-explorer/ai-tasks", home ? home : "");
-    return home && *home;
+    afe_user_data_dir(out, cap);
+    size_t n = strlen(out);
+    if (n && n + 9 < cap) { strcpy(out + n, "/ai-tasks"); return true; }
+    return false;
 }
 
 static const char *status_name(int s) {

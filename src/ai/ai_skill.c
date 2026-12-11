@@ -45,9 +45,10 @@
 static bool skill_dir(char *out, size_t cap) {
     const char *e = getenv("AFE_SKILLS_DIR");         /* 自测把它指到沙盒里 */
     if (e && *e) { snprintf(out, cap, "%s", e); return true; }
-    const char *home = getenv("HOME");
-    if (!home || !*home) return false;
-    snprintf(out, cap, "%s/.ai-file-explorer/skills", home);
+    afe_user_data_dir(out, cap);
+    size_t n = strlen(out);
+    if (!n || n + 8 >= cap) return false;
+    strcpy(out + n, "/skills");
     return true;
 }
 

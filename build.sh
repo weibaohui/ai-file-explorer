@@ -2,7 +2,7 @@
 # build.sh —— 一键构建：准备中文字体 + 编译
 #
 # 用法:
-#   ./build.sh                 # 配置并编译到 build/ai-file-explorer
+#   ./build.sh                 # 配置并编译到 build/FileExplorer
 #   CUI_DIR=/path/to/CUI ./build.sh
 #   ./build.sh --shot out.png  # 编译后离屏截一张图（不显示窗口）
 #   AFE_ENABLE_AI=OFF ./build.sh   # 不带 AI 功能的版本，编到 build-noai/ 里（好和带 AI 的那个并存）
@@ -31,10 +31,10 @@ fi
 cmake -S . -B "$BUILD_DIR" -DCMAKE_BUILD_TYPE=Release -DCUI_DIR="$CUI_DIR" -DAFE_ENABLE_AI="$AFE_ENABLE_AI" >/dev/null
 cmake --build "$BUILD_DIR" -j 8
 
-echo "可执行文件: $(pwd)/$BUILD_DIR/ai-file-explorer"
+echo "可执行文件: $(pwd)/$BUILD_DIR/FileExplorer"
 
 if [ "$1" = "--shot" ] && [ -n "$2" ]; then
   shift 2
-  AFE_HIDDEN=1 "./$BUILD_DIR/ai-file-explorer" --hidden --shot "$1" "$@"
+  AFE_HIDDEN=1 "./$BUILD_DIR/FileExplorer" --hidden --shot "$1" "$@"
   echo "截图: $1"
 fi

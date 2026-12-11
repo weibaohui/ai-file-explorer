@@ -22,6 +22,13 @@
  *   技能的回答进剪贴板（ai_skill.c 的 output=clipboard）：NSPasteboard 写一段字符串，
  *   非苹果平台走 native_none.c 的空实现（一调就报失败）。
  *
+ *   快速预览（quicklook.c）：按空格弹系统自带的 QLPreviewPanel（访达按空格弹的那一个）。
+ *   窗口多大、边框多窄、放什么按钮、图片视频文稿怎么画，全是系统的事；应用这边把正在浏览的
+ *   目录列表递上去当数据源，面板里翻到哪一项，文件列表的光标跟着挪。delete（移到废纸篓）、
+ *   ⌥⌘⌫（彻底删除）也照旧：delegate 的 handleEvent 接住面板不认的按键，递回给 quicklook.c。
+ *   装着面板的 Quartz 框架不进链接（启动就加载它会把帧拖慢，框选自动滚动都滚不动），第一次
+ *   按空格才 dlopen 进来。
+ *
  *   外观（theme.c）：界面换成浅色或深色的时候，把应用和窗口自己的外观也设过去。
  *
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
@@ -29,6 +36,7 @@
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "afe.h"
+#include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
 #include <string.h>
 
 @class AfeMenuTarget;
@@ -58,6 +66,7 @@ static void set_menu_bar_visible(bool visible) {
 static void hide_resident_window(void) {
     [g_access_position_timer invalidate];
     g_access_position_timer = nil;
+    if (g_app && g_app->ql.open) afe_quicklook_close(g_app);   /* 预览面板浮在窗口外面：窗口收起来它也一起收 */
     [g_access_panel orderOut:nil];
     [g_window orderOut:nil];
     set_menu_bar_visible(false);
@@ -330,6 +339,149 @@ static void install_ctrl_click(void) {
     }
 }
 @end
+
+/* ---- 快速预览（quicklook.c）：系统自带的 QLPreviewPanel ---- */
+
+/* Quartz 这把伞不放在链接里：启动就加载 QuickLookUI 一大串重框架，光加载就把帧拖出 ~9ms 的
+ * 尖峰，框选自动滚动这类逐帧的活都跟着遭殃。所以第一次要用面板才 dlopen，之后类就在
+ * ObjC runtime 里了，消息照发，不需要链接符号。这里备一份「长得一样」的声明给编译器看；
+ * 加载不到 Quartz 的极端情形下面板开不出来，afe_quicklook_toggle 会退回自绘面板 */
+@interface AfeQLPanel : NSObject
++ (BOOL)sharedPreviewPanelExists;
++ (id)sharedPreviewPanel;
+@property (assign) id dataSource;
+@property (assign) id delegate;
+@property NSInteger currentPreviewItemIndex;
+@property (readonly) BOOL isVisible;
+- (void)makeKeyAndOrderFront:(id)sender;
+- (void)orderOut:(id)sender;
+- (void)reloadData;
+@end
+
+/* 面板里的项目：系统的 QLPreviewItem 协议就用得上这一个属性，照着声明一份来 cast */
+@protocol AfeQLItem <NSObject>
+@property (readonly) NSURL *previewItemURL;
+@end
+
+/* 面板的数据源和代理都当：项目就是预览那一页标签的目录列表（quicklook.c 递上来），面板不认的
+ * 按键（delete 那些）递回给 C。窗口多大、边框多窄、放什么按钮、内容怎么画，都是面板自己的事 */
+@interface AfeQLBridge : NSObject
+@end
+
+static AfeQLBridge *g_ql = nil;
+static NSInteger g_ql_pending = -1;   /* 面板还没建出来时先记着：开出来要跳到哪一行 */
+static Class g_ql_panel = nil;        /* dlopen 之后才有的 QLPreviewPanel 类 */
+
+/* 第一次用到面板的时候才加载 Quartz（dlopen 成功一次就驻留了）*/
+static Class ql_panel_class(void) {
+    if (!g_ql_panel) {
+        void *h = dlopen("/System/Library/Frameworks/Quartz.framework/Quartz", RTLD_LAZY | RTLD_LOCAL);
+        if (h) g_ql_panel = NSClassFromString(@"QLPreviewPanel");
+    }
+    return g_ql_panel;
+}
+
+/* 面板此刻在不在（不触发 dlopen）：收起、查状态这些地方不该为它们把框架加载起来 */
+static AfeQLPanel *ql_panel_if_exists(void) {
+    if (!g_ql_panel) return nil;
+    if (![(id)g_ql_panel sharedPreviewPanelExists]) return nil;
+    return [(id)g_ql_panel sharedPreviewPanel];   /* 全应用一份的共享面板 */
+}
+
+@implementation AfeQLBridge
+
+- (NSInteger)numberOfPreviewItemsInPreviewPanel:(id)panel {
+    (void)panel;
+    return afe_ql_native_count(g_app);
+}
+
+- (id)previewPanel:(id)panel previewItemAtIndex:(NSInteger)index {
+    (void)panel;
+    char path[AFE_PATH_MAX];
+    if (!afe_ql_native_path(g_app, (int)index, path, sizeof path)) return nil;
+    NSString *p = [NSString stringWithUTF8String:path];
+    return p ? [NSURL fileURLWithPath:p] : nil;
+}
+
+/* 面板不认的按键（空格、Esc 有的版本它自己认，认了就不来这儿）：空格、Esc 关面板，
+ * delete、⌘⌫ 移到废纸篓，⌥⌘⌫ 彻底删除——具体在 quicklook.c 的 afe_quicklook_native_key。
+ * 返回 YES：这一下归我们，面板别再管 */
+- (BOOL)previewPanel:(id)panel handleEvent:(NSEvent *)event {
+    (void)panel;
+    if (!g_app || (event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)) return NO;
+    int key;
+    switch (event.keyCode) {          /* kVK_Space / kVK_Escape / kVK_Return / kVK_Delete / kVK_ForwardDelete */
+    case 49:  key = AFE_QLKEY_SPACE; break;
+    case 53:  key = AFE_QLKEY_ESCAPE; break;
+    case 36:  key = AFE_QLKEY_RETURN; break;
+    case 51:  key = AFE_QLKEY_BACKSPACE; break;
+    case 117: key = AFE_QLKEY_DELETE; break;
+    default:  return NO;
+    }
+    afe_quicklook_native_key(g_app, key, event.type == NSEventTypeKeyDown, click_mods(event.modifierFlags));
+    return YES;
+}
+
+/* 面板亮出来、收起来时对着文件列表里那一项做个缩放动画：把那一项的矩形换成屏幕坐标递上去。
+ * 量不到（那项滚出了屏幕）就给零矩形，面板自己改成淡入淡出 */
+- (NSRect)previewPanel:(id)panel sourceFrameOnScreenForPreviewItem:(id)item {
+    (void)panel;
+    if (!g_app || !g_window || !g_view || !item) return NSZeroRect;
+    NSURL *url = ((id<AfeQLItem>)item).previewItemURL;
+    if (!url) return NSZeroRect;
+    const char *name = url.lastPathComponent.fileSystemRepresentation;
+    cui_rect r;
+    if (!name || !afe_ql_native_item_rect(g_app, name, &r)) return NSZeroRect;
+    CGFloat h = g_view.bounds.size.height;   /* 界面的坐标是左上角原点，AppKit 的窗口、屏幕都是左下角 */
+    NSRect inWindow = [g_view convertRect:NSMakeRect(r.x, h - r.y - r.h, r.w, r.h) toView:nil];
+    return [g_window convertRectToScreen:inWindow];
+}
+
+@end
+
+bool afe_native_ql_supported(void) { return g_window != nil; }
+
+void afe_native_ql_open(void) {
+    @autoreleasepool {
+        Class cls = ql_panel_class();
+        if (!g_window || !cls) return;
+        if (!g_ql) g_ql = [[AfeQLBridge alloc] init];
+        AfeQLPanel *panel = [(id)cls sharedPreviewPanel];
+        panel.dataSource = g_ql;              /* 上一回打开留下的数据源换成我们的：每次都设一遍 */
+        panel.delegate = g_ql;
+        [panel makeKeyAndOrderFront:nil];
+        if (g_ql_pending >= 0) panel.currentPreviewItemIndex = g_ql_pending;   /* 头一回开，面板还不知道看哪一行 */
+    }
+}
+
+void afe_native_ql_close(void) {
+    AfeQLPanel *panel = ql_panel_if_exists();
+    [panel orderOut:nil];                     /* 全应用就这一份，只藏不销毁，下一次空格再亮 */
+}
+
+bool afe_native_ql_visible(void) {
+    AfeQLPanel *panel = ql_panel_if_exists();
+    return panel && panel.isVisible;
+}
+
+int afe_native_ql_index(void) {
+    AfeQLPanel *panel = ql_panel_if_exists();
+    if (!panel) return -1;
+    NSInteger i = panel.currentPreviewItemIndex;
+    return i == NSNotFound ? -1 : (int)i;
+}
+
+void afe_native_ql_set_index(int row) {
+    g_ql_pending = row;
+    AfeQLPanel *panel = ql_panel_if_exists();
+    if (!panel) return;
+    panel.currentPreviewItemIndex = row < 0 ? NSNotFound : row;
+}
+
+void afe_native_ql_reload(void) {
+    AfeQLPanel *panel = ql_panel_if_exists();
+    [panel reloadData];
+}
 
 /* 常驻时保留状态栏图标，窗口收起后切为后台应用；显示窗口时保留应用菜单。 */
 void afe_native_set_resident(bool on) {

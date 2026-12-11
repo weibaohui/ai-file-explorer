@@ -8,7 +8,7 @@
 # 沙盒建在 /tmp 下，跑完自动删除。截图留着供人眼复查。
 set -u
 cd "$(dirname "$0")"
-APP=${APP:-build/ai-file-explorer}
+APP=${APP:-build/FileExplorer}
 [ -x "$APP" ] || { echo "找不到 ${APP}，先运行 ./build.sh" >&2; exit 1; }
 SHOTS=${1:-build/shots}
 mkdir -p "$SHOTS"
@@ -23,19 +23,18 @@ BIG=$SANDBOX/big
 echo 'statusbar=0' > "$SANDBOX/settings.conf"
 
 # 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的。
-# 现在在 ~/.ai-file-explorer/，以前在 ~/Library/Application Support/ai-file-explorer/，两处连文件名带内容一起看；
+# 现在在 ~/.FileExplorer/，上一版在 ~/.ai-file-explorer/，最早在 ~/Library/Application Support/ai-file-explorer/，三处连文件名带内容一起看；
 # 两处之间隔一行记号，文件从一处被挪到另一处也算变了（程序启动时会把旧位置的挪过去，自测的每一次启动都得把
 # 三个文件用环境变量指到沙盒里，一处都不能漏）
-real_sum() { { ls -A "$HOME/.ai-file-explorer" 2>/dev/null; cat "$HOME/.ai-file-explorer/"* 2>/dev/null; echo "= 旧位置 ="; \
-               ls -A "$HOME/Library/Application Support/ai-file-explorer" 2>/dev/null; cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null; } | md5 -q; }
+real_sum() { { for d in "$HOME/.FileExplorer" "$HOME/.ai-file-explorer" "$HOME/Library/Application Support/ai-file-explorer"; do ls -A "$d" 2>/dev/null; cat "$d/"* 2>/dev/null; echo "= 位置分界 ="; done; } | md5 -q; }
 real_sum0=$(real_sum)
 
-# 自测跑着的时候，用户自己可能也开着 ai-file-explorer（别的会话也可能在跑另一份自测），它同样在写这个文件，
-# 「前后一样」就比不出来。后台每两秒看一眼开着的 ai-file-explorer：不在这份自测自己的进程组里的就是别处的
+# 自测跑着的时候，用户自己可能也开着 FileExplorer（别的会话也可能在跑另一份自测），它同样在写这个文件，
+# 「前后一样」就比不出来。后台每两秒看一眼开着的 FileExplorer：不在这份自测自己的进程组里的就是别处的
 # （自测起的每一个都跟自测同一个进程组），把它的 PID 记进沙盒里的 foreign.txt；自测不在了它自己跟着退
 foreign_watch() {
     while kill -0 "$watch_parent" 2>/dev/null; do
-        for p in $(pgrep -x ai-file-explorer 2>/dev/null); do
+        for p in $(pgrep -x FileExplorer 2>/dev/null); do
             g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
             [ -n "$g" ] && [ "$g" != "$watch_pgid" ] && echo "$p" >> "$SANDBOX/foreign.txt" 2>/dev/null
         done
@@ -53,7 +52,7 @@ bad()  { fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
-# 不一样、可自测跑着的时候见过别处开着的 ai-file-explorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声
+# 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声
 real_same() {
     foreign=$(sort -u "$SANDBOX/foreign.txt" 2>/dev/null | tr '\n' ' ')
     if [ "$1" = "$real_sum0" ]; then ok "$2"
@@ -665,11 +664,21 @@ out=$(run themesystem "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
-echo "配置文件放在个人文件夹下的 .ai-file-explorer 里；原来放在 ~/Library/Application Support/ai-file-explorer/ 的，头一回启动时挪过来"
-FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.ai-file-explorer/…」去找，找到的、写的都是沙盒里的
+echo "配置文件放在个人文件夹下的 .FileExplorer 里；上一版的位置 ~/.ai-file-explorer/ 整个目录搬过来，更早的 ~/Library/Application Support/ai-file-explorer/ 按文件搬过来"
+FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.FileExplorer/…」去找，找到的、写的都是沙盒里的
+PREVDATA=$FAKEHOME/.ai-file-explorer
 OLDDATA="$FAKEHOME/Library/Application Support/ai-file-explorer"
-NEWDATA=$FAKEHOME/.ai-file-explorer
-seed_old() {                                              # 旧的位置上放着三个文件
+NEWDATA=$FAKEHOME/.FileExplorer
+seed_prev() {                                             # 上一版的位置上放着三个文件，还有 AI 的操作记录、技能、用户自己的文件
+    mkdir -p "$PREVDATA/ai-tasks" "$PREVDATA/skills/转换技能"
+    printf 'theme = dark\n' > "$PREVDATA/settings.conf"
+    printf '%s\n' "$SRC/sub" > "$PREVDATA/bookmarks.txt"
+    printf '%s|1|4\n%s|0|0\nactive 1\n' "$SRC" "$SRC/sub" > "$PREVDATA/session.txt"
+    printf '{}' > "$PREVDATA/ai-tasks/1.json"
+    printf '# 技能\n' > "$PREVDATA/skills/转换技能/SKILL.md"
+    printf '别的东西\n' > "$PREVDATA/notes.txt"
+}
+seed_old() {                                              # 更早的位置上放着三个文件
     mkdir -p "$OLDDATA"
     printf 'theme = dark\n' > "$OLDDATA/settings.conf"
     printf '%s\n' "$SRC/sub" > "$OLDDATA/bookmarks.txt"
@@ -683,24 +692,32 @@ datarun() {
     AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= CUI_SCREENSHOT_FRAMES=${2:-90} \
     "$APP" --hidden --shot "$SHOTS/${3:-$1}.png" 2>/dev/null | sed -n '/^VIEW/,$p'
 }
-seed_old
+echo "  上一版的位置 ~/.ai-file-explorer/：整个目录搬过来（一个文件都不落）"
+seed_prev
 out=$(datarun restore 90 datahome)
-check "$(setting "$out" theme)" "dark 1" "旧位置的设置挪到了 ~/.ai-file-explorer/，启动时就照它来"
-check "$(marks "$out")" "BM $SRC/sub " "收藏夹也挪过来了"
-check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "上次开着的标签页也挪过来了，恢复得和原来一样"
-check "$(lsnames "$NEWDATA")" "bookmarks.txt session.txt settings.conf " "三个文件都在新的位置上了"
-[ ! -e "$OLDDATA" ] && ok "旧目录空了：连目录一起删掉" || bad "旧目录还在（里面还有：$(lsnames "$OLDDATA")）"
+check "$(setting "$out" theme)" "dark 1" "上一版位置的设置搬到了 ~/.FileExplorer/，启动时就照它来"
+check "$(marks "$out")" "BM $SRC/sub " "收藏夹也搬过来了"
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "上次开着的标签页也搬过来了，恢复得和原来一样"
+[ ! -e "$PREVDATA" ] && ok "旧目录没有了：整个目录改名搬走了" || bad "旧目录还在（里面还有：$(lsnames "$PREVDATA")）"
+check "$(lsnames "$NEWDATA")" "ai-tasks bookmarks.txt notes.txt session.txt settings.conf skills " "AI 的操作记录、技能、用户自己的文件一起搬过来了"
 rm -rf "$FAKEHOME"
-seed_old
-printf '别的东西\n' > "$OLDDATA/notes.txt"              # 旧目录里还有用户自己的文件
+echo "  两边都在（改过名又跑过老版本）：按文件补，新位置已有的不盖"
+seed_prev
 mkdir -p "$NEWDATA"
-printf 'theme = light\n' > "$NEWDATA/settings.conf"     # 新的位置上用户已经放了一份设置
+printf 'theme = light\n' > "$NEWDATA/settings.conf"       # 新的位置上用户已经放了一份设置
 out=$(datarun restore 90 datahome-keep)
 check "$(setting "$out" theme)" "light 0" "新的位置上已经有了的文件不盖掉：用的还是它"
-check "$(marks "$out")" "BM $SRC/sub " "别的文件照常挪过来"
-check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "（标签页的记录也是）"
-check "$(cat "$OLDDATA/settings.conf")" "theme = dark" "被剩下的那个旧文件原样留着，用户自己处理"
-check "$(lsnames "$OLDDATA")" "notes.txt settings.conf " "旧目录里还有别的东西：目录不删，别的东西不动"
+check "$(marks "$out")" "BM $SRC/sub " "别的文件照常补过来"
+check "$(cat "$NEWDATA/settings.conf")" "theme = light" "旧位置的设置原样留着，用户自己处理"
+check "$(cat "$PREVDATA/settings.conf")" "theme = dark" "被剩下的那个旧文件原样留着，用户自己处理"
+rm -rf "$FAKEHOME"
+echo "  更早的位置 ~/Library/Application Support/ai-file-explorer/：按文件搬过来"
+seed_old
+out=$(datarun restore 90 datahome-old)
+check "$(setting "$out" theme)" "dark 1" "最早位置的设置搬到了 ~/.FileExplorer/，启动时就照它来"
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "标签页也搬过来了，恢复得和原来一样"
+check "$(lsnames "$NEWDATA")" "bookmarks.txt session.txt settings.conf " "三个文件都在新的位置上了"
+[ ! -e "$OLDDATA" ] && ok "旧目录空了：连目录一起删掉" || bad "旧目录还在（里面还有：$(lsnames "$OLDDATA")）"
 rm -rf "$FAKEHOME"
 mkdir -p "$FAKEHOME"
 out=$(datarun restore 90 datahome-empty)
@@ -710,6 +727,7 @@ out=$(run none "$SRC")                                    # 三个文件由环�
 check "$(lsnames "$OLDDATA")" "bookmarks.txt session.txt settings.conf " "文件被指到别处的时候，旧位置的不动"
 check "$(setting "$out" theme | cut -d' ' -f1)" "system" "也不去读旧位置的"
 rm -rf "$FAKEHOME"
+make_src
 make_src
 
 echo "侧栏的「个人收藏」：在设置里挑着显示"
@@ -1177,31 +1195,29 @@ out=$(KEEP_SESSION=1 run tabs "$SRC")                        # 关着：指定�
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "指定的文件夹照常打开，新开的标签页照常"
 [ "$(md5 -q "$SANDBOX/session.txt")" = "$sum1" ] && ok "关掉以后既不恢复，也不再动这份记录" || bad "关掉了还在改记录"
 
-echo "快速预览：选中一项按空格，弹出一个面板看内容（样本图片和 PDF 是程序自己造的）"
+echo "快速预览：选中一项按空格，弹的是系统自带的快速预览面板（QLPreviewPanel）。面板里画什么、缩放翻页，都是系统的事；"
+echo "这里验应用这一头：开、关、换项目、光标跟着面板走、删掉正在看的那一项。转储的贴图宽高那些列现在是 0（内容不再由程序解码）"
 make_src
-ql() { echo "$1" | sed -n 's/^QL //p'; }     # <开没开> <里面是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放>
-check "$(ql "$(run qlimg "$SRC" 300)")" "1 image sample.bmp 64 48 0 0 0 0 255 0" "空格打开：图片解码出来了，方向是正的（抽查值 255）"
-zoom=$(run qlwheel "$SRC" 300 | sed -n 's/^QL //p' | awk '{print $11}')
-[ "${zoom:-0}" -gt 0 ] && ok "在画面上滚滚轮：放大或缩小了（缩放变成千分之 ${zoom}）" || bad "滚轮没反应（缩放 ${zoom}）"
-check "$(ql "$(run qlpdf "$SRC" 300)")" "1 pdf sample.pdf 1800 1200 1 3 0 0 1 0" "PDF：渲染出第一页，共三页，顶上的红带在上面（方向是正的）"
-check "$(ql "$(run qlpdfkeys "$SRC" 300)")" "1 pdf sample.pdf 1800 1200 3 3 0 0 1 0" "滚轮翻一页、再按 ↓ 又翻一页：到了第 3 页"
-check "$(ql "$(run qltext "$SRC" 300)")" "1 text notes.txt 0 0 0 0 44 0 0 0" "文本：44 行都读进来了"
-check "$(ql "$(run qlfolder "$SRC" 300)")" "1 folder sub 0 0 0 0 0 2 0 0" "文件夹：里面的 2 项"
-check "$(ql "$(run qlinfo "$SRC" 300)")" "1 info song.mp3 0 0 0 0 0 0 0 0" "别的类型（这里是个假的 mp3）：给信息"
-check "$(ql "$(run qlbad "$SRC" 300)")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "读不出来的 PDF：说打不开"
-check "$(ql "$(run qlnav "$SRC" 300)")" "1 text b.txt 0 0 0 0 1 0 0 0" "面板开着按 ↓：换成下一项"
-check "$(ql "$(run qlclosefast "$SRC" 300)")" "0 closed a.txt 0 0 0 0 0 0 0 0" "没读完就按空格关掉：面板关了，晚回来的结果扔掉"
-check "$(ql "$(run qlfast "$SRC" 300)")" "1 image seq5.bmp 69 48 0 0 0 0 200 0" "第一张还没解完就连按 ↓：中间的结果不会盖掉最后这一项"
+ql() { echo "$1" | sed -n 's/^QL //p'; }     # <开没开> <里面是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放>（原生面板下后面九列都是 0）
+check "$(ql "$(run qlimg "$SRC" 300)")" "1 image sample.bmp 0 0 0 0 0 0 0 0" "空格打开：面板开着，这一项是图片（内容归系统面板渲染）"
+check "$(ql "$(run qlpdf "$SRC" 300)")" "1 pdf sample.pdf 0 0 0 0 0 0 0 0" "PDF 也一样：面板开着，按扩展名归类"
+check "$(ql "$(run qltext "$SRC" 300)")" "1 text notes.txt 0 0 0 0 0 0 0 0" "文本：面板开着"
+check "$(ql "$(run qlfolder "$SRC" 300)")" "1 folder sub 0 0 0 0 0 0 0 0" "文件夹：面板开着（系统面板自己列内容）"
+check "$(ql "$(run qlinfo "$SRC" 300)")" "1 info song.mp3 0 0 0 0 0 0 0 0" "别的类型（这里是个假的 mp3）：交系统面板，应用这边记作信息"
+check "$(ql "$(run qlbad "$SRC" 300)")" "1 pdf broken.pdf 0 0 0 0 0 0 0 0" "读不出来的 PDF：面板照样开（渲染成什么由系统决定），应用按扩展名归类"
+check "$(ql "$(run qlnav "$SRC" 300)")" "1 text b.txt 0 0 0 0 0 0 0 0" "面板开着按 ↓：换成下一项，面板跳过去"
+check "$(ql "$(run qlclosefast "$SRC" 300)")" "0 closed a.txt 0 0 0 0 0 0 0 0" "开着马上按空格关掉：面板收了，状态回到关闭"
+check "$(ql "$(run qlfast "$SRC" 300)")" "1 image seq5.bmp 0 0 0 0 0 0 0 0" "第一张还没换稳就连按 ↓：最后落在最后一项上"
 # 面板开着按 delete 键：正在预览的这一项移到废纸篓，接着预览挨着的那一项。废纸篓跟着家目录走，所以这几个场景
 # 把家目录换成沙盒里的（同「配置文件放在哪」那一节的 datarun），不会挪进用户真的废纸篓
 mkdir -p "$SANDBOX/home"
 out=$(HOME=$SANDBOX/home run qldeletehold "$SRC" 300)
-check "$(ql "$out")" "1 text b.txt 0 0 0 0 1 0 0 0" "按住 delete 不松：只删了正在看的那一项，松开再按才删下一项"
+check "$(ql "$out")" "1 text b.txt 0 0 0 0 0 0 0 0" "按住 delete 不松：只删了正在看的那一项，松开再按才删下一项"
 if [ -e "$SRC/b.txt" ] && [ -e "$SANDBOX/home/.Trash/a.txt" ]; then ok "a.txt 挪进了废纸篓，b.txt 还在"
 else bad "按住 delete 删得不对：废纸篓里是 $(ls -A "$SANDBOX/home/.Trash" | tr '\n' ' ')"; fi
 make_src
 out=$(HOME=$SANDBOX/home run qldelete "$SRC" 300)
-check "$(ql "$out")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "delete 键按一下、del 键按一下：a.txt、b.txt 移到了废纸篓，面板接着预览挨着的下一项"
+check "$(ql "$out")" "1 pdf broken.pdf 0 0 0 0 0 0 0 0" "delete 键按一下、del 键按一下：a.txt、b.txt 移到了废纸篓，面板接着预览挨着的下一项"
 check "$(selected "$out")" "sub * broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
       "列表里也没有它们了，选中的是正在预览的这一项"
 check "$(note_of "$out")" "已移到废纸篓：b.txt" "提示条里说了挪走的是哪一项"
@@ -1209,7 +1225,7 @@ if [ ! -e "$SRC/b.txt" ] && [ -e "$SANDBOX/home/.Trash/b.txt" ]; then ok "b.txt�
 else bad "b.txt 没挪对"; fi
 make_src
 out=$(HOME=$SANDBOX/home run qldeletemulti "$SRC" 300)
-check "$(ql "$out")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "选了好几项、看着其中一项按 delete：只挪走正在看的这一项，面板接着预览下一项"
+check "$(ql "$out")" "1 pdf broken.pdf 0 0 0 0 0 0 0 0" "选了好几项、看着其中一项按 delete：只挪走正在看的这一项，面板接着预览下一项"
 check "$(selected "$out")" "sub a.txt * broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
       "另一项选中的（a.txt）没被挪走；读完列表以后选中的是正在预览的这一项"
 if [ -e "$SRC/a.txt" ] && [ ! -e "$SRC/b.txt" ]; then ok "挪走的只有正在看的那一项：a.txt 还在文件夹里，b.txt 不在了"
@@ -1217,20 +1233,20 @@ else bad "多选的时候删得不对：文件夹里剩 $(ls -A "$SRC" | tr '\n'
 mkdir -p "$SANDBOX/qlthree"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletelast "$SANDBOX/qlthree" 300)
-check "$(ql "$out")" "1 text 2.txt 0 0 0 0 1 0 0 0" "删的是最后一项：面板换成上一项"
+check "$(ql "$out")" "1 text 2.txt 0 0 0 0 0 0 0 0" "删的是最后一项：面板换成上一项"
 check "$(selected "$out")" "1.txt * 2.txt " "列表里剩下前两项，选中的是正在预览的这一项"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=1.txt run qldeletecmd "$SANDBOX/qlthree" 300)
-check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "按着 ⌘ 按 delete（⌘⌫、⌘del）：同 delete 键"
+check "$(ql "$out")" "1 text 3.txt 0 0 0 0 0 0 0 0" "按着 ⌘ 按 delete（⌘⌫、⌘del）：同 delete 键"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletealt "$SANDBOX/qlthree" 300)
-check "$(ql "$out")|$(setting "$out" ql_delete_open)|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 1 0 0 0|1|1.txt 2.txt 3.txt " \
+check "$(ql "$out")|$(setting "$out" ql_delete_open)|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 0 0 0 0|1|1.txt 2.txt 3.txt " \
       "⌘⌥⌫ 是彻底删除：弹出确认框，点过「删除」之前什么都不动"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 # 前面的场景往废纸篓里挪过同名的东西（qldeletelast 的 3.txt 还在里面）：先清空，「废纸篓里没有」才有意义
 rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeleteperm "$SANDBOX/qlthree" 300)
-check "$(ql "$out")" "1 text 2.txt 0 0 0 0 1 0 0 0" "确认框里点「删除」：3.txt 彻底删掉了，面板接着预览挨着的 2.txt"
+check "$(ql "$out")" "1 text 2.txt 0 0 0 0 0 0 0 0" "确认框里点「删除」：3.txt 彻底删掉了，面板接着预览挨着的 2.txt"
 check "$(selected "$out")" "1.txt * 2.txt " "列表里剩下前两项，选中的是正在预览的这一项"
 check "$(note_of "$out")" "已彻底删除：3.txt" "提示条里说了删掉的是哪一项"
 if [ ! -e "$SANDBOX/qlthree/3.txt" ] && [ ! -e "$SANDBOX/home/.Trash/3.txt" ]; then
@@ -1241,7 +1257,7 @@ fi
 echo "快速预览里彻底删除文件夹"
 make_src
 out=$(HOME=$SANDBOX/home run qldeletefolder "$SRC" 300)
-check "$(ql "$out")" "1 text a.txt 0 0 0 0 1 0 0 0" "预览着文件夹 sub 按 ⌥⌘⌫、点过「删除」：整个文件夹删掉了，面板接着预览挨着的那一项"
+check "$(ql "$out")" "1 text a.txt 0 0 0 0 0 0 0 0" "预览着文件夹 sub 按 ⌥⌘⌫、点过「删除」：整个文件夹删掉了，面板接着预览挨着的那一项"
 check "$(selected "$out")" "* a.txt b.txt broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
       "列表里也没有它了，选中的是正在预览的这一项"
 check "$(note_of "$out")" "已彻底删除：sub" "提示条里说了删掉的是哪一项"
@@ -1253,7 +1269,7 @@ fi
 mkdir -p "$SANDBOX/qlfour"
 for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt run qldeletemoved "$SANDBOX/qlfour" 300)
-check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是看着这一项：挪走的是看着的这一项"
+check "$(ql "$out")" "1 text 3.txt 0 0 0 0 0 0 0 0" "光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是看着这一项：挪走的是看着的这一项"
 check "$(selected "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1.txt * 3.txt 4.txt |1.txt 3.txt 4.txt " \
       "挪走的是面板里看着的 2.txt，不是光标所在的 4.txt；接着预览 2.txt 后面的 3.txt"
 for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done   # 摆回四项
@@ -1261,7 +1277,7 @@ for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; d
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt AFE_SELFTEST=qldeletemoved AFE_SELFTEST_IN=$SANDBOX/qlthree AFE_SELFTEST_ARG=$SANDBOX/qlthree \
       AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_SELFTEST_FAV=$SANDBOX/fav AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
       AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=300 "$APP" --hidden --shot "$SANDBOX/qldeletemoved-off.png" "$SANDBOX/qlfour" 2>/dev/null | sed -n '/^VIEW/,$p')
-check "$(ql "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1 text 2.txt 0 0 0 0 1 0 0 0|1.txt 2.txt 3.txt 4.txt " \
+check "$(ql "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1 text 2.txt 0 0 0 0 0 0 0 0|1.txt 2.txt 3.txt 4.txt " \
       "起始文件夹不是自测指定的那一处：预览照常，delete 键不按（不在别处动文件）"
 mkdir -p "$SANDBOX/qlone"
 printf '只有这一项\n' > "$SANDBOX/qlone/only.txt"
@@ -1286,8 +1302,8 @@ check "${4:-x}" "0" "它退出后：子进程收掉了，任务从表里摘掉"
 check "$zombies" "0" "进程表里没有僵尸进程"
 
 echo "自测没有动到用户真的配置文件"
-real_same "$(real_sum)" "~/.ai-file-explorer/ 和原来 ~/Library/Application Support/ai-file-explorer/ 里的东西前后一样" \
-          "~/.ai-file-explorer/ 和原来 ~/Library/Application Support/ai-file-explorer/ 里的东西变了"
+real_same "$(real_sum)" "~/.FileExplorer/（和没挪完的旧位置）里的东西前后一样" \
+          "~/.FileExplorer/（和没挪完的旧位置）里的东西变了"
 
 echo
 echo "界面场景（只截图，供人眼复查）"

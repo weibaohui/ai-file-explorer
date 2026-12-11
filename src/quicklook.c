@@ -1,8 +1,14 @@
 /*
  * quicklook.c —— 快速预览：选中一项按空格，弹出一个面板看它的大致内容（同访达）
  *
- * 能预览的：图片（解码成一张贴图，可以缩放拖动）、PDF（一页一页地渲染）、文本和源代码、
- * 文件夹（里面有什么）。别的类型先只给信息。
+ * macOS 上用的是系统自带的快速预览面板（QLPreviewPanel，native_mac.m 接的）：窗口多大、
+ * 边框多窄、放什么按钮都是系统定的，图片、PDF、视频、音频、Office 文稿这些它能认的全归它画，
+ * 应用这边只递上「有哪些项目、现在看第几个」。文件区域的光标跟面板里翻到的那一项互相跟着走，
+ * delete 键（移到废纸篓）、⌥⌘⌫（彻底删除）也照旧。面板关掉、换项目，这里的收尾照旧，
+ * 只是从来不开后台任务。
+ *
+ * 别的平台上才走下面的自绘面板：能预览的：图片（解码成一张贴图，可以缩放拖动）、PDF（一页
+ * 一页地渲染）、文本和源代码、文件夹（里面有什么）。别的类型先只给信息。
  *
  * 解码、渲染、读文件全都放在后台任务里（jobs.c）：界面线程只在一帧的开头接过结果，
  * 做的都是一次性的常数工作（上传一张贴图、接过几块内存）。面板一关就不留后台任务，
@@ -435,6 +441,23 @@ static void ql_show(afe_app *a, const afe_pane *p, int item) {
     q->page = q->want_page = q->pages_total = 0;
     q->extra[0] = 0;
     make_base(q);
+
+    if (q->native) {
+        /* 原生面板自己读文件、自己画：这里只按种类说一声面板里会是什么（转储和自测用），
+         * 再叫面板跳到这一行。后台任务一张都不用开 */
+        const char *dot = afe_name_ext(name);
+        const char *ext = dot ? dot + 1 : "";
+        if (q->kind == AFE_KIND_FOLDER)      q->mode = AFE_QL_FOLDER;
+        else if (!strcasecmp(ext, "pdf"))    q->mode = AFE_QL_PDF;
+        else if (ext_in(ext, k_image_exts))  q->mode = AFE_QL_IMAGE;
+        else if (maybe_text(q->kind, ext))   q->mode = AFE_QL_TEXT;
+        else                                 q->mode = AFE_QL_INFO;
+        int row = item >= 0 ? afe_view_row_of_item(&p->dir, item) : -1;
+        q->native_index = row;
+        afe_native_ql_set_index(row);
+        return;
+    }
+
     q->mode = AFE_QL_LOADING;
     q->loading = true;
 
@@ -456,18 +479,116 @@ void afe_quicklook_toggle(afe_app *a) {
     afe_pane *p = afe_active(a);
     int item = p->sel.cursor;
     if (item < 0 || item >= p->dir.count) { afe_note(a, "先选中一个项目", CUI_TONE_WARNING); return; }
+    q->native = afe_native_ql_supported();
     q->open = true;
+    q->tab = a->tab_active;
     ql_show(a, p, item);
+    if (q->native) afe_native_ql_open();      /* 面板亮出来（第一次会创建它，窗口多大归系统管）*/
 }
 
 void afe_quicklook_close(afe_app *a) {
     a->ql.open = false;
+    if (a->ql.native) afe_native_ql_close();  /* 藏起来：下一次空格再亮出来 */
     ql_reset(a);
 }
 
 void afe_quicklook_release(afe_app *a) {
     a->ql.open = false;
+    if (a->ql.native) afe_native_ql_close();
     ql_reset(a);
+}
+
+/* 预览开着的那一页标签还在吗（换过页、关过页就不在了）。面板里列的是这一页的目录，
+ * 页不在了面板就没有内容可给，tick 会顺着把它收起来 */
+static afe_pane *ql_native_pane(afe_app *a) {
+    afe_ql *q = &a->ql;
+    if (q->tab < 0 || q->tab >= a->tab_count) return NULL;
+    afe_pane *p = &a->tabs[q->tab];
+    /* 页签数组在关页时会往前挪，光看下标可能指到别的页：再对一对路径，不匹配就当不在了。
+     * q->path 是目录路径拼上名字：普通目录中间隔着 '/'；根目录 "/" 自己带着尾斜杠，后面直接跟名字 */
+    size_t n = strlen(p->dir.path);
+    if (!n || strncmp(p->dir.path, q->path, n) != 0) return NULL;
+    if (p->dir.path[n - 1] == '/') return q->path[n] ? p : NULL;
+    return (q->path[n] == '/' && q->path[n + 1]) ? p : NULL;
+}
+
+/* 原生面板这边没人管的事，每帧在这里看一眼（afe_handle_shortcuts 每帧都会走到）：
+ *   面板被它自己的键收掉了（空格、Esc、左上角的 ×）——应用这边收尾；
+ *   面板里按了方向键——光标跟着挪，文件区域滚到看得见的地方。
+ * 面板显示第几行和 q->native_index 不一样才算"面板那边动了"：ql_show 同步过去时两边本来就该相等 */
+static void ql_native_tick(afe_app *a) {
+    afe_ql *q = &a->ql;
+    if (!afe_native_ql_visible()) { afe_quicklook_close(a); return; }
+    afe_pane *p = ql_native_pane(a);
+    if (!p) { afe_quicklook_close(a); return; }          /* 那一页没了（被关掉、位置挪了）：面板一起收 */
+    int idx = afe_native_ql_index();
+    if (idx < 0 || idx == q->native_index) return;
+    if (idx >= p->dir.view_count) { afe_native_ql_set_index(q->native_index); return; }   /* 目录正在重读：按住原来的不动 */
+    q->native_index = idx;
+    int cur = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
+    if (idx != cur) afe_move_cursor(a, idx - cur, false);
+    ql_show(a, p, p->sel.cursor);            /* 光标已经在那一行也要刷新正在看的项目：后台搬完文件会把光标
+                                              * 挪到别处，面板切过去的项和 q->name 对不上，delete 就会删错 */
+}
+
+/* 原生面板递过来的按键（native_mac.m 的 handleEvent，面板不认的才递过来）。
+ * delete 键的"按住不松只删一项"和面板开着时按键都归它，跟 afe_quicklook_keys 里同一个道理 */
+void afe_quicklook_native_key(afe_app *a, int key, bool down, int mods) {
+    afe_ql *q = &a->ql;
+    if (!q->open) return;
+    if (a->dlg_ql_delete) {                  /* 彻底删除的确认框开着：按键归对话框——Esc 取消、回车确认删除，面板先别动 */
+        if (down && key == AFE_QLKEY_ESCAPE) a->dlg_ql_delete = false;
+        else if (down && key == AFE_QLKEY_RETURN) afe_quicklook_delete_confirm(a);
+        return;
+    }
+    if (key != AFE_QLKEY_BACKSPACE && key != AFE_QLKEY_DELETE) {
+        if (down) afe_quicklook_close(a);    /* 空格、Esc：面板自己不认才递过来，收到就关 */
+        return;
+    }
+    if (!down) { q->del_held = false; return; }
+    if (q->del_held) return;
+    q->del_held = true;
+    ql_native_tick(a);                       /* 删除前先把面板里刚换过的项目同步进来：按键可能赶在每帧的 tick 前面 */
+    if ((mods & (CUI_MOD_PRIMARY | CUI_MOD_ALT)) == (CUI_MOD_PRIMARY | CUI_MOD_ALT)) {
+        afe_quicklook_delete(a);             /* ⌥⌘⌫：彻底删除，先弹确认框（面板先留着——确认框点过「删除」还
+                                              * 要靠它接着预览挨着的那一项，关了删除就无从谈起）*/
+    } else {
+        afe_quicklook_trash(a);              /* delete、⌘⌫、del：移到废纸篓，接着预览挨着的那一项 */
+    }
+}
+
+/* 数据源：面板要的就是预览那一页标签的目录列表，按现在的排序一行一项 */
+int afe_ql_native_count(afe_app *a) {
+    if (!a->ql.open) return 0;
+    afe_pane *p = ql_native_pane(a);
+    return p && p->dir.view_count > 0 ? p->dir.view_count : 0;
+}
+
+bool afe_ql_native_path(afe_app *a, int row, char *out, size_t cap) {
+    afe_pane *p = ql_native_pane(a);
+    if (!p || row < 0 || row >= p->dir.view_count) return false;
+    int item = p->dir.view[row];
+    afe_path_join(out, cap, p->dir.path, afe_entry_name(&p->dir, item));
+    return true;
+}
+
+/* 面板亮出来、收起来时的缩放动画从哪儿起：这一项在文件区域里的矩形（窗口坐标）。
+ * 量的是上一帧画出来的行（同 marquee.c 的 item_rect）；那项滚出了屏幕、还没画过，就没有 */
+bool afe_ql_native_item_rect(afe_app *a, const char *name, cui_rect *out) {
+    if (!a->ui || !name || !*name || !out) return false;
+    afe_pane *p = ql_native_pane(a);
+    if (!p) return false;
+    for (int row = 0; row < p->dir.view_count; row++) {
+        int item = p->dir.view[row];
+        if (strcmp(afe_entry_name(&p->dir, item), name) != 0) continue;
+        cui_push_id_int(a->ui, row);
+        cui_rect r = cui_get_rect(a->ui, cui_make_id(a->ui, p->view == AFE_VIEW_LIST ? "row" : "cell"));
+        cui_pop_id(a->ui);
+        if (r.w <= 0 || r.h <= 0) return false;
+        *out = r;
+        return true;
+    }
+    return false;
 }
 
 /* 刚移到废纸篓的那一项：列表读完了（大目录是在后台读的），光标落在哪一项上就换成预览它，
@@ -477,6 +598,7 @@ static void ql_resync(afe_app *a) {
     afe_pane *p = afe_active(a);
     if (!q->resync || p->loading) return;
     q->resync = false;
+    if (q->native) afe_native_ql_reload();   /* 目录重读过了，行次变了：叫面板重问一遍再跳过去 */
     ql_show(a, p, p->sel.cursor);
 }
 
@@ -701,6 +823,8 @@ static void ql_done(afe_job *j) {
 void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {
     afe_ql *q = &a->ql;
     if (!q->open) return;
+    if (q->native) ql_native_tick(a);   /* 原生面板：先看它那边有没有动静（被它自己关掉了、里面按了方向键）*/
+    if (!q->open) return;
     if (a->dlg_ql_delete) return;   /* 彻底删除的确认框开着：按键都归对话框（Esc、回车 CUI 自己处理），面板先别动 */
     if (cui_key_pressed(ui, CUI_KEY_SPACE) || cui_key_pressed(ui, CUI_KEY_ESCAPE)) { afe_quicklook_close(a); return; }
     afe_pane *p = afe_active(a);
@@ -724,7 +848,7 @@ void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {
         afe_quicklook_trash(a);
         return;
     }
-    bool pdf = q->mode == AFE_QL_PDF;
+    bool pdf = q->mode == AFE_QL_PDF && !q->native;    /* 原生面板：翻页归它自己，方向键在这里只换项目 */
     if (pdf) {
         /* PDF：上下方向键和翻页键翻页，左右方向键换项目 */
         if (cui_key_pressed(ui, CUI_KEY_UP) || cui_key_pressed(ui, CUI_KEY_PAGE_UP)) { afe_quicklook_page(a, q->page - 1); return; }
@@ -745,6 +869,7 @@ void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {
         if (p->sel.cursor != before) ql_show(a, p, p->sel.cursor);
         return;
     }
+    if (q->native) return;                 /* + - 0 1 的缩放归原生面板自己管 */
     /* + - 0 1：放大、缩小、整幅放下、原始大小（图片和 PDF）*/
     if (cui_key_pressed(ui, CUI_KEY_EQUAL)) { afe_quicklook_zoom(a, 1.5f); return; }
     if (cui_key_pressed(ui, CUI_KEY_MINUS)) { afe_quicklook_zoom(a, 1.0f / 1.5f); return; }

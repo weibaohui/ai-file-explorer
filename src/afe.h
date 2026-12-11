@@ -1,5 +1,5 @@
 /*
- * ai-file-explorer —— 公共类型与模块接口
+ * FileExplorer —— 公共类型与模块接口
  *
  * 分层：
  *   fs.c      目录读取 / 排序 / 过滤 / 文本格式化（只碰 POSIX，不碰 UI）
@@ -294,6 +294,9 @@ typedef struct afe_ql_page { cui_texture tex; int w, h, page; } afe_ql_page;
 
 typedef struct afe_ql {
     bool open;                      /* 面板开着 */
+    bool native;                    /* macOS 上用系统的快速预览面板（native_mac.m），面板自己画、自己管大小 */
+    int tab;                        /* 开面板时是哪一页标签：面板里列的就是这一页的目录（换页就收起来）*/
+    int native_index;               /* 原生面板现在显示第几行：上次同步过去的值，对上了就不用动 */
     int mode;                       /* AFE_QL_* */
     char path[AFE_PATH_MAX], name[AFE_NAME_MAX];
     char base[150];                 /* 名字下面那行小字的基本部分：种类、大小、时间（发起时就写好）*/
@@ -746,10 +749,13 @@ void afe_ui_tab_jump(cui_ctx *ui, afe_app *a, int tab);     /* 标签页右键�
 /* ------------------------------------------------------------------ */
 /* settings.c —— 设置的读写，以及用户数据文件的公共读写                */
 /* ------------------------------------------------------------------ */
-/* 用户数据目录下的一个文件：个人文件夹下的 .ai-file-explorer/ 里。自测用环境变量 env 把它指到沙盒里，免得动到真的 */
+/* 用户数据目录下的一个文件：个人文件夹下的 .FileExplorer/ 里。自测用环境变量 env 把它指到沙盒里，免得动到真的 */
 void afe_user_data_file(const char *env, const char *name, char *out, size_t cap);
-/* 存放的位置换过（从 ~/Library/Application Support/ai-file-explorer/ 挪到 ~/.ai-file-explorer/）。
- * 启动的时候、读这几个文件之前调一次：旧位置上的挪到新的位置，新的位置上已经有了的不动 */
+/* 用户数据目录本身：个人文件夹下的 .FileExplorer/（AI 的操作记录、技能文件夹放在它下面） */
+void afe_user_data_dir(char *out, size_t cap);
+/* 存放的位置换过两次（最早在 ~/Library/Application Support/ai-file-explorer/，后来在
+ * ~/.ai-file-explorer/，现在在 ~/.FileExplorer/）。启动的时候、读这几个文件之前调一次：
+ * 旧位置上的挪到新的位置，新的位置上已经有了的不动 */
 void afe_user_data_upgrade(void);
 /* 写文件的两个半截：begin 建好目录、打开旁边的临时文件；end 关掉它并改名顶替正式文件
  * （写到一半出错不会留下半份） */
@@ -900,6 +906,26 @@ void afe_quicklook_zoom(afe_app *a, float factor);
 void afe_quicklook_release(afe_app *a);
 /* 自测的转储用：AFE_QL_* 各是什么 */
 const char *afe_ql_mode_name(int mode);
+
+/* macOS 的原生快速预览面板（QLPreviewPanel，native_mac.m 接的）：窗口多大、边框多窄、
+ * 放什么按钮都归系统，应用只递上「有哪些项目、现在看第几个」。别的平台没有，一调就返回失败 */
+bool afe_native_ql_supported(void);
+void afe_native_ql_open(void);                  /* 面板亮出来（数据源已经设好，项目从 quicklook.c 拿）*/
+void afe_native_ql_close(void);                 /* 收起来（面板是全应用一份的，只藏不销毁）*/
+bool afe_native_ql_visible(void);
+int  afe_native_ql_index(void);                 /* 面板此刻显示第几项（0 起，数据源的次序），没有是 -1 */
+void afe_native_ql_set_index(int row);
+void afe_native_ql_reload(void);                /* 目录重新读过（删了东西、后台搬完文件）之后叫面板重问一遍 */
+/* 面板那边递过来的按键（native_mac.m 的 handleEvent，界面线程上调用）：
+ * key 是 AFE_QLKEY_*，mods 是 CUI_MOD_* 的位组合 */
+enum { AFE_QLKEY_SPACE, AFE_QLKEY_ESCAPE, AFE_QLKEY_RETURN, AFE_QLKEY_BACKSPACE, AFE_QLKEY_DELETE };
+void afe_quicklook_native_key(afe_app *a, int key, bool down, int mods);
+/* 数据源：面板要枚举的项目就是预览时那一页标签的目录列表（quicklook.c 里实现）*/
+int  afe_ql_native_count(afe_app *a);
+bool afe_ql_native_path(afe_app *a, int row, char *out, size_t cap);
+/* 面板亮出来、收起来时的缩放动画从哪儿起：正在看的这一项在文件区域里的矩形（窗口坐标，界面
+ * 的左上角是原点）。量不到（那项滚出了屏幕）返回 false，面板改用淡入淡出 */
+bool afe_ql_native_item_rect(afe_app *a, const char *name, cui_rect *out);
 
 /* ------------------------------------------------------------------ */
 /* state.c                                                             */
