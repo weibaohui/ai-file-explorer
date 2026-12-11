@@ -12,3 +12,13 @@ bool afe_native_clipboard_set(const char *text) {
     (void)text;
     return false;
 }
+
+/* 原生快速预览面板（macOS 的 QLPreviewPanel）：别的平台没有，一调就返回失败——
+ * afe_quicklook_toggle 看到不支持就走自绘面板（ui_quicklook.c），按键照旧归 afe_quicklook_keys */
+bool afe_native_ql_supported(void) { return false; }
+void afe_native_ql_open(void) {}
+void afe_native_ql_close(void) {}
+bool afe_native_ql_visible(void) { return false; }
+int  afe_native_ql_index(void) { return -1; }
+void afe_native_ql_set_index(int row) { (void)row; }
+void afe_native_ql_reload(void) {}

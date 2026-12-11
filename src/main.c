@@ -2141,19 +2141,20 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (frame == 200 || frame == 201) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 200, 0);
         }
     }
-    /* 快速预览：选中一项按空格。样本文件由 selftest_make_media 造（只造在沙盒里） */
+    /* 快速预览：选中一项按空格，弹的是系统自带的那一个面板（QLPreviewPanel）。样本文件由
+     * selftest_make_media 造（只造在沙盒里）。面板的内容、缩放、翻页都归系统管，这里验的是
+     * 应用这一头：开、关、换项目、删掉正在看的那一项 */
     else if (!strcmp(what, "qlimg") || !strcmp(what, "qlpdf") || !strcmp(what, "qltext") || !strcmp(what, "qlfolder") ||
-             !strcmp(what, "qlinfo") || !strcmp(what, "qlbad") || !strcmp(what, "qlnav") || !strcmp(what, "qlpdfkeys") ||
-             !strcmp(what, "qlclosefast") || !strcmp(what, "qlwheel") || !strcmp(what, "qlzoom") ||
-             !strcmp(what, "qlfast") || !strcmp(what, "qldelete") || !strcmp(what, "qldeletelast") ||
+             !strcmp(what, "qlinfo") || !strcmp(what, "qlbad") || !strcmp(what, "qlnav") ||
+             !strcmp(what, "qlclosefast") || !strcmp(what, "qlfast") || !strcmp(what, "qldelete") || !strcmp(what, "qldeletelast") ||
              !strcmp(what, "qldeletehold") || !strcmp(what, "qldeletecmd") || !strcmp(what, "qldeletealt") ||
              !strcmp(what, "qldeleteperm") || !strcmp(what, "qldeletefolder") ||
              !strcmp(what, "qldeletemulti") || !strcmp(what, "qldeletemoved")) {
         /* AFE_QL_NAME：不看样本，预览起始文件夹里指定的这一项（人眼看真实文件的效果时用）*/
         const char *custom = getenv("AFE_QL_NAME");
         const char *pick = custom ? custom : !strcmp(what, "qlfast") ? "seq0.bmp" :
-                           !strcmp(what, "qlimg") || !strcmp(what, "qlwheel") ? "sample.bmp" :
-                           !strcmp(what, "qlpdf") || !strcmp(what, "qlpdfkeys") ? "sample.pdf" :
+                           !strcmp(what, "qlimg") ? "sample.bmp" :
+                           !strcmp(what, "qlpdf") ? "sample.pdf" :
                            !strcmp(what, "qltext") ? "notes.txt" : !strcmp(what, "qlfolder") || !strcmp(what, "qldeletefolder") ? "sub" :
                            !strcmp(what, "qlinfo") ? "song.mp3" : !strcmp(what, "qlbad") ? "broken.pdf" : "a.txt";
         if (in_src && !custom && frame == 5) selftest_make_media(in);   /* 造完样本要重新读一遍目录才看得见 */
@@ -2164,27 +2165,12 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) a->dump_after = 260;
         if (!strcmp(what, "qlnav") && frame == 100) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
         if (!strcmp(what, "qlnav") && frame == 101) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
-        if (!strcmp(what, "qlclosefast")) {                  /* 还没读完就关掉：晚回来的结果要扔掉 */
+        if (!strcmp(what, "qlclosefast")) {                  /* 还没读完就关掉：晚回来的结果要扔掉（自绘面板的年代的事，现在开着不出后台任务，留着验开关）*/
             if (frame == 24) cui_input_key(ui, CUI_KEY_SPACE, true, 0);
             if (frame == 25) cui_input_key(ui, CUI_KEY_SPACE, false, 0);
         }
-        if (!strcmp(what, "qlpdfkeys") || !strcmp(what, "qlwheel") || !strcmp(what, "qlzoom")) {
-            /* 等内容出来，鼠标放到画面上滚滚轮：PDF 是翻页，图片是缩放 */
-            if (frame == 150) {
-                cui_rect r = a->dbg_ql;
-                cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-            }
-            if (frame == 151) cui_input_scroll(ui, 0, -3);
-        }
-        if (!strcmp(what, "qlfast") && frame >= 22 && frame <= 40 && !(frame % 2))   /* 第一张还没解完就连着按 5 次 ↓ */
+        if (!strcmp(what, "qlfast") && frame >= 22 && frame <= 40 && !(frame % 2))   /* 第一张还没换稳就连着按 5 次 ↓ */
             cui_input_key(ui, CUI_KEY_DOWN, !(frame % 4), 0);
-        if (!strcmp(what, "qlzoom")) {                      /* 按住 ⌘ 滚轮：PDF 也是缩放，滚到画面中偏下的地方 */
-            if (frame == 151) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_PRIMARY);
-            if (frame == 160) cui_input_scroll(ui, 0, 6);
-            if (frame == 161) cui_input_key(ui, CUI_KEY_NONE, false, 0);
-        }
-        if (!strcmp(what, "qlpdfkeys") && frame == 220) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
-        if (!strcmp(what, "qlpdfkeys") && frame == 221) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
         /* 下面这些会按 delete 键挪走文件：同别的会动文件的场景一样，只在沙盒里跑（见上面的 in_src）。
          * 预览、选中不动文件，不用管 */
         if (in_src && !strcmp(what, "qldelete")) {             /* delete 键：正在预览的这一项移到废纸篓，接着预览挨着的那一项 */

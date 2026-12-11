@@ -1177,31 +1177,29 @@ out=$(KEEP_SESSION=1 run tabs "$SRC")                        # 关着：指定�
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "指定的文件夹照常打开，新开的标签页照常"
 [ "$(md5 -q "$SANDBOX/session.txt")" = "$sum1" ] && ok "关掉以后既不恢复，也不再动这份记录" || bad "关掉了还在改记录"
 
-echo "快速预览：选中一项按空格，弹出一个面板看内容（样本图片和 PDF 是程序自己造的）"
+echo "快速预览：选中一项按空格，弹的是系统自带的快速预览面板（QLPreviewPanel）。面板里画什么、缩放翻页，都是系统的事；"
+echo "这里验应用这一头：开、关、换项目、光标跟着面板走、删掉正在看的那一项。转储的贴图宽高那些列现在是 0（内容不再由程序解码）"
 make_src
-ql() { echo "$1" | sed -n 's/^QL //p'; }     # <开没开> <里面是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放>
-check "$(ql "$(run qlimg "$SRC" 300)")" "1 image sample.bmp 64 48 0 0 0 0 255 0" "空格打开：图片解码出来了，方向是正的（抽查值 255）"
-zoom=$(run qlwheel "$SRC" 300 | sed -n 's/^QL //p' | awk '{print $11}')
-[ "${zoom:-0}" -gt 0 ] && ok "在画面上滚滚轮：放大或缩小了（缩放变成千分之 ${zoom}）" || bad "滚轮没反应（缩放 ${zoom}）"
-check "$(ql "$(run qlpdf "$SRC" 300)")" "1 pdf sample.pdf 1800 1200 1 3 0 0 1 0" "PDF：渲染出第一页，共三页，顶上的红带在上面（方向是正的）"
-check "$(ql "$(run qlpdfkeys "$SRC" 300)")" "1 pdf sample.pdf 1800 1200 3 3 0 0 1 0" "滚轮翻一页、再按 ↓ 又翻一页：到了第 3 页"
-check "$(ql "$(run qltext "$SRC" 300)")" "1 text notes.txt 0 0 0 0 44 0 0 0" "文本：44 行都读进来了"
-check "$(ql "$(run qlfolder "$SRC" 300)")" "1 folder sub 0 0 0 0 0 2 0 0" "文件夹：里面的 2 项"
-check "$(ql "$(run qlinfo "$SRC" 300)")" "1 info song.mp3 0 0 0 0 0 0 0 0" "别的类型（这里是个假的 mp3）：给信息"
-check "$(ql "$(run qlbad "$SRC" 300)")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "读不出来的 PDF：说打不开"
-check "$(ql "$(run qlnav "$SRC" 300)")" "1 text b.txt 0 0 0 0 1 0 0 0" "面板开着按 ↓：换成下一项"
-check "$(ql "$(run qlclosefast "$SRC" 300)")" "0 closed a.txt 0 0 0 0 0 0 0 0" "没读完就按空格关掉：面板关了，晚回来的结果扔掉"
-check "$(ql "$(run qlfast "$SRC" 300)")" "1 image seq5.bmp 69 48 0 0 0 0 200 0" "第一张还没解完就连按 ↓：中间的结果不会盖掉最后这一项"
+ql() { echo "$1" | sed -n 's/^QL //p'; }     # <开没开> <里面是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放>（原生面板下后面九列都是 0）
+check "$(ql "$(run qlimg "$SRC" 300)")" "1 image sample.bmp 0 0 0 0 0 0 0 0" "空格打开：面板开着，这一项是图片（内容归系统面板渲染）"
+check "$(ql "$(run qlpdf "$SRC" 300)")" "1 pdf sample.pdf 0 0 0 0 0 0 0 0" "PDF 也一样：面板开着，按扩展名归类"
+check "$(ql "$(run qltext "$SRC" 300)")" "1 text notes.txt 0 0 0 0 0 0 0 0" "文本：面板开着"
+check "$(ql "$(run qlfolder "$SRC" 300)")" "1 folder sub 0 0 0 0 0 0 0 0" "文件夹：面板开着（系统面板自己列内容）"
+check "$(ql "$(run qlinfo "$SRC" 300)")" "1 info song.mp3 0 0 0 0 0 0 0 0" "别的类型（这里是个假的 mp3）：交系统面板，应用这边记作信息"
+check "$(ql "$(run qlbad "$SRC" 300)")" "1 pdf broken.pdf 0 0 0 0 0 0 0 0" "读不出来的 PDF：面板照样开（渲染成什么由系统决定），应用按扩展名归类"
+check "$(ql "$(run qlnav "$SRC" 300)")" "1 text b.txt 0 0 0 0 0 0 0 0" "面板开着按 ↓：换成下一项，面板跳过去"
+check "$(ql "$(run qlclosefast "$SRC" 300)")" "0 closed a.txt 0 0 0 0 0 0 0 0" "开着马上按空格关掉：面板收了，状态回到关闭"
+check "$(ql "$(run qlfast "$SRC" 300)")" "1 image seq5.bmp 0 0 0 0 0 0 0 0" "第一张还没换稳就连按 ↓：最后落在最后一项上"
 # 面板开着按 delete 键：正在预览的这一项移到废纸篓，接着预览挨着的那一项。废纸篓跟着家目录走，所以这几个场景
 # 把家目录换成沙盒里的（同「配置文件放在哪」那一节的 datarun），不会挪进用户真的废纸篓
 mkdir -p "$SANDBOX/home"
 out=$(HOME=$SANDBOX/home run qldeletehold "$SRC" 300)
-check "$(ql "$out")" "1 text b.txt 0 0 0 0 1 0 0 0" "按住 delete 不松：只删了正在看的那一项，松开再按才删下一项"
+check "$(ql "$out")" "1 text b.txt 0 0 0 0 0 0 0 0" "按住 delete 不松：只删了正在看的那一项，松开再按才删下一项"
 if [ -e "$SRC/b.txt" ] && [ -e "$SANDBOX/home/.Trash/a.txt" ]; then ok "a.txt 挪进了废纸篓，b.txt 还在"
 else bad "按住 delete 删得不对：废纸篓里是 $(ls -A "$SANDBOX/home/.Trash" | tr '\n' ' ')"; fi
 make_src
 out=$(HOME=$SANDBOX/home run qldelete "$SRC" 300)
-check "$(ql "$out")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "delete 键按一下、del 键按一下：a.txt、b.txt 移到了废纸篓，面板接着预览挨着的下一项"
+check "$(ql "$out")" "1 pdf broken.pdf 0 0 0 0 0 0 0 0" "delete 键按一下、del 键按一下：a.txt、b.txt 移到了废纸篓，面板接着预览挨着的下一项"
 check "$(selected "$out")" "sub * broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
       "列表里也没有它们了，选中的是正在预览的这一项"
 check "$(note_of "$out")" "已移到废纸篓：b.txt" "提示条里说了挪走的是哪一项"
@@ -1209,7 +1207,7 @@ if [ ! -e "$SRC/b.txt" ] && [ -e "$SANDBOX/home/.Trash/b.txt" ]; then ok "b.txt�
 else bad "b.txt 没挪对"; fi
 make_src
 out=$(HOME=$SANDBOX/home run qldeletemulti "$SRC" 300)
-check "$(ql "$out")" "1 failed broken.pdf 0 0 0 0 0 0 0 0" "选了好几项、看着其中一项按 delete：只挪走正在看的这一项，面板接着预览下一项"
+check "$(ql "$out")" "1 pdf broken.pdf 0 0 0 0 0 0 0 0" "选了好几项、看着其中一项按 delete：只挪走正在看的这一项，面板接着预览下一项"
 check "$(selected "$out")" "sub a.txt * broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
       "另一项选中的（a.txt）没被挪走；读完列表以后选中的是正在预览的这一项"
 if [ -e "$SRC/a.txt" ] && [ ! -e "$SRC/b.txt" ]; then ok "挪走的只有正在看的那一项：a.txt 还在文件夹里，b.txt 不在了"
@@ -1217,20 +1215,20 @@ else bad "多选的时候删得不对：文件夹里剩 $(ls -A "$SRC" | tr '\n'
 mkdir -p "$SANDBOX/qlthree"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletelast "$SANDBOX/qlthree" 300)
-check "$(ql "$out")" "1 text 2.txt 0 0 0 0 1 0 0 0" "删的是最后一项：面板换成上一项"
+check "$(ql "$out")" "1 text 2.txt 0 0 0 0 0 0 0 0" "删的是最后一项：面板换成上一项"
 check "$(selected "$out")" "1.txt * 2.txt " "列表里剩下前两项，选中的是正在预览的这一项"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=1.txt run qldeletecmd "$SANDBOX/qlthree" 300)
-check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "按着 ⌘ 按 delete（⌘⌫、⌘del）：同 delete 键"
+check "$(ql "$out")" "1 text 3.txt 0 0 0 0 0 0 0 0" "按着 ⌘ 按 delete（⌘⌫、⌘del）：同 delete 键"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletealt "$SANDBOX/qlthree" 300)
-check "$(ql "$out")|$(setting "$out" ql_delete_open)|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 1 0 0 0|1|1.txt 2.txt 3.txt " \
+check "$(ql "$out")|$(setting "$out" ql_delete_open)|$(ls -A "$SANDBOX/qlthree" | tr '\n' ' ')" "1 text 3.txt 0 0 0 0 0 0 0 0|1|1.txt 2.txt 3.txt " \
       "⌘⌥⌫ 是彻底删除：弹出确认框，点过「删除」之前什么都不动"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done   # 摆回三项
 # 前面的场景往废纸篓里挪过同名的东西（qldeletelast 的 3.txt 还在里面）：先清空，「废纸篓里没有」才有意义
 rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeleteperm "$SANDBOX/qlthree" 300)
-check "$(ql "$out")" "1 text 2.txt 0 0 0 0 1 0 0 0" "确认框里点「删除」：3.txt 彻底删掉了，面板接着预览挨着的 2.txt"
+check "$(ql "$out")" "1 text 2.txt 0 0 0 0 0 0 0 0" "确认框里点「删除」：3.txt 彻底删掉了，面板接着预览挨着的 2.txt"
 check "$(selected "$out")" "1.txt * 2.txt " "列表里剩下前两项，选中的是正在预览的这一项"
 check "$(note_of "$out")" "已彻底删除：3.txt" "提示条里说了删掉的是哪一项"
 if [ ! -e "$SANDBOX/qlthree/3.txt" ] && [ ! -e "$SANDBOX/home/.Trash/3.txt" ]; then
@@ -1241,7 +1239,7 @@ fi
 echo "快速预览里彻底删除文件夹"
 make_src
 out=$(HOME=$SANDBOX/home run qldeletefolder "$SRC" 300)
-check "$(ql "$out")" "1 text a.txt 0 0 0 0 1 0 0 0" "预览着文件夹 sub 按 ⌥⌘⌫、点过「删除」：整个文件夹删掉了，面板接着预览挨着的那一项"
+check "$(ql "$out")" "1 text a.txt 0 0 0 0 0 0 0 0" "预览着文件夹 sub 按 ⌥⌘⌫、点过「删除」：整个文件夹删掉了，面板接着预览挨着的那一项"
 check "$(selected "$out")" "* a.txt b.txt broken.pdf link notes.txt sample.bmp sample.pdf script.sh seq0.bmp seq1.bmp seq2.bmp seq3.bmp seq4.bmp seq5.bmp song.mp3 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " \
       "列表里也没有它了，选中的是正在预览的这一项"
 check "$(note_of "$out")" "已彻底删除：sub" "提示条里说了删掉的是哪一项"
@@ -1253,7 +1251,7 @@ fi
 mkdir -p "$SANDBOX/qlfour"
 for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt run qldeletemoved "$SANDBOX/qlfour" 300)
-check "$(ql "$out")" "1 text 3.txt 0 0 0 0 1 0 0 0" "光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是看着这一项：挪走的是看着的这一项"
+check "$(ql "$out")" "1 text 3.txt 0 0 0 0 0 0 0 0" "光标被挪到了别处（后台搬完文件重新读目录时会这样），面板里还是看着这一项：挪走的是看着的这一项"
 check "$(selected "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1.txt * 3.txt 4.txt |1.txt 3.txt 4.txt " \
       "挪走的是面板里看着的 2.txt，不是光标所在的 4.txt；接着预览 2.txt 后面的 3.txt"
 for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done   # 摆回四项
@@ -1261,7 +1259,7 @@ for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; d
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt AFE_SELFTEST=qldeletemoved AFE_SELFTEST_IN=$SANDBOX/qlthree AFE_SELFTEST_ARG=$SANDBOX/qlthree \
       AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_SELFTEST_FAV=$SANDBOX/fav AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
       AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=300 "$APP" --hidden --shot "$SANDBOX/qldeletemoved-off.png" "$SANDBOX/qlfour" 2>/dev/null | sed -n '/^VIEW/,$p')
-check "$(ql "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1 text 2.txt 0 0 0 0 1 0 0 0|1.txt 2.txt 3.txt 4.txt " \
+check "$(ql "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1 text 2.txt 0 0 0 0 0 0 0 0|1.txt 2.txt 3.txt 4.txt " \
       "起始文件夹不是自测指定的那一处：预览照常，delete 键不按（不在别处动文件）"
 mkdir -p "$SANDBOX/qlone"
 printf '只有这一项\n' > "$SANDBOX/qlone/only.txt"

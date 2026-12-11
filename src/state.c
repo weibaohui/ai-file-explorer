@@ -868,6 +868,7 @@ void afe_refresh_view(afe_app *a) {
 
 void afe_switch_tab(afe_app *a, int index) {
     if (index < 0 || index >= a->tab_count) return;
+    if (a->ql.open && index != a->ql.tab) afe_quicklook_close(a);   /* 预览的是原来那一页的目录：换页就收起来 */
     a->session_dirty |= a->tab_active != index;
     a->tab_active = index;
 }

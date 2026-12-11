@@ -125,7 +125,9 @@ target_compile_options(ai-file-explorer PRIVATE -Wall -Wextra -Wno-unused-parame
 # quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）
 if(APPLE)
   target_link_libraries(ai-file-explorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
-  # 系统菜单栏要 AppKit（native_mac.m）
+  # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
+  # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），
+  # 所以 native_mac.m 在第一次按空格的时候才 dlopen 它
   target_link_libraries(ai-file-explorer PRIVATE "-framework Cocoa")
 endif()
 
