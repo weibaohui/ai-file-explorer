@@ -8,7 +8,7 @@
 # 沙盒建在 /tmp 下，跑完自动删除。截图留着供人眼复查。
 set -u
 cd "$(dirname "$0")"
-APP=${APP:-build/ai-file-explorer}
+APP=${APP:-build/FileExplorer}
 [ -x "$APP" ] || { echo "找不到 ${APP}，先运行 ./build.sh" >&2; exit 1; }
 SHOTS=${1:-build/shots}
 mkdir -p "$SHOTS"
@@ -23,19 +23,18 @@ BIG=$SANDBOX/big
 echo 'statusbar=0' > "$SANDBOX/settings.conf"
 
 # 用户真的配置文件（收藏、设置、上次开着的标签页）长什么样，开头记一份，跑完对照：自测只能写沙盒里的。
-# 现在在 ~/.ai-file-explorer/，以前在 ~/Library/Application Support/ai-file-explorer/，两处连文件名带内容一起看；
+# 现在在 ~/.FileExplorer/，上一版在 ~/.ai-file-explorer/，最早在 ~/Library/Application Support/ai-file-explorer/，三处连文件名带内容一起看；
 # 两处之间隔一行记号，文件从一处被挪到另一处也算变了（程序启动时会把旧位置的挪过去，自测的每一次启动都得把
 # 三个文件用环境变量指到沙盒里，一处都不能漏）
-real_sum() { { ls -A "$HOME/.ai-file-explorer" 2>/dev/null; cat "$HOME/.ai-file-explorer/"* 2>/dev/null; echo "= 旧位置 ="; \
-               ls -A "$HOME/Library/Application Support/ai-file-explorer" 2>/dev/null; cat "$HOME/Library/Application Support/ai-file-explorer/"* 2>/dev/null; } | md5 -q; }
+real_sum() { { for d in "$HOME/.FileExplorer" "$HOME/.ai-file-explorer" "$HOME/Library/Application Support/ai-file-explorer"; do ls -A "$d" 2>/dev/null; cat "$d/"* 2>/dev/null; echo "= 位置分界 ="; done; } | md5 -q; }
 real_sum0=$(real_sum)
 
-# 自测跑着的时候，用户自己可能也开着 ai-file-explorer（别的会话也可能在跑另一份自测），它同样在写这个文件，
-# 「前后一样」就比不出来。后台每两秒看一眼开着的 ai-file-explorer：不在这份自测自己的进程组里的就是别处的
+# 自测跑着的时候，用户自己可能也开着 FileExplorer（别的会话也可能在跑另一份自测），它同样在写这个文件，
+# 「前后一样」就比不出来。后台每两秒看一眼开着的 FileExplorer：不在这份自测自己的进程组里的就是别处的
 # （自测起的每一个都跟自测同一个进程组），把它的 PID 记进沙盒里的 foreign.txt；自测不在了它自己跟着退
 foreign_watch() {
     while kill -0 "$watch_parent" 2>/dev/null; do
-        for p in $(pgrep -x ai-file-explorer 2>/dev/null); do
+        for p in $(pgrep -x FileExplorer 2>/dev/null); do
             g=$(ps -o pgid= -p "$p" 2>/dev/null | tr -d ' ')
             [ -n "$g" ] && [ "$g" != "$watch_pgid" ] && echo "$p" >> "$SANDBOX/foreign.txt" 2>/dev/null
         done
@@ -53,7 +52,7 @@ bad()  { fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
-# 不一样、可自测跑着的时候见过别处开着的 ai-file-explorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声
+# 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声
 real_same() {
     foreign=$(sort -u "$SANDBOX/foreign.txt" 2>/dev/null | tr '\n' ' ')
     if [ "$1" = "$real_sum0" ]; then ok "$2"
@@ -665,11 +664,21 @@ out=$(run themesystem "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
-echo "配置文件放在个人文件夹下的 .ai-file-explorer 里；原来放在 ~/Library/Application Support/ai-file-explorer/ 的，头一回启动时挪过来"
-FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.ai-file-explorer/…」去找，找到的、写的都是沙盒里的
+echo "配置文件放在个人文件夹下的 .FileExplorer 里；上一版的位置 ~/.ai-file-explorer/ 整个目录搬过来，更早的 ~/Library/Application Support/ai-file-explorer/ 按文件搬过来"
+FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.FileExplorer/…」去找，找到的、写的都是沙盒里的
+PREVDATA=$FAKEHOME/.ai-file-explorer
 OLDDATA="$FAKEHOME/Library/Application Support/ai-file-explorer"
-NEWDATA=$FAKEHOME/.ai-file-explorer
-seed_old() {                                              # 旧的位置上放着三个文件
+NEWDATA=$FAKEHOME/.FileExplorer
+seed_prev() {                                             # 上一版的位置上放着三个文件，还有 AI 的操作记录、技能、用户自己的文件
+    mkdir -p "$PREVDATA/ai-tasks" "$PREVDATA/skills/转换技能"
+    printf 'theme = dark\n' > "$PREVDATA/settings.conf"
+    printf '%s\n' "$SRC/sub" > "$PREVDATA/bookmarks.txt"
+    printf '%s|1|4\n%s|0|0\nactive 1\n' "$SRC" "$SRC/sub" > "$PREVDATA/session.txt"
+    printf '{}' > "$PREVDATA/ai-tasks/1.json"
+    printf '# 技能\n' > "$PREVDATA/skills/转换技能/SKILL.md"
+    printf '别的东西\n' > "$PREVDATA/notes.txt"
+}
+seed_old() {                                              # 更早的位置上放着三个文件
     mkdir -p "$OLDDATA"
     printf 'theme = dark\n' > "$OLDDATA/settings.conf"
     printf '%s\n' "$SRC/sub" > "$OLDDATA/bookmarks.txt"
@@ -683,24 +692,32 @@ datarun() {
     AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= CUI_SCREENSHOT_FRAMES=${2:-90} \
     "$APP" --hidden --shot "$SHOTS/${3:-$1}.png" 2>/dev/null | sed -n '/^VIEW/,$p'
 }
-seed_old
+echo "  上一版的位置 ~/.ai-file-explorer/：整个目录搬过来（一个文件都不落）"
+seed_prev
 out=$(datarun restore 90 datahome)
-check "$(setting "$out" theme)" "dark 1" "旧位置的设置挪到了 ~/.ai-file-explorer/，启动时就照它来"
-check "$(marks "$out")" "BM $SRC/sub " "收藏夹也挪过来了"
-check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "上次开着的标签页也挪过来了，恢复得和原来一样"
-check "$(lsnames "$NEWDATA")" "bookmarks.txt session.txt settings.conf " "三个文件都在新的位置上了"
-[ ! -e "$OLDDATA" ] && ok "旧目录空了：连目录一起删掉" || bad "旧目录还在（里面还有：$(lsnames "$OLDDATA")）"
+check "$(setting "$out" theme)" "dark 1" "上一版位置的设置搬到了 ~/.FileExplorer/，启动时就照它来"
+check "$(marks "$out")" "BM $SRC/sub " "收藏夹也搬过来了"
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "上次开着的标签页也搬过来了，恢复得和原来一样"
+[ ! -e "$PREVDATA" ] && ok "旧目录没有了：整个目录改名搬走了" || bad "旧目录还在（里面还有：$(lsnames "$PREVDATA")）"
+check "$(lsnames "$NEWDATA")" "ai-tasks bookmarks.txt notes.txt session.txt settings.conf skills " "AI 的操作记录、技能、用户自己的文件一起搬过来了"
 rm -rf "$FAKEHOME"
-seed_old
-printf '别的东西\n' > "$OLDDATA/notes.txt"              # 旧目录里还有用户自己的文件
+echo "  两边都在（改过名又跑过老版本）：按文件补，新位置已有的不盖"
+seed_prev
 mkdir -p "$NEWDATA"
-printf 'theme = light\n' > "$NEWDATA/settings.conf"     # 新的位置上用户已经放了一份设置
+printf 'theme = light\n' > "$NEWDATA/settings.conf"       # 新的位置上用户已经放了一份设置
 out=$(datarun restore 90 datahome-keep)
 check "$(setting "$out" theme)" "light 0" "新的位置上已经有了的文件不盖掉：用的还是它"
-check "$(marks "$out")" "BM $SRC/sub " "别的文件照常挪过来"
-check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "（标签页的记录也是）"
-check "$(cat "$OLDDATA/settings.conf")" "theme = dark" "被剩下的那个旧文件原样留着，用户自己处理"
-check "$(lsnames "$OLDDATA")" "notes.txt settings.conf " "旧目录里还有别的东西：目录不删，别的东西不动"
+check "$(marks "$out")" "BM $SRC/sub " "别的文件照常补过来"
+check "$(cat "$NEWDATA/settings.conf")" "theme = light" "旧位置的设置原样留着，用户自己处理"
+check "$(cat "$PREVDATA/settings.conf")" "theme = dark" "被剩下的那个旧文件原样留着，用户自己处理"
+rm -rf "$FAKEHOME"
+echo "  更早的位置 ~/Library/Application Support/ai-file-explorer/：按文件搬过来"
+seed_old
+out=$(datarun restore 90 datahome-old)
+check "$(setting "$out" theme)" "dark 1" "最早位置的设置搬到了 ~/.FileExplorer/，启动时就照它来"
+check "$(tabs "$out")" "TAB 0 0 1 4 $SRC TAB 1 1 0 0 $SRC/sub " "标签页也搬过来了，恢复得和原来一样"
+check "$(lsnames "$NEWDATA")" "bookmarks.txt session.txt settings.conf " "三个文件都在新的位置上了"
+[ ! -e "$OLDDATA" ] && ok "旧目录空了：连目录一起删掉" || bad "旧目录还在（里面还有：$(lsnames "$OLDDATA")）"
 rm -rf "$FAKEHOME"
 mkdir -p "$FAKEHOME"
 out=$(datarun restore 90 datahome-empty)
@@ -710,6 +727,7 @@ out=$(run none "$SRC")                                    # 三个文件由环�
 check "$(lsnames "$OLDDATA")" "bookmarks.txt session.txt settings.conf " "文件被指到别处的时候，旧位置的不动"
 check "$(setting "$out" theme | cut -d' ' -f1)" "system" "也不去读旧位置的"
 rm -rf "$FAKEHOME"
+make_src
 make_src
 
 echo "侧栏的「个人收藏」：在设置里挑着显示"
@@ -1284,8 +1302,8 @@ check "${4:-x}" "0" "它退出后：子进程收掉了，任务从表里摘掉"
 check "$zombies" "0" "进程表里没有僵尸进程"
 
 echo "自测没有动到用户真的配置文件"
-real_same "$(real_sum)" "~/.ai-file-explorer/ 和原来 ~/Library/Application Support/ai-file-explorer/ 里的东西前后一样" \
-          "~/.ai-file-explorer/ 和原来 ~/Library/Application Support/ai-file-explorer/ 里的东西变了"
+real_same "$(real_sum)" "~/.FileExplorer/（和没挪完的旧位置）里的东西前后一样" \
+          "~/.FileExplorer/（和没挪完的旧位置）里的东西变了"
 
 echo
 echo "界面场景（只截图，供人眼复查）"

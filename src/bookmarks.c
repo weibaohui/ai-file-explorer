@@ -2,7 +2,7 @@
  * bookmarks.c —— 收藏夹：把文件夹拖到侧栏上、或在里面按 ⌘B，就多一项
  *
  * 存成一行一个路径的纯文本，默认在
- *   ~/.ai-file-explorer/bookmarks.txt
+ *   ~/.FileExplorer/bookmarks.txt
  * 名字可以在「收藏夹」管理窗口里自己起（ui_bookmarks.c）：起了名字的，在路径后面加一个制表符和名字；
  * 没起的就是文件夹名，不另外存——改起来只有一个来源。文件里的顺序就是侧栏、菜单里的顺序，
  * 管理窗口里能挪。文件不在就当没有收藏，存不了（磁盘满、没权限）也不影响本次使用，
@@ -71,7 +71,7 @@ void afe_bookmarks_save(const afe_app *a) {
     afe_user_data_file("AFE_BOOKMARKS_FILE", "bookmarks.txt", file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return;
-    fprintf(fp, "# ai-file-explorer 的收藏夹：一行一个文件夹的路径，可以手动增删；路径后面加一个制表符和名字，就是给它起的名字\n");
+    fprintf(fp, "# FileExplorer 的收藏夹：一行一个文件夹的路径，可以手动增删；路径后面加一个制表符和名字，就是给它起的名字\n");
     for (int i = 0; i < a->bookmark_count; i++) {
         const afe_bookmark *b = &a->bookmarks[i];
         if (b->name[0]) fprintf(fp, "%s\t%s\n", b->path, b->name);

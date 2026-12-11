@@ -232,7 +232,7 @@ static inline bool afe_ai_rename_stat_ok(const struct stat *st) {
 /* ai_journal.c：操作记录                                              */
 /* ------------------------------------------------------------------ */
 /* 改盘上的东西之前先写它，之后每改一项再写一次，撤销也靠它。
- * 写在 ~/.ai-file-explorer/ai-tasks/<任务编号>.json（自测用 AFE_AI_TASKS_DIR 指到沙盒里）。
+ * 写在 ~/.FileExplorer/ai-tasks/<任务编号>.json（自测用 AFE_AI_TASKS_DIR 指到沙盒里）。
  * 后台线程只拿自己那份拷贝来写（任务本身只在界面线程上碰），所以传进来的是一行一项的值 */
 typedef struct afe_ai_row {
     const char *from, *to, *reason;

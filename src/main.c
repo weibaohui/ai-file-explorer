@@ -2318,7 +2318,7 @@ static void usage(const char *argv0) {
            "  AFE_SELFTEST      自测场景名，配合 --shot 使用\n"
            "  AFE_SELFTEST_ARG  自测用的第二个文件夹（粘贴、移动的目标）\n"
            "  AFE_TEST_SIZE     自测用的窗口大小，比如 760x480（看小窗口里的排布）\n"
-           "  AFE_BOOKMARKS_FILE  收藏夹的存盘位置（默认在 ~/.ai-file-explorer/）\n"
+           "  AFE_BOOKMARKS_FILE  收藏夹的存盘位置（默认在 ~/.FileExplorer/）\n"
            "  AFE_SETTINGS_FILE  设置的存盘位置（和收藏夹在同一个文件夹里，叫 settings.conf）\n"
            "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
            "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"

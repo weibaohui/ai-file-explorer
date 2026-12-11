@@ -42,7 +42,7 @@
   窗口和程序坞图标收起，应用继续在状态栏运行。⌘Q 可以退出应用
 - 界面默认没有动画：所有出现、过渡一步到位；想要淡入和过渡，在设置里勾「动画效果」
 - AI 智能操作（右键，设置里启用 AI 后出现）：智能重命名；声明式技能——skills 文件夹
-  （~/.ai-file-explorer/skills/）里一个技能一个子文件夹，manifest.json 写菜单名和适用扩展名，
+  （~/.FileExplorer/skills/）里一个技能一个子文件夹，manifest.json 写菜单名和适用扩展名，
   SKILL.md 写任务说明，右键菜单里就多一项，比如「转换为 Markdown」把选中的文件转成同名的 .md
   放在旁边；还能自定义发给模型的 user 消息（模板里占位符换成文件名、扩展名、大小、正文），
   让回答落到剪贴板而不是文件。放进去新技能，菜单立刻就有，不用重启。写法见下面「声明式技能」
@@ -74,7 +74,7 @@
 ```sh
 git clone https://github.com/yappologistic/CUI.git ../CUI
 ./build.sh
-build/ai-file-explorer [要打开的文件夹]
+build/FileExplorer [要打开的文件夹]
 ```
 
 系统里没有可用的中文字体时，`build.sh` 会把 Noto Sans SC（约 16 MB）下载到 `fonts/`。
@@ -110,7 +110,7 @@ xattr -cr /Applications/FileExplorer.app
 ```
 
 在 `/tmp` 下的沙盒目录里把各个功能走一遍，核对磁盘上的结果和程序内部的状态，每一项都打印出通过还是失败；截图留在 `build/shots/`。
-自测只写沙盒里的文件，不会动到 `~/.ai-file-explorer/` 里真的配置（收藏、设置、标签页、AI 的操作记录）。
+自测只写沙盒里的文件，不会动到 `~/.FileExplorer/` 里真的配置（收藏、设置、标签页、AI 的操作记录）。
 
 AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只听本机回环地址，按设置里的模型名决定怎么回答（好好答、乱答、
 回 401、429、500、跳转、迟迟不回……）。自测不碰真的模型，不花一个 token；沙盒里用的密钥是假的。
@@ -159,7 +159,7 @@ AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只�
 
 ## 声明式技能
 
-skills 文件夹（`~/.ai-file-explorer/skills/`）里一个技能一个子文件夹：`manifest.json` 描述它，`SKILL.md` 是发给模型的
+skills 文件夹（`~/.FileExplorer/skills/`）里一个技能一个子文件夹：`manifest.json` 描述它，`SKILL.md` 是发给模型的
 任务说明（当 system 消息）。`manifest.json` 必填的只有 `name`（菜单文案）和 `accept`（适用的扩展名数组，`"*"` 是任意文件，
 不写也当任意文件都能用）；`position` 写 `"top"` 排在「智能重命名」前面，不写排后面。选中的是单个文件、扩展名对得上，
 右键「AI 智能操作」的级联菜单里就有这一项；点下去在后台把文件交给模型，界面照常走。
@@ -186,7 +186,7 @@ skills 文件夹（`~/.ai-file-explorer/skills/`）里一个技能一个子文�
 
 ## 数据存在哪
 
-收藏夹、设置、上次开着的标签页，都存在个人文件夹下的 `~/.ai-file-explorer/` 里（Finder 里按 ⇧⌘. 才看得见）：`bookmarks.txt`、`settings.conf`、`session.txt`。
+收藏夹、设置、上次开着的标签页，都存在个人文件夹下的 `~/.FileExplorer/` 里（Finder 里按 ⇧⌘. 才看得见）：`bookmarks.txt`、`settings.conf`、`session.txt`。
 `bookmarks.txt` 是一行一个文件夹的路径，行就是侧栏、菜单里的顺序；在管理窗口里给它起过名字的，路径后面跟一个制表符和名字
 （`/Users/me/工作\t工作`），没起名字的就是文件夹名。`settings.conf` 是一行一项「键 = 值」的纯文本，可以手动改（比如打开方式的规则 `open.<扩展名> = 应用的路径`），重新启动后生效。外观也是这里的一两项：`theme = dark` 或 `light`（不写就跟着系统），`accent` 是主题色的名字，比如 `accent = green`（不写就是蓝色）。
 这个文件最多记 64 项（打开方式的规则一条占一项）；记满了以后再加新的一项就存不下来了——改明暗或者主题色的时候程序会说明
@@ -196,7 +196,7 @@ skills 文件夹（`~/.ai-file-explorer/skills/`）里一个技能一个子文�
 AI 的设置也是 `settings.conf` 里的一行一项：`ai.enabled = 1` 是开着（不写就是关的）；`ai.url` 是接口地址（不写就是 `https://api.minimax.cn/v1`）；
 `ai.model` 是模型（不写就是 `MiniMax-M4`）；`ai.effort` 是模型思考的力度（不写就是 `low`，`none` 是不传这个参数）；`ai.key` 是 API 密钥。
 和默认值一样的项不存。**`ai.key` 是明文存在这里的**（第一版先这样，以后再换成钥匙串），所以 `settings.conf` 的权限是 600，
-只有本人读得到；不想把密钥放在这个文件里，把它清空就行。AI 改名以前写的操作记录在 `~/.ai-file-explorer/ai-tasks/` 里，
+只有本人读得到；不想把密钥放在这个文件里，把它清空就行。AI 改名以前写的操作记录在 `~/.FileExplorer/ai-tasks/` 里，
 一次任务一份 JSON（只有本人读得到），最多留 50 份；里面只有名字、模型的理由和文件的身份，没有密钥、没有正文。
 
-以前这几个文件放在 `~/Library/Application Support/ai-file-explorer/`。换成这个版本以后第一次启动，会把那边的挪过来（这边已经有的不盖掉），不用自己搬。
+以前这几个文件放在 `~/Library/Application Support/ai-file-explorer/`，后来放在 `~/.ai-file-explorer/`。换成这个版本以后第一次启动，会把旧位置整个目录（连 AI 的操作记录、技能）搬到 `~/.FileExplorer/` 来，更早位置上还有的文件也会按个搬过来（这边已经有的不盖掉），不用自己搬。

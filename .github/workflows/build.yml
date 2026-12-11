@@ -73,7 +73,7 @@ jobs:
       # 字体、Info.plist、签名都没问题（stderr 会打出中文字体路径）
       - name: Smoke test (offscreen screenshot)
         run: |
-          ./dist/FileExplorer.app/Contents/MacOS/ai-file-explorer \
+          ./dist/FileExplorer.app/Contents/MacOS/FileExplorer \
             --hidden --shot smoke.png
           test -s smoke.png
 
