@@ -1398,10 +1398,12 @@ static void delete_done(afe_job *j) {
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
     if (p) afe_pane_reload(a, p, afe_pane_index(a, p), &r->select);
     else afe_names_free(&r->select);
+    if (r->ql) a->ql.resync = true;   /* 快速预览还开着：面板接着预览挨着的那一项（下一帧 ql_resync 去换）*/
 
     char msg[640];
     if (afe_job_cancelled(j)) snprintf(msg, sizeof msg, "已取消：删除了 %d 项", r->ok);
     else if (r->failed) snprintf(msg, sizeof msg, "%d 项没能删除：%s", r->failed, r->error);
+    else if (r->ql) snprintf(msg, sizeof msg, "已彻底删除：%s", afe_path_last(r->paths[0]));
     else snprintf(msg, sizeof msg, "已删除 %d 项", r->ok);
     afe_note(a, msg, r->failed ? CUI_TONE_DANGER : afe_job_cancelled(j) ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
 
@@ -1444,13 +1446,65 @@ void afe_delete_confirm(afe_app *a) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 快速预览里的彻底删除（⌥⌘⌫）：删的是正在预览的这一项，不是选中的那些——
+ * 同 delete 键只挪正在看的这一项一样。先弹确认框，点过「删除」才放到后台去删 */
+/* ------------------------------------------------------------------ */
+
+void afe_quicklook_delete(afe_app *a) {
+    afe_ql *q = &a->ql;
+    afe_pane *p = afe_active(a);
+    if (!q->open || p->loading || q->resync || !q->name[0]) return;
+    a->dlg_ql_delete = true;
+}
+
+void afe_quicklook_delete_confirm(afe_app *a) {
+    afe_ql *q = &a->ql;
+    afe_pane *p = afe_active(a);
+    a->dlg_ql_delete = false;
+    if (!q->open || !q->name[0]) return;
+    char full[AFE_PATH_MAX];
+    afe_path_join(full, sizeof full, p->dir.path, q->name);
+
+    afe_delete_req *r = xmalloc(sizeof *r);
+    memset(r, 0, sizeof *r);
+    r->a = a;
+    r->pane_uid = p->uid;
+    r->ql = true;
+    r->count = 1;
+    r->paths = xmalloc(sizeof *r->paths);
+    r->paths[0] = xstrdup(full);
+
+    /* 删完选中挨着的那一项（原来那一行上的下一项，预览的是最后一项就是上一项），面板 resync
+     * 以后接着预览它。同 delete 键挪走之后的走法；keep 列表的所有权在 delete_done 的 reload */
+    afe_name_list *keep = &r->select;
+    int item = -1;
+    for (int i = 0; i < p->dir.count && item < 0; i++)
+        if (!strcmp(afe_entry_name(&p->dir, i), q->name)) item = i;
+    int row = item >= 0 ? afe_view_row_of_item(&p->dir, item) : -1;
+    if (row >= 0) {
+        int next_row = row + 1 < p->dir.view_count ? row + 1 : row - 1;
+        if (next_row >= 0) {
+            const char *next = afe_entry_name(&p->dir, p->dir.view[next_row]);
+            afe_names_add(keep, next);
+            if (keep->count) keep->cursor = strdup(next);
+        }
+        keep->last_row = row;
+    }
+
+    /* 被删的项目可能还在剪贴板里 */
+    if (a->clip.valid && !strcmp(a->clip.dir, p->dir.path)) afe_clip_clear(a);
+    afe_job *job = afe_job_run(a, delete_work, delete_done, r, "正在删除 1 项");
+    job->kind = AFE_JOB_DELETE;
+}
+
+/* ------------------------------------------------------------------ */
 /* 命中测试与输入门控                                                  */
 /* ------------------------------------------------------------------ */
 
 bool afe_any_dialog(const afe_app *a) {
     return a->dlg_new_folder || a->dlg_new_file || a->dlg_rename || a->dlg_trash || a->dlg_delete ||
-           a->dlg_conflict || a->dlg_shortcuts || a->dlg_about || a->dlg_settings || a->dlg_goto || a->ql.open ||
-           a->dlg_props || a->bmgr.open;
+           a->dlg_ql_delete || a->dlg_conflict || a->dlg_shortcuts || a->dlg_about || a->dlg_settings ||
+           a->dlg_goto || a->ql.open || a->dlg_props || a->bmgr.open;
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {

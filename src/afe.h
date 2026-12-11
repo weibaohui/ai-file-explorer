@@ -417,7 +417,7 @@ typedef struct afe_app {
     bool session_dirty;               /* 开着的标签页变了，session 还没存盘 */
 
     /* 对话框 */
-    bool dlg_new_folder, dlg_new_file, dlg_rename, dlg_trash, dlg_delete, dlg_conflict, dlg_shortcuts, dlg_about;
+    bool dlg_new_folder, dlg_new_file, dlg_rename, dlg_trash, dlg_delete, dlg_ql_delete, dlg_conflict, dlg_shortcuts, dlg_about;
     bool dlg_settings;
     bool dlg_goto;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
     bool dlg_props;                  /* 「属性」面板（ui_props.c）*/
@@ -559,6 +559,7 @@ typedef struct afe_delete_req {
     char **paths;  int count;
     uint64_t pane_uid;            /* 完成后要刷新的页签 */
     afe_name_list select;         /* 删完按它恢复选中项（都找不到了就选中同一位置上的那一项）*/
+    bool ql;                      /* 快速预览里发起的：删完让面板接着预览挨着的那一项，提示条里写上名字 */
     int ok, failed;
     char error[512];
 } afe_delete_req;
@@ -987,6 +988,8 @@ void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
 void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */
 void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
 void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
+void afe_quicklook_delete(afe_app *a);          /* 快速预览里 ⌥⌘⌫：彻底删除正在预览的这一项，先弹确认框 */
+void afe_quicklook_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
 void afe_copy_path(afe_app *a);       /* 把路径当文本拷进系统剪贴板（⌥⌘C）*/
 void afe_reveal(afe_app *a);
 void afe_reveal_path(afe_app *a, const char *path);   /* 在访达中显示指定的路径 */
