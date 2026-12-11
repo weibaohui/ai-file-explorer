@@ -15,9 +15,11 @@
  *   回调会准时送到——而且就在主线程上。回调里不改任何界面状态，只给页签
  *   做记号，再投一个合成的空事件把「取事件」的等待打断，下一帧马上就来。
  *
- * 粒度：开 FileEvents 拿逐文件的事件路径，只认「父目录正好是页签目录」的：
- * 页签里直接增删、改名、内容变化都落在这个范围内；子文件夹里面的变化报的
- * 是更深一层，天然不会误伤上级。
+ * 粒度：开 FileEvents 拿逐文件的事件路径，认两种：父目录正好是页签目录的（页签里
+ * 直接增删、改名、内容变化都落在这个范围内），以及事件路径与页签目录本身相等的。
+ * 后一种不能省：FSEvents 高负载聚合时可能只报变动文件的某个祖先目录（最坏就是
+ * 页签目录自己），监听目录被改名、删除、又出现（RootChanged）报的也是页签目录
+ * 自己，丢了这一路就漏刷。子文件夹里面的变化报的是更深一层，天然不会误伤上级。
  */
 #include "afe.h"
 
@@ -39,11 +41,24 @@ static long g_reloads;                                /* 监听触发过几次�
 static int g_disabled = -1;                           /* AFE_WATCH=0：整个功能关掉（调试用）*/
 
 /* 系统报上来的路径是规范化过的（/tmp 是 /private/tmp 的替身，替身目录也指到本尊），
- * 页签里的路径是用户走进去时原样的，得先换算成真实路径才对得上。目录不在了换算不了，
- * 就用原路径（FSEvents 照样能盯，目录再出现时靠 WatchRoot 报上来）*/
+ * 页签里的路径是用户走进去时原样的，得先换算成真实路径才对得上。目录不在了 realpath
+ * 换算不了整条，就往上找还存在的祖先换算，再把余下的尾巴接回去——监听的目录被改名
+ * 走、又改回来的那阵子正是这样：监听流还盯着原来的真实路径，恢复时的事件报的也是它，
+ * 这里要是一退回原样路径，集合看着变了白白重建流不说，恢复事件就和记录对不上了 */
 static void real_path(const char *path, char *out, size_t cap) {
     char buf[PATH_MAX];
     if (realpath(path, buf) && strlen(buf) < cap) { snprintf(out, cap, "%s", buf); return; }
+    char walk[PATH_MAX];
+    snprintf(walk, sizeof walk, "%s", path);
+    for (;;) {
+        char *slash = strrchr(walk, '/');
+        if (!slash || slash == walk) break;              /* 到根还没有存在的：整条换算不了，用原路径 */
+        *slash = 0;                                       /* walk 变成去掉尾段的父目录 */
+        if (realpath(walk, buf)) {                        /* 祖先在：真实路径 + 余下的尾巴 */
+            if (strlen(buf) + strlen(slash + 1) + 1 < cap) { snprintf(out, cap, "%s/%s", buf, slash + 1); return; }
+            break;
+        }
+    }
     snprintf(out, cap, "%s", path);
 }
 
@@ -71,9 +86,11 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
             continue;
         }
         if (f & kFSEventStreamEventFlagEventIdsWrapped) continue;
-        bool root = (f & kFSEventStreamEventFlagRootChanged) != 0;   /* 盯着的目录自己被改名、删除、又出现 */
         for (int j = 0; j < g_tab_n; j++) {
-            if (!root && !event_hits(paths[k], g_real[j])) continue;
+            /* 两种算命中：直接子项，以及事件路径与监听目录相等——高负载聚合时可能只报
+             * 变动文件的某个祖先目录（最坏就是监听目录自己），监听目录被改名、删除、
+             * 又出现（RootChanged）报的也是监听目录自己，少了这一路就漏刷 */
+            if (!event_hits(paths[k], g_real[j]) && strcmp(paths[k], g_real[j]) != 0) continue;
             afe_pane *p = afe_pane_by_uid(a, g_uid[j]);
             if (p) { p->watch_dirty = true; dirty = true; }
         }
