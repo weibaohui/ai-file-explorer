@@ -1,7 +1,7 @@
 /*
  * ui_sidebar.c —— 侧栏：个人收藏（内置的几项 + 收藏了的文件夹）和位置（根目录与挂载卷）
  *
- * 挂载卷的行上悬停会出现「推出」（⏏，访达同款）：点一下放到后台去卸载并弹出，本地磁盘没有
+ * 挂载卷的行尾常显一个「推出」（⏏，访达同款）：点一下放到后台去卸载并弹出，本地磁盘没有
  * 这个按钮。推出完开在那个卷上的页签挪回本地磁盘，位置列表重读一遍。
  *
  * 把文件夹拖到侧栏上、或在这个文件夹里按 ⌘B，就多一个收藏（见 drag.c、bookmarks.c），排在
@@ -17,16 +17,12 @@
 
 #include <string.h>
 
-/* 「推出」的图标，照访达的样子画：一个尖朝上的实心三角形，底下一条圆角横杠（⏏）。
- * 行悬停时才出现（贴行用的悬停由外面递进来），指到按钮本身时颜色再亮一档 */
+/* 「推出」的图标，照访达的样子画：一个尖朝上的实心三角形，底下一条圆角横杠（⏏）。常显；
+ * 指到按钮本身时颜色再亮一档 */
 static void paint_eject(cui_ctx *ui, cui_rect r, void *user) {
-    bool nav_hover = user && *(const bool *)user;
-    bool self_hover = false;
-    {
-        cui_vec2 m = cui_mouse_pos(ui);
-        self_hover = m.x >= r.x && m.x < r.x + r.w && m.y >= r.y && m.y < r.y + r.h;
-    }
-    if (!nav_hover && !self_hover) return;
+    (void)user;
+    cui_vec2 m = cui_mouse_pos(ui);
+    bool self_hover = m.x >= r.x && m.x < r.x + r.w && m.y >= r.y && m.y < r.y + r.h;
     cui_color c = cui_color_of(ui, self_hover ? CUI_COLOR_FOREGROUND : CUI_COLOR_TEXT_SECONDARY);
     float cx = r.x + r.w * 0.5f;
     float apex = r.y + r.h * 0.16f, base = r.y + r.h * 0.50f;   /* 三角形：尖朝上 */
@@ -92,11 +88,9 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
             cui_row(ui, .width = CUI_FILL, .gap = 2) {
                 if (cui_nav_item(ui, pl->label, .icon = pl->icon, .selected = !strcmp(pl->path, cur)))
                     afe_go(a, pl->path, true);
-                bool nav_hover = cui_last_hovered(ui);
                 if (local) { cui_pop_id(ui); continue; }
-                /* 悬停才出现的「推出」。导航项把行宽占满，按钮画在它右边；点一下在后台推出 */
-                struct { bool nav_hover; } hot = { nav_hover };
-                cui_canvas_result c = cui_canvas(ui, "推出", CUI_PX(22), CUI_PX(22), paint_eject, &hot, sizeof hot);
+                /* 常显的「推出」。导航项把行宽占满，按钮画在它右边；点一下在后台推出 */
+                cui_canvas_result c = cui_canvas(ui, "推出", CUI_PX(22), CUI_PX(22), paint_eject, NULL, 0);
                 if (c.clicked) afe_volume_eject(a, pl->path);
                 a->dbg_eject_n++;
                 if (a->selftest && a->dbg_eject_find && !strcmp(pl->label, a->dbg_eject_find)) a->dbg_eject = c.rect;

@@ -1286,7 +1286,7 @@ check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这�
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
 
-echo "侧栏的卷：悬停出现「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
+echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。
 # 这一步动到系统级的 /Volumes，是这条测试唯一越出沙盒的地方；测完一定卸掉
 DMG="$SANDBOX/afevol.dmg"
