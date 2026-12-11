@@ -504,10 +504,12 @@ static afe_pane *ql_native_pane(afe_app *a) {
     afe_ql *q = &a->ql;
     if (q->tab < 0 || q->tab >= a->tab_count) return NULL;
     afe_pane *p = &a->tabs[q->tab];
-    /* 页签数组在关页时会往前挪，光看下标可能指到别的页：再对一对路径，不匹配就当不在了 */
+    /* 页签数组在关页时会往前挪，光看下标可能指到别的页：再对一对路径，不匹配就当不在了。
+     * q->path 是目录路径拼上名字：普通目录中间隔着 '/'；根目录 "/" 自己带着尾斜杠，后面直接跟名字 */
     size_t n = strlen(p->dir.path);
-    if (!n || strncmp(p->dir.path, q->path, n) != 0 || (q->path[n] && q->path[n] != '/')) return NULL;
-    return p;
+    if (!n || strncmp(p->dir.path, q->path, n) != 0) return NULL;
+    if (p->dir.path[n - 1] == '/') return q->path[n] ? p : NULL;
+    return (q->path[n] == '/' && q->path[n + 1]) ? p : NULL;
 }
 
 /* 原生面板这边没人管的事，每帧在这里看一眼（afe_handle_shortcuts 每帧都会走到）：
@@ -524,10 +526,9 @@ static void ql_native_tick(afe_app *a) {
     if (idx >= p->dir.view_count) { afe_native_ql_set_index(q->native_index); return; }   /* 目录正在重读：按住原来的不动 */
     q->native_index = idx;
     int cur = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
-    if (idx != cur) {                        /* 用户在面板里换了一项：光标跟过去（同访达）*/
-        afe_move_cursor(a, idx - cur, false);
-        ql_show(a, p, p->sel.cursor);
-    }
+    if (idx != cur) afe_move_cursor(a, idx - cur, false);
+    ql_show(a, p, p->sel.cursor);            /* 光标已经在那一行也要刷新正在看的项目：后台搬完文件会把光标
+                                              * 挪到别处，面板切过去的项和 q->name 对不上，delete 就会删错 */
 }
 
 /* 原生面板递过来的按键（native_mac.m 的 handleEvent，面板不认的才递过来）。
@@ -535,7 +536,11 @@ static void ql_native_tick(afe_app *a) {
 void afe_quicklook_native_key(afe_app *a, int key, bool down, int mods) {
     afe_ql *q = &a->ql;
     if (!q->open) return;
-    if (a->dlg_ql_delete) return;            /* 彻底删除的确认框开着：按键都归对话框，面板先别动 */
+    if (a->dlg_ql_delete) {                  /* 彻底删除的确认框开着：按键归对话框——Esc 取消、回车确认删除，面板先别动 */
+        if (down && key == AFE_QLKEY_ESCAPE) a->dlg_ql_delete = false;
+        else if (down && key == AFE_QLKEY_RETURN) afe_quicklook_delete_confirm(a);
+        return;
+    }
     if (key != AFE_QLKEY_BACKSPACE && key != AFE_QLKEY_DELETE) {
         if (down) afe_quicklook_close(a);    /* 空格、Esc：面板自己不认才递过来，收到就关 */
         return;
@@ -543,6 +548,7 @@ void afe_quicklook_native_key(afe_app *a, int key, bool down, int mods) {
     if (!down) { q->del_held = false; return; }
     if (q->del_held) return;
     q->del_held = true;
+    ql_native_tick(a);                       /* 删除前先把面板里刚换过的项目同步进来：按键可能赶在每帧的 tick 前面 */
     if ((mods & (CUI_MOD_PRIMARY | CUI_MOD_ALT)) == (CUI_MOD_PRIMARY | CUI_MOD_ALT)) {
         afe_quicklook_delete(a);             /* ⌥⌘⌫：彻底删除，先弹确认框（面板先留着——确认框点过「删除」还
                                               * 要靠它接着预览挨着的那一项，关了删除就无从谈起）*/

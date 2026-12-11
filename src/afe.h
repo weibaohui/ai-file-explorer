@@ -915,7 +915,7 @@ void afe_native_ql_set_index(int row);
 void afe_native_ql_reload(void);                /* 目录重新读过（删了东西、后台搬完文件）之后叫面板重问一遍 */
 /* 面板那边递过来的按键（native_mac.m 的 handleEvent，界面线程上调用）：
  * key 是 AFE_QLKEY_*，mods 是 CUI_MOD_* 的位组合 */
-enum { AFE_QLKEY_SPACE, AFE_QLKEY_ESCAPE, AFE_QLKEY_BACKSPACE, AFE_QLKEY_DELETE };
+enum { AFE_QLKEY_SPACE, AFE_QLKEY_ESCAPE, AFE_QLKEY_RETURN, AFE_QLKEY_BACKSPACE, AFE_QLKEY_DELETE };
 void afe_quicklook_native_key(afe_app *a, int key, bool down, int mods);
 /* 数据源：面板要枚举的项目就是预览时那一页标签的目录列表（quicklook.c 里实现）*/
 int  afe_ql_native_count(afe_app *a);

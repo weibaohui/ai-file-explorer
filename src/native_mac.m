@@ -410,9 +410,10 @@ static AfeQLPanel *ql_panel_if_exists(void) {
     (void)panel;
     if (!g_app || (event.type != NSEventTypeKeyDown && event.type != NSEventTypeKeyUp)) return NO;
     int key;
-    switch (event.keyCode) {          /* kVK_Space / kVK_Escape / kVK_Delete / kVK_ForwardDelete */
+    switch (event.keyCode) {          /* kVK_Space / kVK_Escape / kVK_Return / kVK_Delete / kVK_ForwardDelete */
     case 49:  key = AFE_QLKEY_SPACE; break;
     case 53:  key = AFE_QLKEY_ESCAPE; break;
+    case 36:  key = AFE_QLKEY_RETURN; break;
     case 51:  key = AFE_QLKEY_BACKSPACE; break;
     case 117: key = AFE_QLKEY_DELETE; break;
     default:  return NO;
