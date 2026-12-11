@@ -449,6 +449,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 }
 
 void afe_app_free(afe_app *a) {
+    afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
     afe_session_flush(a);            /* 退出之前把开着的标签页记下来 */
     for (int i = 0; i < a->tab_count; i++) afe_pane_free(&a->tabs[i]);
     a->tab_count = 0;
@@ -1654,6 +1655,8 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     afe_drag_frame(ui, a);                       /* 拖动有没有起来、松手落放、访达拖进来的文件 */
     afe_handle_shortcuts(ui, a);
     transfers_tick(ui, a);
+    afe_watch_update(a);                         /* 文件监听：页签集合变了重建监听流 */
+    afe_watch_tick(a);                           /* 别的程序动了页签里的东西：重扫一遍 */
 
     /* 根是一个叠层：界面在上面照常画，拖动进行时最上面再铺一张浮层 */
     cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL) {

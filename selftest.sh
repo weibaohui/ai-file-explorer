@@ -151,6 +151,21 @@ make_src
 out=$(run order "$SRC")
 check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
 
+echo "自动刷新（watch）：别的程序动了文件夹，列表自己就刷新了"
+make_src
+out=$(run watch "$SRC" 240)
+w=$(setting "$out" watch)
+if [ "${w:-0}" -ge 1 ]; then ok "文件监听把改动报上来了（触发重扫 $w 次）"; else bad "文件监听没触发重扫（SET watch=${w:-无}）"; fi
+# 场景里绕开应用直接 POSIX 写：新建 new.txt、建文件夹 newdir、把 b.txt 改名成 renamed.txt。
+# 列表里应该看到新名字、旧名字消失；动之前选上的 link 还选着（重扫按名字恢复选中）。
+# 全程没有输入回放，能刷出来只能靠文件监听
+check "$(selected "$out")" "newdir sub a.txt * link new.txt renamed.txt script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "新建、建文件夹、改名都自己刷出来了（解压、别的编辑器存盘走的就是这一路），选中的也还在"
+# 场景写完文件就不再约帧了（事件循环真的睡死），能叫醒它的只剩监听投的合成事件；
+# watch_ms 是从写盘到被叫醒隔了多少毫秒。FSEvents 的延迟窗是 0.3 秒，取 5 秒做上限；
+# 万一叫醒机制失效，就只剩 30 秒的看门狗在约帧，这一项会立刻暴露
+ms=$(setting "$out" watch_ms)
+if [ -n "$ms" ] && [ "$ms" -lt 5000 ]; then ok "睡着也被监听叫醒了（写盘到重扫 ${ms}ms）"; else bad "主循环睡死之后没被监听叫醒（watch_ms=${ms:-无}，看门狗是 30 秒）"; fi
+
 echo "权限和可执行文件：列表里每一项都写着权限（755、644），带执行位的文件旁边有「可执行」徽标"
 make_src
 want=""

@@ -156,6 +156,7 @@ typedef struct afe_pane {
     uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     bool loading;                    /* 后台线程正在读这个目录 */
+    bool watch_dirty;                /* 文件监听报过变动（watch.c），下一帧该重扫一遍 */
     bool locked;                     /* 锁定：这个标签页不离开自己的文件夹，要去的别处另开标签页 */
     uint8_t color;                   /* 标签页颜色，0 是没有，1..AFE_TAB_COLORS 是调色板里的序号 */
 } afe_pane;
@@ -1055,6 +1056,13 @@ void afe_jobs_poll(cui_ctx *ui, afe_app *a);
 /* 还有没有界面要盯着的任务（启动类任务里等过头的那些不算，见 afe_job.foreground）*/
 bool afe_jobs_waiting(const afe_app *a);
 
+/* 文件夹的自动刷新（watch.c）：盯住每个页签的目录，别的程序增删改了里面的东西就重扫。
+ * update 每帧调：页签集合变了重建监听流；tick 每帧调：监听报过变动的页签重扫一遍 */
+void afe_watch_update(afe_app *a);
+void afe_watch_tick(afe_app *a);
+void afe_watch_release(afe_app *a);                      /* 退出时停掉监听（afe_app_free）*/
+long afe_watch_reload_count(void);                       /* 监听触发过几次重扫（自测的转储用）*/
+
 void afe_ui_frame(cui_ctx *ui, afe_app *a);
 void afe_handle_shortcuts(cui_ctx *ui, afe_app *a);
 
@@ -1092,6 +1100,7 @@ const char *afe_menu_key_name(const char *key);    /* 自测打印用：按键�
 
 /* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
 bool afe_native_init(cui_app *ca, afe_app *a);
+void afe_native_wake(void);   /* 投一个合成事件把「取下一个事件」的等待打断：文件监听（watch.c）报了变动，叫醒主循环 */
 void afe_native_menu_dump(void);                               /* 自测 */
 bool afe_native_menu_click(const char *menu, const char *item); /* 自测 */
 int afe_native_test_key(const char *key, unsigned mods);       /* 自测。返回 1：窗口里的视图接走了；2：系统菜单接走了 */

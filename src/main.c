@@ -15,6 +15,8 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sys/stat.h>
 
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -364,6 +366,8 @@ static void selftest_goto(cui_ctx *ui, afe_app *a, uint64_t frame, const char *t
     if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
 }
 
+static int g_watch_ms;   /* watch 场景：从写盘到被文件监听叫醒隔了多少毫秒（转储完补打一行）*/
+
 /* 自测的转储（AFE_DUMP_VIEW）：当前视图、后台任务、设置……的快照，一行一项，给 selftest.sh 核对。
  * 平时在场景走到点、后台任务都跑完的那一帧打（见 selftest_step 开头）；到了帧数上限还没打上的时候
  * main.c 临走前也打一份，别让自测拿到一手空（机器特别忙时启动时检测终端的那个任务会拖过帧数上限）*/
@@ -447,6 +451,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
+    printf("SET watch=%ld\n", afe_watch_reload_count());   /* 文件监听（别的程序动文件夹）触发过几次重扫 */
     if (a->dbg_resident.w > 0) print_rect("dbg_resident", a->dbg_resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
     /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
      * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
@@ -1955,6 +1960,58 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             cui_app_quit(NULL);
         }
         if (phase >= 1) cui_request_wakeup(ui, phase <= 2 ? 0.1f : 0.5f);  /* 心跳 */
+    } else if (!strcmp(what, "watch")) {
+        /* 文件监听（watch.c）：绕开应用自己的操作，直接在磁盘上写几个文件——和别的程序改的
+         * 一模一样，应用自己的刷新路径看不见它们。列表里出现新名字、SET watch 涨了，就是监听
+         * 自己刷的（这一路没有任何输入回放）。
+         * 关键还要验「睡着也能被叫醒」：写完文件就不再约帧了（画面不动，事件循环真的睡死），
+         * 能叫醒它的只剩监听投的合成事件；留一颗 30 秒的看门狗，监听万一来不了也不至于吊死，
+         * 而且看门狗那帧照样往下走，watch_ms 会从几百毫秒变成三万，断言当场抓住。
+         * 相位：1 等启动的活儿干完（读目录、检测终端）；2 直接写：新建 new.txt、建文件夹
+         * newdir、把 b.txt 改名成 renamed.txt（动之前先选上 link：重扫完还得选着它，证明按
+         * 名字恢复选中这条路在监听触发的刷新上也是通的），写完只约看门狗；3 被叫醒的头一帧：
+         * 记下从写盘到醒隔了多少毫秒，然后自己约帧，等列表里出现新名字再放行转储（十五秒还
+         * 等不到也放行，让断言拿实际结果说话）；4 转储完补打一行延迟，退出 */
+        static double t0 = 0, t_write = 0;
+        static int phase = 0, printed = 0;
+        if (in_src && frame == 2) {
+            a->dump_after = 1 << 30;         /* 先把转储按住：监听刷完了再放 */
+            t0 = now_ms();
+            phase = 1;
+        } else if (phase == 1 && now_ms() - t0 >= 1500.0 && !a->term_scanning && afe_active(a)->dir.loaded) {
+            char f[AFE_PATH_MAX], g[AFE_PATH_MAX];
+            snprintf(f, sizeof f, "%s/new.txt", in);
+            int fd = open(f, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (fd >= 0) close(fd);
+            snprintf(f, sizeof f, "%s/newdir", in);
+            mkdir(f, 0755);
+            /* 先选上一个不被这次改动影响的 link：重扫完还得选着它，证明按名字恢复选中
+             * 这条路在监听触发的刷新上也是通的 */
+            afe_pane *p = afe_active(a);
+            for (int i = 0; i < p->dir.count; i++)
+                if (!strcmp(afe_entry_name(&p->dir, i), "link")) { afe_select_toggle(a, i); break; }
+            snprintf(f, sizeof f, "%s/b.txt", in);
+            snprintf(g, sizeof g, "%s/renamed.txt", in);
+            rename(f, g);
+            t_write = now_ms();
+            phase = 2;
+        } else if (phase == 2) {
+            g_watch_ms = (int)(now_ms() - t_write);   /* 写完之后没约过帧：这一帧只能是被监听叫醒的 */
+            phase = 3;
+        } else if (phase == 3) {
+            bool seen = false;
+            afe_pane *p = afe_active(a);
+            for (int i = 0; i < p->dir.count && !seen; i++)
+                seen = !strcmp(afe_entry_name(&p->dir, i), "new.txt");
+            if (seen || now_ms() - t_write >= 15000.0) { a->dump_after = (int)frame + 10; phase = 4; }
+        } else if (phase == 4 && a->dumped) {
+            if (!printed) { printed = 1; printf("SET watch_ms=%d\n", g_watch_ms); fflush(stdout); }
+            cui_app_quit(NULL);
+            phase = 5;
+        }
+        if (phase == 1) cui_request_wakeup(ui, 0.05f);           /* 心跳：等启动的活儿干完 */
+        else if (phase == 2) cui_request_wakeup(ui, 30.0f);      /* 看门狗：监听叫不醒也得走到转储 */
+        else if (phase == 3 || (phase == 4 && !a->dumped)) cui_request_wakeup(ui, 0.05f);   /* 醒过来了：照常走完 */
     } else if (!strncmp(what, "modclick", 8)) {
         /* 按着修饰键点选（afe_click_item）。视图里的第 1 到 5 行依次是 a.txt、b.txt、link、script.sh、报告.pdf。
          *   modclickcmd / modclickshift     ⌘ 点加选、⇧ 点连选：鼠标输入直接交给 CUI。先普通点一下 a.txt，
