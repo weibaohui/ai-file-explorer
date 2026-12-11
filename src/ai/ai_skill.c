@@ -10,8 +10,14 @@
  *
  * 「转换为 Markdown」这类技能的执行（afe_skill_run）：选中单个文件 → 后台线程读正文
  * （有界，二进制拒收）→ SKILL.md 当 system、文件信息和正文当 user 发给模型 → 回答就是
- * 转换结果，存成同一个文件夹里的「原名.md」；同名的一律不盖，换下一个序号。
- * 网络和读写都在后台线程上，界面线程只收一句「已生成 xxx.md」。
+ * 转换结果：manifest 没写 output（或写的不是 clipboard）时存成同一个文件夹里的「原名.md」，
+ * 同名的一律不盖，换下一个序号；写了 "output":"clipboard" 就只复制进剪贴板，不落盘。
+ * 网络和读写都在后台线程上，界面线程只收一句「已生成 xxx.md」或「已复制到剪贴板」。
+ *
+ * user 消息默认是程序拼好的那条（文件名、大小、正文）；manifest 里写了 "user" 就照它当模板
+ * 渲染：{{filename}} {{ext}} {{size}} {{content}} 四个占位符换成值，认不得的原样保留。
+ * 正文读不出来或者看着像二进制的时候，{{content}} 换成一句说明——不装作读过（和默认消息
+ * 同一个语义）。技能只是提示词和菜单文案，渲染不出任何执行不了的东西（指南 M4 的红线）。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -33,6 +39,9 @@
 
 #define SKILL_CONTENT_MAX (256u << 10)   /* 发给模型的正文最多这么多字节 */
 #define SKILL_MAX 12                     /* 最多加载这么多个技能（与 afe_ai 里的数组一致）*/
+#define SKILL_TPL_MAX 8192               /* user 模板上限（字节），和 SKILL.md 一样；截断不切汉字 */
+                                       /* 正文读不出来/像二进制时，{{content}}（和默认消息）用的说明 */
+#define SKILL_NO_TEXT "（这个文件的正文读不出来，只能看到上面的信息）"
 
 static bool skill_dir(char *out, size_t cap) {
     const char *e = getenv("AFE_SKILLS_DIR");         /* 自测把它指到沙盒里 */
@@ -82,7 +91,8 @@ void afe_skills_rescan(afe_app *a) {
         snprintf(file, sizeof file, "%s/manifest.json", sub);
         FILE *fp = fopen(file, "rb");
         if (!fp) continue;
-        char json[4096];
+        /* manifest 里可能带着 8K 的 user 模板，缓冲跟着放大，不然模板被悄悄截断还以为写全了 */
+        char json[16384];
         size_t jn = fread(json, 1, sizeof json - 1, fp);
         fclose(fp);
         json[jn] = 0;
@@ -108,6 +118,14 @@ void afe_skills_rescan(afe_app *a) {
         }
         yyjson_val *pos = yyjson_obj_get(root, "position");
         sk->top = yyjson_is_str(pos) && !strcmp(yyjson_get_str(pos), "top");
+        yyjson_val *utpl = yyjson_obj_get(root, "user");
+        if (yyjson_is_str(utpl)) {                    /* 只认字符串：空串等于没写，照旧用默认消息 */
+            snprintf(sk->user_tpl, sizeof sk->user_tpl, "%s", yyjson_get_str(utpl));
+            afe_ai_cut_utf8(sk->user_tpl, sizeof sk->user_tpl);
+        }
+        yyjson_val *dest = yyjson_obj_get(root, "output");
+        sk->out_mode = yyjson_is_str(dest) && !strcmp(yyjson_get_str(dest), "clipboard")
+                           ? AFE_SKILL_OUT_CLIPBOARD : AFE_SKILL_OUT_SIBLING;   /* 缺省、别的值：落盘 */
         yyjson_doc_free(doc);
 
         snprintf(file, sizeof file, "%s/SKILL.md", sub);
@@ -160,6 +178,9 @@ typedef struct afe_skill_req {
     char name[AFE_NAME_MAX];          /* 源文件名 */
     char stem[AFE_NAME_MAX];          /* 去掉扩展名的名字（.md 的名字从这里来）*/
     char prompt[8192];                /* SKILL.md 的任务说明 */
+    char user_tpl[8192];              /* manifest 的 user：写了就照它渲染，没写走默认拼法 */
+    int out_mode;                     /* manifest 的 output：AFE_SKILL_OUT_* */
+    char *answer;                     /* output=clipboard：回答带回去，主线程上贴进剪贴板（AppKit）*/
     char out[AFE_PATH_MAX];           /* 生成的 .md（成功时写上）*/
     char mdname[AFE_NAME_MAX + 8];    /* 生成的 .md 文件名 */
     bool ok;
@@ -205,6 +226,50 @@ static bool skill_read_text(const char *path, char **out, size_t *out_n, bool *b
     return true;
 }
 
+/* ------------------------------------------------------------------ */
+/* user 消息模板：manifest 里的 "user"。四个占位符换成值，认不得的原样保留；            */
+/* 渲染结果 malloc 出来，调用方放掉。分配不出来返回 NULL（err 里已说明），不发半条请求   */
+/* ------------------------------------------------------------------ */
+
+/* 认占位符：name 是 {{ 和 }} 之间的那一段。认得的返回它该换成什么，认不得返回 NULL */
+static const char *skill_var(const char *name, size_t n, const char *filename, const char *ext,
+                             const char *size_txt, const char *content) {
+    if (n == 8 && !memcmp(name, "filename", 8)) return filename;
+    if (n == 3 && !memcmp(name, "ext", 3)) return ext;
+    if (n == 4 && !memcmp(name, "size", 4)) return size_txt;
+    if (n == 7 && !memcmp(name, "content", 7)) return content;
+    return NULL;
+}
+
+static char *skill_render_user(const char *tpl, const char *filename, const char *ext,
+                               const char *size_txt, const char *content, size_t content_n,
+                               char *err, size_t errcap) {
+    /* {{content}} 可能写了好几处：先数一遍，按次数给正文留够地方。模板 ≤ 8K、正文 ≤ 256K，
+     * 怎么写都有界；只有内存真的不够才发不出去，明说一声，不悄悄发半条 */
+    size_t runs = 0;
+    for (const char *p = tpl; (p = strstr(p, "{{content}}")) != NULL; p += 11) runs++;
+    size_t cap = strlen(tpl) + runs * content_n + 256;
+    char *out = malloc(cap);
+    if (!out) { snprintf(err, errcap, "内存不够，user 消息拼不出来"); return NULL; }
+    size_t o = 0;
+    const char *p = tpl;
+    while (*p) {
+        const char *b = strstr(p, "{{");
+        if (!b) { size_t n = strlen(p); memcpy(out + o, p, n); o += n; break; }   /* 后面没有占位符了 */
+        size_t head = (size_t)(b - p);
+        memcpy(out + o, p, head); o += head;
+        const char *e = strstr(b, "}}");
+        if (!e) { size_t n = strlen(b); memcpy(out + o, b, n); o += n; break; }   /* 没收口的 {{：到结尾原样保留 */
+        const char *v = skill_var(b + 2, (size_t)(e - b) - 2, filename, ext, size_txt, content);
+        size_t seg = (size_t)(e + 2 - b);          /* 不认识的占位符原样保留（连 {{ }} 一起）*/
+        if (v) { size_t vn = strlen(v); memcpy(out + o, v, vn); o += vn; }
+        else   { memcpy(out + o, b, seg); o += seg; }
+        p = e + 2;
+    }
+    out[o] = 0;
+    return out;
+}
+
 static void skill_work(afe_job *j) {
     afe_skill_req *r = j->user;
     char *content = NULL;
@@ -213,54 +278,74 @@ static void skill_work(afe_job *j) {
     bool have_text = skill_read_text(r->src, &content, &content_n, &binary, r->err, sizeof r->err);
     if (!have_text && !binary) return;                /* 真的读不了：错误已经在 r->err 里，不请求模型、不建文件 */
 
+    /* 大小：老拼法给默认消息用（历史行为，一个字不动）；{{size}} 用 afe_fmt_size 的原话 */
     char size_line[64] = "大小读不出来";
+    char size_txt[48] = "读不出来";
     struct stat st;
     if (stat(r->src, &st) == 0) {
         char sz[32];
         afe_fmt_size((uint64_t)st.st_size, sz, sizeof sz);
         snprintf(size_line, sizeof size_line, "%s 字节", sz);
+        snprintf(size_txt, sizeof size_txt, "%s", sz);
     }
 
-    /* user 消息：文件信息 + 正文（二进制的没有正文，直说，不装作读过）*/
-    size_t cap = content_n + 1024;
-    char *user = malloc(cap);
-    if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); return; }
-    snprintf(user, cap,
-             "文件名：%s\n大小：%s\n\n正文：\n%s",
-             r->name, size_line, have_text ? content : "（这个文件的正文读不出来，只能看到上面的信息）");
+    /* user 消息：写了模板的照模板渲染（认得的占位符换掉，认不得的原样保留）；没写的走老拼法，
+     * 一个字都不改。二进制的没有正文，换成一句说明，不装作读过 */
+    char ext[16];
+    item_ext(ext, sizeof ext, r->name);
+    const char *body = have_text ? content : SKILL_NO_TEXT;
+    size_t body_n = have_text ? content_n : strlen(SKILL_NO_TEXT);
+    char *user = NULL;
+    if (r->user_tpl[0]) {
+        user = skill_render_user(r->user_tpl, r->name, ext, size_txt, body, body_n, r->err, sizeof r->err);
+        if (!user) { free(content); return; }    /* err 里已说明，不请求模型、不建文件 */
+    } else {
+        size_t cap = content_n + 1024;
+        user = malloc(cap);
+        if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); free(content); return; }
+        snprintf(user, cap,
+                 "文件名：%s\n大小：%s\n\n正文：\n%s",
+                 r->name, size_line, body);
+    }
 
     char *md = NULL;
     r->ok = afe_ai_chat(&r->cfg, r->prompt, user, 8192, &j->cancel, &md, r->err, sizeof r->err);
     if (r->ok && md && md[0]) {
-        /* 同名的一律不盖：排他创建（O_EXCL）挑一个空名字，绝不断开已有文件的连接 */
-        int out_fd = -1;
-        for (int seq = 1; seq < 100 && out_fd < 0; seq++) {
-            if (seq == 1) snprintf(r->mdname, sizeof r->mdname, "%s.md", r->stem);
-            else snprintf(r->mdname, sizeof r->mdname, "%s %d.md", r->stem, seq);
-            snprintf(r->out, sizeof r->out, "%s/%s", r->dir, r->mdname);
-            out_fd = open(r->out, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
-            if (out_fd < 0 && errno != EEXIST) {      /* 不是重名（是权限之类的）：直接失败 */
-                snprintf(r->err, sizeof r->err, "建不了 %s（%s）", r->mdname, strerror(errno));
-                break;
-            }
-        }
-        if (out_fd >= 0) {
-            size_t mn = strlen(md), written = 0;
-            bool wok = true;
-            while (written < mn) {
-                ssize_t k = write(out_fd, md + written, mn - written);
-                if (k <= 0) { wok = false; break; }
-                written += (size_t)k;
-            }
-            if (close(out_fd) != 0) wok = false;
-            if (!wok) {                               /* 半截文件拿掉，不留下假的成果 */
-                r->ok = false;
-                snprintf(r->err, sizeof r->err, "写 %s 中途出错", r->mdname);
-                unlink(r->out);
-            }
+        if (r->out_mode == AFE_SKILL_OUT_CLIPBOARD) {
+            /* 进剪贴板的：回答带回去，主线程上贴（AppKit 在界面线程上用最稳当），不落盘 */
+            r->answer = md;
+            md = NULL;
         } else {
-            r->ok = false;
-            snprintf(r->err, sizeof r->err, "同名文档太多了，没有空名字可用");
+            /* 落盘的：同名的一律不盖，排他创建（O_EXCL）挑一个空名字，绝不断开已有文件的连接 */
+            int out_fd = -1;
+            for (int seq = 1; seq < 100 && out_fd < 0; seq++) {
+                if (seq == 1) snprintf(r->mdname, sizeof r->mdname, "%s.md", r->stem);
+                else snprintf(r->mdname, sizeof r->mdname, "%s %d.md", r->stem, seq);
+                snprintf(r->out, sizeof r->out, "%s/%s", r->dir, r->mdname);
+                out_fd = open(r->out, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+                if (out_fd < 0 && errno != EEXIST) {      /* 不是重名（是权限之类的）：直接失败 */
+                    snprintf(r->err, sizeof r->err, "建不了 %s（%s）", r->mdname, strerror(errno));
+                    break;
+                }
+            }
+            if (out_fd >= 0) {
+                size_t mn = strlen(md), written = 0;
+                bool wok = true;
+                while (written < mn) {
+                    ssize_t k = write(out_fd, md + written, mn - written);
+                    if (k <= 0) { wok = false; break; }
+                    written += (size_t)k;
+                }
+                if (close(out_fd) != 0) wok = false;
+                if (!wok) {                               /* 半截文件拿掉，不留下假的成果 */
+                    r->ok = false;
+                    snprintf(r->err, sizeof r->err, "写 %s 中途出错", r->mdname);
+                    unlink(r->out);
+                }
+            } else {
+                r->ok = false;
+                snprintf(r->err, sizeof r->err, "同名文档太多了，没有空名字可用");
+            }
         }
     } else if (r->ok || !r->err[0]) {
         r->ok = false;
@@ -276,7 +361,11 @@ static void skill_done(afe_job *j) {
     afe_app *a = r->a;
     afe_ai *ai = a->ai;
     if (ai && ai->skill_job == j) ai->skill_job = NULL;
-    if (r->ok) {
+    if (r->ok && r->answer) {
+        /* output=clipboard：回答进剪贴板，不落盘也不刷新页签。贴不进去按失败说，不谎报成 */
+        if (afe_native_clipboard_set(r->answer)) afe_note(a, "已复制到剪贴板", CUI_TONE_SUCCESS);
+        else afe_note(a, "复制不进剪贴板", CUI_TONE_DANGER);
+    } else if (r->ok) {
         char msg[AFE_PATH_MAX + 32];
         snprintf(msg, sizeof msg, "已生成 %s", r->mdname);
         afe_note(a, msg, CUI_TONE_SUCCESS);
@@ -288,6 +377,7 @@ static void skill_done(afe_job *j) {
     } else {
         afe_note(a, r->err, CUI_TONE_DANGER);
     }
+    free(r->answer);
     free(r);
     free(j);
 }
@@ -335,6 +425,8 @@ void afe_skill_run(afe_app *a, int i) {
     if (stem_len >= sizeof r->stem) stem_len = sizeof r->stem - 1;
     memcpy(r->stem, r->name, stem_len); r->stem[stem_len] = 0;
     snprintf(r->prompt, sizeof r->prompt, "%s", ai->skills[i].prompt);
+    snprintf(r->user_tpl, sizeof r->user_tpl, "%s", ai->skills[i].user_tpl);
+    r->out_mode = ai->skills[i].out_mode;
 
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "%s：%s", ai->skills[i].name, r->name);

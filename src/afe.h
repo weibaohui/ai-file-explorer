@@ -1114,6 +1114,10 @@ bool afe_native_test_resident_active(void);                   /* 自测：常驻
 /* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */
 void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path));
 
+/* 把一段文本放进系统剪贴板（技能的回答 output=clipboard 时用；ai_skill.c 在界面线程上调）。
+ * 放进去了返回 true */
+bool afe_native_clipboard_set(const char *text);
+
 /* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
 /* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），
  * 其余的按名字排好写进 apps（最多 max 个），返回写入了几个；出不了结果返回 -1 */

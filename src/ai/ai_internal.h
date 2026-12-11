@@ -141,6 +141,10 @@ typedef struct afe_ai_task {
 /* 模型给的一条建议 */
 typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI_REASON_MAX]; } afe_ai_sugg;
 
+/* 技能回答的去向（manifest 的 output）：缺省按 sibling 处理——落成源文件旁边的「原名.md」；
+ * clipboard 是只复制进剪贴板，不落盘。写了别的值也按 sibling */
+enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1 };
+
 typedef struct {
     char name[64];                 /* 菜单文案（manifest 的 name）*/
     char slug[64];                 /* 技能的文件夹名 */
@@ -148,6 +152,10 @@ typedef struct {
     int accept_n;
     bool top;                      /* manifest 的 position：top 排在「智能重命名」前面，默认排后面 */
     char prompt[8192];             /* SKILL.md 的任务说明，发给模型当 system */
+    char user_tpl[8192];           /* manifest 的 user：user 消息模板，{{filename}} {{ext}} {{size}}
+                                    * {{content}} 换成值，认不得的原样保留。空串是没写：照旧用拼好的
+                                    * 默认消息，老技能的行为一个字不变 */
+    int out_mode;                  /* manifest 的 output：AFE_SKILL_OUT_*，缺省（和别的值）落盘 */
 } afe_ai_skill;
 
 struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/

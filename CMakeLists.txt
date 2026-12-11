@@ -107,6 +107,9 @@ endif()
 if(APPLE)
   list(APPEND AFE_SOURCES src/native_mac.m)
   set_source_files_properties(src/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+else()
+  # 剪贴板这类原生助手在别的平台上还没有实现：接口照常编进去，一调就返回失败（同 ai_http_none.c）
+  list(APPEND AFE_SOURCES src/native_none.c)
 endif()
 
 add_executable(ai-file-explorer ${AFE_SOURCES})

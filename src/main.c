@@ -1547,6 +1547,26 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 150) afe_skill_run(a, 0);    /* 第一个技能：转换为 Markdown */
         if (frame == 152) a->dump_after = frame + 40;   /* 转换是后台任务：收工再打转储 */
     }
+    else if (!strcmp(what, "skillclip")) {        /* manifest 写了 user 模板和 "output":"clipboard" 的技能：
+                                                   * 右键 b.txt 走真的菜单路径，转换走 afe_skill_run（和菜单项同一个
+                                                   * 入口）。回答不落盘、进剪贴板：自测用 pbpaste 对答案，正好断言
+                                                   * 「发给模型的就是渲染后的模板」（假模型 mock-echo 把 user 消息原样带回）*/
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;   /* 第二行：b.txt */
+                            cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        if (frame == 150) afe_skill_run(a, 0);
+        if (frame == 152) a->dump_after = frame + 40;
+    }
+    else if (!strcmp(what, "skillbin")) {         /* 模板里的 {{content}} 遇上二进制：换成一句说明，不装作读过。
+                                                   * 没写 output 的技能照旧落在旁边的 .md 里（mock-echo 把收到的
+                                                   * user 消息原样带回，.md 的内容就是渲染后的模板）；不赌行序，按名字选中 */
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 100) afe_select_by_name(a, "blob.bin");
+        if (frame == 150) afe_skill_run(a, 0);
+        if (frame == 152) a->dump_after = frame + 40;
+    }
 #endif
     else if (!strcmp(what, "residentclose")) {  /* 常驻：⌘W 关最后一张只是把窗口收起来，程序还在（转储打得出来就是还活着）*/
         if (frame == 5) a->dump_after = 150;

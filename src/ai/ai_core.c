@@ -80,6 +80,16 @@ void afe_ai_dump(const afe_app *a) {
     set_str("ai.pingmsg", ai->ping_msg);
     set_int("ai.menurow", ai->dbg_row.h > 0);
     set_int("ai.skills", ai->skill_n);                /* 声明式技能加载了几个（skills 文件夹）*/
+    /* 每个技能的去向（manifest 的 output）；user 模板太长，只报长度，不把内容打出来 */
+    for (int i = 0; i < ai->skill_n; i++) {
+        char key[24], val[32];
+        snprintf(key, sizeof key, "ai.skillout%d", i);
+        set_str(key, ai->skills[i].out_mode == AFE_SKILL_OUT_CLIPBOARD ? "clipboard" : "sibling");
+        snprintf(key, sizeof key, "ai.skillutpl%d", i);
+        size_t un = strlen(ai->skills[i].user_tpl);
+        snprintf(val, sizeof val, un ? "%zu" : "-", un);
+        set_str(key, val);
+    }
     set_int("ai.menuitem", ai->dbg_item.h > 0);
     set_int("ai.menuready", ai->menu_drawn ? ai->ready : -1);   /* -1：还没画过这个菜单 */
     set_str("ai.menuhint", ai->menu_drawn ? ai->hint : "-");
