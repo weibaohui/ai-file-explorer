@@ -1140,12 +1140,14 @@ grep -Eq '^statusbar *= *1$' "$SANDBOX/settings.conf" && ok "存盘了（沙盒�
 echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
 
 echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"
-out=$(run titlehit "$SRC" 160)                              # 在这一行的八个地方各按一下鼠标
-check "$(setting "$out" lights)" "7 6 54 16" "红黄绿按钮在左上角（x 7–61，y 6–22）"
+out=$(run titlehit "$SRC" 160)                              # 原生按钮组的尺寸随 macOS 版本和窗口样式变化
+lights=$(setting "$out" lights)
+check "$(echo "$lights" | awk 'NF == 4 && $1 >= 0 && $2 >= 0 && $3 > 0 && $4 > 0 && $2 + $4 <= 48 { print 1 }')" \
+      "1" "红黄绿按钮在标题栏内"
 check "$(setting "$out" title)" "0 0 1280 48" "标题栏就是最上面那一行，48 点高（原来是系统的标题栏 28 + 工具栏 60）"
-set -- $(setting "$out" ttools)
-check "$1" "77" "工具栏排在红黄绿按钮右边 16 点处"
-check "$(setting "$out" thits)" "177" "按钮底下、过滤框和设置按钮之间、最右边、最左边都是空白处，能拖窗口；工具栏、过滤框、设置按钮上和这一行的下面不能"
+check "$(printf '%s\n' "$lights" "$(setting "$out" ttools)" | awk 'NR == 1 { edge = $1 + $3 } NR == 2 && NF == 4 && $1 - edge >= 15 && $1 - edge <= 17 { print 1 }')" \
+      "1" "工具栏排在红黄绿按钮右边 16 点处（允许 1 点取整误差）"
+check "$(setting "$out" thits)" "177" "原生按钮和工具栏控件不触发拖动，标题栏空白处仍能拖动"
 out=$(run titledialog "$SRC" 160)                           # 设置框开着
 check "$(setting "$out" thits)" "0" "对话框开着的时候，这一行哪儿都不拖"
 out=$(AFE_TEST_SIZE=760x480 run titlehit "$SRC" 160 titlesmall)   # 小窗口

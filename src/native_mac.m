@@ -211,7 +211,16 @@ static void hide_title_bar(void) {
 static bool on_title_blank(NSEvent *e) {
     if (e.window != g_window || !g_view || !g_app) return false;
     NSPoint p = [g_view convertPoint:e.locationInWindow fromView:nil];
-    return afe_title_blank(g_app, p.x, p.y);
+    if (!afe_title_blank(g_app, p.x, p.y)) return false;
+
+    /* 红黄绿按钮在原生标题栏里，CUI 的工具栏布局不包含它们。 */
+    for (NSUInteger which = NSWindowCloseButton; which <= NSWindowZoomButton; which++) {
+        NSButton *button = [g_window standardWindowButton:(NSWindowButton)which];
+        if (!button || button.hiddenOrHasHiddenAncestor || button.window != e.window) continue;
+        NSPoint hit = [button convertPoint:e.locationInWindow fromView:nil];
+        if (NSPointInRect(hit, button.bounds)) return false;
+    }
+    return true;
 }
 
 /* AppKit 把事件先交给本地监视器，再送到窗口：在标题栏空白处按下的那一下在这里拦下来。
