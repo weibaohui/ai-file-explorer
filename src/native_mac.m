@@ -894,6 +894,23 @@ bool afe_native_clipboard_set(const char *text) {
     }
 }
 
+/* 推出一个挂载卷（侧栏卷行上的「推出」）：NSWorkspace 一步完成卸载和弹出，
+ * 盘镜像、U 盘、网络卷都走这一个入口。可能卡一两秒，调用方放在后台线程上。
+ * 推不出来（卷上的文件还开着之类）把系统给的原因带回去，界面上报给用户 */
+bool afe_native_eject_volume(const char *path, char *err, size_t errcap) {
+    @autoreleasepool {
+        if (err && errcap) err[0] = 0;
+        if (!path || !*path) { snprintf(err, errcap, "路径是空的"); return false; }
+        NSString *p = [NSString stringWithUTF8String:path];
+        NSURL *url = p ? [NSURL fileURLWithPath:p] : nil;
+        if (!url) { snprintf(err, errcap, "路径打不出来"); return false; }
+        NSError *e = nil;
+        BOOL ok = [[NSWorkspace sharedWorkspace] unmountAndEjectDeviceAtURL:url error:&e];
+        if (!ok) snprintf(err, errcap, "%s", e.localizedDescription.UTF8String ?: "推不出来：卷还在被使用");
+        return ok == YES;
+    }
+}
+
 /* ---- 自测用：把系统菜单里的内容打出来，或者直接触发某一项 ---- */
 
 /* NMENU <菜单> | <菜单项> | <键> | <修饰键> | <能不能点> | <打没打勾>（修饰键：1 ⌘，2 ⇧，4 ⌥）*/

@@ -557,6 +557,71 @@ void afe_places_rebuild(afe_app *a) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 侧栏卷的推出                                                        */
+/* ------------------------------------------------------------------ */
+
+/* 卸载并弹出是一个可能卡住一两秒的系统调用（卷上有文件在用还要先问用户），放到后台任务里做。
+ * 完事：开在这个卷上的页签挪回本地磁盘，位置列表重读一遍，提示条报结果 */
+typedef struct {
+    afe_app *a;
+    char path[AFE_PATH_MAX];          /* 要推出的卷，比如 /Volumes/安装盘 */
+    char label[AFE_NAME_MAX];         /* 卷名：提示条里报给用户 */
+    char err[256];                    /* 推不出来时系统给的原因 */
+    bool ok;
+} afe_eject_req;
+
+static void eject_work(afe_job *j) {
+    afe_eject_req *r = j->user;
+    if (!afe_job_cancelled(j)) r->ok = afe_native_eject_volume(r->path, r->err, sizeof r->err);
+}
+
+/* 这个路径在卷上吗（就是这个卷自己，或在它的下层） */
+static bool path_on_volume(const char *path, const char *volume) {
+    size_t n = strlen(volume);
+    if (!strcmp(path, volume)) return true;
+    return strncmp(path, volume, n) == 0 && path[n] == '/';
+}
+
+static void eject_done(afe_job *j) {
+    afe_eject_req *r = j->user;
+    afe_app *a = r->a;
+    a->volume_ejecting = false;
+    a->volume_eject_job = NULL;
+    if (r->ok) {
+        char msg[AFE_NAME_MAX + 32];
+        snprintf(msg, sizeof msg, "已推出：%s", r->label);
+        afe_note(a, msg, CUI_TONE_SUCCESS);
+        for (int i = 0; i < a->tab_count; i++)          /* 开在这个卷上的页签：挪回本地磁盘 */
+            if (path_on_volume(a->tabs[i].dir.path, r->path))
+                pane_load(a, &a->tabs[i], "/", i, NULL);
+    } else {
+        afe_note(a, r->err[0] ? r->err : "推不出来：卷还在被使用", CUI_TONE_WARNING);
+    }
+    afe_places_rebuild(a);                              /* 侧栏的「位置」重读一遍：卷走了就不列了 */
+    free(r);
+    free(j);
+}
+
+void afe_volume_eject(afe_app *a, const char *path) {
+    if (!path || !*path || a->volume_ejecting) return;  /* 已经有一个在推：先不接第二次 */
+    if (!strcmp(path, "/")) return;                     /* 本地磁盘推不得，本来也不给按钮 */
+    afe_eject_req *r = calloc(1, sizeof *r);
+    if (!r) return;
+    r->a = a;
+    snprintf(r->path, sizeof r->path, "%s", path);
+    for (int i = 0; i < a->place_count; i++)            /* 卷名从位置列表上抄：提示条里报给用户 */
+        if (a->places[i].is_volume && !strcmp(a->places[i].path, path)) {
+            snprintf(r->label, sizeof r->label, "%s", a->places[i].label);
+            break;
+        }
+    if (!r->label[0]) snprintf(r->label, sizeof r->label, "%s", afe_path_last(path));
+    char title[AFE_NAME_MAX + 32];
+    snprintf(title, sizeof title, "正在推出 %s", r->label);
+    a->volume_eject_job = afe_job_run(a, eject_work, eject_done, r, title);
+    a->volume_ejecting = true;
+}
+
+/* ------------------------------------------------------------------ */
 /* 导航                                                                */
 /* ------------------------------------------------------------------ */
 

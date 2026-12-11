@@ -554,6 +554,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
            a->dbg_props_scan_peak_ms, a->props.dbg_stop_ms);
     printf("SET rename_open=%d\n", a->dlg_rename);
     printf("SET ql_delete_open=%d\n", a->dlg_ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
+    printf("SET dbg_eject_n=%d\n", a->dbg_eject_n);       /* 侧栏里有几个「推出」按钮（本地磁盘不算） */
     printf("SET reveal=%d\n", a->dbg_argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
@@ -2214,6 +2215,19 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (frame == 102) cui_input_key(ui, CUI_KEY_NONE, false, 0);
             selftest_click_rect(ui, a->dbg_del_btn, frame, 150);
         }
+    } else if (!strcmp(what, "voleject")) {
+        /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
+         * 侧栏的「位置」里就有它。⏏ 悬停才出现：先把鼠标挪到按钮上，再按一下。
+         * 推出放到后台做（卸载+弹出），完事位置列表重读、提示条报卷名；转储等后台任务收尾再打 */
+        if (frame == 5) {
+            a->dbg_eject_find = getenv("AFE_EJECT_VOL");
+            a->dump_after = 220;
+        }
+        if (frame == 100) {
+            cui_rect r = a->dbg_eject;
+            if (r.w > 0) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101 || frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 101);
     } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统
