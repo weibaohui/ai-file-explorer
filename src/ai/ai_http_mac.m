@@ -40,6 +40,8 @@ static NSString *afe_say(NSError *err) {
 @property (nonatomic) size_t maxBody;
 @property (nonatomic) dispatch_semaphore_t done;
 @property (nonatomic) NSMutableData *data;     /* 只在会话自己的队列上碰 */
+@property (nonatomic) void (*onData)(void *ud, const char *bytes, size_t n);
+@property (nonatomic) void *onDataUser;
 @end
 
 @implementation AFEHTTPDelegate
@@ -62,6 +64,7 @@ static NSString *afe_say(NSError *err) {
 
 - (void)URLSession:(NSURLSession *)session dataTask:(NSURLSessionDataTask *)dataTask didReceiveData:(NSData *)data {
     [self.data appendData:data];
+    if (self.onData) self.onData(self.onDataUser, (const char *)data.bytes, (size_t)data.length);
     if (self.data.length > self.maxBody) {          /* 服务器想塞多少就塞多少：超过上限就不要了 */
         self.tooLarge = YES;
         self.stopped = YES;
@@ -101,6 +104,12 @@ static bool afe_loopback(NSString *host) {
 
 bool afe_http_post(const char *url, const char *auth, const char *body, int timeout_s,
                    const volatile int *cancel, size_t max_body, afe_http_res *out) {
+    return afe_http_post_ex(url, auth, body, timeout_s, cancel, max_body, out, NULL, NULL);
+}
+
+bool afe_http_post_ex(const char *url, const char *auth, const char *body, int timeout_s,
+                      const volatile int *cancel, size_t max_body, afe_http_res *out,
+                      void (*on_data)(void *ud, const char *bytes, size_t n), void *ud) {
     memset(out, 0, sizeof *out);
     out->code = AFE_HTTP_BAD_INPUT;
     @autoreleasepool {
@@ -135,6 +144,8 @@ bool afe_http_post(const char *url, const char *auth, const char *body, int time
 
         AFEHTTPDelegate *d = [[AFEHTTPDelegate alloc] init];
         d.maxBody = max_body ? max_body : (1u << 20);
+        d.onData = on_data;
+        d.onDataUser = ud;
         NSURLSession *session = [NSURLSession sessionWithConfiguration:cfg delegate:d delegateQueue:nil];
         NSURLSessionDataTask *task = [session dataTaskWithRequest:req];
         [task resume];

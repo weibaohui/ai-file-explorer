@@ -8,6 +8,8 @@
  *   ai.key       密钥。第一版明文存在设置文件里（那个文件只有本人读得到，权限 600），
  *                以后再换成钥匙串
  *   ai.effort    模型思考的力度，默认 low（起名字这件事不用想太久，快很多）；none 是不传
+ *   ai.models    记下的模型名单（逗号分隔，最多 8 个）：模型选择器从这里读，
+ *                「换模型」不用每次把名字重新敲一遍
  */
 #include "ai_internal.h"
 
@@ -36,12 +38,84 @@ void afe_ai_cfg_load(const afe_app *a, afe_ai_cfg *c) {
     copy_set(a, "ai.effort", c->effort, sizeof c->effort, AI_EFFORT_DEFAULT);
     snprintf(c->key, sizeof c->key, "%s", afe_settings_get(a, "ai.key"));
     c->enabled = !strcmp(afe_settings_get(a, "ai.enabled"), "1");
+    const char *t = afe_settings_get(a, "ai.temperature");
+    if (t && *t) {                                    /* 空着是不传，让模型用自己的默认值；0 是有效值 */
+        float temp = strtof(t, NULL);
+        if (temp >= 0 && temp <= 2) { c->have_temp = true; c->temperature = temp; }
+    }
+    c->max_tokens = afe_ai_max_tokens(a);
 }
 
 bool afe_ai_ready(const afe_app *a) {
     afe_ai_cfg c;
     afe_ai_cfg_load(a, &c);
     return c.enabled && c.key[0] && c.model[0] && afe_ai_url_check(c.url, NULL, 0, NULL, 0);
+}
+
+/* ------------------------------------------------------------------ */
+/* 模型名单（ai.models：逗号分隔，最多 8 个）。面板和设置里的模型选择器读它；
+ * 换过、记住过的模型都在名单里，换模型不用每次把名字重新敲一遍          */
+/* ------------------------------------------------------------------ */
+
+#define AI_MODELS_KEY  "ai.models"
+#define AI_MODELS_MAX  8
+
+/* 名单正文（逗号分隔）拆开：写到 names（每个 64 字节），返回几个。逗号本身就是
+ * 分隔符，带逗号的模型名放不进来（拆开就没法认了） */
+static int models_split(const char *csv, char names[][64], int max) {
+    int n = 0;
+    const char *p = csv;
+    while (p && *p && n < max) {
+        const char *comma = strchr(p, ',');
+        size_t len = comma ? (size_t)(comma - p) : strlen(p);
+        if (len && len < 64) {
+            bool dup = false;
+            for (int k = 0; k < n; k++)
+                if (!strncmp(names[k], p, len) && names[k][len] == 0) { dup = true; break; }
+            if (!dup) {
+                memcpy(names[n], p, len);
+                names[n][len] = 0;
+                n++;
+            }
+        }
+        p = comma ? comma + 1 : NULL;
+    }
+    return n;
+}
+
+int afe_ai_models_load(const afe_app *a, char names[][64], int max) {
+    if (!a || !names || max <= 0) return 0;
+    int n = models_split(afe_settings_get(a, AI_MODELS_KEY), names, max);
+    const char *cur = afe_settings_get(a, "ai.model");       /* 当前用的、默认的也认得 */
+    const char *cands[2] = { (cur && *cur) ? cur : NULL, AI_MODEL_DEFAULT };
+    for (int k = 0; k < 2 && n < max; k++)
+        if (cands[k] && *cands[k] && strlen(cands[k]) < 64) {
+            bool dup = false;
+            for (int i = 0; i < n; i++)
+                if (!strcmp(names[i], cands[k])) { dup = true; break; }
+            if (!dup) snprintf(names[n++], 64, "%s", cands[k]);
+        }
+    return n;
+}
+
+bool afe_ai_model_remember(afe_app *a, const char *name) {
+    if (!a || !name || !*name || strlen(name) >= 64 || strchr(name, ',')) return false;
+    char old[8][64];
+    int n = models_split(afe_settings_get(a, AI_MODELS_KEY), old, AI_MODELS_MAX);
+    for (int k = 0; k < n; k++)
+        if (!strcmp(old[k], name)) return true;              /* 已经在名单里 */
+    char csv[1024] = "";
+    if (n > AI_MODELS_MAX - 1) n = AI_MODELS_MAX - 1;        /* 给新的让一个位置：旧的从尾巴上挤出去 */
+    snprintf(csv, sizeof csv, "%s", name);                   /* 新的记在最前面 */
+    for (int k = 0; k < n; k++)
+        snprintf(csv + strlen(csv), sizeof csv - strlen(csv), "%s%s", k == 0 ? "" : ",", old[k]);
+    return afe_settings_set_persistent(a, AI_MODELS_KEY, csv);
+}
+
+bool afe_ai_model_use(afe_app *a, const char *name) {
+    if (!name || !*name || strlen(name) >= 64) return false;
+    afe_ai_model_remember(a, name);
+    return afe_settings_set(a, "ai.model", strcmp(name, AI_MODEL_DEFAULT) ? name : "");
 }
 
 int afe_ai_timeout(void) {
@@ -51,6 +125,46 @@ int afe_ai_timeout(void) {
         if (v >= 1 && v <= 600) return v;
     }
     return AI_TIMEOUT_DEFAULT;
+}
+
+/* 面板上留几场对话历史（ai.history）：默认 4；0 是不留（一场看完就没）；最多 8 */
+int afe_ai_history_max(const afe_app *a) {
+    const char *v = afe_settings_get(a, "ai.history");
+    if (!v || !*v) return 4;
+    int n = atoi(v);
+    if (n < 0) return 0;
+    return n > 8 ? 8 : n;
+}
+
+/* 追问带最近几轮（ai.follow_turns）：默认 8，1 到 20 */
+int afe_ai_follow_turns(const afe_app *a) {
+    const char *v = afe_settings_get(a, "ai.follow_turns");
+    if (!v || !*v) return 8;
+    int n = atoi(v);
+    if (n < 1) return 1;
+    return n > 20 ? 20 : n;
+}
+
+/* 接口支不支持图片（ai.vision）：默认支持。关了的话图片类技能不出现在菜单里 */
+bool afe_ai_vision(const afe_app *a) {
+    return strcmp(afe_settings_get(a, "ai.vision"), "0") != 0;
+}
+
+/* 单次回复的 token 上限（ai.max_tokens）：默认 8192，1 到 131072 */
+int afe_ai_max_tokens(const afe_app *a) {
+    const char *v = afe_settings_get(a, "ai.max_tokens");
+    if (!v || !*v) return 8192;
+    int n = atoi(v);
+    if (n < 256) return 256;
+    return n > 131072 ? 131072 : n;
+}
+
+/* 上下文长度（ai.context，token 数）：默认 0 是不知道——面板就不画占用的表 */
+long afe_ai_context_limit(const afe_app *a) {
+    const char *v = afe_settings_get(a, "ai.context");
+    if (!v || !*v) return 0;
+    long n = strtol(v, NULL, 10);
+    return n > 0 ? n : 0;
 }
 
 /* 这个主机名是不是本机：127.0.0.0/8、localhost、::1 */

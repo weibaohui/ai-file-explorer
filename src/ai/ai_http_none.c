@@ -17,6 +17,13 @@ bool afe_http_post(const char *url, const char *auth, const char *body, int time
     return false;
 }
 
+bool afe_http_post_ex(const char *url, const char *auth, const char *body, int timeout_s,
+                      const volatile int *cancel, size_t max_body, afe_http_res *out,
+                      void (*on_data)(void *ud, const char *bytes, size_t n), void *ud) {
+    (void)on_data; (void)ud;
+    return afe_http_post(url, auth, body, timeout_s, cancel, max_body, out);
+}
+
 void afe_http_res_free(afe_http_res *r) {
     if (!r) return;
     free(r->body);

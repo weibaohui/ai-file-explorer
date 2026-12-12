@@ -3,18 +3,21 @@
  *
  * 这里只管画。清单、方案、任务走到了哪一步都在 ai_task.c（只在界面线程上改），网络和改名都在后台线程上。
  * 面板按任务走到了哪一步画哪一屏：
- *   没有任务   怎么用、会发什么；还没启用的话给一条去设置的路
+ *   没有任务   怎么用、会发什么（模型可以现场换一个：模型选择器）；还没启用的话给一条去设置的路
  *   CREATED    先把「发给谁、发什么」说清楚，选命名策略，点「开始分析」
- *   ANALYZING  进度，能取消
- *   REVIEWING  方案逐条列出来：勾不勾、新名字能改、模型的理由，有问题的写明原因。
+ *   ANALYZING  agent 状态条 + 步骤轨道 + 每一批一个工具调用行，能取消
+ *   REVIEWING  方案逐条列出来：勾不勾、新名字能改、新旧的对比（单行 diff）、模型的理由。
  *              底下是「重置」「确认重命名」
- *   EXECUTING 进度，能叫停（叫停是后面的不做，改过的留着，能撤销）
+ *   EXECUTING  agent 状态条 + 步骤轨道（写记录 → 逐项改名 → 刷新），能叫停
  *   做完了    结果逐条列出来，能撤销、能收起
  *
- * 没有任务、但挂着技能的结果（output=panel 的技能，比如「总结文件内容」）：整页 Markdown
- * 渲染模型的回答，底下「复制」「完成」。任务还在的时候任务优先，收了再显示它。
+ * 没有任务、但挂着技能的对话（output=panel 的技能，比如「总结文件内容」）：聊天那一套——
+ * 请求是右边的气泡，回答整段 Markdown，底下回复操作条（复制/重新生成/赞踩），
+ * 最下面追问输入框（busy 时发送变停止）。回答还在到货（技能首答或追问）时是
+ * 打字三点，出了第一个字就流式渲染。技能任务还在跑、对话还没挂出来时：先画
+ * 「生成中」那一屏，到字就流式显示。任务在的时候任务优先。
  *
- * 没有转圈的动画：进度条只画已经问完的批次、已经改完的项数，数字不变它就不动。
+ * 没有转圈的动画：进度只画已经问完的批次、已经改完的项数，数字不变它就不动。
  */
 #include "ai/ai_internal.h"
 
@@ -22,8 +25,9 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define PLAN_ROW_H   84.0f    /* 方案里一行的高度：勾选框、新名字的输入框、一行说明 */
-#define RESULT_ROW_H 54.0f    /* 结果里一行的高度 */
+#define PLAN_ROW_H   148.0f    /* 方案里一行的高度：勾选框、新名字的输入框、新旧对比的 diff、一行说明 */
+#define RESULT_ROW_H 54.0f     /* 结果里一行的高度 */
+#define LIVE_SNAPSHOT_MAX 16384   /* 流式回答一帧最多渲染这么多（放不下的下一帧补上）*/
 
 static bool is_result(int state) {
     return state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
@@ -42,10 +46,39 @@ static void panel_header(cui_ctx *ui, afe_app *a, const char *title, bool busy) 
 }
 
 /* ------------------------------------------------------------------ */
+/* 模型选择器（面板和设置共用）：名单里的模型一行一个，选中即换           */
+/* ------------------------------------------------------------------ */
+void afe_ai_model_picker(cui_ctx *ui, afe_app *a, const char *id, bool ghost) {
+    afe_ai *ai = a->ai;
+    char names[8][64];
+    int n = afe_ai_models_load(a, names, 8);
+    if (n <= 0) return;
+    cui_model models[8];
+    memset(models, 0, sizeof models);
+    afe_ai_cfg c;
+    afe_ai_cfg_load(a, &c);
+    int sel = 0;
+    for (int k = 0; k < n; k++) {
+        models[k].name = names[k];
+        if (!strcmp(names[k], c.model)) sel = k;
+    }
+    if (cui_model_picker(ui, id, models, n, &sel, .placement = CUI_PLACE_BOTTOM_START, .ghost = ghost)) {
+        char line[96];
+        afe_ai_model_use(a, names[sel]);              /* 记进名单、存成当前模型 */
+        if (ai->s_filled) snprintf(ai->s_model, sizeof ai->s_model, "%s", names[sel]);
+        snprintf(line, sizeof line, "换成了 %s", names[sel]);
+        afe_note(a, line, CUI_TONE_SUCCESS);
+    }
+    ai->dbg_model = cui_get_rect(ui, cui_make_id(ui, id));
+}
+
+/* ------------------------------------------------------------------ */
+/* 没有任务                                                             */
+/* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
 /* 没有任务                                                             */
 /* ------------------------------------------------------------------ */
 static void screen_hint(cui_ctx *ui, afe_app *a) {
-    char line[192];
     cui_card(ui, .width = CUI_FILL, .pad = 12) {
         cui_label(ui, "智能重命名");
         cui_text(ui, "选中文件，右键「AI 智能操作」。", .size = 13);
@@ -55,8 +88,23 @@ static void screen_hint(cui_ctx *ui, afe_app *a) {
         afe_ai_cfg_load(a, &c);
         char host[256] = "";
         (void)afe_ai_url_check(c.url, host, sizeof host, NULL, 0);
-        snprintf(line, sizeof line, "发往 %s · %s", host, c.model);
-        cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+        cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+            cui_text(ui, host[0] ? host : "?", .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            afe_ai_model_picker(ui, a, "aimodelhint", false);
+        }
+        /* 最近对话：完成、换文件跑技能收进来的那几场。点一场接着问 */
+        int hn = afe_ai_history_count(a);
+        if (hn > 0) {
+            cui_label(ui, "最近对话");
+            for (int k = 0; k < hn; k++) {
+                const afe_ai_result *h = afe_ai_history_at(a, k);
+                if (!h) break;
+                cui_push_id_int(ui, k);
+                if (cui_list_item(ui, h->skill, .icon = CUI_ICON_SPARKLES, .subtitle = h->src))
+                    afe_ai_history_pick(a, k);
+                cui_pop_id(ui);
+            }
+        }
     } else {
         cui_text(ui, "还没有启用", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
         if (cui_button(ui, "去设置", .icon = CUI_ICON_SETTINGS)) a->pend_kind = AFE_PEND_AI_SETTINGS;
@@ -100,7 +148,7 @@ static void screen_created(cui_ctx *ui, afe_app *a) {
 }
 
 /* ------------------------------------------------------------------ */
-/* ANALYZING：进度                                                      */
+/* ANALYZING：agent 状态条 + 步骤轨道 + 每批一个工具调用行                */
 /* ------------------------------------------------------------------ */
 static void screen_analyzing(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
@@ -111,16 +159,41 @@ static void screen_analyzing(cui_ctx *ui, afe_app *a) {
     (void)afe_ai_url_check(c.url, host, sizeof host, NULL, 0);
     int done = 0, total = 0;
     if (ai->job) afe_job_read(ai->job, NULL, NULL, &done, &total, NULL);
+    int batches = total > 0 ? total : t->batches;
+
+    cui_agent_status(ui, "正在分析", .status = CUI_TASK_RUNNING, .seconds = afe_ai_task_an_seconds(t));
 
     cui_card(ui, .width = CUI_FILL, .pad = 12) {
-        cui_label(ui, "正在分析…");
-        snprintf(line, sizeof line, "%d 项 · %d 批", t->n, total > 0 ? total : t->batches);
-        cui_text(ui, line, .size = 13);
-        if (total > 1) cui_progress(ui, (float)done / (float)total, .show_value = false);
-        else cui_text(ui, "正在等模型回答…", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-        snprintf(line, sizeof line, "发往 %s · %s", host[0] ? host : "?", c.model);
+        cui_label(ui, "智能重命名");
+        snprintf(line, sizeof line, "%d 项 · 发往 %s · %s", t->n, host[0] ? host : "?", c.model);
         cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
     }
+
+    /* 步骤轨道：读清单（完了）→ 问模型（进行中，写着到第几批）→ 整理方案（等着）*/
+    snprintf(line, sizeof line, batches > 1 ? "第 %d / %d 批" : "共 %d 项", t->batch + 1, batches > 0 ? batches : 1);
+    cui_plan_step steps[3] = {
+        { .title = "读取文件清单", .status = CUI_TASK_DONE },
+        { .title = "逐批问模型", .detail = batches > 1 ? line : NULL, .status = CUI_TASK_RUNNING },
+        { .title = "整理方案", .status = CUI_TASK_PENDING },
+    };
+    cui_agent_plan(ui, "aiplan", steps, 3, .title = "分析步骤");
+
+    /* 每一批一个工具调用行：跑完的打勾，正在跑的转圈，还没跑的空着。批次太多只画头几行 */
+    int show = batches < 6 ? batches : 6;
+    if (show < 1) show = 1;
+    for (int i = 0; i < show; i++) {
+        cui_push_id_int(ui, i);
+        int items = t->n - i * AFE_AI_BATCH;
+        if (items > AFE_AI_BATCH) items = AFE_AI_BATCH;
+        if (items < 0) items = 0;
+        snprintf(line, sizeof line, "第 %d 批 · %d 项", i + 1, items);
+        cui_task_status st = i < t->batch ? CUI_TASK_DONE : i == t->batch ? CUI_TASK_RUNNING : CUI_TASK_PENDING;
+        cui_tool_call(ui, "aibatch", "询问模型", .icon = CUI_ICON_SPARKLES, .detail = line, .status = st);
+        cui_pop_id(ui);
+    }
+    if (batches > show) cui_text(ui, "……后面还有几批", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+    else if (batches <= 1) cui_text(ui, "正在等模型回答…", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+
     if (cui_button(ui, "取消", .icon = CUI_ICON_X, .full_width = true)) afe_ai_task_cancel(a);
     ai->dbg_cancel = cui_get_rect(ui, cui_make_id(ui, "取消"));
 }
@@ -144,7 +217,8 @@ static void screen_failed_analysis(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 /* REVIEWING：方案                                                      */
 /* ------------------------------------------------------------------ */
-/* 方案里的一行。新名字的输入框直接写在 op->to 上：每敲一个字就核对一遍（不碰磁盘的那几项）*/
+/* 方案里的一行。新名字的输入框直接写在 op->to 上：每敲一个字就核对一遍（不碰磁盘的那几项）。
+ * 名字有变化时在下面画一行新旧对比（单行 diff：去掉的划掉、补上的亮出来） */
 static void plan_row(cui_ctx *ui, afe_app *a, int i) {
     afe_ai *ai = a->ai;
     afe_ai_op *op = &ai->task->ops[i];
@@ -162,6 +236,10 @@ static void plan_row(cui_ctx *ui, afe_app *a, int i) {
             ai->dbg_edit = cui_get_rect(ui, cui_last_id(ui));
             ai->dbg_chk = cui_get_rect(ui, ai->dbg_chk0);
         }
+        /* 新旧名字的对比：划掉的是原名，亮出来的是建议的名字。名字没变（模型觉得不用改）
+         * 就不画这一块。diff 每帧重算，但对一两行的文本来说便宜 */
+        if (strcmp(op->from, op->to))
+            (void)cui_diff_view(ui, "aidiff", op->from, op->to, .mode = CUI_DIFF_INLINE, .context = 0, .size = 11);
         /* 「名字不变」不算出了问题（模型觉得这个文件不用改），不写成警告的颜色 */
         cui_text(ui, bad ? op->why : op->reason, .size = 12, .nowrap = true,
                  .color = !bad ? CUI_COLOR_TEXT_MUTED : op->conflict == AFE_AI_C_SAME ? CUI_COLOR_TEXT_SECONDARY : CUI_COLOR_WARNING);
@@ -250,7 +328,7 @@ static void footer_review(cui_ctx *ui, afe_app *a) {
 }
 
 /* ------------------------------------------------------------------ */
-/* EXECUTING：进度                                                      */
+/* EXECUTING：agent 状态条 + 步骤轨道                                    */
 /* ------------------------------------------------------------------ */
 static void screen_executing(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
@@ -258,12 +336,18 @@ static void screen_executing(cui_ctx *ui, afe_app *a) {
     char line[AFE_PATH_MAX + 64];
     int done = 0, total = 0;
     if (ai->job) afe_job_read(ai->job, NULL, NULL, &done, &total, NULL);
-    cui_card(ui, .width = CUI_FILL, .pad = 12) {
-        cui_label(ui, t->message[0] ? t->message : "正在改名…");
-        cui_progress(ui, total > 0 ? (float)done / (float)total : 0.0f, .show_value = false);
-        snprintf(line, sizeof line, "%d / %d 项", done, total);
-        cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-    }
+
+    cui_agent_status(ui, t->message[0] ? t->message : "正在改名", .status = CUI_TASK_RUNNING,
+                     .seconds = afe_ai_task_ex_seconds(t));
+    snprintf(line, sizeof line, "%d / %d 项", done, total);
+    cui_plan_step steps[3] = {
+        { .title = "写操作记录", .detail = "先记下来，改坏了能撤销", .status = CUI_TASK_DONE },
+        { .title = "逐项改名", .detail = line, .status = CUI_TASK_RUNNING },
+        { .title = "刷新文件夹", .status = CUI_TASK_PENDING },
+    };
+    cui_agent_plan(ui, "aiexplan", steps, 3, .title = "执行步骤");
+    cui_tool_call(ui, "airenex", "批量改名", .icon = CUI_ICON_PENCIL, .detail = line, .status = CUI_TASK_RUNNING);
+
     if (cui_button(ui, "叫停", .icon = CUI_ICON_X, .full_width = true)) afe_ai_task_cancel(a);
     ai->dbg_cancel = cui_get_rect(ui, cui_make_id(ui, "叫停"));
 }
@@ -322,66 +406,235 @@ static void screen_empty(cui_ctx *ui, afe_app *a) {
     ai->dbg_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
 }
 
-void afe_ai_panel_toggle(afe_app *a) {
-    afe_ai *ai = a->ai;
-    if (!ai) return;
-    if (!ai->panel) { ai->panel = true; return; }
-    if (afe_ai_busy(a)) { afe_note(a, "正在改名字", CUI_TONE_WARNING); return; }
-    /* 做完的任务留着：下次打开面板还能看到结果、还能撤销。没做完的（还没改过盘上的东西）不要了 */
-    if (!ai->task || !is_result(ai->task->state)) afe_ai_task_dismiss(a);
-    ai->panel = false;
+/* ------------------------------------------------------------------ */
+/* 技能的对话（output=panel）：聊天 + 流式 + 追问                         */
+/* ------------------------------------------------------------------ */
+
+/* 最后一条模型回答的全文（回复操作条的 copy_text 用）*/
+static const char *last_answer(const afe_ai_result *res) {
+    for (int i = res->turn_n - 1; i >= 0; i--)
+        if (!res->turns[i].mine) return res->turns[i].text;
+    return "";
 }
 
-/* ------------------------------------------------------------------ */
-/* 技能的结果（output=panel）：Markdown 渲染，能复制、能收               */
-/* ------------------------------------------------------------------ */
+/* 模型的回答：头像 + 署名 + 气泡，一个画法两处用（收完的回答和正在流式的这一条）。
+ * 不直接用 cui_chat_message：它的新消息浮现动画按正文哈希记账，流式里正文一直在长，
+ * 每帧都重播一遍会闪；而且它里面的 markdown 不认 .streaming。样式照它抄：
+ * 头像 28、署名一行、气泡底色圆角 18、markdown compact */
+static void assistant_reply(cui_ctx *ui, const char *author, const char *id, const char *text, bool streaming) {
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
+        cui_avatar_opts ao;
+        memset(&ao, 0, sizeof ao);
+        ao.size = 28;
+        cui_avatar_ex(ui, author, &ao);
+        cui_column(ui, .gap = 3) {
+            cui_text(ui, author, .size = 11, .font = CUI_FONT_MEDIUM, .color = CUI_COLOR_TEXT_SECONDARY);
+            cui_box(ui, .width = CUI_FILL, .bg = CUI_COLOR_SURFACE_MUTED, .radius = 18, .pad_x = 13, .pad_y = 8) {
+                cui_markdown(ui, id, text, .compact = true, .fit_content = true, .streaming = streaming);
+            }
+        }
+    }
+}
+
 static void screen_skill_result(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
     afe_ai_result *res = ai->result;
     char scroll_id[32];
     snprintf(scroll_id, sizeof scroll_id, "airesult-%u", ai->result_version);
+    bool busy = res->follow != NULL || ai->skill_job != NULL;   /* 回答正在生成：发送变停止，完成先不让点 */
+
     cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 12, .pad_top = 12) {
         cui_scroll(ui, .id = scroll_id, .width = CUI_FILL, .height = CUI_FILL, .gap = 10) {
             cui_card(ui, .width = CUI_FILL, .pad = 12) {
-                cui_label(ui, res->skill);
-                cui_text(ui, res->src, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                    cui_column(ui, .width = CUI_FILL, .gap = 1) {
+                        cui_label(ui, res->skill);
+                        cui_text(ui, res->src, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+                    }
+                    /* 历史下拉：最近几场（当前这场也在名单里，标在最前面），点哪场切哪场 */
+                    int hn = afe_ai_history_count(a);
+                    if (hn > 0) {
+                        char labels[9][128];
+                        const char *items[9];
+                        int n = 0;
+                        snprintf(labels[n], sizeof labels[0], "%s · %s", res->skill, res->src);
+                        items[n] = labels[n];
+                        n++;
+                        for (int k = 0; k < hn && n < 8; k++) {
+                            const afe_ai_result *h = afe_ai_history_at(a, k);
+                            snprintf(labels[n], sizeof labels[0], "%s · %s", h->skill, h->src);
+                            items[n] = labels[n];
+                            n++;
+                        }
+                        int pick = 0;
+                        if (cui_select(ui, "aihist", items, n, &pick, .placeholder = "最近对话") && pick > 0)
+                            afe_ai_history_pick(a, pick - 1);
+                    }
+                }
             }
-            (void)cui_markdown(ui, "airesultmd", res->text);
+            cui_chat_divider(ui, "今天");
+            for (int i = 0; i < res->turn_n; i++) {
+                afe_ai_turn *turn = &res->turns[i];
+                if (turn->mine)
+                    cui_chat_message(ui, turn->text, .mine = true, .last_in_group = true);
+                else {
+                    char mid[24];
+                    snprintf(mid, sizeof mid, "aians%d", i);
+                    assistant_reply(ui, res->model[0] ? res->model : "AI", mid, turn->text, false);
+                }
+            }
+            /* 还在到货的回答：没字是打字三点，出了第一个字就流式渲染（和收完的同一个气泡）*/
+            if (ai->skill_job || res->follow) {
+                static char live[LIVE_SNAPSHOT_MAX];   /* static：一帧一份快照，不必每次进栈 */
+                size_t n = afe_ai_stream_snapshot(&ai->stream, live, sizeof live);
+                if (!n) cui_typing_indicator(ui, res->model[0] ? res->model : "模型");
+                else assistant_reply(ui, res->model[0] ? res->model : "模型", "aistream", live, true);
+            } else {
+                /* 回复操作条：复制（按钮自己变勾）、重新生成、赞踩，行尾是这条回答的 token 消耗。
+                 * 还没有回答（失败后只剩问题的对话）就不画——复制空的话没有意义，「重新生成」再问一遍 */
+                const char *la = last_answer(res);
+                if (la[0]) {
+                    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                        int act = cui_response_actions(ui, "aiacts", .copy_text = la, .vote = &res->vote, .no_share = true);
+                        if (act & CUI_RESPONSE_COPY) afe_note(a, "已复制到剪贴板", CUI_TONE_SUCCESS);
+                        if (act & CUI_RESPONSE_REGENERATE) afe_ai_result_regenerate(a);
+                        if (res->ctx_used > 0) {
+                            char tok[64];
+                            long limit = afe_ai_context_limit(a);
+                            if (limit > 0)
+                                snprintf(tok, sizeof tok, "%ld tok · 上下文 %ld / %ld", res->turns[res->turn_n - 1].tokens,
+                                         res->ctx_used, limit);
+                            else
+                                snprintf(tok, sizeof tok, "%ld tok", res->turns[res->turn_n - 1].tokens);
+                            cui_spacer(ui);
+                            cui_text(ui, tok, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+                        }
+                    }
+                    /* 自测要去点的「复制」：按钮画在 response actions 里面，按它嵌套的编号找回矩形 */
+                    cui_push_id(ui, "aiacts");
+                    cui_push_id(ui, "copy");
+                    ai->dbg_copy = cui_get_rect(ui, cui_make_id(ui, "#copy-button"));
+                    cui_pop_id(ui);
+                    cui_pop_id(ui);
+                }
+            }
         }
     }
+
+    /* 追问：带着这一场的对话（最初的请求原文 + 到现在的回答）接着问 */
     cui_separator(ui);
-    cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .pad_bottom = 12, .gap = 8) {
-        if (cui_button(ui, "复制", .icon = CUI_ICON_COPY, .full_width = true)) {
-            if (afe_native_clipboard_set(res->text)) afe_note(a, "已复制到剪贴板", CUI_TONE_SUCCESS);
-            else afe_note(a, "复制不进剪贴板", CUI_TONE_DANGER);
+    cui_column(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .pad_bottom = 12, .gap = 8) {
+        int ev = cui_chat_composer(ui, "aicomposer", res->draft, sizeof res->draft,
+                                   .placeholder = "接着问点什么…", .busy = busy);
+        ai->dbg_composer = cui_get_rect(ui, cui_make_id(ui, "aicomposer"));
+        if ((ev & CUI_COMPOSER_SEND) && res->draft[0]) {
+            afe_ai_result_follow(a, res->draft);
+            res->draft[0] = 0;
         }
-        ai->dbg_copy = cui_get_rect(ui, cui_make_id(ui, "复制"));
-        if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
-            afe_ai_result_release(a);              /* 和任务屏的「完成」一样：清掉、面板也收起 */
-            ai->panel = false;
+        if ((ev & CUI_COMPOSER_STOP) && res->follow) afe_job_cancel(res->follow);
+        if ((ev & CUI_COMPOSER_STOP) && ai->skill_job) afe_job_cancel(ai->skill_job);   /* 首答也能停 */
+        cui_row(ui, .width = CUI_FILL, .gap = 8) {
+            if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM, .disabled = busy,
+                           .tooltip = busy ? "回答还在生成" : NULL)) {
+                afe_ai_result_finish(a);               /* 这场收进历史（能从最近对话切回来），面板收起 */
+                ai->panel = false;
+            }
+            ai->dbg_result_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
         }
-        ai->dbg_result_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
     }
 }
 
+/* 技能还在跑、对话还没挂出来：卡片 + 打字三点（出了字就流式渲染）*/
+static void screen_skill_live(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    afe_ai_cfg c;
+    afe_ai_cfg_load(a, &c);
+    cui_card(ui, .width = CUI_FILL, .pad = 12) {
+        cui_label(ui, ai->live_skill[0] ? ai->live_skill : "AI");
+        if (ai->live_src[0]) cui_text(ui, ai->live_src, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+    }
+    static char live[LIVE_SNAPSHOT_MAX];
+    size_t n = afe_ai_stream_snapshot(&ai->stream, live, sizeof live);
+    if (!n) cui_typing_indicator(ui, c.model[0] ? c.model : "模型");
+    else assistant_reply(ui, c.model[0] ? c.model : "模型", "ailive", live, true);
+}
+
 /* ------------------------------------------------------------------ */
-/* 整块面板                                                            */
+/* 面板左缘的宽度把手：按住左右拖改宽度，松手存进设置                     */
 /* ------------------------------------------------------------------ */
+#define PANEL_W_MIN  260.0f
+#define PANEL_W_MAX  720.0f
+#define PANEL_W_KEY  "ai.panel_w"
+
+/* 面板最宽能到多少：给左边的文件区域至少留 360 点 */
+static float panel_width_max(cui_ctx *ui) {
+    cui_vec2 vp = cui_viewport_size(ui);
+    return AFE_MAX(PANEL_W_MIN, AFE_MIN(PANEL_W_MAX, vp.x - 360.0f));
+}
+
+/* 现在面板该多宽：拖过的从设置里读，没拖过按窗口宽度算 */
+static float panel_width(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    cui_vec2 vp = cui_viewport_size(ui);
+    float max_w = AFE_MAX(PANEL_W_MIN, vp.x - 360.0f);
+    if (ai->panel_w > 0) return AFE_MIN(AFE_MAX(ai->panel_w, PANEL_W_MIN), max_w);
+    return AFE_MIN(360.0f, AFE_MAX(280.0f, vp.x * 0.27f));   /* 没拖过：窗口宽的 27%，窗口窄的时候窄一点 */
+}
+
+static void panel_splitter(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    /* 一条 6px 宽的把手贴着面板左缘：平时隐形（面板自己的分隔线还在），悬停和拖动中亮出来 */
+    bool hot = ai->split_drag || ai->split_hot;
+    if (hot) cui_box(ui, .id = "aisplit", .width = CUI_PX(6), .height = CUI_FILL, .bg = CUI_COLOR_BORDER) { }
+    else cui_box(ui, .id = "aisplit", .width = CUI_PX(6), .height = CUI_FILL) { }
+    ai->split_hot = cui_last_hovered(ui);
+    if (ai->split_hot && !ai->split_drag) cui_set_cursor(ui, CUI_CURSOR_RESIZE_EW);
+    if (ai->split_hot && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {
+        ai->split_drag = true;
+        ai->split_w0 = panel_width(ui, a);
+        ai->split_mx0 = cui_mouse_pos(ui).x;
+    }
+    if (ai->split_drag) {
+        float w = ai->split_w0 - (cui_mouse_pos(ui).x - ai->split_mx0);   /* 面板在右边：往左拖是加宽 */
+        ai->panel_w = AFE_MIN(AFE_MAX(w, PANEL_W_MIN), panel_width_max(ui));
+        if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) {     /* 松手：存住 */
+            ai->split_drag = false;
+            char v[24];
+            snprintf(v, sizeof v, "%d", (int)ai->panel_w);
+            afe_settings_set(a, PANEL_W_KEY, v);
+        }
+    }
+}
+void afe_ai_panel_toggle(afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    if (!ai->panel) { ai->panel = true; return; }
+    if (afe_ai_busy(a)) { afe_note(a, "正在改名字", CUI_TONE_WARNING); return; }
+    /* 做完的任务留着：下次打开面板还能看到结果、还能撤销。没做完的（还没改过盘上的东西）不要了。
+     * 挂着的技能对话也留着（正在生成的追问一起留着：收尾自己会处理） */
+    if (!ai->task || !is_result(ai->task->state)) afe_ai_task_dismiss(a);
+    ai->panel = false;
+}
+
 void afe_ai_panel(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
     afe_ai_task *t = ai->task;
     int state = t ? t->state : -1;
     bool listing = t && t->op_n > 0 && (state == AFE_AI_REVIEWING || is_result(state));
-    cui_vec2 vp = cui_viewport_size(ui);
-    float w = AFE_MIN(360.0f, AFE_MAX(280.0f, vp.x * 0.27f));   /* 窗口窄的时候窄一点，给文件区域留地方 */
+    float w = panel_width(ui, a);                  /* 拖过的用拖出来的宽度，没拖过按窗口宽度算 */
 
     ai->dbg_chk = ai->dbg_edit = ai->dbg_start = ai->dbg_confirm = ai->dbg_reset = ai->dbg_cancel = ai->dbg_undo =
-        ai->dbg_done = ai->dbg_text = ai->dbg_copy = ai->dbg_result_done = (cui_rect){ 0, 0, 0, 0 };
+        ai->dbg_done = ai->dbg_text = ai->dbg_copy = ai->dbg_result_done = ai->dbg_composer = ai->dbg_model =
+        (cui_rect){ 0, 0, 0, 0 };
 
     cui_separator(ui);                             /* 和文件区域之间的一道线，同侧栏那一道 */
-    cui_column(ui, .id = "aipanel", .width = CUI_PX(w), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
+    /* 宽度不写：这行包住「把手 + 面板」，排在本行（侧栏 + 文件区域）的最后——
+     * 面板贴着窗口右缘，拖动改的是左缘的位置，最右侧始终不动 */
+    cui_row(ui, .id = "aipanelrow", .height = CUI_FILL, .gap = 0) {
+        panel_splitter(ui, a);                     /* 左缘的宽度把手：按住左右拖 */
+        cui_column(ui, .id = "aipanel", .width = CUI_PX(w), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
         panel_header(ui, a,
-                     t ? "智能重命名" : ai->result ? ai->result->skill : "AI 智能操作",
+                     t ? "智能重命名" : ai->result ? ai->result->skill : ai->skill_job ? ai->live_skill : "AI 智能操作",
                      state == AFE_AI_EXECUTING);
         cui_separator(ui);
 
@@ -401,7 +654,9 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
             if (state == AFE_AI_REVIEWING) footer_review(ui, a);
             else footer_result(ui, a);
         } else if (!t && ai->result) {
-            screen_skill_result(ui, a);            /* 技能的回答（output=panel）：任务优先，任务收了再显示它 */
+            screen_skill_result(ui, a);            /* 技能的对话（output=panel）：任务优先，任务收了再显示它 */
+        } else if (!t && ai->skill_job) {
+            screen_skill_live(ui, a);              /* 技能还在跑：打字三点、出了字就流式渲染 */
         } else {
             cui_scroll(ui, .id = "aibody", .width = CUI_FILL, .height = CUI_FILL, .pad = 12, .gap = 10) {
                 if (!t) screen_hint(ui, a);
@@ -413,6 +668,7 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
                 else if (state == AFE_AI_FAILED && t->op_n > 0) screen_failed(ui, a);
                 else screen_failed_analysis(ui, a);      /* 分析没成、取消 */
             }
+        }
         }
     }
 }

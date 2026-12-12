@@ -1830,6 +1830,59 @@ else
     out=$(airun skillpaneldone)
     check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "0|0" "「完成」清掉结果、面板收起"
 
+    # 流式的回答（上面这一场对话升级后走 stream:true）：请求体里写着 stream:true，假模型按 SSE
+    # 一段一段回，程序一段一段收、拼回原样挂成对话（请求 + 回答两轮）
+    if only_on skillpanelstream; then
+        mockclear
+        out=$(airun skillpanelstream)
+        mockbody 1 | grep -Fq '"stream":true' && ok "panel 技能的请求带着 stream:true" || bad "请求里没有 stream:true"
+        mockline 1 | grep -q 'stream=yes' && ok "假模型按流式回了 SSE" || bad "假模型没收到流式请求"
+        check "$(setting "$out" ai.result)|$(setting "$out" ai.turns)" "1|2" "流式收完挂成对话：请求 + 回答两轮"
+        check "$(setting "$out" ai.streaming)" "0" "收完了：没有还在到货的回答"
+        tok=$(setting "$out" ai.tok)
+        case "$tok" in ''|0) bad "回复操作条上的 token 消耗没算出来（假模型的 usage 没接到）";; *) ok "token 消耗记下了（${tok}）";; esac
+    fi
+    # 追问：面板输入框里问一句，问题挂成一轮、后台接着问，回答再挂成一轮
+    if only_on skillpanelfollow; then
+        mockclear
+        out=$(airun skillpanelfollow 1600)
+        check "$(mockreq)" "2" "追问又发了一次请求"
+        check "$(setting "$out" ai.turns)" "4" "追问挂成了第 3、4 轮（问题 + 回答）"
+        mockbody 2 | grep -Fq "一句话概括一下" && ok "追问的问题原样发给了模型" || bad "追问没发到模型"
+        mockline 2 | grep -q 'stream=yes' && ok "追问也走流式" || bad "追问没有走流式"
+        check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "1|1" "追问以后对话还在面板上"
+    fi
+    # 重新生成：旧的那条回答扔掉，按同一个问题重发一遍
+    if only_on skillpanelregen; then
+        mockclear
+        out=$(airun skillpanelregen 1600)
+        check "$(mockreq)" "2" "重新生成重发了一次请求"
+        check "$(setting "$out" ai.turns)" "2" "旧回答扔掉，重新生成的回答还是两轮"
+        check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "1|1" "对话还在面板上"
+    fi
+    # 对话历史：b.txt 上总结一场，再换 a.txt 总结一场——b.txt 的收进历史，当前变成 a.txt 的；
+    # pick 后缀从最近对话切回 b.txt 那场（追问接着它问）
+    if only_on skillpanelhist; then
+        mockclear
+        out=$(airun skillpanelhist)
+        check "$(setting "$out" ai.hist)|$(setting "$out" ai.src)" "1|a.txt" "换了文件再跑：b.txt 的那场收进历史，当前是 a.txt 的"
+        check "$(mockreq)" "2" "两个文件各发了一次请求"
+    fi
+    if only_on skillpanelhistpick; then
+        mockclear
+        out=$(airun skillpanelhistpick)
+        check "$(setting "$out" ai.hist)|$(setting "$out" ai.src)" "1|b.txt" "从最近对话切回 b.txt 的那场：它成了当前场，a.txt 的进了历史"
+        check "$(setting "$out" ai.result)|$(setting "$out" ai.turns)" "1|2" "切回来的对话一轮不少，接着能问"
+        check "$(mockreq)" "2" "切换不发请求（对话都在内存里）"
+    fi
+    # 换模型：面板和设置里的模型选择器走 afe_ai_model_use，名单、当前模型都该存住
+    if only_on aimodelpick; then
+        out=$(airun aimodelpick)
+        check "$(setting "$out" ai.model)" "mock-echo" "换的模型存住了"
+        check "$(sed -n 's/^ai\.models = //p' "$SANDBOX/settings.conf")" "mock-echo" "名单里记下了它（settings.conf 的 ai.models）"
+        check "$(setting "$out" ai.models)" "2" "名单读出来 2 个：换的这个、默认的"
+    fi
+
     # 智能重命名是 kind=rename 的技能了：右键 → AI 智能操作 › 技能项（对「选中 ≥1」显示），
     # 点下去建的是同一个重命名任务、开的是同一个面板；「开始分析」发的 system 就是 SKILL.md
     # （上面的场景把 skills/ 留成了自己的夹具：删掉，只留 ai_settings 种的 rename 技能）

@@ -732,6 +732,10 @@ static void selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
     if (!ready && !acting) { since = 0; return; }
     if (!acting) {
         if (!since) since = frame;
+        /* AI 那一栏比设置框高：「测试连接」多半在折叠线下面。等着的这 20 帧里把那一行
+         * 滚进可见范围（reveal 按上一帧的布局滚，喊几帧才到位），不滚的话点击会落在
+         * 设置框外面，把它点没了 */
+    /* 「测试连接」在 AI 那一栏的末尾：设置框加高到 500 以后它在可视区里，直接点 */
         if (frame < since + wait) return;
         acting = true;
         at = since + wait;
@@ -1616,17 +1620,57 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->dump_after = frame + 40;
     }
-    else if (!strncmp(what, "skillpanel", 10)) {  /* output=panel 的技能：回答挂进右边的 AI 面板（跟重命名
-                                                   * 任务同一个框），Markdown 渲染、面板自己打开。后缀 copy
-                                                   * 到点上点「复制」（剪贴板对答案），done 点「完成」（清掉
-                                                   * 结果、面板收起）。不赌行序，按名字选中 */
-        bool copy = !strcmp(what, "skillpanelcopy"), done = !strcmp(what, "skillpaneldone");
+    else if (!strncmp(what, "skillpanelhist", 14)) {  /* 对话历史：b.txt 上总结一场，再换 a.txt 总结
+                                                       *（b.txt 那场收进历史，当前变成 a.txt 的）。
+                                                       * 后缀 pick 再从最近对话切回 b.txt 那场。
+                                                       * 放在 skillpanel 那条之前：历史场景的名字以
+                                                       * "skillpanel" 开头，前缀匹配会先吞掉它 */
+        bool pick = !strcmp(what, "skillpanelhistpick");
+        static bool ran1, ran2, done_all;
         if (frame == 5) a->dump_after = 1000000;
         if (frame == 100) afe_select_by_name(a, "b.txt");
         if (frame == 150) afe_skill_run(a, 0);
-        if (frame == 152 && !copy && !done) a->dump_after = frame + 60;   /* 转换收工、面板画出来就打转储 */
+        if (!ran1 && frame >= 300 && a->ai->result && !a->ai->skill_job && !a->ai->result->follow) {
+            ran1 = true;
+            afe_select_by_name(a, "a.txt");
+        }
+        if (ran1 && !ran2 && frame >= 350) { ran2 = true; afe_skill_run(a, 0); }
+        if (ran2 && !done_all && a->ai->result && !a->ai->skill_job && !a->ai->result->follow) {
+            done_all = true;
+            if (pick) afe_ai_history_pick(a, 0);   /* 切回最近一场：b.txt 的对话 */
+            a->dump_after = frame + 30;
+        }
+    }
+    else if (!strncmp(what, "skillpanel", 10)) {  /* output=panel 的技能：回答挂进右边的 AI 面板（跟重命名
+                                                   * 任务同一个框），Markdown 渲染、面板自己打开。后缀 copy
+                                                   * 到点上点「复制」（剪贴板对答案），done 点「完成」（清掉
+                                                   * 结果、面板收起），follow 追问一句（新的一轮，回答流式回
+                                                   * 来），regen 重新生成。不赌行序，按名字选中 */
+        bool copy = !strcmp(what, "skillpanelcopy"), done = !strcmp(what, "skillpaneldone");
+        bool follow = !strcmp(what, "skillpanelfollow"), regen = !strcmp(what, "skillpanelregen");
+        static bool followed;                          /* 只触发一次（每个场景是独立的进程）*/
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 100) afe_select_by_name(a, "b.txt");
+        if (frame == 150) afe_skill_run(a, 0);
+        if (frame == 152 && !copy && !done && !follow && !regen) a->dump_after = frame + 60;   /* 转换收工、面板画出来就打转储 */
         if (copy) { selftest_click_rect(ui, a->ai->dbg_copy, frame, 240); if (frame == 242) a->dump_after = frame + 40; }
         if (done) { selftest_click_rect(ui, a->ai->dbg_result_done, frame, 240); if (frame == 242) a->dump_after = frame + 40; }
+        /* 追问 / 重新生成：等第一场回答挂出来了再触发（流式要一两秒），收工再打转储 */
+        if (follow && frame >= 200 && !followed && a->ai->result && !a->ai->result->follow && !a->ai->skill_job) {
+            followed = true;
+            afe_ai_result_follow(a, "一句话概括一下");
+            a->dump_after = frame + 600;
+        }
+        if (regen && frame >= 200 && !followed && a->ai->result && !a->ai->result->follow && !a->ai->skill_job) {
+            followed = true;
+            afe_ai_result_regenerate(a);
+            a->dump_after = frame + 600;
+        }
+    }
+    else if (!strcmp(what, "aimodelpick")) {      /* 模型选择器画在面板上；换模型走 afe_ai_model_use
+                                                   * （选择器选中那一下的同一个入口）：名单、当前模型都该存住 */
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 150) { afe_ai_model_use(a, "mock-echo"); a->dump_after = frame + 30; }
     }
     else if (!strcmp(what, "renamemenu")) {       /* 智能重命名现在是 kind=rename 的技能：右键 →
                                                    * AI 智能操作 › 技能项，点下去建的是同一个重命名任务、

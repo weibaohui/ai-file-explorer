@@ -40,6 +40,11 @@
  *   mock-slow            睡 6 秒再回答，对方先断了就提前收手（测超时、取消）
  *   别的                 同 mock-ok
  *
+ * 请求里带 "stream":true 的（面板上的技能对话都走流式）：回答照旧按模型名拼，
+ * 只是改成 SSE 那套发出去——text/event-stream，正文切成几小段，一段一个
+ * data: 事件，中间歇 120 毫秒，收尾 [DONE]。程序该一段一段收到、拼回原样。
+ * requests.log 的行尾带上 stream=yes 好让自测断言。
+ *
  * 每个请求在日志目录里记两样：requests.log 一行（第几个、模型名、带没带 Authorization、正文多长），
  * <n>.json 是请求的正文（自测核对发了什么）。Authorization 的值不记。
  */
@@ -299,6 +304,43 @@ static bool user_message_of(const char *body, char *out, size_t cap) {
     return true;
 }
 
+/* 流式回答（stream:true 的请求）：回答切成几小段，一段一个 data: 事件，
+ * 中间歇 120 毫秒，收尾 finish_reason 和 [DONE]。切段不拆一个汉字（UTF-8 的
+ * 后续字节不切开），每段单独转义成 JSON 再放进事件里 */
+static void respond_stream(int fd, const char *plan) {
+    static char esc[1u << 13];
+    char ev[(1u << 13) + 256];
+    (void)write_all(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n",
+                    strlen("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: close\r\n\r\n"));
+    (void)write_all(fd, "data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n",
+                    strlen("data: {\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n"));
+    size_t total = strlen(plan);
+    int pieces = (int)((total + 4095) / 4096);
+    if (pieces < 6) pieces = 6;
+    size_t step = total / (size_t)pieces + 1;
+    for (size_t at = 0; at < total; ) {
+        size_t end = at + step;
+        if (end > total) end = total;
+        while (end < total && ((unsigned char)plan[end] & 0xC0) == 0x80) end++;   /* 不切开一个汉字 */
+        if (end > at + 4095) end = at + 4095;                                    /* 单段别太大，缓冲好安排 */
+        char piece[4096];
+        memcpy(piece, plan + at, end - at);
+        piece[end - at] = 0;
+        json_escape(esc, sizeof esc, 0, piece);
+        int n = snprintf(ev, sizeof ev, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"%s\"}}]}\n\n", esc);
+        (void)write_all(fd, ev, (size_t)n);
+        usleep(120000);
+        at = end;
+    }
+    char fin[256];                                    /* 收尾事件带着 token 用量（程序该记下来）*/
+    int fn = snprintf(fin, sizeof fin,
+                      "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}],"
+                      "\"usage\":{\"prompt_tokens\":%d,\"completion_tokens\":%d,\"total_tokens\":%d}}\n\n",
+                      (int)(total / 3 + 8), (int)(total / 2 + 1), (int)(total / 3 + total / 2 + 9));
+    (void)write_all(fd, fin, (size_t)fn);
+    (void)write_all(fd, "data: [DONE]\n\n", strlen("data: [DONE]\n\n"));
+}
+
 static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
     struct timeval tv = { 30, 0 };
     setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv);
@@ -351,12 +393,14 @@ static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
     snprintf(path, sizeof path, "%s/%d.json", logdir, seq);
     FILE *f = fopen(path, "w");
     if (f) { fwrite(body, 1, body_len, f); fclose(f); }
+    bool want_stream = strstr(body, "\"stream\":true") != NULL;   /* 流式的请求（趁转义还原前看一眼）*/
     /* user 那条消息要趁转义还在的时候抽出来：files_in 马上会把 body 里的转义就地还原 */
     static char echo_user[1u << 19];
     bool have_user = user_message_of(body, echo_user, sizeof echo_user);
     file_item files[MAX_FILES];
     int nf = files_in(body, files, MAX_FILES);
-    fprintf(log, "#%d model=%s auth=%s len=%zu files=%d\n", seq, model, auth[0] ? "yes" : "no", body_len, nf);
+    fprintf(log, "#%d model=%s auth=%s len=%zu files=%d%s\n", seq, model, auth[0] ? "yes" : "no", body_len, nf,
+            want_stream ? " stream=yes" : "");
     fflush(log);
 
     const char *key = auth;                   /* Bearer 后面那一段 */
@@ -401,6 +445,10 @@ static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
     }
     if (!strcmp(model, "mock-baseerr")) {
         respond(fd, 200, "{\"base_resp\":{\"status_code\":1004,\"status_msg\":\"invalid api key\"}}", NULL);
+        return;
+    }
+    if (want_stream) {                                /* 流式：同样的回答，切成 SSE 一段一段发 */
+        respond_stream(fd, plan);
         return;
     }
     /* 回答的正文是另一段 JSON：整段转义以后放进 content */

@@ -14,6 +14,7 @@
 #define AFE_AI_INTERNAL_H
 
 #include "ai.h"
+#include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -33,16 +34,30 @@ typedef struct afe_ai_cfg {
     char model[64];
     char key[AFE_AI_KEY_MAX];      /* 明文，只在本进程和设置文件里 */
     char effort[16];               /* 思考力度 low / medium / high；none 是不传 */
+    bool have_temp;  float temperature;   /* 采样温度（ai.temperature，空是不传）*/
+    int max_tokens;                /* 单次回复的 token 上限（ai.max_tokens，载入时算好）*/
 } afe_ai_cfg;
 
 void afe_ai_cfg_load(const afe_app *a, afe_ai_cfg *c);        /* 从设置里读，没填的补上默认值 */
 const char *afe_ai_default_url(void);                         /* 没填接口地址时用的 */
 const char *afe_ai_default_model(void);                       /* 没填模型时用的 */
 bool afe_ai_ready(const afe_app *a);                          /* 开关开着，地址和模型有效，密钥不为空 */
+/* 对话历史留几场（settings.conf 的 ai.history，默认 4；0 是不留，最多 8）*/
+int  afe_ai_history_max(const afe_app *a);
+/* 记下的模型名单（settings.conf 的 ai.models，一行逗号分隔，最多 8 个）。
+ * load 把「当前模型、默认模型」也并进去（去重），names 每个有 64 字节 */
+int  afe_ai_models_load(const afe_app *a, char names[][64], int max);
+int  afe_ai_models_load(const afe_app *a, char names[][64], int max);
+bool afe_ai_model_remember(afe_app *a, const char *name);         /* 记一个模型（去重，新的在前，最多 8 个）*/
+bool afe_ai_model_use(afe_app *a, const char *name);              /* 换当前模型（存 ai.model，记进名单）*/
 /* 接口地址合不合规矩：https；http 只许本机回环地址；不带用户名密码、? 和 #。
  * 合规矩时 host 里写上「主机名」或「主机名:端口」（面板上告诉用户数据发去哪里），返回 true */
 bool afe_ai_url_check(const char *url, char *host, size_t hostcap, char *err, size_t errcap);
 int  afe_ai_timeout(void);                                     /* 一次请求最多等几秒 */
+int  afe_ai_follow_turns(const afe_app *a);                    /* 追问带最近几轮（ai.follow_turns，默认 8）*/
+bool afe_ai_vision(const afe_app *a);                          /* 接口支不支持图片（ai.vision，默认支持）*/
+int  afe_ai_max_tokens(const afe_app *a);                      /* 单次回复的 token 上限（ai.max_tokens，默认 8192）*/
+long afe_ai_context_limit(const afe_app *a);                   /* 上下文长度（ai.context，0 是不知道：面板不画占用）*/
 
 /* ------------------------------------------------------------------ */
 /* 网络（ai_http_mac.m）                                               */
@@ -62,6 +77,29 @@ bool afe_ai_chat_image(const afe_ai_cfg *c, const char *system, const char *user
                        int max_tokens, const volatile int *cancel, char **text, char *err, size_t errcap);
 /* 「测试连接」：同一次最短的对话。成功时 err 是空的 */
 bool afe_ai_ping(const afe_ai_cfg *c, const volatile int *cancel, char *err, size_t errcap);
+
+/* 流式的一轮对话（OpenAI 兼容接口的 stream:true，SSE）：回答一段一段到，
+ * 每到一段就追加进 st（st->mx 保护着，界面线程随时能读快照）。
+ * 服务器不支持流式（回的是整段 JSON）也能用：最后当成一次普通回答读出来。 */
+typedef struct afe_ai_stream {
+    pthread_mutex_t mx;
+    char *text;                    /* 到目前为止的回答（读写都在 mx 里）*/
+    size_t len, cap;
+    long prompt_tok, completion_tok;   /* 服务器报的 token 用量（有就记下，没有是 0）*/
+} afe_ai_stream;
+
+void afe_ai_stream_init(afe_ai_stream *st);
+void afe_ai_stream_free(afe_ai_stream *st);
+void afe_ai_stream_reset(afe_ai_stream *st);                   /* 清空重来（新一轮回答）*/
+/* 界面线程读快照：拷进 buf（截到 cap - 1），返回此刻的字节数。随时可调 */
+size_t afe_ai_stream_snapshot(const afe_ai_stream *st, char *buf, size_t cap);
+/* 接管累积好的全文（malloc 的整块移交给调用方，st 清回空）：回答收完的时候用 */
+char *afe_ai_stream_take(afe_ai_stream *st);
+/* 这轮回答的 token 用量（服务器的 usage；没报是 0）*/
+void afe_ai_stream_usage(const afe_ai_stream *st, long *prompt_tok, long *completion_tok);
+
+bool afe_ai_chat_stream(const afe_ai_cfg *c, const char *system, const char *user, const char *image,
+                        int max_tokens, const volatile int *cancel, afe_ai_stream *st, char *err, size_t errcap);
 
 /* ------------------------------------------------------------------ */
 /* 正文（ai_extract.c）                                                */
@@ -137,6 +175,7 @@ typedef struct afe_ai_task {
     int revision;                  /* 用户每改一笔方案加一：批下来的方案认这个号 */
     int approved_revision;
     int batch, batches;            /* 分析到第几批 */
+    int64_t an_start_ms, ex_start_ms;   /* 开始分析 / 开始改名的时间（毫秒）：agent 状态条上数秒用 */
     char message[320];             /* 失败、出错时说一声 */
     int ok, failed, skipped;
     int an_ms;                     /* 分析用了多久（毫秒）：报性能用 */
@@ -152,11 +191,28 @@ typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI
  * 写了别的值也按 sibling */
 enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1, AFE_SKILL_OUT_PANEL = 2 };
 
-/* 挂在面板上的技能结果（最新的一次顶掉上一次）。text 是 malloc 的回答 */
+/* 面板对话里的一轮：mine 是用户说的话（右对齐），否则是模型的回答（Markdown 渲染）。
+ * text 是 malloc 的；tokens 是这条回答的 completion token 数（服务器的 usage，没报是 0）*/
+typedef struct afe_ai_turn { bool mine; char *text; long tokens; } afe_ai_turn;
+
+/* 面板上挂着的技能对话（output=panel 的技能）。当前一场 + 最近几场的历史（都在内存，
+ * 退出就没，见 afe_ai 里的 hist）。turn 0 是这次请求（技能名 + 文件），后面是模型的
+ * 回答，追问一轮就多两个 turn。system/user0 是第一轮发出去的话：追问接着它拼，
+ * 重新生成按它重发 */
 typedef struct afe_ai_result {
     char skill[64];                /* 哪个技能出的（manifest 的 name，面板标题用它）*/
     char src[AFE_NAME_MAX];        /* 源文件的名字 */
-    char *text;
+    char src_path[AFE_PATH_MAX];   /* 源文件的完整路径（追问、重新生成时用）*/
+    char model[64];                /* 这次回答用的模型（回答气泡的头像/署名用它）*/
+    int skill_idx;                 /* 跑的时候的技能下标（重新生成时按名字再认一遍）*/
+    char skill_slug[AFE_NAME_MAX]; /* 技能的文件夹名（重新生成时认它）*/
+    char system[8192];             /* 第一轮的 system（技能的 SKILL.md）*/
+    char *user0;                   /* 第一轮的 user 消息（malloc）*/
+    afe_ai_turn *turns;  int turn_n, turn_cap;
+    int vote;                      /* 回复操作条上的赞踩：1 / -1 / 0 */
+    long ctx_used;                 /* 最近一次请求的总 token（≈当前上下文占用，上下文长度的表用）*/
+    char draft[2048];              /* 追问输入框里的草稿 */
+    afe_job *follow;               /* 正在跑的追问 */
 } afe_ai_result;
 
 typedef struct {
@@ -196,8 +252,19 @@ typedef struct {
 
 struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
-    afe_ai_result *result;         /* 面板上挂着的技能结果（output=panel；最新的顶掉旧的）*/
+    afe_ai_result *result;         /* 面板上挂着的技能对话（output=panel；当前的一场）*/
     unsigned result_version;       /* 每份新结果有自己的滚动位置 */
+    /* 对话历史：最近用过的在前，最多 ai.history 场（默认 4，设置里改）。
+     * 全在内存里，退出就没——对话里带着文件正文和模型的回答，不落盘 */
+    afe_ai_result *hist[8];
+    int hist_n;
+    afe_ai_stream stream;          /* 正在到货的回答（技能首答、追问共用；一次只有一个流式任务）*/
+    char live_skill[64];           /* 正在跑的技能（面板的「生成中」一屏用它）*/
+    char live_src[AFE_NAME_MAX];   /* 它处理的源文件名 */
+    float panel_w;                 /* 面板的宽度（拖左缘的把手改；0 是还没拖过）*/
+    bool split_drag;               /* 正在拖面板的宽度 */
+    bool split_hot;                /* 鼠标悬在把手上（上一帧）*/
+    float split_w0, split_mx0;     /* 拖动开始时的宽度和鼠标位置 */
     afe_ai_task *task;             /* 现在这个任务；NULL 没有 */
     afe_job *job;                  /* 正在给它干活的后台任务 */
     int opt_strategy;  char opt_project[64];  bool opt_text;   /* 开始分析那一屏里选的 */
@@ -208,8 +275,9 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     bool menu_drawn;              /* 这个菜单画出来过没有（自测的转储用）*/
     bool ready;                   /* 上一次画菜单的时候「智能重命名…」能不能点 */
     char hint[128];               /* 那时它下面的一行说明 */
-    /* 设置框里正在编辑的三项；s_filled：打开设置框时已经抄过一次 */
+    /* 设置框里正在编辑的几项；s_filled：打开设置框时已经抄过一次 */
     char s_url[256], s_model[64], s_key[AFE_AI_KEY_MAX];
+    char s_temp[16], s_hist[8], s_follow[8], s_ctx[16];   /* 温度、历史场数、追问轮数、上下文长度 */
     bool s_filled;
     bool reveal;                   /* 设置框画出来以后要把 AI 那一栏滚进可见范围 */
     cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */
@@ -227,6 +295,8 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     cui_rect dbg_btn;              /* 标题栏里的 AI 按钮 */
     cui_rect dbg_start, dbg_confirm, dbg_undo, dbg_reset, dbg_cancel, dbg_done;   /* 面板里的几个按钮 */
     cui_rect dbg_copy, dbg_result_done;   /* 结果屏的「复制」「完成」 */
+    cui_rect dbg_composer;         /* 追问输入框（上一帧的矩形，自测要去点它）*/
+    cui_rect dbg_model;            /* 模型选择器（面板、设置里都有）*/
     cui_rect dbg_text;              /* 「附带文本文件的开头」那个勾选框 */
     cui_rect dbg_chk, dbg_edit;    /* 方案里第一行的勾选框、新名字的输入框（上一帧的矩形）*/
     cui_id dbg_chk0;               /* 那个勾选框的编号（画完它以后才知道）*/
@@ -300,6 +370,19 @@ bool afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on);
 void afe_skill_run(afe_app *a, int i);            /* 点了菜单项：后台把选中的文件转成 .md */
 void afe_skill_release(afe_app *a);               /* 退出收尾：把没跑完的转换任务叫停 */
 void afe_ai_result_release(afe_app *a);           /* 放掉面板上挂着的技能结果（换新、完成、退出）*/
+/* 面板对话的追问：把问题挂成一轮（mine），后台接着原来的对话问模型，回答流式回来。
+ * skillpanel 的「发送」和自测走同一个入口。q 为空、对话没了、上一次还没问完：不动 */
+void afe_ai_result_follow(afe_app *a, const char *q);
+/* 重新生成最后一条回答：还没有追问过就按第一轮的原话重发一次；追问过就重发最后一个问题 */
+void afe_ai_result_regenerate(afe_app *a);
+/* 「完成」：当前这场对话收进历史（能切回来），面板收起 */
+void afe_ai_result_finish(afe_app *a);
+/* 对话历史：留了几场、第 i 场是什么、切到第 i 场（当前场进历史， picked 成为当前） */
+int  afe_ai_history_count(const afe_app *a);
+const afe_ai_result *afe_ai_history_at(const afe_app *a, int i);
+bool afe_ai_history_pick(afe_app *a, int i);
+void afe_ai_hist_clear(afe_app *a);               /* 历史整个放掉（退出收尾用）*/
+bool afe_ai_streaming(const afe_app *a);          /* 有流式回答正在到货（技能首答或追问）*/
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
                          char *file_out, size_t cap, char *err, size_t errcap);
 bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
@@ -320,7 +403,10 @@ void afe_ai_task_blur(afe_app *a, int i);             /* 第 i 项的输入框�
 void afe_ai_task_edited(afe_app *a, int i, const char *name);   /* 用户改了第 i 项的新名字 */
 void afe_ai_task_reset(afe_app *a);                    /* 「重置」：回到模型给的建议 */
 void afe_ai_task_free(afe_ai_task *t);
-int  afe_ai_task_selected(const afe_ai_task *t);       /* 勾上了几项 */
+int  afe_ai_task_selected(const afe_ai_task *t);
+/* 分析 / 改名进行到了多少秒（agent 状态条用）；没在跑返回 0 */
+float afe_ai_task_an_seconds(const afe_ai_task *t);
+float afe_ai_task_ex_seconds(const afe_ai_task *t);       /* 勾上了几项 */
 
 /* 自测：改名的时候每改一项睡这么久（毫秒），好在中途点「叫停」。平时是 0 */
 extern int afe_ai_test_delay_ms;
@@ -330,5 +416,6 @@ extern int afe_ai_test_delay_ms;
 /* ------------------------------------------------------------------ */
 void afe_ai_panel(cui_ctx *ui, afe_app *a);            /* 右边那一整块（afe_ai_frame 调）*/
 void afe_ai_panel_toggle(afe_app *a);                  /* 开关面板 */
+void afe_ai_model_picker(cui_ctx *ui, afe_app *a, const char *id, bool ghost);   /* 模型选择器（面板、设置共用）*/
 
 #endif /* AFE_AI_INTERNAL_H */
