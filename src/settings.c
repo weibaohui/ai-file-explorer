@@ -228,3 +228,32 @@ bool afe_settings_set(afe_app *a, const char *key, const char *value) {
     save(a);
     return true;
 }
+
+/* 缩略图格子的边长（设置里的 thumb_size，64–256，默认 112） */
+float afe_settings_thumb_size(const afe_app *a) {
+    const char *v = afe_settings_get(a, "thumb_size");
+    float f = v[0] ? (float)atoi(v) : (float)0;
+    if (f < AFE_THUMB_MIN || f > AFE_THUMB_MAX) f = AFE_THUMB_DEFAULT;
+    return f;
+}
+
+/* 滑块停下来以后把缩略图大小存进设置（连着拖的时候每帧都存就太费） */
+void afe_settings_save_thumb_size(afe_app *a, float size) {
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d", (int)(size + 0.5f));
+    afe_settings_set(a, "thumb_size", buf);
+}
+
+/* 照片视图的目标行高（设置里的 photo_size，96–400，默认 180） */
+float afe_settings_photo_size(const afe_app *a) {
+    const char *v = afe_settings_get(a, "photo_size");
+    float f = v[0] ? (float)atoi(v) : (float)0;
+    if (f < AFE_PHOTO_MIN || f > AFE_PHOTO_MAX) f = AFE_PHOTO_DEFAULT;
+    return f;
+}
+
+void afe_settings_save_photo_size(afe_app *a, float size) {
+    char buf[16];
+    snprintf(buf, sizeof buf, "%d", (int)(size + 0.5f));
+    afe_settings_set(a, "photo_size", buf);
+}

@@ -91,7 +91,7 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
                 if (local) { cui_pop_id(ui); continue; }
                 /* 常显的「推出」。导航项把行宽占满，按钮画在它右边；点一下在后台推出 */
                 cui_canvas_result c = cui_canvas(ui, "推出", CUI_PX(22), CUI_PX(22), paint_eject, NULL, 0);
-                if (c.clicked) afe_volume_eject(a, pl->path);
+                if (c.clicked) { fprintf(stderr, "EJECT-CLICK: %s (n=%d)\n", pl->path, a->dbg_eject_n); afe_volume_eject(a, pl->path); }
                 a->dbg_eject_n++;
                 if (a->selftest && a->dbg_eject_find && !strcmp(pl->label, a->dbg_eject_find)) a->dbg_eject = c.rect;
             }

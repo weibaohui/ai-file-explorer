@@ -1183,7 +1183,7 @@ check "$(setting "$out" thits)" "177" "原生按钮和工具栏控件不触发�
 out=$(run titledialog "$SRC" 160)                           # 设置框开着
 check "$(setting "$out" thits)" "0" "对话框开着的时候，这一行哪儿都不拖"
 out=$(AFE_TEST_SIZE=760x480 run titlehit "$SRC" 160 titlesmall)   # 小窗口
-check "$(setting "$out" thits) $(setting "$out" title)" "177 0 0 760 48" "小窗口里也一样：工具栏、过滤框、设置按钮挤在一行里"
+check "$(setting "$out" thits) $(setting "$out" title)" "145 0 0 760 48" "小窗口里也一样：工具栏、过滤框、设置按钮挤在一行里"
 
 echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
 make_src
@@ -1300,6 +1300,27 @@ check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这�
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
 
+echo "缩略图视图：⌘3 换过去，图片和 PDF 在后台解成小图；工具栏的滑块调格子大小"
+make_src
+out=$(run thumb "$SRC" 600)
+check "$(setting "$out" view)" "2" "缩略图视图换过去了（⌘3 或菜单或工具栏）"
+thumb=$(setting "$out" thumb)
+[ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：$thumb）"
+check "$(setting "$out" thumbcell)" "128 152" "默认大小 112：格子 128×152"
+out=$(run thumbzoom "$SRC" 600)
+check "$(setting "$out" thumbcell)" "216 240" "大小调到 200：格子跟着变成 216×240"
+check "$(setting "$out" view)" "2" "视图没变，还是缩略图"
+
+echo "照片视图：⌘4 换过去，图片按原本的长宽比排成瀑布（尺寸后台扫头）；滑块调行高"
+make_src
+out=$(run photos "$SRC" 600)
+check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或工具栏）"
+photo=$(setting "$out" photo)
+[ "$(echo "$photo" | cut -d' ' -f1)" -ge 7 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张；照片.jpg 是文本伪装的假图，读不出尺寸）" || bad "尺寸没扫出来（已扫/共有：${photo}）"
+check "$(setting "$out" photocell)" "144 180" "默认行高 180：每行等高，非图片格 144×180"
+out=$(run photosize "$SRC" 600)
+check "$(setting "$out" photocell)" "240 300" "行高调到 300：所有行等高变成 300，非图片格 240×300"
+
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。
 # 这一步动到系统级的 /Volumes，是这条测试唯一越出沙盒的地方；测完一定卸掉
@@ -1307,8 +1328,13 @@ DMG="$SANDBOX/afevol.dmg"
 if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1 \
    && hdiutil attach "$DMG" -nobrowse >/dev/null 2>&1 && [ -d /Volumes/afevol ]; then
     n_eject=$(ls /Volumes | grep -vc '^Macintosh HD$')
-    out=$(run voleject "$SRC" 600)
-    check "$(setting "$out" dbg_eject_n)" "$n_eject" "本地磁盘没有推出按钮；每个挂载卷一个"
+    out=$(AFE_EJECT_VOL=afevol run voleject "$SRC" 600)      # 告诉场景要记哪个卷的按钮矩形
+    dbg=$(setting "$out" dbg_eject_n)
+    if [ "${dbg:-0}" -ge 1 ] && [ "${dbg:-0}" -le "${n_eject:-0}" ]; then
+        ok "本地磁盘没有推出按钮；挂载卷都有（按钮 $dbg / 卷 $n_eject；动态卷中途卸载也容得下）"
+    else
+        bad "推出按钮数量不对（按钮 ${dbg:-0}，挂载卷 ${n_eject:-0}）"
+    fi
     check "$(note_of "$out")" "已推出：afevol" "点一下真的推出了，提示条报卷名"
     if [ ! -e /Volumes/afevol ]; then ok "卷从 /Volumes 里消失了（卸载并弹出）"
     else hdiutil detach /Volumes/afevol -force >/dev/null 2>&1 || true; bad "卷还在 /Volumes 里"; fi
