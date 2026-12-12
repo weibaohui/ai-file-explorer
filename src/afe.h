@@ -485,6 +485,7 @@ typedef struct afe_app {
     afe_ql ql;                        /* 快速预览 */
     afe_props props;                  /* 文件夹的「属性」面板 */
     afe_setting settings[AFE_SETTINGS_MAX];
+    bool theme_pending;             /* 本帧绘制后应用明暗和基础主题色 */
     int setting_count;
     unsigned term_found;              /* terminal.c 的检测结果的位图，每一位对应 afe_terminals 的一项 */
     bool term_scanning;               /* 后台线程正在检测装了哪些终端 */
@@ -873,6 +874,12 @@ cui_accent afe_theme_accent(const afe_app *a);    /* 设置里的主题色，没
 cui_theme_mode afe_theme_startup(const afe_app *a, bool *follow_system);
 /* 按设置把外观用上（改了设置以后调）。要在界面画着的时候调：用到的 cui_ctx、cui_app 是 main.c 记在 a->ui、a->ca 上的 */
 void afe_theme_apply(afe_app *a);
+bool afe_theme_begin_palette(afe_app *a, cui_color base[CUI_TOKEN_COUNT]);
+void afe_theme_end_palette(afe_app *a, const cui_color base[CUI_TOKEN_COUNT]);
+int afe_theme_preset(const afe_app *a);
+int afe_theme_preset_count(void);
+const char *afe_theme_preset_label(int preset);
+void afe_theme_set_preset(afe_app *a, int preset);
 void afe_theme_set(afe_app *a, int mode);         /* 换明暗：马上生效，并且存盘 */
 void afe_theme_set_accent(afe_app *a, cui_accent accent);   /* 换主题色：同上 */
 /* 设置里代表某种主题色的那个色块该画成什么颜色（当前明暗下的）*/

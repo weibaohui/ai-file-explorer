@@ -52,16 +52,7 @@ static void paint_swatch(cui_ctx *ui, cui_rect r, void *user) {
     cui_draw_circle(ui, c, rad, d->color);
 }
 
-static void appearance_section(cui_ctx *ui, afe_app *a) {
-    cui_label(ui, "外观");
-    /* 明暗：跟着系统走，或者固定成浅色、深色。一选马上就换，整个窗口连这个设置框一起换 */
-    static const char *const modes[] = { "跟随系统", "浅色", "深色" };
-    static const char *const mode_icons[] = { CUI_ICON_MONITOR, CUI_ICON_SUN, CUI_ICON_MOON };
-    int mode = afe_theme_mode(a);
-    if (cui_segmented(ui, "thememode", modes, 3, &mode, .icons = mode_icons)) afe_theme_set(a, mode);
-    if (a->selftest) a->dbg_theme_seg = cui_get_rect(ui, cui_last_id(ui));   /* 自测要去点最后一段 */
-
-    /* 主题色：一排色块，点一个就换。选中的那个外面有描边，右边写着它的名字 */
+static void accent_section(cui_ctx *ui, afe_app *a) {
     cui_accent cur = afe_theme_accent(a);
     cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
         for (int i = 0; i < CUI_ACCENT_COUNT; i++) {
@@ -77,6 +68,26 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
         }
         cui_text(ui, k_accent_label[cur], .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
     }
+}
+
+static void appearance_section(cui_ctx *ui, afe_app *a) {
+    cui_label(ui, "外观");
+    static const char *const modes[] = { "跟随系统", "浅色", "深色" };
+    static const char *const mode_icons[] = { CUI_ICON_MONITOR, CUI_ICON_SUN, CUI_ICON_MOON };
+    int mode = afe_theme_mode(a);
+    if (cui_segmented(ui, "thememode", modes, 3, &mode, .icons = mode_icons)) afe_theme_set(a, mode);
+    if (a->selftest) a->dbg_theme_seg = cui_get_rect(ui, cui_last_id(ui));
+
+    int preset = afe_theme_preset(a);
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        int count = afe_theme_preset_count();
+        const char *labels[count];
+        for (int i = 0; i < count; i++) labels[i] = afe_theme_preset_label(i);
+        cui_label(ui, "配色预设");
+        if (cui_select(ui, "theme-preset", labels, count, &preset, .width = CUI_PX(160)))
+            afe_theme_set_preset(a, preset);
+    }
+    if (!preset) accent_section(ui, a);
 }
 
 static void general_section(cui_ctx *ui, afe_app *a) {

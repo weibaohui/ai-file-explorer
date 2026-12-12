@@ -2603,6 +2603,8 @@ int main(int argc, char **argv) {
         cui_ctx *ui = cui_app_ui(ca);
         app.ui = ui;
         if (!fonts_done) { load_cjk_font(ui); fonts_done = true; }
+        cui_color base_palette[CUI_TOKEN_COUNT];
+        bool custom_palette = afe_theme_begin_palette(&app, base_palette);
 
         selftest_step(ui, &app, selftest, cui_frame_count(ui));
 
@@ -2618,6 +2620,8 @@ int main(int argc, char **argv) {
             snprintf(title, sizeof title, "%s", want);
             cui_app_set_title(ca, title);
         }
+        if (custom_palette) afe_theme_end_palette(&app, base_palette);
+        if (app.theme_pending) afe_theme_apply(&app);
     }
 
     /* --shot 到了帧数上限要退了，可后台任务还没跑完、转储一直没打（机器特别忙的时候会这样）：
