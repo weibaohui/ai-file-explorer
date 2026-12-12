@@ -170,8 +170,9 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     }
 
     afe_ui_file_area_begin(ui, a);
-    cui_scroll(ui, .id = "photorows", .width = CUI_FILL, .height = CUI_FILL,
-               .pad = AFE_PHOTO_GAP, .gap = 0) {
+    /* 外面只垫一圈和缝隙同宽的留空（cui_virtual_list 自己就是滚动容器：再包一层 cui_scroll
+     * 会嵌套两层滚动还共用同一个 id，滚轮就被外层吃掉了） */
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = AFE_PHOTO_GAP) {
         int first, last;
         cui_virtual_list(ui, "photorows", rows, slot, CUI_FILL, &first, &last) {
             /* 从头顺着分行走到可见的那几行（分区确定，行号对得上） */
