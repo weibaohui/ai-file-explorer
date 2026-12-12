@@ -338,8 +338,10 @@ void afe_ai_panel_toggle(afe_app *a) {
 static void screen_skill_result(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
     afe_ai_result *res = ai->result;
+    char scroll_id[32];
+    snprintf(scroll_id, sizeof scroll_id, "airesult-%u", ai->result_version);
     cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 12, .pad_top = 12) {
-        cui_scroll(ui, .id = "airesult", .width = CUI_FILL, .height = CUI_FILL, .gap = 10) {
+        cui_scroll(ui, .id = scroll_id, .width = CUI_FILL, .height = CUI_FILL, .gap = 10) {
             cui_card(ui, .width = CUI_FILL, .pad = 12) {
                 cui_label(ui, res->skill);
                 cui_text(ui, res->src, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);

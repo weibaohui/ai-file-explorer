@@ -530,7 +530,8 @@ static bool skill_read_image(const char *path, const char *ext, char **out, char
     *out = NULL;
     const char *mime = skill_image_mime(ext);
     if (!mime) { snprintf(err, errcap, "这个技能只认图片（png、jpg、gif、webp、bmp）"); return false; }
-    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    /* 先用非阻塞方式打开，再确认是普通文件，避免在检查前卡在管道上。 */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
     struct stat st;
     if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); close(fd); return false; }
@@ -723,6 +724,7 @@ static void skill_done(afe_job *j) {
             r->answer = NULL;
             afe_ai_result_release(a);
             ai->result = res;
+            ai->result_version++;
             ai->panel = true;
         } else {
             afe_note(a, "内存不够，结果放不进面板", CUI_TONE_DANGER);

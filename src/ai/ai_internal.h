@@ -197,6 +197,7 @@ typedef struct {
 struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
     afe_ai_result *result;         /* 面板上挂着的技能结果（output=panel；最新的顶掉旧的）*/
+    unsigned result_version;       /* 每份新结果有自己的滚动位置 */
     afe_ai_task *task;             /* 现在这个任务；NULL 没有 */
     afe_job *job;                  /* 正在给它干活的后台任务 */
     int opt_strategy;  char opt_project[64];  bool opt_text;   /* 开始分析那一屏里选的 */

@@ -1609,9 +1609,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->dump_after = frame + 40;
     }
-    else if (!strcmp(what, "skillimg")) {         /* manifest 写了 "input":"image" 的技能：图片整个编成 base64
-                                                   * 附在请求里（mock 抓到的请求体里找得到 image_url 那套和图片
-                                                   * 自己的 base64），回答落在旁边的 logo.md；按名字选中，不赌行序 */
+    else if (!strcmp(what, "skillimg") || !strcmp(what, "skillimgfifo")) {
+        /* 按名字选中 logo.png。同一路径分别放普通文件和管道，测试图片输入和类型检查。 */
         if (frame == 5) a->dump_after = 1000000;
         if (frame == 100) afe_select_by_name(a, "logo.png");
         if (frame == 150) afe_skill_run(a, 0);

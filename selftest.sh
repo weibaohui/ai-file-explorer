@@ -1760,8 +1760,10 @@ else
     if mockbody 1 | grep -Fq '{{content}}'; then bad "{{content}} 没换掉，原样发出去了"; else ok "占位符本身没有漏出去"; fi
     if mockbody 1 | grep -Fq '文件名：'; then bad "写了 user 模板还在发默认消息的那套字样"; else ok "写了 user 模板就不再发默认消息"; fi
     expect=$(printf '请处理文件 b.txt（扩展名 txt，6 字节）：\nbravo\n\n没写过的占位符 {{mystery}} 原样保留。')
-    clip=$(pbpaste 2>/dev/null)
-    check "$clip" "$expect" "剪贴板里就是假模型的回答（收到的 user 消息原样带回，一字不差）"
+    if only_on skillclip; then
+        clip=$(pbpaste 2>/dev/null)
+        check "$clip" "$expect" "剪贴板里就是假模型的回答（收到的 user 消息原样带回，一字不差）"
+    fi
 
     # 新字段二：{{content}} 的二进制语义。模板技能遇上二进制文件：不装作读过，{{content}}
     # 换成那句说明文字；没写 output 照旧按 sibling 落成旁边的 .md（mock-echo 把收到的 user
@@ -1798,23 +1800,33 @@ else
     mockbody 1 | grep -Fq "请看附带的这张图片" && ok "默认消息说的是看附图" || bad "发给模型的默认消息不对"
     if mockbody 1 | grep -Fq '正文：'; then bad "图片技能还在发「正文」那套默认消息"; else ok "图片技能没有正文那套字样（图片本体就是附件）"; fi
 
+    if only_on skillimgfifo; then
+        make_ai; mockclear
+        mkfifo "$AISRC/logo.png"
+        out=$(airun skillimgfifo 400)
+        check "$(note_of "$out")|$(mockreq)" "它不是常规文件|0" "图片扩展名的管道立即报错，没有请求模型"
+    fi
+
     # output=panel 的技能：回答不落盘不进剪贴板，挂进右边的 AI 面板（跟重命名任务同一个框，
     # Markdown 渲染），面板自己打开。面板里「复制」把回答原样放进剪贴板，「完成」清掉、面板收起
-    printf '' | pbcopy                               # 剪贴板是全机共用的：先清掉，下面的断言才说得准
     make_ai; ai_settings mock-md; mockclear
     rm -rf "$SKILLS"; mkdir -p "$SKILLS/sum-pan"
     printf '{"name":"总结文件内容","accept":["*"],"output":"panel"}\n' > "$SKILLS/sum-pan/manifest.json"
     printf '把文件总结一下。\n' > "$SKILLS/sum-pan/SKILL.md"
-    out=$(airun skillpanel)
-    check "$(setting "$out" ai.skillout0)" "panel" "转储里带上 output=panel"
-    check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "1|1" "回答挂进了 AI 面板，面板自己打开了"
-    [ -f "$AISRC/b.md" ] && bad "output=panel 落盘了：源文件旁边出现了 b.md" || ok "output=panel 不落盘：源文件旁边没有 b.md"
-    clip=$(pbpaste 2>/dev/null)
-    case "$clip" in *转换结果*) bad "还没点复制，剪贴板就有内容";; *) ok "没点复制：剪贴板没被碰";; esac
-    out=$(airun skillpanelcopy)
-    check "$(note_of "$out")" "已复制到剪贴板" "面板里的「复制」把回答放进剪贴板"
-    clip=$(pbpaste 2>/dev/null)
-    case "$clip" in *"# 转换结果"*) ok "剪贴板里就是模型的回答（mock-md 那份 Markdown）";; *) bad "剪贴板里不是模型的回答";; esac
+    if only_on skillpanel; then
+        before=$(pbpaste 2>/dev/null)
+        out=$(airun skillpanel)
+        check "$(setting "$out" ai.skillout0)" "panel" "转储里带上 output=panel"
+        check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "1|1" "回答挂进了 AI 面板，面板自己打开了"
+        [ -f "$AISRC/b.md" ] && bad "output=panel 落盘了：源文件旁边出现了 b.md" || ok "output=panel 不落盘：源文件旁边没有 b.md"
+        check "$(pbpaste 2>/dev/null)" "$before" "没点复制：剪贴板内容保持原样"
+    fi
+    if only_on skillpanelcopy; then
+        out=$(airun skillpanelcopy)
+        check "$(note_of "$out")" "已复制到剪贴板" "面板里的「复制」把回答放进剪贴板"
+        clip=$(pbpaste 2>/dev/null)
+        case "$clip" in *"# 转换结果"*) ok "剪贴板里就是模型的回答（mock-md 那份 Markdown）";; *) bad "剪贴板里不是模型的回答";; esac
+    fi
     out=$(airun skillpaneldone)
     check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "0|0" "「完成」清掉结果、面板收起"
 
@@ -1904,6 +1916,10 @@ EOF
     check "$(setting "$out" ai.panel)|$(setting "$out" ai.task)" "1|0" "没任务的时候开了又关、再开：都还是「没有任务」那一屏"
     make_ai
     printf 'ai.url = http://127.0.0.1:%s/v1\nai.model = mock-ok\nai.key = %s\n' "$(cat "$MOCK/port.txt")" "$AIKEY" > "$SANDBOX/settings.conf"
+    mkdir -p "$SANDBOX/no-skills"
+    out=$(AFE_SKILLS_DIR="$SANDBOX/no-skills" airun 'airename-sel+menuset')
+    check "$(setting "$out" ai.skills)|$(setting "$out" settings_open)|$(setting "$out" set_tab)" "0|1|5" \
+          "没有可用技能时仍能从右键的「AI 设置…」打开 AI 接口页"
     out=$(airun 'airename-sel+menuset+on' 1800)
     check "$(setting "$out" ai.enabled)|$(grep -c '^ai.enabled = 1$' "$SANDBOX/settings.conf")" "1|1" "右键 → AI 智能操作 › AI 设置…：设置框打开了，排在最后的 AI 那一栏滚到了眼前，开关点得到"
     out=$(airun 'airename-sel+menuset+ping' 1800)

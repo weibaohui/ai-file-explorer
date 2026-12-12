@@ -128,10 +128,10 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     }
     cui_menu_separator(ui);
     bool setup = cui_menu_item(ui, AI_SETTINGS, .icon = CUI_ICON_SETTINGS);
-    cui_rect b = ai->dbg_item, s = cui_get_rect(ui, cui_make_id(ui, AI_SETTINGS));   /* 要在弹出层的作用域里查 */
+    cui_rect s = cui_get_rect(ui, cui_make_id(ui, AI_SETTINGS));   /* 要在弹出层的作用域里查 */
     ai->dbg_item2 = s;
     cui_popover_end(ui);
-    if (first.w <= 0) first = b;                                 /* 没有顶技能：起点还是「重命名」*/
+    if (first.w <= 0) first = s;                                 /* 没有可用技能时，菜单里仍有「AI 设置…」 */
     if (first.w > 0 && s.w > 0)                                  /* 第一个菜单项到「AI 设置」：鼠标在里面就不收起 */
         ai->box = (cui_rect){ first.x - 8, first.y - 6, first.w + 16, (s.y + s.h) - first.y + 12 };
 
