@@ -699,6 +699,10 @@ check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" 
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
 echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
+palette_mode_fixture() {
+    sed "s/^theme = .*/theme = $1/" "$SANDBOX/settings.conf" > "$SANDBOX/palette-mode.conf"
+    mv "$SANDBOX/palette-mode.conf" "$SANDBOX/settings.conf"
+}
 printf 'theme = light\naccent = green\nanim = 1\nstatusbar = 0\n' > "$SANDBOX/settings.conf"
 out=$(run palettechoose "$SRC" 220)
 check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
@@ -721,12 +725,12 @@ check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义�
 out=$(run palettedark "$SRC" 120)
 check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预设的深色配色"
 if ! only_on palettedark && only_on palettelight; then
-    printf 'theme = dark\n' >> "$SANDBOX/settings.conf"
+    palette_mode_fixture dark
 fi
 out=$(run palettelight "$SRC" 120)
 check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
 if only_on palettedark && ! only_on palettelight; then
-    printf 'theme = light\n' >> "$SANDBOX/settings.conf"
+    palette_mode_fixture light
 fi
 out=$(run palettereset "$SRC" 220)
 check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/theme-colors.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
