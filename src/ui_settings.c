@@ -52,10 +52,15 @@ static void paint_swatch(cui_ctx *ui, cui_rect r, void *user) {
     cui_draw_circle(ui, c, rad, d->color);
 }
 
-static void accent_section(cui_ctx *ui, afe_app *a) {
+static void accent_section(cui_ctx *ui, afe_app *a, int preset) {
     cui_accent cur = afe_theme_accent(a);
     cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-        for (int i = 0; i < CUI_ACCENT_COUNT; i++) {
+        cui_label(ui, "主题色");
+        if (preset) {
+            afe_swatch applied = { cui_token_color(ui, CUI_TOKEN_ACCENT), false };
+            cui_canvas(ui, "preset-accent", CUI_PX(28), CUI_PX(28), paint_swatch, &applied, sizeof applied);
+        }
+        for (int i = 0; !preset && i < CUI_ACCENT_COUNT; i++) {
             afe_swatch d = { afe_theme_swatch(ui, (cui_accent)i), i == (int)cur };
             char id[16];
             snprintf(id, sizeof id, "accent%d", i);
@@ -68,6 +73,14 @@ static void accent_section(cui_ctx *ui, afe_app *a) {
         }
         cui_text(ui, k_accent_label[cur], .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
     }
+}
+
+static void paint_palette_preview(cui_ctx *ui, cui_rect rect, void *user) {
+    (void)user;
+    cui_draw_rect_border(ui, rect, CUI_CORNERS(4), cui_token_color(ui, CUI_TOKEN_BACKGROUND),
+                         cui_token_color(ui, CUI_TOKEN_BORDER), 1);
+    cui_rect accent = { rect.x + rect.w * 0.55f, rect.y + 4, rect.w * 0.45f - 4, rect.h - 8 };
+    cui_draw_rect(ui, accent, CUI_CORNERS(2), cui_token_color(ui, CUI_TOKEN_ACCENT));
 }
 
 typedef struct {
@@ -137,8 +150,12 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
         if (cui_select(ui, "theme-preset", labels, count, &preset, .width = CUI_PX(160)))
             afe_theme_set_preset(a, preset);
         if (a->selftest) a->dbg_palette_preset = cui_get_rect(ui, cui_make_id(ui, "theme-preset"));
+        cui_push_disabled(ui, true);
+        cui_canvas(ui, "theme-preset-preview", CUI_PX(34), CUI_PX(22), paint_palette_preview, NULL, 0);
+        cui_pop_disabled(ui);
     }
-    if (!preset) accent_section(ui, a);
+    preset = afe_theme_preset(a);
+    accent_section(ui, a, preset);
     palette_editor(ui, a, preset);
 }
 

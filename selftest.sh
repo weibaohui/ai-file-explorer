@@ -114,7 +114,7 @@ run() {
     [ "${KEEP_SESSION:-0}" = 0 ] && rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_SELFTEST_FAV=$SANDBOX/fav \
+    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
     AFE_SKILLS_DIR=$SANDBOX/skills \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
@@ -661,7 +661,7 @@ out=$(run accentblue "$SRC" 160)
 check "$(propf "$out" accent 1)|$(grep -c '^accent = ' "$SANDBOX/settings.conf")" "blue|0" "换回蓝色：蓝色是默认的，这一项就不存了"
 out=$(run accentclick "$SRC" 240)                         # 在设置框里点绿色的色块（点之前是蓝色）
 check "$(propf "$out" accent 1)|$(sed -n 's/^accent = //p' "$SANDBOX/settings.conf")" "green|green" "设置框里点色块：换了，也存了"
-# 设置里的色块是 theme.c 照 CUI 的颜色表抄的：八种主题色、深浅两种，色块画的颜色都要同界面上实际用的一模一样
+# 八种主题色、深浅两种，色块画的颜色都要同界面上实际用的一模一样
 off=""
 for mode in dark light; do
     for name in neutral violet blue green amber orange coral rose; do
@@ -703,9 +703,13 @@ printf 'theme = light\naccent = green\nanim = 1\nstatusbar = 0\n' > "$SANDBOX/se
 out=$(run palettechoose "$SRC" 220)
 check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
 check "$(sed -n 's/^theme_preset = //p' "$SANDBOX/settings.conf")" "sea-mist" "预设名字存进设置文件"
+if only_on paletteedit; then
+    (full_conf 59) >> "$SANDBOX/settings.conf"
+fi
 out=$(run paletteedit "$SRC" 220)
 check "$(setting "$out" palette)" "海雾|111111" "从颜色选择器保存窗口背景"
-check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/settings.conf")" "111111" "浅色配色覆盖存进设置文件"
+check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/theme-colors.conf")" "111111" "设置已满时仍能把覆盖存进独立配色文件"
+check "$(grep -c '^palette\.' "$SANDBOX/settings.conf")" "0" "自定义配色不占设置条目"
 out=$(run palettestart "$SRC" 90)
 check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义背景"
 out=$(run palettedark "$SRC" 120)
@@ -713,7 +717,7 @@ check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预�
 out=$(run palettelight "$SRC" 120)
 check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
 out=$(run palettereset "$SRC" 220)
-check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/settings.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
+check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/theme-colors.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
 out=$(run palettedefault "$SRC" 120)
 check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
 make_src

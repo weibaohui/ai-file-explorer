@@ -432,7 +432,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
     /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
      * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
-     * 色块的颜色是 theme.c 照 CUI 的表抄的，后两栏对不上就是抄错了，或者 CUI 换了色 */
+     * 对比默认主题色的色块和界面实际配色。 */
     if (a->ui) {                     /* 每一帧开头都记下了当帧的上下文；一帧都没画过就不打这两行 */
         cui_ctx *ui = a->ui;
         printf("SET theme=%s %d\n", afe_theme_mode_name(afe_theme_mode(a)), cui_get_theme_mode(ui) == CUI_THEME_DARK);
@@ -2560,6 +2560,7 @@ static void usage(const char *argv0) {
            "  AFE_TEST_SIZE     自测用的窗口大小，比如 760x480（看小窗口里的排布）\n"
            "  AFE_BOOKMARKS_FILE  收藏夹的存盘位置（默认在 ~/.FileExplorer/）\n"
            "  AFE_SETTINGS_FILE  设置的存盘位置（和收藏夹在同一个文件夹里，叫 settings.conf）\n"
+           "  AFE_PALETTE_FILE   自定义配色的存盘位置（默认 theme-colors.conf）\n"
            "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
            "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"
            "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时按设置里「外观」选的，没设置过就跟着系统）\n",
@@ -2581,12 +2582,14 @@ int main(int argc, char **argv) {
     if (shot) setenv("CUI_SCREENSHOT", shot, 1);
     if (getenv("AFE_HIDDEN")) hidden = true;
 
-    /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页一律指到写不了的地方，
+    /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页和配色指到写不了的地方，
      * 免得哪个场景忘了把环境变量指到沙盒，就把测试数据写进用户真的文件 */
     if (shot || getenv("AFE_SELFTEST")) {
-        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE"};
+        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
             if (!getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
+        const char *palette_file = getenv("AFE_PALETTE_FILE");
+        if (!palette_file || !*palette_file) setenv("AFE_PALETTE_FILE", "/dev/null/afe-selftest", 1);
     }
 
     static afe_app app;

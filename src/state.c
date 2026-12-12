@@ -459,6 +459,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
+    afe_theme_palette_load(a);
     a->sidebar_hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
     a->thumb_size = afe_settings_thumb_size(a);
     a->photo_size = afe_settings_photo_size(a);

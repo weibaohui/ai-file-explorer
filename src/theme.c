@@ -1,10 +1,11 @@
 /*
  * theme.c —— 外观：明暗、主题色和应用预设
  *
- * 外观存在 settings.conf，默认的不存：
+ * 明暗、主题色和预设存在 settings.conf，默认值省略：
  *   theme   system（跟着系统走，默认）/ light / dark
  *   accent  CUI 给主题色起的名字（blue 是默认的；还有 neutral、violet、green、amber、orange、coral、rose）
  *   theme_preset  应用配色的名字，省略时沿用 CUI 的主题色
+ * 自定义颜色单独保存在 theme-colors.conf。
  *
  * 启动的时候不给 CUI"换"主题：建窗口时就把明暗和主题色交给它（afe_theme_startup）。CUI 换主题带一段过渡，
  * 建好再换，窗口会先亮一下系统的明暗、再渐变成设置里的。
@@ -22,6 +23,7 @@
 
 #include "afe.h"
 
+#include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -33,7 +35,7 @@ static const struct {
     const char *key, *label;
     cui_accent accent;
     uint32_t colors[2][5];
-} k_presets[] = {
+} k_presets[AFE_THEME_PRESET_COUNT] = {
     { "", "默认", AFE_ACCENT_DEFAULT, {{0}} },
     { "sea-mist", "海雾", CUI_ACCENT_GREEN,
       {{0xeaf4f2, 0xf7fbfa, 0xffffff, 0xe1edea, 0xc5d9d4},
@@ -51,7 +53,7 @@ static const cui_token k_preset_tokens[] = {
     CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_BORDER,
 };
 
-/* settings.conf 按这张表的顺序存 RGB，每项六个字符。新增角色放在末尾，已有位置保持不变。 */
+/* 配色文件按这张表的顺序存 RGB，每项六个字符。新增角色放在末尾，已有位置保持不变。 */
 static const struct {
     cui_token token;
     const char *label;
@@ -106,6 +108,62 @@ static void palette_key(char key[32], int preset, bool dark) {
     snprintf(key, 32, "palette.%s.%s", preset ? k_presets[preset].key : "default", dark ? "dark" : "light");
 }
 
+void afe_theme_palette_load(afe_app *a) {
+    char path[AFE_PATH_MAX];
+    afe_user_data_file("AFE_PALETTE_FILE", "theme-colors.conf", path, sizeof path);
+    FILE *fp = fopen(path, "r");
+    if (!fp) {
+        if (errno != ENOENT) return;
+        /* 兼容之前试用版本，首次保存会将已有覆盖一起写入独立文件。 */
+        for (int preset = 0; preset < AFE_THEME_PRESET_COUNT; preset++) {
+            for (int dark = 0; dark < 2; dark++) {
+                char key[32];
+                palette_key(key, preset, dark);
+                snprintf(a->theme_colors[preset][dark], AFE_SET_VALUE_MAX, "%s", afe_settings_get(a, key));
+            }
+        }
+        return;
+    }
+    char line[AFE_SET_VALUE_MAX + 64];
+    while (fgets(line, sizeof line, fp)) {
+        if (!strchr(line, '\n') && !feof(fp)) {
+            int ch;
+            while ((ch = fgetc(fp)) != EOF && ch != '\n') {}
+            continue;
+        }
+        char key[32], value[AFE_SET_VALUE_MAX];
+        if (sscanf(line, "%31s = %255s", key, value) != 2) continue;
+        for (int preset = 0; preset < AFE_THEME_PRESET_COUNT; preset++) {
+            for (int dark = 0; dark < 2; dark++) {
+                char expected[32];
+                palette_key(expected, preset, dark);
+                if (!strcmp(key, expected))
+                    snprintf(a->theme_colors[preset][dark], AFE_SET_VALUE_MAX, "%s", value);
+            }
+        }
+    }
+    fclose(fp);
+}
+
+static bool save_palette(const afe_app *a, int changed_preset, bool changed_dark, const char *value) {
+    char path[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
+    afe_user_data_file("AFE_PALETTE_FILE", "theme-colors.conf", path, sizeof path);
+    FILE *fp = afe_user_data_begin_private(path, tmp, sizeof tmp);
+    if (!fp) return false;
+    fprintf(fp, "# FileExplorer 自定义配色，每个颜色角色占六位 RGB，------ 表示沿用预设\n");
+    for (int preset = 0; preset < AFE_THEME_PRESET_COUNT; preset++) {
+        for (int dark = 0; dark < 2; dark++) {
+            const char *entry = preset == changed_preset && dark == changed_dark
+                              ? value : a->theme_colors[preset][dark];
+            if (!*entry) continue;
+            char key[32];
+            palette_key(key, preset, dark);
+            fprintf(fp, "%s = %s\n", key, entry);
+        }
+    }
+    return afe_user_data_end(fp, path, tmp);
+}
+
 static bool read_color(const char *value, size_t len, int slot, uint32_t *rgb) {
     if (slot < 0 || slot >= COLOR_COUNT || (size_t)(slot + 1) * COLOR_DIGITS > len) return false;
     char hex[COLOR_DIGITS + 1];
@@ -117,18 +175,16 @@ static bool read_color(const char *value, size_t len, int slot, uint32_t *rgb) {
 }
 
 bool afe_theme_color_is_custom(const afe_app *a, int slot) {
-    char key[32];
-    palette_key(key, afe_theme_preset(a), cui_get_theme_mode(a->ui) == CUI_THEME_DARK);
-    const char *value = afe_settings_get(a, key);
+    const char *value = a->theme_colors[afe_theme_preset(a)][cui_get_theme_mode(a->ui) == CUI_THEME_DARK];
     uint32_t rgb;
     return read_color(value, strlen(value), slot, &rgb);
 }
 
 bool afe_theme_set_color(afe_app *a, int slot, const cui_color *color) {
     if (slot < 0 || slot >= COLOR_COUNT || !a->ui) return false;
-    char key[32];
-    palette_key(key, afe_theme_preset(a), cui_get_theme_mode(a->ui) == CUI_THEME_DARK);
-    const char *old = afe_settings_get(a, key);
+    int preset = afe_theme_preset(a);
+    bool dark = cui_get_theme_mode(a->ui) == CUI_THEME_DARK;
+    char *old = a->theme_colors[preset][dark];
     char value[COLOR_COUNT * COLOR_DIGITS + 1];
     memset(value, '-', sizeof value - 1);
     size_t old_len = strlen(old);
@@ -148,10 +204,11 @@ bool afe_theme_set_color(afe_app *a, int slot, const cui_color *color) {
         len = offset + COLOR_DIGITS;
     }
     value[len] = 0;
-    if (!afe_settings_set_persistent(a, key, value)) {
+    if (!save_palette(a, preset, dark, value)) {
         afe_note(a, "未能保存自定义配色", CUI_TONE_WARNING);
         return false;
     }
+    memcpy(old, value, len + 1);
     cui_request_redraw(a->ui);
     return true;
 }
@@ -207,9 +264,7 @@ bool afe_theme_begin_palette(afe_app *a, cui_color base[CUI_TOKEN_COUNT]) {
     if (!ui) return false;
     int preset = afe_theme_preset(a);
     bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
-    char key[32];
-    palette_key(key, preset, dark);
-    const char *custom = afe_settings_get(a, key);
+    const char *custom = a->theme_colors[preset][dark];
     size_t len = strlen(custom);
     if (!preset && !len) return false;
     cui_theme *theme = cui_theme_get(ui);
@@ -290,17 +345,16 @@ void afe_theme_set_preset(afe_app *a, int preset) {
     }
 }
 
-/* 代表每种主题色的色块画成什么颜色：CUI 里那种主题色在那种明暗下的值，浅色一行、深色一行，下标是 cui_accent 减一
- * （中性色是灰的，CUI 按公式算，afe_theme_swatch 里也现算）。CUI 没有把这张表对外给出来，这里是照它的 cui__accents
- * 抄的——所以自测里把每种主题色、每种明暗各对了一遍：色块的颜色要同界面上实际用的那个颜色（CUI_TOKEN_ACCENT）
- * 一模一样，升级了 CUI 以后对不上会报出来 */
-static const uint32_t k_accent_hex[2][CUI_ACCENT_COUNT - 1] = {
-    { 0x7747ff, 0x0562ef, 0x00864b, 0xf3ad20, 0xc25300, 0xd1403a, 0xd23286 },   /* 浅色 */
-    { 0xa78bff, 0x6ba3ff, 0x53dca6, 0xffcb62, 0xffad5e, 0xff9386, 0xff8bc5 },   /* 深色 */
-};
-
 cui_color afe_theme_swatch(cui_ctx *ui, cui_accent accent) {
-    bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
-    if (accent <= CUI_ACCENT_NEUTRAL || accent >= CUI_ACCENT_COUNT) return cui_oklch(dark ? 0.80f : 0.33f, 0, 0, 1);
-    return CUI_RGB(k_accent_hex[dark][accent - 1]);
+    static cui_color swatches[2][CUI_ACCENT_COUNT];
+    cui_theme_mode mode = cui_get_theme_mode(ui);
+    if ((int)accent < 0 || accent >= CUI_ACCENT_COUNT) accent = AFE_ACCENT_DEFAULT;
+    cui_color *swatch = &swatches[mode == CUI_THEME_DARK][accent];
+    if (!swatch->a) {
+        cui_ctx *preview = cui_create(&(cui_ctx_desc){ .theme = mode, .accent = accent, .no_default_fonts = true });
+        if (!preview) return cui_token_color(ui, CUI_TOKEN_ACCENT);
+        *swatch = cui_token_color(preview, CUI_TOKEN_ACCENT);
+        cui_destroy(preview);
+    }
+    return *swatch;
 }
