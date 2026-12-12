@@ -62,9 +62,17 @@ void afe_ai_settings_open(afe_app *a) {
     snprintf(ai->s_url, sizeof ai->s_url, "%s", c.url);
     snprintf(ai->s_model, sizeof ai->s_model, "%s", c.model);
     snprintf(ai->s_key, sizeof ai->s_key, "%s", c.key);
+    const char *t = afe_settings_get(a, "ai.temperature");
+    snprintf(ai->s_temp, sizeof ai->s_temp, "%s", t && *t ? t : "");
+    snprintf(ai->s_hist, sizeof ai->s_hist, "%d", afe_ai_history_max(a));
+    snprintf(ai->s_follow, sizeof ai->s_follow, "%d", afe_ai_follow_turns(a));
+    long ctx = afe_ai_context_limit(a);
+    if (ctx > 0) snprintf(ai->s_ctx, sizeof ai->s_ctx, "%ld", ctx);
+    else ai->s_ctx[0] = 0;
     ai->s_filled = true;
 }
 
+/* 「AI 设置…」这条近路：打开设置框，跳到 AI 那一栏，滚到 AI 那一段 */
 void afe_ai_settings_scroll_to(afe_app *a) {
     a->set_tab = AFE_SET_TAB_AI;
 }
@@ -103,13 +111,33 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
     if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.url", ai->s_url, afe_ai_default_url());
     ai->dbg_url = cui_get_rect(ui, cui_last_id(ui));
 
-    f = cui_input(ui, "aimodel", ai->s_model, sizeof ai->s_model, .label = "模型", .placeholder = afe_ai_default_model());
-    if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.model", ai->s_model, afe_ai_default_model());
+    /* 模型一行放两样：名字输入框 + 名单选择器（换过的、记下的都在，选完即当前；面板上也能换）*/
+    cui_row(ui, .width = CUI_FILL, .gap = 10) {
+        f = cui_input(ui, "aimodel", ai->s_model, sizeof ai->s_model, .label = "模型", .placeholder = afe_ai_default_model());
+        if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.model", ai->s_model, afe_ai_default_model());
+        afe_ai_model_picker(ui, a, "aimodels", false);
+    }
 
+    /* 温度：空着是不传（模型用自己的默认值）；0 是有效的（最确定的一档）。
+     * 参数排两行、上下文和图片开关并进密钥前后，别把「测试连接」挤出设置框 */
+    cui_row(ui, .width = CUI_FILL, .gap = 10) {
+        (void)cui_input(ui, "aitemp", ai->s_temp, sizeof ai->s_temp, .label = "温度（空 = 模型默认）", .placeholder = "模型默认");
+        (void)cui_input(ui, "aictx", ai->s_ctx, sizeof ai->s_ctx, .label = "上下文长度（token）", .placeholder = "不显示占用");
+    }
+    cui_row(ui, .width = CUI_FILL, .gap = 10) {
+        (void)cui_input(ui, "aihist", ai->s_hist, sizeof ai->s_hist, .label = "历史留几场", .placeholder = "4");
+        (void)cui_input(ui, "aifollow", ai->s_follow, sizeof ai->s_follow, .label = "追问带几轮", .placeholder = "8");
+    }
+    /* 密钥 */
     bool key_long = strlen(ai->s_key) >= AFE_SET_VALUE_MAX - 1;
     f = cui_input(ui, "aikey", ai->s_key, sizeof ai->s_key, .label = "API 密钥", .password = true,
                   .error = key_long ? "密钥太长了（最多 255 个字符）" : NULL);
     if ((f & (CUI_CHANGED | CUI_SUBMITTED)) && !key_long) afe_settings_set(a, "ai.key", ai->s_key);
+
+    /* 支持图片：关了的话，input=image 的技能不出现在右键菜单里 */
+    bool vision = afe_ai_vision(a);
+    if (cui_switch(ui, "支持图片输入", &vision))
+        afe_settings_set(a, "ai.vision", vision ? "" : "0");
 
     cui_row(ui, .id = "aitest", .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         if (cui_button(ui, "测试连接", .icon = CUI_ICON_ZAP, .loading = ai->ping != NULL) && !ai->ping) {
