@@ -698,6 +698,26 @@ out=$(run themesystem "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
+echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
+printf 'theme = light\naccent = green\nanim = 1\nstatusbar = 0\n' > "$SANDBOX/settings.conf"
+out=$(run palettechoose "$SRC" 220)
+check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
+check "$(sed -n 's/^theme_preset = //p' "$SANDBOX/settings.conf")" "sea-mist" "预设名字存进设置文件"
+out=$(run paletteedit "$SRC" 220)
+check "$(setting "$out" palette)" "海雾|111111" "从颜色选择器保存窗口背景"
+check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/settings.conf")" "111111" "浅色配色覆盖存进设置文件"
+out=$(run palettestart "$SRC" 90)
+check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义背景"
+out=$(run palettedark "$SRC" 120)
+check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预设的深色配色"
+out=$(run palettelight "$SRC" 120)
+check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
+out=$(run palettereset "$SRC" 220)
+check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/settings.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
+out=$(run palettedefault "$SRC" 120)
+check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
+make_src
+
 echo "配置文件放在个人文件夹下的 .FileExplorer 里；上一版的位置 ~/.ai-file-explorer/ 整个目录搬过来，更早的 ~/Library/Application Support/ai-file-explorer/ 按文件搬过来"
 FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.FileExplorer/…」去找，找到的、写的都是沙盒里的
 PREVDATA=$FAKEHOME/.ai-file-explorer

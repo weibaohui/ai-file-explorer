@@ -610,6 +610,10 @@ typedef struct afe_app {
     unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
     cui_rect dbg_theme_seg;          /* 自测用：设置框「外观」里那一段选择器上一帧的矩形（ui_settings.c 每帧重写）*/
     cui_rect dbg_accent[CUI_ACCENT_COUNT];   /* 自测用：主题色的色块上一帧的矩形，下标同 cui_accent */
+    cui_rect dbg_palette_preset;
+    cui_rect dbg_palette_picker;
+    cui_rect dbg_palette_save;
+    cui_rect dbg_palette_reset;
     cui_rect dbg_set_tab[7];         /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
@@ -880,6 +884,11 @@ int afe_theme_preset(const afe_app *a);
 int afe_theme_preset_count(void);
 const char *afe_theme_preset_label(int preset);
 void afe_theme_set_preset(afe_app *a, int preset);
+int afe_theme_color_count(void);
+const char *afe_theme_color_label(int slot);
+cui_color afe_theme_color(cui_ctx *ui, int slot);
+bool afe_theme_color_is_custom(const afe_app *a, int slot);
+bool afe_theme_set_color(afe_app *a, int slot, const cui_color *color); /* NULL 恢复此项 */
 void afe_theme_set(afe_app *a, int mode);         /* 换明暗：马上生效，并且存盘 */
 void afe_theme_set_accent(afe_app *a, cui_accent accent);   /* 换主题色：同上 */
 /* 设置里代表某种主题色的那个色块该画成什么颜色（当前明暗下的）*/

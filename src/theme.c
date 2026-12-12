@@ -51,6 +51,111 @@ static const cui_token k_preset_tokens[] = {
     CUI_TOKEN_SURFACE_MUTED, CUI_TOKEN_BORDER,
 };
 
+/* settings.conf 按这张表的顺序存 RGB，每项六个字符。新增角色放在末尾，已有位置保持不变。 */
+static const struct {
+    cui_token token;
+    const char *label;
+} k_colors[] = {
+    { CUI_TOKEN_BACKGROUND, "窗口背景" },
+    { CUI_TOKEN_SURFACE, "内容背景" },
+    { CUI_TOKEN_SURFACE_RAISED, "浮层背景" },
+    { CUI_TOKEN_SURFACE_MUTED, "弱化背景" },
+    { CUI_TOKEN_FOREGROUND, "主要文字" },
+    { CUI_TOKEN_TEXT_SECONDARY, "次要文字" },
+    { CUI_TOKEN_TEXT_MUTED, "弱化文字" },
+    { CUI_TOKEN_BORDER, "边框" },
+    { CUI_TOKEN_BORDER_SUBTLE, "弱化边框" },
+    { CUI_TOKEN_BORDER_STRONG, "强化边框" },
+    { CUI_TOKEN_ACCENT, "强调色" },
+    { CUI_TOKEN_ACCENT_STRONG, "强化强调色" },
+    { CUI_TOKEN_ACCENT_SUBTLE, "浅强调底色" },
+    { CUI_TOKEN_ACCENT_FOREGROUND, "强调色上的文字" },
+    { CUI_TOKEN_SUCCESS, "成功" },
+    { CUI_TOKEN_WARNING, "警告" },
+    { CUI_TOKEN_DANGER, "危险" },
+    { CUI_TOKEN_INFO, "信息" },
+    { CUI_TOKEN_CONTROL_ON, "控件打开背景" },
+    { CUI_TOKEN_CONTROL_GLYPH, "控件符号" },
+    { CUI_TOKEN_CONTROL_TRACK, "控件轨道" },
+    { CUI_TOKEN_CONTROL_TRACK_HOVER, "控件轨道悬停" },
+    { CUI_TOKEN_CONTROL_THUMB, "控件滑块" },
+    { CUI_TOKEN_CONTROL_THUMB_ON, "控件打开滑块" },
+    { CUI_TOKEN_HOVER, "悬停底色" },
+    { CUI_TOKEN_ACTIVE, "按下底色" },
+    { CUI_TOKEN_SCRIM, "模态遮罩" },
+    { CUI_TOKEN_FOCUS_RING, "键盘焦点框" },
+    { CUI_TOKEN_SERIES_1, "图表系列 1" },
+    { CUI_TOKEN_SERIES_2, "图表系列 2" },
+    { CUI_TOKEN_SERIES_3, "图表系列 3" },
+    { CUI_TOKEN_SERIES_4, "图表系列 4" },
+    { CUI_TOKEN_SERIES_5, "图表系列 5" },
+    { CUI_TOKEN_SERIES_6, "图表系列 6" },
+};
+
+enum { COLOR_DIGITS = 6, COLOR_COUNT = sizeof k_colors / sizeof k_colors[0] };
+
+int afe_theme_color_count(void) { return COLOR_COUNT; }
+
+const char *afe_theme_color_label(int slot) { return k_colors[slot].label; }
+
+cui_color afe_theme_color(cui_ctx *ui, int slot) {
+    return cui_token_color(ui, k_colors[slot].token);
+}
+
+static void palette_key(char key[32], int preset, bool dark) {
+    snprintf(key, 32, "palette.%s.%s", preset ? k_presets[preset].key : "default", dark ? "dark" : "light");
+}
+
+static bool read_color(const char *value, size_t len, int slot, uint32_t *rgb) {
+    if (slot < 0 || slot >= COLOR_COUNT || (size_t)(slot + 1) * COLOR_DIGITS > len) return false;
+    char hex[COLOR_DIGITS + 1];
+    memcpy(hex, value + slot * COLOR_DIGITS, COLOR_DIGITS);
+    hex[COLOR_DIGITS] = 0;
+    if (strspn(hex, "0123456789abcdefABCDEF") != COLOR_DIGITS) return false;
+    *rgb = (uint32_t)strtoul(hex, NULL, 16);
+    return true;
+}
+
+bool afe_theme_color_is_custom(const afe_app *a, int slot) {
+    char key[32];
+    palette_key(key, afe_theme_preset(a), cui_get_theme_mode(a->ui) == CUI_THEME_DARK);
+    const char *value = afe_settings_get(a, key);
+    uint32_t rgb;
+    return read_color(value, strlen(value), slot, &rgb);
+}
+
+bool afe_theme_set_color(afe_app *a, int slot, const cui_color *color) {
+    if (slot < 0 || slot >= COLOR_COUNT || !a->ui) return false;
+    char key[32];
+    palette_key(key, afe_theme_preset(a), cui_get_theme_mode(a->ui) == CUI_THEME_DARK);
+    const char *old = afe_settings_get(a, key);
+    char value[COLOR_COUNT * COLOR_DIGITS + 1];
+    memset(value, '-', sizeof value - 1);
+    size_t old_len = strlen(old);
+    size_t len = 0;
+    for (int i = 0; i < COLOR_COUNT; i++) {
+        size_t offset = i * COLOR_DIGITS;
+        uint32_t rgb;
+        if (i == slot) {
+            if (!color) continue;
+            rgb = (uint32_t)color->r << 16 | (uint32_t)color->g << 8 | color->b;
+        } else if (!read_color(old, old_len, i, &rgb)) {
+            continue;
+        }
+        char hex[COLOR_DIGITS + 1];
+        snprintf(hex, sizeof hex, "%06x", rgb);
+        memcpy(value + offset, hex, COLOR_DIGITS);
+        len = offset + COLOR_DIGITS;
+    }
+    value[len] = 0;
+    if (!afe_settings_set_persistent(a, key, value)) {
+        afe_note(a, "未能保存自定义配色", CUI_TONE_WARNING);
+        return false;
+    }
+    cui_request_redraw(a->ui);
+    return true;
+}
+
 int afe_theme_preset_count(void) {
     return sizeof k_presets / sizeof k_presets[0];
 }
@@ -98,14 +203,30 @@ cui_theme_mode afe_theme_startup(const afe_app *a, bool *follow_system) {
 }
 
 bool afe_theme_begin_palette(afe_app *a, cui_color base[CUI_TOKEN_COUNT]) {
-    int preset = afe_theme_preset(a);
-    if (!preset) return false;
     cui_ctx *ui = a->ui;
+    if (!ui) return false;
+    int preset = afe_theme_preset(a);
+    bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
+    char key[32];
+    palette_key(key, preset, dark);
+    const char *custom = afe_settings_get(a, key);
+    size_t len = strlen(custom);
+    if (!preset && !len) return false;
     cui_theme *theme = cui_theme_get(ui);
     memcpy(base, theme->colors, sizeof theme->colors);
-    const uint32_t *colors = k_presets[preset].colors[cui_get_theme_mode(ui) == CUI_THEME_DARK];
-    for (size_t i = 0; i < sizeof k_preset_tokens / sizeof k_preset_tokens[0]; i++)
-        theme->colors[k_preset_tokens[i]] = CUI_RGB(colors[i]);
+    if (preset) {
+        const uint32_t *colors = k_presets[preset].colors[dark];
+        for (size_t i = 0; i < sizeof k_preset_tokens / sizeof k_preset_tokens[0]; i++)
+            theme->colors[k_preset_tokens[i]] = CUI_RGB(colors[i]);
+    }
+    for (int i = 0; i < COLOR_COUNT; i++) {
+        uint32_t rgb;
+        if (!read_color(custom, len, i, &rgb)) continue;
+        cui_token token = k_colors[i].token;
+        cui_color color = CUI_RGB(rgb);
+        color.a = theme->colors[token].a;
+        theme->colors[token] = color;
+    }
     return true;
 }
 

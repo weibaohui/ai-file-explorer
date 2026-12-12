@@ -70,6 +70,56 @@ static void accent_section(cui_ctx *ui, afe_app *a) {
     }
 }
 
+typedef struct {
+    int slot, preset;
+    cui_accent accent;
+    cui_theme_mode mode;
+    uint64_t frame;
+    cui_color draft;
+    bool editing;
+} afe_palette_editor;
+
+static void palette_editor(cui_ctx *ui, afe_app *a, int preset) {
+    afe_palette_editor *edit = cui_state(ui, cui_make_id(ui, "palette-editor"), sizeof *edit);
+    cui_theme_mode mode = cui_get_theme_mode(ui);
+    cui_accent accent = cui_get_accent(ui);
+    uint64_t frame = cui_frame_count(ui);
+    if (edit->preset != preset || edit->mode != mode || edit->accent != accent || edit->frame + 1 != frame)
+        edit->editing = false;
+    edit->preset = preset;
+    edit->mode = mode;
+    edit->accent = accent;
+    edit->frame = frame;
+
+    int count = afe_theme_color_count();
+    const char *labels[count];
+    for (int i = 0; i < count; i++) labels[i] = afe_theme_color_label(i);
+    cui_separator(ui);
+    cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        cui_label(ui, "颜色角色");
+        if (cui_select(ui, "theme-color-role", labels, count, &edit->slot, .width = CUI_PX(180), .searchable = true))
+            edit->editing = false;
+    }
+
+    cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        cui_color color = edit->editing ? edit->draft : afe_theme_color(ui, edit->slot);
+        cui_push_id_int(ui, edit->slot);
+        if (cui_color_picker(ui, "theme-color", &color)) {
+            edit->draft = color;
+            edit->editing = true;
+        }
+        if (a->selftest) a->dbg_palette_picker = cui_get_rect(ui, cui_make_id(ui, "theme-color"));
+        cui_pop_id(ui);
+        if (cui_button(ui, "保存颜色", .disabled = !edit->editing) && afe_theme_set_color(a, edit->slot, &color))
+            edit->editing = false;
+        if (a->selftest) a->dbg_palette_save = cui_last_rect(ui);
+        if (cui_button(ui, "恢复此项", .disabled = !afe_theme_color_is_custom(a, edit->slot)) &&
+            afe_theme_set_color(a, edit->slot, NULL))
+            edit->editing = false;
+        if (a->selftest) a->dbg_palette_reset = cui_last_rect(ui);
+    }
+}
+
 static void appearance_section(cui_ctx *ui, afe_app *a) {
     cui_label(ui, "外观");
     static const char *const modes[] = { "跟随系统", "浅色", "深色" };
@@ -86,8 +136,10 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
         cui_label(ui, "配色预设");
         if (cui_select(ui, "theme-preset", labels, count, &preset, .width = CUI_PX(160)))
             afe_theme_set_preset(a, preset);
+        if (a->selftest) a->dbg_palette_preset = cui_get_rect(ui, cui_make_id(ui, "theme-preset"));
     }
     if (!preset) accent_section(ui, a);
+    palette_editor(ui, a, preset);
 }
 
 static void general_section(cui_ctx *ui, afe_app *a) {

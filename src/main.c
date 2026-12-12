@@ -439,6 +439,8 @@ static void dump_view(afe_app *a, uint64_t frame) {
         cui_accent acc = cui_get_accent(ui);
         cui_color sw = afe_theme_swatch(ui, acc), used = cui_token_color(ui, CUI_TOKEN_ACCENT);
         printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
+        cui_color bg = cui_token_color(ui, CUI_TOKEN_BACKGROUND);
+        printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(afe_theme_preset(a)), bg.r, bg.g, bg.b);
     }
     printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
     printf("SET show_perf=%d\n", a->show_perf);
@@ -2420,6 +2422,37 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (r.w > 0) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101 || frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 101);
+    } else if (!strncmp(what, "palette", 7)) {
+        bool choose = !strcmp(what, "palettechoose");
+        bool edit = !strcmp(what, "paletteedit");
+        bool reset = !strcmp(what, "palettereset");
+        if (frame == 5) {
+            if (choose || edit || reset) {
+                afe_settings_open(a);
+                a->set_tab = AFE_SET_TAB_APPEARANCE;
+            }
+            if (!strcmp(what, "palettedark")) afe_theme_set(a, AFE_THEME_DARK);
+            if (!strcmp(what, "palettelight")) afe_theme_set(a, AFE_THEME_LIGHT);
+            if (!strcmp(what, "palettedefault")) afe_theme_set_preset(a, 0);
+            a->dump_after = choose || edit || reset ? 200 : 60;
+        }
+        if (choose) {
+            selftest_click_rect(ui, a->dbg_palette_preset, frame, 100);
+            if (frame == 125 || frame == 126) cui_input_key(ui, CUI_KEY_DOWN, frame == 125, 0);
+            if (frame == 128 || frame == 129) cui_input_key(ui, CUI_KEY_ENTER, frame == 128, 0);
+        }
+        if (edit) {
+            cui_rect picker = a->dbg_palette_picker;
+            selftest_click_rect(ui, picker, frame, 100);
+            /* 选择器朝下展开，点击弹出层底部的第一个色块。 */
+            cui_rect first_swatch = { picker.x + 12, picker.y + picker.h + 207, 22, 22 };
+            selftest_click_rect(ui, first_swatch, frame, 125);
+            /* 先关闭浮层，再提交草稿。 */
+            cui_rect outside = { picker.x + 280, picker.y + picker.h + 32, 1, 1 };
+            selftest_click_rect(ui, outside, frame, 135);
+            selftest_click_rect(ui, a->dbg_palette_save, frame, 150);
+        }
+        if (reset) selftest_click_rect(ui, a->dbg_palette_reset, frame, 100);
     } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统
@@ -2621,13 +2654,17 @@ int main(int argc, char **argv) {
             cui_app_set_title(ca, title);
         }
         if (custom_palette) afe_theme_end_palette(&app, base_palette);
+        else if (app.theme_pending) cui_end_frame(ui);
         if (app.theme_pending) afe_theme_apply(&app);
     }
 
     /* --shot 到了帧数上限要退了，可后台任务还没跑完、转储一直没打（机器特别忙的时候会这样）：
      * 临走前把现在的样子打出来，别让自测拿到空的 */
-    if (selftest && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !app.dumped)
+    if (selftest && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !app.dumped) {
+        cui_color base_palette[CUI_TOKEN_COUNT];
+        afe_theme_begin_palette(&app, base_palette);
         dump_view(&app, cui_frame_count(cui_app_ui(ca)));
+    }
 
     afe_quicklook_release(&app);    /* 预览占着的贴图要在图形环境还在的时候放掉 */
     afe_thumbs_release(&app);       /* 缩略图缓存里的贴图一样 */
