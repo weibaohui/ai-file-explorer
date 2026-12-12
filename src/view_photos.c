@@ -39,23 +39,24 @@ static int photo_row_split(const afe_pane *p, int start, int view_count, float t
     int i = start;
     float sum = 0;                    /* 这一行宽高比的和 */
     int cnt = 0;
-    while (i < view_count && sum * target < inner_w) {
+    while (i < view_count && sum * target + AFE_PHOTO_GAP * (float)cnt < inner_w) {
         sum += photo_aspect(p, i);
         cnt++;
         i++;
     }
-    float h = sum > 0 ? inner_w / sum : target;   /* 溢出才算完：行高天然 ≤ 目标 */
+    /* 行高把照片之间的缝隙也扣掉，一行正好贴满宽度 */
+    float h = sum > 0 ? (inner_w - AFE_PHOTO_GAP * (float)(cnt - 1)) / sum : target;
     bool last = i >= view_count;
-    if (h < target * 0.5f && cnt > 1) {           /* 行比目标矮一半：最后一张挪去下一行，行高长回来 */
+    /* 行高聚在目标的九成上下：矮了就把最后一张挪去下一行（一行一张例外——单张全景图再矮也只能这样） */
+    while (h < target * 0.9f && cnt > 1) {
         i--;
         sum -= photo_aspect(p, i);
         cnt--;
-        h = sum > 0 ? inner_w / sum : target;
+        h = sum > 0 ? (inner_w - AFE_PHOTO_GAP * (float)(cnt - 1)) / sum : target;
         last = i >= view_count;
     }
     if (last && h > target) h = target;           /* 最后一行不拉伸：按目标行高排，右边留空 */
     if (h > slot) h = slot;                       /* 单张全景图自己一行时压到槽高，右边留空 */
-    if (h < target * 0.35f) h = target * 0.35f;   /* 再矮也有个底，不然看不见 */
     out->start = start;
     out->count = cnt;
     out->h = h;
@@ -77,9 +78,11 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
     cui_push_id_int(ui, view_row);
     bool clicked = cui_card_begin(ui, &(cui_card_opts){
         .id = "cell", .hoverable = true, .selected = selected,
-        .width = CUI_PX(image ? photo_aspect(p, view_row) * h : h * 0.8f),
+        .width = CUI_PX(image ? photo_aspect(p, view_row) * h + AFE_PHOTO_GAP : h * 0.8f + AFE_PHOTO_GAP),
         .height = CUI_PX(h),
-        .pad = 0, .gap = 0, .align = CUI_ALIGN_CENTER,
+        /* card 把 pad 的 0 当作"用默认的 24"：照片要贴边，给个极小值才是真的零 */
+        .pad = 0, .pad_x = 0.001f, .pad_y = 0.001f, .gap = 0.001f,
+        .align = CUI_ALIGN_CENTER,
     });
     int tw = 0, th = 0;
     cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;
@@ -185,7 +188,7 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
                         p->vis_first = row.start;     /* 框选用条目序号 */
                     }
                     cui_row(ui, .width = CUI_FILL, .height = CUI_PX(slot),
-                            .gap = 6, .align = CUI_ALIGN_CENTER) {
+                            .gap = AFE_PHOTO_GAP, .align = CUI_ALIGN_CENTER) {
                         for (int k = 0; k < row.count; k++) {
                             int view_row = row.start + k;
                             photo_cell(ui, a, p, view_row, row.h,

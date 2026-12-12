@@ -117,7 +117,8 @@ typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS
 #define AFE_PHOTO_MIN      96.0f    /* 目标行高最小多大（pt） */
 #define AFE_PHOTO_MAX      400.0f
 #define AFE_PHOTO_DEFAULT  180.0f
-#define AFE_PHOTO_SLOT_PAD 16.0f    /* 行槽比目标行高多出来的部分：行高有起伏，虚拟列表按槽取齐 */
+#define AFE_PHOTO_SLOT_PAD 4.0f     /* 行槽比目标行高多出来的部分：行高都聚在目标的九成上下，取齐用的缝很小 */
+#define AFE_PHOTO_GAP      4.0f     /* 照片之间留的缝（分行时算进行高里） */
 
 /* 缩略图（thumbnails.c、view_thumb.c）：图片和 PDF 的第一页解码成贴图，格子大小可调 */
 #define AFE_THUMB_MIN     64.0f     /* 格子最小多大（边长，pt） */
