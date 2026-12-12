@@ -29,9 +29,9 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
     cui_rect r = a->title.row;
     if (r.w <= 0 || r.h <= 0) return false;
     if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return false;
-    if (afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
-    cui_rect in[4] = { a->title.tools, a->title.search, a->title.gear, afe_ai_button_rect(a) };
-    for (int i = 0; i < 4; i++)
+    if (a->filter_open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    cui_rect in[] = { a->title.tools, a->title.search, a->title.filter, a->title.gear, afe_ai_button_rect(a) };
+    for (size_t i = 0; i < sizeof in / sizeof in[0]; i++)
         if (in[i].w > 0 && in[i].h > 0 && x >= in[i].x && x < in[i].x + in[i].w && y >= in[i].y && y < in[i].y + in[i].h)
             return false;
     return true;
@@ -42,14 +42,12 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
 bool afe_in_file_area(const afe_app *a, float x, float y) {
     cui_rect r = a->filearea;
     if (r.w <= 0 || r.h <= 0) return false;
-    if (afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    if (a->filter_open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
-    static const char *const view_icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD};
-    static const char *const view_labels[] = {"列表", "图标", "缩略图", "照片"};
 
     /* 红黄绿按钮占着左上角，工具栏排在它们右边（全屏的时候没有这几个按钮）*/
     cui_rect lights;
@@ -65,39 +63,17 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
     cui_row(ui, .id = "title", .width = CUI_FILL, .height = CUI_PX(AFE_TITLE_H), .pad_left = left, .pad_right = 10,
             .gap = 10, .align = CUI_ALIGN_CENTER, .bg = AFE_TITLE_BG) {
         cui_toolbar(ui, "tools", .style = CUI_TOOLBAR_GROUPED) {
+            if (cui_toolbar_button(ui, CUI_ICON_PANEL_LEFT,
+                                   .tooltip = a->sidebar_hidden ? "展开侧栏" : "收起侧栏",
+                                   .toggle = &a->sidebar_hidden))
+                afe_settings_set(a, "sidebar_hidden", a->sidebar_hidden ? "1" : "");
+            if (a->selftest) a->dbg_sidebar_toggle = cui_get_rect(ui, cui_last_id(ui));
             cui_toolbar_group(ui) {
                 if (cui_toolbar_button(ui, CUI_ICON_ARROW_LEFT, .tooltip = "后退", .shortcut = K_CMD "[",
                                        .disabled = !afe_hist_can_back(p))) afe_back(a);
                 if (cui_toolbar_button(ui, CUI_ICON_ARROW_RIGHT, .tooltip = "前进", .shortcut = K_CMD "]",
                                        .disabled = !afe_hist_can_forward(p))) afe_forward(a);
                 if (cui_toolbar_button(ui, CUI_ICON_ARROW_UP, .tooltip = "上一级", .shortcut = K_CMD "↑")) afe_up(a);
-            }
-            cui_toolbar_group(ui) {
-                int idx = (int)p->view;
-                if (cui_toolbar_radio(ui, "view", view_icons, 4, &idx, .labels = view_labels))
-                    afe_set_view(a, (afe_view_mode)idx);
-                /* 缩略图模式才有的大小滑块（同 Windows 资源管理器的比例滑块）：一改马上生效，
-                 * 停下来才存盘——连着拖每帧都写文件就太费了 */
-                if (p->view == AFE_VIEW_THUMB) {
-                    float v = a->thumb_size;
-                    if (cui_slider(ui, "缩略图大小", &v, AFE_THUMB_MIN, AFE_THUMB_MAX, .width = CUI_PX(120))) {
-                        a->thumb_size = v;                /* 连着拖的时候每帧生效（视图直接读它）*/
-                        a->thumb_dirty = true;
-                    } else if (a->thumb_dirty) {          /* 停下来的头一帧：存盘 */
-                        afe_settings_save_thumb_size(a, a->thumb_size);
-                        a->thumb_dirty = false;
-                    }
-                }
-                if (p->view == AFE_VIEW_PHOTOS) {
-                    float v = a->photo_size;
-                    if (cui_slider(ui, "行高", &v, AFE_PHOTO_MIN, AFE_PHOTO_MAX, .width = CUI_PX(120))) {
-                        a->photo_size = v;
-                        a->photo_dirty = true;
-                    } else if (a->photo_dirty) {
-                        afe_settings_save_photo_size(a, a->photo_size);
-                        a->photo_dirty = false;
-                    }
-                }
             }
             cui_toolbar_group(ui) {
                 /* toggle 自己翻转布尔值，这里只重建视图，别再翻一次 */
@@ -109,10 +85,11 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
         cui_spacer(ui);
         afe_ai_toolbar(ui, a);                   /* AI 面板的开关（不带 AI 的构建里什么都不画）*/
         int flags = cui_search(ui, "search", p->query, sizeof p->query,
-                               .placeholder = "过滤当前文件夹", .width = CUI_PX(220),
+                               .placeholder = "过滤文件名", .width = CUI_PX(220),
                                .clearable = true, .autofocus = a->focus_search);
         if (flags & CUI_CHANGED) afe_set_query(a, p->query);
         if (flags & CUI_FOCUSED) a->focus_search = false;
+        afe_ui_filter(ui, a, p);
         cui_box(ui, .id = "gear", .dir = CUI_STACK) {      /* 套一层：拖窗口的判断和自测都要知道它占哪儿 */
             if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = "设置", .shortcut = K_CMD ",")) afe_settings_open(a);
         }
@@ -189,6 +166,55 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
     }
 }
 
+static void status_view_size(cui_ctx *ui, afe_app *a, afe_view_mode view) {
+    if (view != AFE_VIEW_THUMB && cui_popover_is_open(ui, "thumb-size")) cui_popover_close(ui, "thumb-size");
+    if (view != AFE_VIEW_PHOTOS && cui_popover_is_open(ui, "photo-size")) cui_popover_close(ui, "photo-size");
+    bool thumb = view == AFE_VIEW_THUMB;
+    bool changing = false;
+    if (thumb || view == AFE_VIEW_PHOTOS) {
+        const char *id = thumb ? "thumb-size" : "photo-size";
+        const char *label = thumb ? "缩略图大小" : "照片行高";
+        float *size = thumb ? &a->thumb_size : &a->photo_size;
+        bool *dirty = thumb ? &a->thumb_dirty : &a->photo_dirty;
+        char text[24];
+        snprintf(text, sizeof text, "%.0f pt###view-size", *size);
+        if (cui_status_bar_item(ui, text, .tooltip = label)) cui_popover_toggle(ui, id);
+        if (a->selftest) a->dbg_view_size = cui_get_rect(ui, cui_make_id(ui, text));
+        cui_popover(ui, id, .placement = CUI_PLACE_TOP_END, .width = 210) {
+            if (cui_slider(ui, label, size, thumb ? AFE_THUMB_MIN : AFE_PHOTO_MIN,
+                           thumb ? AFE_THUMB_MAX : AFE_PHOTO_MAX, .width = CUI_FILL)) {
+                *dirty = changing = true;
+            }
+            if (a->selftest) a->dbg_view_slider = cui_get_rect(ui, cui_last_id(ui));
+        }
+    }
+    if (changing) return;
+    if (a->thumb_dirty) {
+        afe_settings_save_thumb_size(a, a->thumb_size);
+        a->thumb_dirty = false;
+    }
+    if (a->photo_dirty) {
+        afe_settings_save_photo_size(a, a->photo_size);
+        a->photo_dirty = false;
+    }
+}
+
+static void status_views(cui_ctx *ui, afe_app *a, afe_pane *p) {
+    static const char *const icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD};
+    static const char *const labels[] = {"列表", "图标", "缩略图", "照片"};
+    static const char *const keys[] = {K_CMD "1", K_CMD "2", K_CMD "3", K_CMD "4"};
+    cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 2) {
+        for (int i = 0; i < AFE_VIEW_COUNT; i++) {
+            bool selected = p->view == (afe_view_mode)i;
+            if (cui_icon_button(ui, icons[i], .tooltip = labels[i], .shortcut = keys[i], .size = CUI_SIZE_SM,
+                                .variant = CUI_BUTTON_GHOST, .selected = selected,
+                                .color = selected ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY))
+                afe_set_view(a, (afe_view_mode)i);
+            if (a->selftest) a->dbg_view_mode[i] = cui_get_rect(ui, cui_last_id(ui));
+        }
+    }
+}
+
 void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
     char buf[256];
@@ -213,7 +239,9 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
         status_jobs(ui, a);
         cui_status_bar_spacer(ui);
 
-        afe_ui_status(ui, a);                      /* 右下角只放一个：内存占用量，点它看「运行状态」（CPU 占用、读盘耗时、帧耗时、可用空间）*/
+        afe_ui_status(ui, a);
+        status_view_size(ui, a, p->view);
+        status_views(ui, a, p);
     }
 }
 

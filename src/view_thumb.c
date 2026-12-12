@@ -113,9 +113,9 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
             else if (p->loading)
                 cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
                                 .description = "项目很多，或者是网络磁盘；读完会自动出现");
-            else if (p->query[0])
+            else if (p->query[0] || afe_filter_active(&p->filter))
                 cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
-                                .description = "换个关键词，或清空过滤框");
+                                .description = "调整筛选条件或清空文件名过滤");
             else
                 cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
         }

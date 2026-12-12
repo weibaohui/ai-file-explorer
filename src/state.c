@@ -263,7 +263,7 @@ static void pane_refresh_title(afe_pane *p, int index) {
 }
 
 static void pane_rebuild(afe_pane *p) {
-    afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden);
+    afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
     /* 光标被过滤掉了就落回第一行 */
     if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
         p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
@@ -285,13 +285,15 @@ typedef struct afe_load_req {
     afe_dir dir;                   /* 工作线程填好的目录 */
     afe_sort_key sort;  bool desc; /* 发起时的视图参数：等的时候用户可能改了排序或过滤 */
     char query[128];  bool show_hidden;
+    afe_filter filter;
+    unsigned filter_revision;
     afe_name_list select;          /* 读完要恢复或改选的名字 */
 } afe_load_req;
 
 static void load_work(afe_job *j) {
     afe_load_req *r = j->user;
     afe_dir_load(&r->dir, r->dir.path, -1.0);
-    if (!r->dir.err) afe_dir_rebuild_view(&r->dir, r->sort, r->desc, r->query, r->show_hidden);
+    if (!r->dir.err) afe_dir_rebuild_view(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter);
 }
 
 static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
@@ -309,7 +311,7 @@ static void load_done(afe_job *j) {
         photo_dims_alloc(p);
         /* 等待期间用户改过排序或过滤：按现在的设置重排一遍 */
         if (p->sort != r->sort || p->sort_desc != r->desc || p->show_hidden != r->show_hidden ||
-            strcmp(p->query, r->query))
+            strcmp(p->query, r->query) || p->filter_revision != r->filter_revision)
             pane_rebuild(p);
         names_restore(p, &r->select);
         pane_refresh_title(p, afe_pane_index(a, p));
@@ -332,6 +334,8 @@ static void load_async(afe_app *a, afe_pane *p, afe_name_list *select) {
     r->sort = p->sort;
     r->desc = p->sort_desc;
     r->show_hidden = p->show_hidden;
+    r->filter = p->filter;
+    r->filter_revision = p->filter_revision;
     snprintf(r->query, sizeof r->query, "%s", p->query);
     if (select) r->select = *select;              /* 名单的内存从这里起归读取流程所有 */
 
@@ -347,6 +351,11 @@ static void load_async(afe_app *a, afe_pane *p, afe_name_list *select) {
  * 不为 NULL 时读完按名字恢复或改选（留在原地刷新），内存由本函数接管 */
 static void pane_load(afe_app *a, afe_pane *p, const char *path, int index, afe_name_list *select) {
     bool moved = strcmp(p->dir.path, path) != 0;  /* 换了文件夹：开着的标签页要重新存盘 */
+    if (moved) {
+        p->view = afe_folder_view_get(a, path);
+        p->filter = (afe_filter){0};
+        p->filter_revision++;
+    }
     p->ctx_row = -1;
     p->scroll_to_cursor = false;
     p->load_gen++;
@@ -408,6 +417,7 @@ int afe_pane_index(const afe_app *a, const afe_pane *p) { return (int)(p - a->ta
 static void pane_create(afe_app *a, afe_pane *p, const char *path, afe_name_list *select, bool show_hidden) {
     int index = afe_pane_index(a, p);
     afe_pane_init(p, path, index);
+    p->view = afe_folder_view_get(a, path);
     p->uid = ++a->next_uid;
     p->show_hidden = show_hidden;
     pane_load(a, p, p->dir.path, index, select);
@@ -416,6 +426,7 @@ static void pane_create(afe_app *a, afe_pane *p, const char *path, afe_name_list
 
 void afe_pane_create_async(afe_app *a, afe_pane *p, const char *path) {
     afe_pane_init(p, path, afe_pane_index(a, p));
+    p->view = afe_folder_view_get(a, path);
     p->uid = ++a->next_uid;
     p->load_gen++;
     load_async(a, p, NULL);                     /* 页签先写着"正在读取" */
@@ -448,6 +459,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
+    a->sidebar_hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
     a->thumb_size = afe_settings_thumb_size(a);
     a->photo_size = afe_settings_photo_size(a);
     afe_ai_init(a);                   /* AI 文件管理（不带 AI 的构建里什么都不做）*/
@@ -459,6 +471,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     a->ow.sel = -1;                 /* 设置框里打开方式的下拉框：还没选 */
     a->ow.last_count = -1;
     afe_places_rebuild(a);
+    afe_folder_views_load(a);
     afe_bookmarks_load(a);           /* 上次拖到侧栏里的文件夹 */
 
     /* 上次开着的标签页原样恢复。启动时指定了要打开哪个文件夹的话，再在后面给它开一个
@@ -474,6 +487,7 @@ void afe_app_free(afe_app *a) {
     afe_session_flush(a);            /* 退出之前把开着的标签页记下来 */
     for (int i = 0; i < a->tab_count; i++) afe_pane_free(&a->tabs[i]);
     a->tab_count = 0;
+    afe_folder_views_free(a);
     afe_clip_clear(a);
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
@@ -778,8 +792,13 @@ void afe_open_path(afe_app *a, const char *path) {
 void afe_set_view(afe_app *a, afe_view_mode v) {
     afe_pane *p = afe_active(a);
     if (p->view == v) return;
-    p->view = v;
-    p->scroll_to_cursor = true;
+    for (int i = 0; i < a->tab_count; i++) {
+        afe_pane *tab = &a->tabs[i];
+        if (strcmp(tab->dir.path, p->dir.path)) continue;
+        tab->view = v;
+        tab->scroll_to_cursor = true;
+    }
+    afe_folder_view_save(a, p->dir.path, v);
 }
 
 void afe_toggle_hidden(afe_app *a) {
@@ -805,7 +824,16 @@ void afe_sort_click(afe_app *a, afe_sort_key key) {
 
 void afe_set_query(afe_app *a, const char *q) {
     afe_pane *p = afe_active(a);
-    snprintf(p->query, sizeof p->query, "%s", q ? q : "");
+    if (q != p->query) snprintf(p->query, sizeof p->query, "%s", q ? q : "");
+    pane_rebuild(p);
+}
+
+void afe_set_filter(afe_app *a, const afe_filter *filter) {
+    afe_pane *p = afe_active(a);
+    p->filter = *filter;
+    p->filter_revision++;
+    sel_clear(p);
+    p->last_click_item = -1;
     pane_rebuild(p);
 }
 
@@ -1595,7 +1623,7 @@ bool afe_any_dialog(const afe_app *a) {
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {
-    if (afe_any_dialog(a)) return false;
+    if (afe_any_dialog(a) || a->filter_open) return false;
     /* 右键菜单打开期间（及其后两帧的淡出）不响应底下的手动命中 */
     return cui_frame_count(ui) > a->menu_open_frame + 2;
 }
@@ -1706,7 +1734,7 @@ static void drain_pending(afe_app *a) {
 void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     /* 快速预览的面板开着：按键都归它（空格关掉、方向键换项目……），别的快捷键先不响应 */
     if (a->ql.open) { afe_quicklook_keys(ui, a); return; }
-    if (afe_any_dialog(a)) return;
+    if (afe_any_dialog(a) || a->filter_open) return;
     /* 拖动进行中不响应别的快捷键：Esc 是取消拖动（同访达），不是取消选择 */
     if (afe_dragging(a)) {
         if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) afe_drag_cancel(a);
@@ -1812,8 +1840,10 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
         afe_pane *p = afe_active(a);             /* 所以当前页签要在它之后再取，上面任何一步都可能换页签、换目录 */
         p->row_clicked = false;
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH) {
-            afe_ui_sidebar(ui, a);
-            cui_separator(ui);
+            if (!a->sidebar_hidden) {
+                afe_ui_sidebar(ui, a);
+                cui_separator(ui);
+            }
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {
                 afe_ui_path_bar(ui, a);
                 cui_separator(ui);

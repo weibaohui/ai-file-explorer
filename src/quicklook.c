@@ -348,7 +348,7 @@ static void ql_work(afe_job *j) {
         /* 文件夹：把里面的项目读出来排好序。读不出来（没有权限、是替身但目标没了）就说失败 */
         r->type = AFE_QL_FAILED;
         if (!afe_job_cancelled(j) && afe_dir_load(&r->dir, r->path, -1.0) == AFE_LOAD_OK) {
-            afe_dir_rebuild_view(&r->dir, AFE_SORT_NAME, false, "", true);
+            afe_dir_rebuild_view(&r->dir, AFE_SORT_NAME, false, "", true, NULL);
             r->type = AFE_QL_FOLDER;
         }
         if (r->type != AFE_QL_FOLDER) afe_dir_free(&r->dir);

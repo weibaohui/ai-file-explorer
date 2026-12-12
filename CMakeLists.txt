@@ -48,6 +48,7 @@ set(AFE_SOURCES
   src/props.c
   src/res.c
   src/session.c
+  src/folder_views.c
   src/drag.c
   src/quicklook.c
   src/ui_quicklook.c
@@ -55,6 +56,7 @@ set(AFE_SOURCES
   src/view_thumb.c
   src/view_photos.c
   src/ui_shell.c
+  src/ui_filter.c
   src/ui_status.c
   src/ui_tabs.c
   src/ui_sidebar.c
