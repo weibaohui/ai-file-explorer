@@ -1286,6 +1286,23 @@ check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这�
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
 
+echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
+# 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。
+# 这一步动到系统级的 /Volumes，是这条测试唯一越出沙盒的地方；测完一定卸掉
+DMG="$SANDBOX/afevol.dmg"
+if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1 \
+   && hdiutil attach "$DMG" -nobrowse >/dev/null 2>&1 && [ -d /Volumes/afevol ]; then
+    n_eject=$(ls /Volumes | grep -vc '^Macintosh HD$')
+    out=$(run voleject "$SRC" 600)
+    check "$(setting "$out" dbg_eject_n)" "$n_eject" "本地磁盘没有推出按钮；每个挂载卷一个"
+    check "$(note_of "$out")" "已推出：afevol" "点一下真的推出了，提示条报卷名"
+    if [ ! -e /Volumes/afevol ]; then ok "卷从 /Volumes 里消失了（卸载并弹出）"
+    else hdiutil detach /Volumes/afevol -force >/dev/null 2>&1 || true; bad "卷还在 /Volumes 里"; fi
+else
+    ok "这台机器挂不了测试卷：跳过（推出按钮的场景没跑）"
+fi
+rm -f "$DMG"
+
 echo "跑在前台不退出的命令：等 3 秒后界面不再守着它，它退出后不留僵尸进程（约 8 秒）"
 make_src
 AFE_SELFTEST=termfg AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \

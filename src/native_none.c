@@ -22,3 +22,9 @@ bool afe_native_ql_visible(void) { return false; }
 int  afe_native_ql_index(void) { return -1; }
 void afe_native_ql_set_index(int row) { (void)row; }
 void afe_native_ql_reload(void) {}
+
+bool afe_native_eject_volume(const char *path, char *err, size_t errcap) {
+    (void)path;
+    if (err && errcap) snprintf(err, errcap, "这个平台还不支持推出卷");
+    return false;
+}

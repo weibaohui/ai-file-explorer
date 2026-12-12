@@ -392,6 +392,11 @@ typedef struct afe_app {
     afe_place places[48];
     unsigned favorite_exists;         /* 位 i：afe_favorites[i] 这个文件夹在不在。每次重建 places 时看一眼，界面不为此读盘 */
     int place_count;
+    bool volume_ejecting;             /* 侧栏上有一个卷正在推出：按钮先不接第二次 */
+    afe_job *volume_eject_job;        /* 推出用的后台任务，NULL 没有 */
+    const char *dbg_eject_find;       /* 自测用：要找的卷名，侧栏里对上号的才记 */
+    cui_rect dbg_eject;               /* 自测用：那个卷行上「推出」按钮上一帧的矩形（本地磁盘不给按钮） */
+    int dbg_eject_n;                  /* 自测用：这一帧侧栏上有几个「推出」按钮 */
 
     afe_clip clip;                    /* 文件剪贴板 */
     afe_job *jobs;                    /* 运行中的后台任务，最新的在最前 */
@@ -1039,6 +1044,9 @@ void afe_set_place_hidden(afe_app *a, int index, bool hidden);
 #define AFE_DBG_FAVORITE 3          /* 自测去点的是「下载」（afe_favorites 里的序号）*/
 /* 列出 /Volumes 下的挂载卷，写进 out，返回写入的数量 */
 int  afe_list_volumes(afe_place *out, int max);
+/* 侧栏卷行上的「推出」（本地磁盘没有这个按钮）：放到后台去卸载并弹出，完事把开在这个卷上的
+ * 页签挪回本地磁盘、位置列表重读一遍；推不出来（卷还在被用）提示条说原因 */
+void afe_volume_eject(afe_app *a, const char *path);
 
 /* 文件剪贴板：⌘C 拷贝、⌘X 剪切，⌘V 粘贴到当前文件夹；⌘D 原地制作副本 */
 void afe_clip_copy(afe_app *a, bool cut);
@@ -1157,6 +1165,9 @@ void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *pat
 /* 把一段文本放进系统剪贴板（技能的回答 output=clipboard 时用；ai_skill.c 在界面线程上调）。
  * 放进去了返回 true */
 bool afe_native_clipboard_set(const char *text);
+/* 推出一个挂载卷（NSWorkspace 的卸载+弹出，慢操作，放到后台线程上调）：成功返回 true，
+ * 失败把系统给的原因写进 err（卷还在被使用之类的） */
+bool afe_native_eject_volume(const char *path, char *err, size_t errcap);
 
 /* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
 /* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），
