@@ -1314,7 +1314,7 @@ DMG="$SANDBOX/afevol.dmg"
 if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1 \
    && hdiutil attach "$DMG" -nobrowse >/dev/null 2>&1 && [ -d /Volumes/afevol ]; then
     n_eject=$(ls /Volumes | grep -vc '^Macintosh HD$')
-    out=$(run voleject "$SRC" 600)
+    out=$(AFE_EJECT_VOL=afevol run voleject "$SRC" 600)      /* 告诉场景要记哪个卷的按钮矩形 */
     check "$(setting "$out" dbg_eject_n)" "$n_eject" "本地磁盘没有推出按钮；每个挂载卷一个"
     check "$(note_of "$out")" "已推出：afevol" "点一下真的推出了，提示条报卷名"
     if [ ! -e /Volumes/afevol ]; then ok "卷从 /Volumes 里消失了（卸载并弹出）"
