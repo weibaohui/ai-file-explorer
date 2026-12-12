@@ -82,7 +82,21 @@ typedef struct {
     cui_rect rects[AFE_MAX_TABS];
     uint8_t colors[AFE_MAX_TABS];
     int count, active;
+    float center;
+    bool show_active;
 } afe_strip_paint;
+
+static void paint_active_tab(cui_ctx *ui, cui_rect rect, void *user) {
+    const afe_strip_paint *d = user;
+    if (!d->show_active) return;
+    cui_rect mark = { d->center - 20, rect.y, 40, rect.h };
+    cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
+    int color = d->colors[d->active];
+    if (color)
+        cui_draw_rect_border(ui, mark, corners, tab_color(color), cui_color_of(ui, CUI_COLOR_FOREGROUND), 1);
+    else
+        cui_draw_rect(ui, mark, corners, cui_color_of(ui, CUI_COLOR_ACCENT));
+}
 
 static void paint_strip(cui_ctx *ui, cui_rect rect, void *user) {
     const afe_strip_paint *d = user;
@@ -90,9 +104,11 @@ static void paint_strip(cui_ctx *ui, cui_rect rect, void *user) {
         if (!d->colors[i] || d->rects[i].w <= 0) continue;
         cui_rect r = { d->rects[i].x + 12, rect.y, d->rects[i].w - 24, rect.h };
         if (r.w < 8) { r.x = d->rects[i].x + 2; r.w = d->rects[i].w - 4; }   /* 窄标签页少留一点 */
-        cui_draw_rect(ui, r, CUI_CORNERS(rect.h * 0.5f),
-                      cui_alpha(tab_color(d->colors[i]), i == d->active ? 1.0f : 0.5f));
+        cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
+        cui_color color = tab_color(d->colors[i]);
+        cui_draw_rect(ui, r, corners, cui_alpha(color, i == d->active ? 1.0f : 0.5f));
     }
+    paint_active_tab(ui, rect, user);
 }
 
 /* ------------------------------------------------------------------ */
@@ -142,9 +158,6 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
         tabs[i].tooltip = a->tabs[i].dir.path;
         tabs[i].dirty = false;
     }
-    int sel = a->tab_active;
-    cui_doc_tabs_result r = cui_doc_tabs(ui, "tabs", tabs, a->tab_count, &sel, .shortcuts = false);
-
     /* 矩形要在动数组之前记：它是按"上一帧的标题"存的，一挪位置，标题里的序号就变了。
      * 色条这一帧要用的颜色也一起先记下来 */
     afe_strip_paint d;
@@ -157,6 +170,23 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
         d.rects[i] = a->tab_rects[i];
         d.colors[i] = a->tabs[i].color;
         any |= a->tabs[i].color != 0;
+    }
+
+    int sel = a->tab_active;
+    cui_rect active = d.rects[sel];
+    d.show_active = active.w > 0;
+    if (d.show_active)
+        d.center = cui_animate_spring(ui, cui_make_id(ui, "active-tab-center"),
+                                      active.x + active.w * 0.5f, 0.22f, 0);
+    cui_doc_tabs_result r;
+    cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .justify = CUI_JUSTIFY_END) {
+        r = cui_doc_tabs(ui, "tabs", tabs, a->tab_count, &sel, .shortcuts = false);
+        /* 没有自定义色条时，把标记贴在标签底边，不占布局空间。 */
+        if (!any && d.show_active) {
+            cui_push_disabled(ui, true);
+            cui_canvas(ui, "active-tab-mark", CUI_FILL, CUI_PX(3), paint_active_tab, &d, sizeof d);
+            cui_pop_disabled(ui);
+        }
     }
 
     if (r.changed) afe_switch_tab(a, sel);

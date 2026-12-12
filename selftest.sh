@@ -1167,6 +1167,7 @@ out=$(nrun nkey "$SRC" 240)                                    # ⌘W、⌘T：�
 check "$(keys "$out")" "2 1" "⌘W 归系统菜单，⌘T 归窗口里的界面"
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "⌘W 关掉了开着的第二张，⌘T 新开了一张"
 rm -f "$SHOTS/nkeyclose.png" "$SANDBOX/session.txt"          # 从一张标签页开始（上一个场景存下的两张不恢复）
+printf '\nstatusbar = 0\n' >> "$SANDBOX/settings.conf"          # 这一项验证关窗口退出；下面另测常驻
 AFE_SELFTEST=nkeyclose AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=600 "$APP" --hidden --shot "$SHOTS/nkeyclose.png" "$SRC" >/dev/null 2>&1
 rc=$?
