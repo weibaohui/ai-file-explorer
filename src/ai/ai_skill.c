@@ -44,6 +44,8 @@
 #define SKILL_NO_TEXT "（这个文件的正文读不出来，只能看到上面的信息）"
 #define PACKS_DISABLED_KEY "ai.packs_disabled"
 #define PACKS_ENABLED_KEY  "ai.packs_enabled"
+#define PACK_OVERRIDES_KEY  "ai.pack_overrides"
+#define SKILL_OVERRIDES_KEY "ai.skill_overrides"
 
 bool afe_skills_dir_path(char *out, size_t cap) {
     const char *e = getenv("AFE_SKILLS_DIR");         /* 自测把它指到沙盒里 */
@@ -84,49 +86,74 @@ static bool csv_has(const char *csv, const char *id) {
     return false;
 }
 
-static void csv_set(afe_app *a, const char *key, const char *id, bool present) {
-    const char *cur = afe_settings_get(a, key);
-    char buf[AFE_SET_VALUE_MAX];
-    buf[0] = '\0';
-    size_t pos = 0;
-    if (cur && *cur) {
-        const char *p = cur;
-        while (*p) {
-            const char *comma = strchr(p, ',');
-            size_t n = comma ? (size_t)(comma - p) : strlen(p);
-            if (n > 0 && !(n == strlen(id) && !strncmp(p, id, n))) {
-                if (pos > 0 && pos + 1 < sizeof buf) buf[pos++] = ',';
-                if (pos + n < sizeof buf) { memcpy(buf + pos, p, n); pos += n; buf[pos] = '\0'; }
-            }
-            if (!comma) break;
-            p = comma + 1;
+/* 用百分号编码逗号、空白和控制字符，确保标识只能占 settings.conf 的一行。 */
+static bool encode_id(const char *id, char *out, size_t cap) {
+    static const char hex[] = "0123456789ABCDEF";
+    size_t used = 0;
+    for (const unsigned char *p = (const unsigned char *)id; *p; p++) {
+        bool escape = *p <= ' ' || *p == 127 || *p == '%' || *p == ',';
+        if (cap - used <= (escape ? 3u : 1u)) return false;
+        if (escape) {
+            out[used++] = '%';
+            out[used++] = hex[*p >> 4];
+            out[used++] = hex[*p & 15];
+        } else {
+            out[used++] = (char)*p;
         }
     }
-    if (present) {
-        size_t idn = strlen(id);
-        if (pos > 0 && pos + 1 < sizeof buf) buf[pos++] = ',';
-        if (pos + idn < sizeof buf) { memcpy(buf + pos, id, idn); pos += idn; buf[pos] = '\0'; }
+    out[used] = 0;
+    return true;
+}
+
+static bool legacy_enabled(const afe_app *a, const char *id, bool is_pack, bool default_on) {
+    /* 旧设置中 @ 是独立技能的前缀。含逗号的旧标识已经无法无歧义地拆分。 */
+    if (strchr(id, ',') || (is_pack && id[0] == '@')) return default_on;
+    char legacy[AFE_NAME_MAX + 1];
+    snprintf(legacy, sizeof legacy, "%s%s", is_pack ? "" : "@", id);
+    const char *list = afe_settings_get(a, default_on ? PACKS_DISABLED_KEY : PACKS_ENABLED_KEY);
+    return csv_has(list, legacy) ? !default_on : default_on;
+}
+
+static bool state_is_enabled(const afe_app *a, const char *id, bool is_pack, bool default_on) {
+    const char *list = afe_settings_get(a, is_pack ? PACK_OVERRIDES_KEY : SKILL_OVERRIDES_KEY);
+    char token[AFE_SET_VALUE_MAX];
+    if (encode_id(id, token + 1, sizeof token - 1)) {
+        token[0] = '+';
+        if (csv_has(list, token)) return true;
+        token[0] = '-';
+        if (csv_has(list, token)) return false;
     }
-    afe_settings_set(a, key, buf);
+    return legacy_enabled(a, id, is_pack, default_on);
 }
 
-static bool state_is_enabled(const afe_app *a, const char *key_id, bool def_on) {
-    if (def_on) return !csv_has(afe_settings_get(a, PACKS_DISABLED_KEY), key_id);
-    return csv_has(afe_settings_get(a, PACKS_ENABLED_KEY), key_id);
+static bool csv_append(char *out, size_t cap, size_t *used, const char *token, size_t len) {
+    size_t separator = *used != 0;
+    if (cap - *used <= separator + len) return false;
+    if (separator) out[(*used)++] = ',';
+    memcpy(out + *used, token, len);
+    *used += len;
+    out[*used] = 0;
+    return true;
 }
 
-static void state_set_enabled(afe_app *a, const char *key_id, bool def_on, bool on) {
-    if (def_on) {
-        csv_set(a, PACKS_DISABLED_KEY, key_id, !on);
-        csv_set(a, PACKS_ENABLED_KEY, key_id, false);
-    } else {
-        csv_set(a, PACKS_ENABLED_KEY, key_id, on);
-        csv_set(a, PACKS_DISABLED_KEY, key_id, false);
+static bool state_set_enabled(afe_app *a, const char *id, bool is_pack, bool default_on, bool on) {
+    const char *key = is_pack ? PACK_OVERRIDES_KEY : SKILL_OVERRIDES_KEY;
+    char token[AFE_SET_VALUE_MAX];
+    if (!encode_id(id, token + 1, sizeof token - 1)) return false;
+    token[0] = on ? '+' : '-';
+    size_t len = strlen(token);
+    char out[AFE_SET_VALUE_MAX] = "";
+    size_t used = 0;
+    for (const char *p = afe_settings_get(a, key); *p;) {
+        size_t n = strcspn(p, ",");
+        bool same = n == len && (*p == '+' || *p == '-') && !memcmp(p + 1, token + 1, len - 1);
+        if (n && !same && !csv_append(out, sizeof out, &used, p, n)) return false;
+        p += n;
+        if (*p) p++;
     }
-}
-
-static void standalone_key(const char *slug, char *out, size_t cap) {
-    snprintf(out, cap, "@%s", slug);
+    if (on != legacy_enabled(a, id, is_pack, default_on) &&
+        !csv_append(out, sizeof out, &used, token, len)) return false;
+    return afe_settings_set_persistent(a, key, out);
 }
 
 static bool load_single_skill(const afe_app *app, afe_ai *ai, const char *sub, const char *slug, int pack_idx) {
@@ -193,23 +220,24 @@ static bool load_single_skill(const afe_app *app, afe_ai *ai, const char *sub, c
     if (pack_idx >= 0) {
         sk->enabled = ai->packs[pack_idx].enabled && sk->default_enabled;
     } else {
-        char key[80];
-        standalone_key(sk->slug, key, sizeof key);
-        sk->enabled = state_is_enabled(app, key, sk->default_enabled);
+        sk->enabled = state_is_enabled(app, sk->slug, false, sk->default_enabled);
     }
     ai->skill_n++;
     return true;
 }
 
-static bool try_load_pack(const afe_app *app, afe_ai *ai, const char *sub, const char *slug) {
+static void load_skill_folder(const afe_app *app, afe_ai *ai, const char *sub, const char *slug) {
     char meta_path[AFE_PATH_MAX + 24], skills_sub[AFE_PATH_MAX + 24];
     snprintf(meta_path, sizeof meta_path, "%s/meta.json", sub);
     snprintf(skills_sub, sizeof skills_sub, "%s/skills", sub);
     struct stat st_meta, st_skills;
     bool has_meta = stat(meta_path, &st_meta) == 0 && S_ISREG(st_meta.st_mode);
     bool has_skills = stat(skills_sub, &st_skills) == 0 && S_ISDIR(st_skills.st_mode);
-    if (!has_meta && !has_skills) return false;       /* 不是技能包，交由外层按散装单技能尝试 */
-    if (ai->pack_n >= PACK_MAX) return true;
+    if (!has_meta) {
+        if (load_single_skill(app, ai, sub, slug, -1)) return;
+        if (!has_skills) return;
+    }
+    if (ai->pack_n >= PACK_MAX) return;
 
     int pack_idx = ai->pack_n++;
     afe_ai_pack *pk = &ai->packs[pack_idx];
@@ -221,12 +249,12 @@ static bool try_load_pack(const afe_app *app, afe_ai *ai, const char *sub, const
 
     if (!has_meta) {
         snprintf(pk->err, sizeof pk->err, "缺少 meta.json");
-        return true;
+        return;
     }
     FILE *fp = fopen(meta_path, "rb");
     if (!fp) {
         snprintf(pk->err, sizeof pk->err, "打不开 meta.json");
-        return true;
+        return;
     }
     char json[8192];
     size_t jn = fread(json, 1, sizeof json - 1, fp);
@@ -237,14 +265,18 @@ static bool try_load_pack(const afe_app *app, afe_ai *ai, const char *sub, const
     if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc))) {
         if (doc) yyjson_doc_free(doc);
         snprintf(pk->err, sizeof pk->err, "meta.json 格式有误");
-        return true;
+        return;
     }
     yyjson_val *root = yyjson_doc_get_root(doc);
     yyjson_val *vid = yyjson_obj_get(root, "id");
     if (yyjson_is_str(vid) && yyjson_get_len(vid) > 0) {
         const char *s = yyjson_get_str(vid);
-        if (!strchr(s, ',') && !strchr(s, '/') && !strchr(s, '\\'))
-            snprintf(pk->id, sizeof pk->id, "%s", s);
+        if (yyjson_get_len(vid) >= sizeof pk->id || strlen(s) != yyjson_get_len(vid)) {
+            yyjson_doc_free(doc);
+            snprintf(pk->err, sizeof pk->err, "meta.json 的 id 无效");
+            return;
+        }
+        snprintf(pk->id, sizeof pk->id, "%s", s);
     }
     yyjson_val *vname = yyjson_obj_get(root, "name");
     if (yyjson_is_str(vname) && yyjson_get_len(vname) > 0) {
@@ -272,16 +304,16 @@ static bool try_load_pack(const afe_app *app, afe_ai *ai, const char *sub, const
 
     if (!has_skills) {
         snprintf(pk->err, sizeof pk->err, "缺少 skills 目录");
-        return true;
+        return;
     }
     pk->valid = true;
-    pk->enabled = state_is_enabled(app, pk->id, pk->default_enabled);
+    pk->enabled = state_is_enabled(app, pk->id, true, pk->default_enabled);
 
     DIR *sdp = opendir(skills_sub);
     if (!sdp) {
         pk->valid = false;
         snprintf(pk->err, sizeof pk->err, "打不开 skills 目录");
-        return true;
+        return;
     }
     struct dirent *sde;
     while (ai->skill_n < SKILL_MAX && (sde = readdir(sdp)) != NULL) {
@@ -293,7 +325,6 @@ static bool try_load_pack(const afe_app *app, afe_ai *ai, const char *sub, const
         if (load_single_skill(app, ai, ssub, sde->d_name, pack_idx)) pk->skill_count++;
     }
     closedir(sdp);
-    return true;
 }
 
 void afe_skills_rescan(afe_app *a) {
@@ -312,8 +343,7 @@ void afe_skills_rescan(afe_app *a) {
         if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, de->d_name) >= sizeof sub) continue;
         struct stat st;
         if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        if (try_load_pack(a, ai, sub, de->d_name)) continue;
-        (void)load_single_skill(a, ai, sub, de->d_name, -1);
+        load_skill_folder(a, ai, sub, de->d_name);
     }
     closedir(dp);
 }
@@ -332,28 +362,26 @@ int afe_skills_enabled_count(const afe_app *a) {
     return n;
 }
 
-void afe_pack_set_enabled(afe_app *a, int pack_idx, bool on) {
+bool afe_pack_set_enabled(afe_app *a, int pack_idx, bool on) {
     afe_ai *ai = a->ai;
-    if (!ai || pack_idx < 0 || pack_idx >= ai->pack_n) return;
+    if (!ai || pack_idx < 0 || pack_idx >= ai->pack_n) return false;
     afe_ai_pack *pk = &ai->packs[pack_idx];
-    if (!pk->valid) return;
+    if (!pk->valid || !state_set_enabled(a, pk->id, true, pk->default_enabled, on)) return false;
     pk->enabled = on;
-    state_set_enabled(a, pk->id, pk->default_enabled, on);
     for (int i = 0; i < ai->skill_n; i++) {
         if (ai->skills[i].pack_idx == pack_idx)
             ai->skills[i].enabled = on && ai->skills[i].default_enabled;
     }
+    return true;
 }
 
-void afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on) {
+bool afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on) {
     afe_ai *ai = a->ai;
-    if (!ai || skill_idx < 0 || skill_idx >= ai->skill_n) return;
+    if (!ai || skill_idx < 0 || skill_idx >= ai->skill_n) return false;
     afe_ai_skill *sk = &ai->skills[skill_idx];
-    if (sk->pack_idx >= 0) return;
+    if (sk->pack_idx >= 0 || !state_set_enabled(a, sk->slug, false, sk->default_enabled, on)) return false;
     sk->enabled = on;
-    char key[80];
-    standalone_key(sk->slug, key, sizeof key);
-    state_set_enabled(a, key, sk->default_enabled, on);
+    return true;
 }
 
 const char *afe_skills_name(const afe_app *a, int i) {

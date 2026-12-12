@@ -117,10 +117,12 @@ FILE *afe_user_data_begin_private(const char *file, char *tmp, size_t tmpcap) {
     return fp;
 }
 
-void afe_user_data_end(FILE *fp, const char *file, const char *tmp) {
-    if (!fp) return;
-    if (fclose(fp) == 0) (void)rename(tmp, file);
-    else unlink(tmp);
+bool afe_user_data_end(FILE *fp, const char *file, const char *tmp) {
+    if (!fp) return false;
+    bool written = !ferror(fp);
+    if (fclose(fp) == 0 && written && rename(tmp, file) == 0) return true;
+    unlink(tmp);
+    return false;
 }
 
 /* ------------------------------------------------------------------ */
@@ -140,14 +142,14 @@ static void trim(char *s) {
     trim_right(s);
 }
 
-static void save(const afe_app *a) {
+static bool save(const afe_app *a) {
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     afe_user_data_file("AFE_SETTINGS_FILE", "settings.conf", file, sizeof file);
     /* 这个文件里可能放着 AI 的密钥，所以只给本人读写（权限 600）：新建出来就是 600，以前留下的文件
      * 在头一次存盘时跟着换成 600。不带 AI 的构建里也这样写——用带 AI 的版本存过密钥以后，
      * 换回去用不带 AI 的版本，不能把那个文件又写回人人可读 */
     FILE *fp = afe_user_data_begin_private(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) return false;
     fprintf(fp, "# FileExplorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
 #ifdef AFE_ENABLE_AI
     fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.key / ai.effort 是 AI 功能的设置：启用、接口地址、模型、密钥、思考力度\n");
@@ -159,7 +161,7 @@ static void save(const afe_app *a) {
     fprintf(fp, "# open.<扩展名> 是这类文件双击打开时用的应用（应用的路径），比如 open.txt = /Applications/TextEdit.app；"
                 "没写的按系统默认的\n");
     for (int i = 0; i < a->setting_count; i++) fprintf(fp, "%s = %s\n", a->settings[i].key, a->settings[i].value);
-    afe_user_data_end(fp, file, tmp);
+    return afe_user_data_end(fp, file, tmp);
 }
 
 void afe_settings_load(afe_app *a) {
@@ -202,7 +204,7 @@ const char *afe_settings_get(const afe_app *a, const char *key) {
     return "";
 }
 
-bool afe_settings_set(afe_app *a, const char *key, const char *value) {
+static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
     if (!key || !*key || strlen(key) >= sizeof a->settings[0].key) return false;
     char v[AFE_SET_VALUE_MAX];
     snprintf(v, sizeof v, "%s", value ? value : "");
@@ -225,8 +227,22 @@ bool afe_settings_set(afe_app *a, const char *key, const char *value) {
         }
         snprintf(a->settings[at].value, sizeof a->settings[0].value, "%s", v);
     }
-    save(a);
-    return true;
+    bool saved = save(a);
+    return saved || !require_disk;
+}
+
+bool afe_settings_set(afe_app *a, const char *key, const char *value) {
+    return set_value(a, key, value, false);
+}
+
+bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value) {
+    afe_setting saved[AFE_SETTINGS_MAX];
+    memcpy(saved, a->settings, sizeof saved);
+    int count = a->setting_count;
+    if (set_value(a, key, value, true)) return true;
+    memcpy(a->settings, saved, sizeof saved);
+    a->setting_count = count;
+    return false;
 }
 
 /* 缩略图格子的边长（设置里的 thumb_size，64–256，默认 112） */

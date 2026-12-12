@@ -1593,7 +1593,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->ai->dbg_pack_sw[0], frame, 120);
     }
-    else if (!strcmp(what, "aimenudisabled")) {   /* 技能包被禁用后，右键级联菜单里不再出现该包下的技能 */
+    else if (!strcmp(what, "aimenudisabled") || !strcmp(what, "aimenuenabled")) { /* 对照技能包开关前后的级联菜单 */
         if (frame == 5) a->dump_after = 200;
         if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;
                             cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
@@ -1729,6 +1729,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             }
             if (set) {
                 afe_settings_open(a);
+                a->set_tab = AFE_SET_TAB_OPENWITH;
                 a->dump_after = 640;
                 if (!strcmp(what, "owsetremove") || !strcmp(what, "owsetedit"))
                     afe_open_rule_set(a, "md", "/System/Applications/TextEdit.app");
