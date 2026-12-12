@@ -82,6 +82,7 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.packs", ai->pack_n);                  /* 技能包数量 */
     set_int("ai.skills", ai->skill_n);                /* 声明式技能加载了几个（skills 文件夹）*/
     set_int("ai.skills_enabled", afe_skills_enabled_count(a));
+    set_int("ai.submenu", ai->open && ai->dbg_item2.w > 0);
     set_int("ai.menuskills", ai->dbg_skill_n);
     /* 每个技能的去向（manifest 的 output）；user 模板太长，只报长度，不把内容打出来 */
     for (int i = 0; i < ai->skill_n; i++) {

@@ -116,8 +116,8 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
                         cui_text(ui, cnt, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY);
                     }
                     bool on = pk->enabled;
-                    if (cui_switch(ui, "##pack_on", &on, .disabled = !pk->valid))
-                        afe_pack_set_enabled(a, i, on);
+                    if (cui_switch(ui, "##pack_on", &on, .disabled = !pk->valid) && !afe_pack_set_enabled(a, i, on))
+                        afe_note(a, "无法保存 AI 菜单设置，请检查配置文件是否可写或已满", CUI_TONE_WARNING);
                     if (a->selftest && i < 4)
                         ai->dbg_pack_sw[i] = cui_get_rect(ui, cui_last_id(ui));
                 }
@@ -150,8 +150,8 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
                     cui_text(ui, sk->slug, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
                     cui_spacer(ui);
                     bool on = sk->enabled;
-                    if (cui_switch(ui, "##skill_on", &on))
-                        afe_standalone_skill_set_enabled(a, i, on);
+                    if (cui_switch(ui, "##skill_on", &on) && !afe_standalone_skill_set_enabled(a, i, on))
+                        afe_note(a, "无法保存 AI 菜单设置，请检查配置文件是否可写或已满", CUI_TONE_WARNING);
                 }
             }
             cui_pop_id(ui);

@@ -193,6 +193,10 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
             /* 中间竖向分割线 */
             cui_box(ui, .width = CUI_PX(1), .height = CUI_FILL, .bg = cui_color_of(ui, CUI_COLOR_BORDER));
 
+            if (a->set_scroll_tab != a->set_tab) {
+                cui_scroll_to(ui, "setbody", 0);
+                a->set_scroll_tab = a->set_tab;
+            }
             /* 右侧当前 Tab 内容区（可滚动） */
             cui_scroll(ui, .id = "setbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 4, .fade_edges = true) {
                 cui_column(ui, .width = CUI_FILL, .gap = 6) {

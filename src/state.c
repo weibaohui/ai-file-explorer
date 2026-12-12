@@ -1227,6 +1227,7 @@ void afe_settings_open(afe_app *a) {
     /* 命令框里放当前生效的那一行：它就是设置里的值，没设过就是默认值 */
     snprintf(a->set_cmd, sizeof a->set_cmd, "%s", afe_terminal_command(a));
     a->set_tab = AFE_SET_TAB_GENERAL;
+    a->set_scroll_tab = -1;
     a->dlg_settings = true;
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */
     afe_openwith_refresh(a);         /* 打开方式的规则各用哪个应用、还在不在 */

@@ -146,8 +146,8 @@ typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI
 enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1 };
 
 typedef struct {
-    char id[64];                   /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
-    char slug[64];                 /* 所在文件夹名 */
+    char id[AFE_NAME_MAX];         /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
+    char slug[AFE_NAME_MAX];                 /* 所在文件夹名 */
     char name[64];                 /* 显示名称（meta.json 的 name）*/
     char desc[160];                /* 描述（meta.json 的 description）*/
     char version[24];              /* 版本（meta.json 的 version）*/
@@ -161,7 +161,7 @@ typedef struct {
 
 typedef struct {
     char name[64];                 /* 菜单文案（manifest 的 name）*/
-    char slug[64];                 /* 技能的文件夹名 */
+    char slug[AFE_NAME_MAX];                 /* 技能的文件夹名 */
     int pack_idx;                  /* 所属技能包下标（-1 表示散装单技能）*/
     bool default_enabled;          /* manifest 的 enabled（缺省 true）*/
     bool enabled;                  /* 当前是否启用 */
@@ -273,8 +273,8 @@ const char *afe_skills_name(const afe_app *a, int i);
 bool afe_skills_top(const afe_app *a, int i);
 bool afe_skills_accepts(const afe_app *a, int i, const char *ext);   /* ext：小写、不带点 */
 bool afe_skills_accept_name(const afe_app *a, int i, const char *name);   /* 按文件名查它的扩展名再问 */
-void afe_pack_set_enabled(afe_app *a, int pack_idx, bool on);
-void afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on);
+bool afe_pack_set_enabled(afe_app *a, int pack_idx, bool on);
+bool afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on);
 void afe_skill_run(afe_app *a, int i);            /* 点了菜单项：后台把选中的文件转成 .md */
 void afe_skill_release(afe_app *a);               /* 退出收尾：把没跑完的转换任务叫停 */
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,

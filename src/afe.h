@@ -509,6 +509,7 @@ typedef struct afe_app {
     char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
     char dlg_text[AFE_NAME_MAX];
     char set_cmd[AFE_SET_VALUE_MAX];  /* 设置框里正在编辑的终端命令 */
+    int set_scroll_tab;               /* 内容滚动区上次显示的页签，-1 表示刚打开设置 */
     int set_tab;                      /* 设置框左边竖向标签：AFE_SET_TAB_* */
     char dlg_target[AFE_PATH_MAX];
     afe_transfer *pend_transfer;      /* 等用户选同名处理方式的搬运 */
@@ -849,13 +850,14 @@ void afe_user_data_upgrade(void);
 FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap);
 /* 同上，但文件一建出来就只有本人能读写（权限 600）：给里面会放密钥的文件用（设置文件）*/
 FILE *afe_user_data_begin_private(const char *file, char *tmp, size_t tmpcap);
-void  afe_user_data_end(FILE *fp, const char *file, const char *tmp);
+bool  afe_user_data_end(FILE *fp, const char *file, const char *tmp);
 
 void afe_settings_load(afe_app *a);                        /* 启动时从文件读进来 */
 const char *afe_settings_get(const afe_app *a, const char *key);   /* 没有这一项返回 "" */
 /* 改一项并立刻存盘：已有的覆盖，没有的加在末尾；值为空就把这一项删掉。
  * 表满了存不进去时返回 false（内存里不变） */
 bool afe_settings_set(afe_app *a, const char *key, const char *value);
+bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value); /* 存盘失败时保留原值 */
 
 /* ------------------------------------------------------------------ */
 /* theme.c —— 外观：浅色还是深色、用哪种主题色                           */

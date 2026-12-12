@@ -1762,13 +1762,17 @@ EOF
 EOF
     printf '请转成 Markdown。\n' > "$SANDBOX/skills/office-pack/skills/md-conv/SKILL.md"
     make_ai; ai_settings mock-ok
+    out=$(airun aimenuenabled)
+    check "$(setting "$out" ai.skills)|$(setting "$out" ai.submenu)|$(setting "$out" ai.menuskills)" \
+          "1|1|1" "技能包启用时，级联菜单显示已加载的技能"
     out=$(airun aimenupack)
     check "$(setting "$out" ai.packs)" "1" "识别到 1 个技能包（meta.json + skills/）"
     check "$(setting "$out" ai.skills)" "1" "技能包里的 1 个技能已加载"
     check "$(setting "$out" ai.skills_enabled)" "0" "在设置「AI 菜单」里点开关关掉后，启用的菜单变成 0"
-    check "$(sed -n 's/^ai\.packs_disabled = //p' "$SANDBOX/settings.conf")" "office-pack" "禁用状态已存进 settings.conf"
+    check "$(sed -n 's/^ai\.pack_overrides = //p' "$SANDBOX/settings.conf")" "-office-pack" "禁用状态已存进 settings.conf"
     out=$(airun aimenudisabled)
-    check "$(setting "$out" ai.menuskills)" "0" "技能包禁用后，右键「AI 智能操作」级联菜单里不再显示它的菜单"
+    check "$(setting "$out" ai.skills)|$(setting "$out" ai.submenu)|$(setting "$out" ai.menuskills)" \
+          "1|1|0" "技能包禁用后仍被扫描到，级联菜单已打开但不显示技能"
     rm -rf "$SANDBOX/skills"
 
 
