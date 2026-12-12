@@ -110,7 +110,29 @@ typedef struct afe_entry {
 } afe_entry;
 
 typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_COUNT } afe_sort_key;
-typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID } afe_view_mode;
+typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS } afe_view_mode;
+
+/* 照片视图（view_photos.c）：图片按原本的长宽比排成一行行贴满宽度的「瀑布」，行高可调。
+ * 布局要知道每张图的像素宽高（后台扫出来，没扫到的先当正方形，到了再重排） */
+#define AFE_PHOTO_MIN      96.0f    /* 目标行高最小多大（pt） */
+#define AFE_PHOTO_MAX      400.0f
+#define AFE_PHOTO_DEFAULT  180.0f
+#define AFE_PHOTO_SLOT_PAD 16.0f    /* 行槽比目标行高多出来的部分：行高有起伏，虚拟列表按槽取齐 */
+
+/* 缩略图（thumbnails.c、view_thumb.c）：图片和 PDF 的第一页解码成贴图，格子大小可调 */
+#define AFE_THUMB_MIN     64.0f     /* 格子最小多大（边长，pt） */
+#define AFE_THUMB_MAX     256.0f    /* 最大多大 */
+#define AFE_THUMB_DEFAULT 112.0f
+#define AFE_THUMB_PIXELS  512       /* 解码时最长边缩到这么多（256pt 的格子 × 2 倍屏正好） */
+#define AFE_THUMB_KEEP    400       /* 缓存里最多留多少张，放不下的把最久没用的放掉 */
+typedef struct afe_thumb {
+    char path[AFE_PATH_MAX];
+    int64_t mtime;                /* 和目录条目对得上（文件改过就重解码） */
+    uint64_t size;
+    cui_texture tex;              /* 解码好的贴图；0 还没有 */
+    int w, h;
+    double used;                  /* 上次画到界面上的时间：LRU 放人 */
+} afe_thumb;
 
 typedef struct afe_dir {
     char path[AFE_PATH_MAX];
@@ -151,8 +173,11 @@ typedef struct afe_pane {
     bool scroll_to_cursor;
     bool row_clicked;                /* 本帧是否有行消费了左键点击 */
     int page_rows;                   /* 列表一屏能放几行（视图每帧更新） */
-    int vis_first, vis_last;         /* 上一帧可见的视图行范围 */
-    int grid_cols;                   /* 图标视图每行列数（上一帧算出的） */
+    int vis_first, vis_last;         /* 上一帧可见的视图行范围（照片视图：可见条目的平铺序号） */
+    float vis_y;                     /* 照片视图：上一帧第一行画在了内容 y 的哪儿 */
+    int grid_cols;                   /* 图标视图每行列数（上一帧算出的）；照片视图里是 1 */
+    uint32_t *photo_w, *photo_h;     /* 照片视图用：每个文件的像素宽高（后台扫出来的，0 还不知道），按条目下标 */
+    int photo_dims_n;                /* 上面两个数组的长度（读目录时按条目数分配） */
     uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     bool loading;                    /* 后台线程正在读这个目录 */
@@ -392,6 +417,16 @@ typedef struct afe_app {
     afe_place places[48];
     unsigned favorite_exists;         /* 位 i：afe_favorites[i] 这个文件夹在不在。每次重建 places 时看一眼，界面不为此读盘 */
     int place_count;
+    afe_thumb thumbs[AFE_THUMB_KEEP]; /* 缩略图缓存：按路径+修改时间对上号就用，不重新解码 */
+    int thumb_n;
+    char thumb_queue[24][AFE_PATH_MAX];   /* 等着解码的路径：可见的格子每帧来要，没有就排队 */
+    int thumb_qn;
+    afe_job *thumb_job;               /* 正在解码的那一个，NULL 没有（一次只解一张，翻照片才不抢） */
+    float thumb_size;                 /* 缩略图格子的边长（设置里的 thumb_size，64–256） */
+    bool thumb_dirty;                 /* 滑块拖过了还没存盘：停下来那一帧存 */
+    float photo_size;                 /* 照片视图的目标行高（设置里的 photo_size，96–400） */
+    bool photo_dirty;                 /* 同上：滑块停下来才存盘 */
+    afe_job *dim_job;                 /* 正在扫图片尺寸的后台任务，NULL 没有 */
     bool volume_ejecting;             /* 侧栏上有一个卷正在推出：按钮先不接第二次 */
     afe_job *volume_eject_job;        /* 推出用的后台任务，NULL 没有 */
     const char *dbg_eject_find;       /* 自测用：要找的卷名，侧栏里对上号的才记 */
@@ -503,6 +538,8 @@ typedef struct afe_app {
     int dbg_launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
     char dbg_args[2][1024];          /* 自测用：头一次、最近一次 afe_launch_argv 的参数表，参数之间用 | 隔开 */
     cui_rect dbg_del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
+    cui_rect dbg_thumb;              /* 自测用：缩略图视图里头一个画出来的格子上一帧的矩形 */
+    cui_rect dbg_photo;              /* 自测用：照片视图里头一张照片上一帧的矩形 */
     cui_rect dbg_tabcolor_item;      /* 自测用：标签页右键菜单里「颜色…」上一帧的矩形 */
     int dbg_tabcolor;                /* 自测用：挑颜色这一档的状态：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
     int dbg_props_delay_us;          /* 自测用：属性面板统计大小时每看 128 项睡这么久（把统计拖慢，好在中途叫停）*/
@@ -1048,6 +1085,31 @@ int  afe_list_volumes(afe_place *out, int max);
  * 页签挪回本地磁盘、位置列表重读一遍；推不出来（卷还在被用）提示条说原因 */
 void afe_volume_eject(afe_app *a, const char *path);
 
+/* 缩略图：缓存里找这一项的贴图，找到把宽高也带回去；没有就排进解码队列，先拿 0 用（界面上
+ * 先画种类图标，解码好下一帧自己换上来）。mtime/size 对不上（文件改过）就当没有，重新排 */
+cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int *w, int *h);
+/* 把解码好的贴图按宽高比画进矩形（缩略图视图和照片视图共用）；dim 是剪走/隐藏时的变淡 */
+typedef struct { cui_texture tex; int tw, th; bool dim; float radius; } afe_thumb_pic;
+void afe_draw_thumb_pic(cui_ctx *ui, cui_rect r, void *user);
+/* 每帧调一次：把排着的交给后台解码（一次一张）、缓存超了放掉最久没用的 */
+void afe_thumb_tick(afe_app *a);
+/* 换了文件夹：排着还没解的不要了（要的格子自己会再来要） */
+void afe_thumb_queue_clear(afe_app *a);
+/* 退出前、图形环境还在的时候调：把缓存里的贴图放掉 */
+void afe_thumbs_release(afe_app *a);
+/* 缩略图视图（view_thumb.c） */
+void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p);
+/* 照片视图每帧调一次：把还不知道尺寸的图片交给后台扫头（读 EXIF/文件头，不解码整张图） */
+void afe_dim_tick(afe_app *a);
+/* 照片视图（view_photos.c） */
+void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p);
+/* 照片视图的目标行高（设置里的 photo_size，96–400，默认 180）；滑块停下来以后存盘 */
+float afe_settings_photo_size(const afe_app *a);
+void afe_settings_save_photo_size(afe_app *a, float size);
+/* 缩略图格子的边长（设置里的 thumb_size，64–256，默认 112）；滑块停下来以后存盘 */
+float afe_settings_thumb_size(const afe_app *a);
+void afe_settings_save_thumb_size(afe_app *a, float size);
+
 /* 文件剪贴板：⌘C 拷贝、⌘X 剪切，⌘V 粘贴到当前文件夹；⌘D 原地制作副本 */
 void afe_clip_copy(afe_app *a, bool cut);
 void afe_clip_clear(afe_app *a);
@@ -1121,7 +1183,7 @@ enum {
     AFE_M_NEW_TAB, AFE_M_NEW_FOLDER, AFE_M_NEW_FILE, AFE_M_OPEN, AFE_M_QUICKLOOK, AFE_M_REVEAL, AFE_M_TERMINAL,
     AFE_M_RENAME, AFE_M_TRASH, AFE_M_DELETE, AFE_M_CLOSE_TAB,
     AFE_M_COPY, AFE_M_CUT, AFE_M_PASTE, AFE_M_DUPLICATE, AFE_M_COPY_PATH, AFE_M_SELECT_ALL, AFE_M_CLEAR_SEL,
-    AFE_M_FILTER, AFE_M_VIEW_LIST, AFE_M_VIEW_GRID, AFE_M_TOGGLE_HIDDEN, AFE_M_TOGGLE_PERF,
+    AFE_M_FILTER, AFE_M_VIEW_LIST, AFE_M_VIEW_GRID, AFE_M_VIEW_THUMB, AFE_M_VIEW_PHOTOS, AFE_M_TOGGLE_HIDDEN, AFE_M_TOGGLE_PERF,
     AFE_M_BACK, AFE_M_FORWARD, AFE_M_UP, AFE_M_GOTO, AFE_M_HOME, AFE_M_DESKTOP, AFE_M_ROOT, AFE_M_RELOAD,
     AFE_M_BM_TOGGLE, AFE_M_BM_MANAGE, AFE_M_SHORTCUTS,
     AFE_M_BM_FIRST = 64

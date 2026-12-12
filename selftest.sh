@@ -1169,7 +1169,7 @@ check "$(setting "$out" thits)" "177" "原生按钮和工具栏控件不触发�
 out=$(run titledialog "$SRC" 160)                           # 设置框开着
 check "$(setting "$out" thits)" "0" "对话框开着的时候，这一行哪儿都不拖"
 out=$(AFE_TEST_SIZE=760x480 run titlehit "$SRC" 160 titlesmall)   # 小窗口
-check "$(setting "$out" thits) $(setting "$out" title)" "177 0 0 760 48" "小窗口里也一样：工具栏、过滤框、设置按钮挤在一行里"
+check "$(setting "$out" thits) $(setting "$out" title)" "145 0 0 760 48" "小窗口里也一样：工具栏、过滤框、设置按钮挤在一行里"
 
 echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
 make_src
@@ -1285,6 +1285,37 @@ out=$(HOME=$SANDBOX/home AFE_QL_NAME=only.txt run qldeletelast "$SANDBOX/qlone" 
 check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这一项：删完面板收起来"
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
+
+echo "缩略图视图：⌘3 换过去，图片和 PDF 在后台解成小图；工具栏的滑块调格子大小"
+make_src
+out=$(run thumb "$SRC" 600)
+check "$(setting "$out" view)" "2" "缩略图视图换过去了（⌘3 或菜单或工具栏）"
+thumb=$(setting "$out" thumb)
+[ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：$thumb）"
+check "$(setting "$out" thumbcell)" "128 152" "默认大小 112：格子 128×152"
+out=$(run thumbzoom "$SRC" 600)
+check "$(setting "$out" thumbcell)" "216 240" "大小调到 200：格子跟着变成 216×240"
+check "$(setting "$out" view)" "2" "视图没变，还是缩略图"
+
+echo "照片视图：⌘4 换过去，图片按原本的长宽比排成瀑布（尺寸后台扫头）；滑块调行高"
+make_src
+out=$(run photos "$SRC" 600)
+check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或工具栏）"
+photo=$(setting "$out" photo)
+[ "$(echo "$photo" | cut -d' ' -f1)" -ge 8 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张）" || bad "尺寸没扫出来（已扫/共有：$photo）"
+set -- $(setting "$out" photocell)
+if [ "${1:-0}" -ge 80 ] && [ "${1:-0}" -le 200 ] && [ "${2:-0}" -ge 120 ] && [ "${2:-0}" -le 196 ]; then
+    ok "头一格落在默认行高 180 的范围内（${1}×${2}；行高有起伏，瀑布就是这样）"
+else
+    bad "头一格大小不对（${1}×${2}，行高 180 应在 80–200 × 120–196 里）"
+fi
+out=$(run photosize "$SRC" 600)
+set -- $(setting "$out" photocell)
+if [ "${1:-0}" -ge 130 ] && [ "${1:-0}" -le 340 ] && [ "${2:-0}" -ge 200 ] && [ "${2:-0}" -le 316 ]; then
+    ok "行高调到 300：头一格跟着变大（${1}×${2}）"
+else
+    bad "行高 300 时头一格大小不对（${1}×${2}，应在 130–340 × 200–316 里）"
+fi
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。

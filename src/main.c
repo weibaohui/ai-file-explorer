@@ -491,7 +491,20 @@ static void dump_view(afe_app *a, uint64_t frame) {
         if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
     printf("SET fav=%s\n", fav);
     printf("SET blankmenu=%d\n", a->dbg_menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
-    printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图 */
+    printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图，2 缩略图 */
+    printf("SET thumb=%d %d\n", a->thumb_n, a->thumb_qn);       /* 缓存里几张、还排着几张 */
+    printf("SET thumbcell=%.0f %.0f\n", a->dbg_thumb.w, a->dbg_thumb.h);   /* 缩略图视图头一个格子的大小 */
+    {
+        int known = 0, images = 0;
+        const afe_pane *dp = p;
+        for (int i = 0; i < dp->dir.count; i++)
+            if (dp->dir.items[i].kind == AFE_KIND_IMAGE) {
+                images++;
+                if (dp->photo_w && dp->photo_w[i]) known++;
+            }
+        printf("SET photo=%d %d\n", known, images);            /* 尺寸扫出来几张 / 一共有几张图片 */
+        printf("SET photocell=%.0f %.0f\n", a->dbg_photo.w, a->dbg_photo.h);   /* 照片视图头一张照片的大小 */
+    }
     printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
     printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
     /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
@@ -2215,6 +2228,21 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (frame == 102) cui_input_key(ui, CUI_KEY_NONE, false, 0);
             selftest_click_rect(ui, a->dbg_del_btn, frame, 150);
         }
+    } else if (!strcmp(what, "thumb") || !strcmp(what, "thumbzoom")) {
+        /* 缩略图视图：selftest_make_media 造的图片在后台解成贴图，缓存里对上号；⌘3 或菜单换过来。
+         * thumbzoom 再把大小改到 200（滑块拖动的效果，视图按它重新排格子） */
+        if (in_src && frame == 5) selftest_make_media(in);
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) afe_set_view(a, AFE_VIEW_THUMB);
+        if (frame == 5) a->dump_after = 280;            /* 解码一次一张，等队列排完再打转储 */
+        if (!strcmp(what, "thumbzoom") && frame == 10) a->thumb_size = 200.0f;
+    } else if (!strcmp(what, "photos") || !strcmp(what, "photosize")) {
+        /* 照片视图：图片按原本的长宽比排成瀑布，尺寸后台扫头；photosize 把目标行高改到 300 */
+        if (in_src && frame == 5) selftest_make_media(in);
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) afe_set_view(a, AFE_VIEW_PHOTOS);
+        if (frame == 5) a->dump_after = 280;
+        if (!strcmp(what, "photosize") && frame == 10) a->photo_size = 300.0f;
     } else if (!strcmp(what, "voleject")) {
         /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
          * 侧栏的「位置」里就有它。⏏ 悬停才出现：先把鼠标挪到按钮上，再按一下。
@@ -2433,6 +2461,7 @@ int main(int argc, char **argv) {
         dump_view(&app, cui_frame_count(cui_app_ui(ca)));
 
     afe_quicklook_release(&app);    /* 预览占着的贴图要在图形环境还在的时候放掉 */
+    afe_thumbs_release(&app);       /* 缩略图缓存里的贴图一样 */
     cui_app_destroy(ca);
     afe_app_free(&app);
     return 0;

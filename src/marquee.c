@@ -36,9 +36,19 @@ static bool overlaps(cui_rect a, cui_rect b) {
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
-static float row_height(const afe_pane *p) { return p->view == AFE_VIEW_LIST ? AFE_ROW_H : AFE_GRID_ROW_H; }
+static float row_height(const afe_app *a, const afe_pane *p) {
+    if (p->view == AFE_VIEW_LIST) return AFE_ROW_H;
+    if (p->view == AFE_VIEW_THUMB) return a->thumb_size + 40.0f + AFE_GRID_GAP;   /* 同 view_thumb.c 的格子高 */
+    if (p->view == AFE_VIEW_PHOTOS) return a->photo_size + AFE_PHOTO_SLOT_PAD;    /* 同 view_photos.c 的行槽 */
+    return AFE_GRID_ROW_H;
+}
 
-static const char *list_id(const afe_pane *p) { return p->view == AFE_VIEW_LIST ? "rows" : "gridrows"; }
+static const char *list_id(const afe_pane *p) {
+    if (p->view == AFE_VIEW_LIST) return "rows";
+    if (p->view == AFE_VIEW_THUMB) return "thumbrows";
+    if (p->view == AFE_VIEW_PHOTOS) return "photorows";
+    return "gridrows";
+}
 
 /* 滚动区域上一帧的矩形（矩形要裁在它里面）*/
 static cui_rect viewport(cui_ctx *ui, const afe_pane *p) {
@@ -65,7 +75,7 @@ static bool hit_item(int view_index, void *user) {
 
 /* 列表现在滚到了哪。CUI 不对外说，从第一条看得见的行（上一帧的矩形）反推：第 k 行的顶边在内容里
  * 是 k * 行高，它在窗口里比这少了多少，就是滚过去的量。还没量到返回 -1 */
-static float scroll_pos(cui_ctx *ui, const afe_pane *p, cui_rect v) {
+static float scroll_pos(cui_ctx *ui, const afe_app *a, const afe_pane *p, cui_rect v) {
     if (p->vis_first < 0 || v.h <= 0) return -1.0f;
     int first = p->vis_first;                        /* 视图里这一行的第一项 */
     if (p->view == AFE_VIEW_GRID) {
@@ -75,7 +85,7 @@ static float scroll_pos(cui_ctx *ui, const afe_pane *p, cui_rect v) {
     if (first >= p->dir.view_count) return -1.0f;
     cui_rect r0 = item_rect(ui, p, first);
     if (r0.h <= 0) return -1.0f;
-    return (float)p->vis_first * row_height(p) - (r0.y - v.y);
+    return (float)p->vis_first * row_height(a, p) - (r0.y - v.y);
 }
 
 void afe_marquee_abort(afe_app *a) {              /* 结束框选：记下的东西都不要了，选择就这样留着 */
@@ -123,10 +133,10 @@ static void autoscroll(cui_ctx *ui, afe_app *a, afe_pane *p, cui_rect v, float y
     else if (mouse.y > v.y + v.h) over = mouse.y - (v.y + v.h);
     if (over == 0) return;
 
-    float lines = p->view == AFE_VIEW_GRID && p->grid_cols > 0
-                      ? ceilf((float)p->dir.view_count / (float)p->grid_cols)
-                      : (float)p->dir.view_count;
-    float max_y = lines * row_height(p) - v.h;       /* 最多能滚到这 */
+    float lines = (p->view == AFE_VIEW_LIST || p->grid_cols <= 0)
+                      ? (float)p->dir.view_count
+                      : ceilf((float)p->dir.view_count / (float)p->grid_cols);
+    float max_y = lines * row_height(a, p) - v.h;       /* 最多能滚到这 */
     if (max_y < 0) max_y = 0;
     if ((over > 0 && y_now >= max_y - 0.5f) || (over < 0 && y_now <= 0.5f)) return;   /* 已经到头了 */
 
@@ -159,7 +169,7 @@ void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p) {
         m->pending = false;
     }
     cui_rect v = viewport(ui, p);
-    float y_now = scroll_pos(ui, p, v);
+    float y_now = scroll_pos(ui, a, p, v);
     if (!m->have_scroll && y_now >= 0) { m->y_press = y_now; m->have_scroll = true; }
 
     /* 矩形：从按下的那个角（记在内容上，跟着滚）到鼠标，裁在可见范围里 */

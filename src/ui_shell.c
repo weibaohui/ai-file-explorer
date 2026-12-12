@@ -48,8 +48,8 @@ bool afe_in_file_area(const afe_app *a, float x, float y) {
 
 void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
-    static const char *const view_icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3};
-    static const char *const view_labels[] = {"列表", "图标"};
+    static const char *const view_icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD};
+    static const char *const view_labels[] = {"列表", "图标", "缩略图", "照片"};
 
     /* 红黄绿按钮占着左上角，工具栏排在它们右边（全屏的时候没有这几个按钮）*/
     cui_rect lights;
@@ -74,8 +74,30 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
             }
             cui_toolbar_group(ui) {
                 int idx = (int)p->view;
-                if (cui_toolbar_radio(ui, "view", view_icons, 2, &idx, .labels = view_labels))
+                if (cui_toolbar_radio(ui, "view", view_icons, 4, &idx, .labels = view_labels))
                     afe_set_view(a, (afe_view_mode)idx);
+                /* 缩略图模式才有的大小滑块（同 Windows 资源管理器的比例滑块）：一改马上生效，
+                 * 停下来才存盘——连着拖每帧都写文件就太费了 */
+                if (p->view == AFE_VIEW_THUMB) {
+                    float v = a->thumb_size;
+                    if (cui_slider(ui, "缩略图大小", &v, AFE_THUMB_MIN, AFE_THUMB_MAX, .width = CUI_PX(120))) {
+                        a->thumb_size = v;                /* 连着拖的时候每帧生效（视图直接读它）*/
+                        a->thumb_dirty = true;
+                    } else if (a->thumb_dirty) {          /* 停下来的头一帧：存盘 */
+                        afe_settings_save_thumb_size(a, a->thumb_size);
+                        a->thumb_dirty = false;
+                    }
+                }
+                if (p->view == AFE_VIEW_PHOTOS) {
+                    float v = a->photo_size;
+                    if (cui_slider(ui, "行高", &v, AFE_PHOTO_MIN, AFE_PHOTO_MAX, .width = CUI_PX(120))) {
+                        a->photo_size = v;
+                        a->photo_dirty = true;
+                    } else if (a->photo_dirty) {
+                        afe_settings_save_photo_size(a, a->photo_size);
+                        a->photo_dirty = false;
+                    }
+                }
             }
             cui_toolbar_group(ui) {
                 /* toggle 自己翻转布尔值，这里只重建视图，别再翻一次 */

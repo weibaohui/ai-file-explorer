@@ -294,6 +294,8 @@ static void load_work(afe_job *j) {
     if (!r->dir.err) afe_dir_rebuild_view(&r->dir, r->sort, r->desc, r->query, r->show_hidden);
 }
 
+static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
+
 static void load_done(afe_job *j) {
     afe_load_req *r = j->user;
     afe_app *a = r->a;
@@ -304,6 +306,7 @@ static void load_done(afe_job *j) {
         memset(&r->dir, 0, sizeof r->dir);         /* 目录的所有权交给了页签 */
         p->loading = false;
         sel_clear(p);
+        photo_dims_alloc(p);
         /* 等待期间用户改过排序或过滤：按现在的设置重排一遍 */
         if (p->sort != r->sort || p->sort_desc != r->desc || p->show_hidden != r->show_hidden ||
             strcmp(p->query, r->query))
@@ -347,8 +350,10 @@ static void pane_load(afe_app *a, afe_pane *p, const char *path, int index, afe_
     p->ctx_row = -1;
     p->scroll_to_cursor = false;
     p->load_gen++;
+    afe_thumb_queue_clear(a);                     /* 换了文件夹：排着还没解的缩略图不要了 */
     afe_load_status st = afe_dir_load(&p->dir, path, AFE_SYNC_BUDGET_MS);
     if (st == AFE_LOAD_SLOW) { load_async(a, p, select); a->session_dirty |= moved; return; }
+    photo_dims_alloc(p);
     sel_clear(p);
     pane_rebuild(p);
     names_restore(p, select);
@@ -374,6 +379,20 @@ void afe_pane_free(afe_pane *p) {
     free(p->sel.flags);
     p->sel.flags = NULL;
     p->sel.cap = 0;
+    free(p->photo_w);
+    free(p->photo_h);
+    p->photo_w = p->photo_h = NULL;
+    p->photo_dims_n = 0;
+}
+
+/* 照片视图的尺寸数组按条目数分配（读目录后调；里面的值从 0 起，后台扫出来再填） */
+static void photo_dims_alloc(afe_pane *p) {
+    if (p->photo_dims_n == p->dir.count) return;
+    free(p->photo_w);
+    free(p->photo_h);
+    p->photo_w = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_w) : NULL;
+    p->photo_h = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_h) : NULL;
+    p->photo_dims_n = p->dir.count;
 }
 
 afe_pane *afe_active(afe_app *a) { return &a->tabs[a->tab_active]; }
@@ -429,6 +448,8 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
+    a->thumb_size = afe_settings_thumb_size(a);
+    a->photo_size = afe_settings_photo_size(a);
     afe_ai_init(a);                   /* AI 文件管理（不带 AI 的构建里什么都不做）*/
     a->show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
     a->self_cpu = -1.0f;             /* 小窗里的 CPU 占用还没量过（量满一个整秒才有数）*/
@@ -1719,6 +1740,8 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_R) || cui_key_pressed(ui, CUI_KEY_F5)) { afe_reload(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_1))           { afe_set_view(a, AFE_VIEW_LIST); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_2))           { afe_set_view(a, AFE_VIEW_GRID); return; }
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_3))           { afe_set_view(a, AFE_VIEW_THUMB); return; }
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_4))           { afe_set_view(a, AFE_VIEW_PHOTOS); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_A))           { afe_select_all(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_T))           { afe_new_tab(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W))           { afe_close_tab(a, a->tab_active); return; }
@@ -1769,6 +1792,8 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
+    afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
+    afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务、兑现上一帧攒下的动作 */
     afe_menu_run(a);                             /* 系统菜单里选中的动作（它可能还要攒一个动作，排在下面兑现）*/
     drain_pending(a);
@@ -1793,7 +1818,9 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
                 afe_ui_path_bar(ui, a);
                 cui_separator(ui);
                 if (p->view == AFE_VIEW_LIST) afe_ui_list(ui, a, p);
-                else afe_ui_grid(ui, a, p);
+                else if (p->view == AFE_VIEW_GRID) afe_ui_grid(ui, a, p);
+                else if (p->view == AFE_VIEW_THUMB) afe_ui_thumb(ui, a, p);
+                else afe_ui_photos(ui, a, p);
             }
             afe_ai_frame(ui, a);                      /* AI 面板开着的话靠在文件区域右边；没开着什么都不画 */
         }

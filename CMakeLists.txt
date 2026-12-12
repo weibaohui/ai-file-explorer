@@ -51,6 +51,9 @@ set(AFE_SOURCES
   src/drag.c
   src/quicklook.c
   src/ui_quicklook.c
+  src/thumbnails.c
+  src/view_thumb.c
+  src/view_photos.c
   src/ui_shell.c
   src/ui_status.c
   src/ui_tabs.c
