@@ -54,8 +54,11 @@ static void real_path(const char *path, char *out, size_t cap) {
         char *slash = strrchr(walk, '/');
         if (!slash || slash == walk) break;              /* 到根还没有存在的：整条换算不了，用原路径 */
         *slash = 0;                                       /* walk 变成去掉尾段的父目录 */
-        if (realpath(walk, buf)) {                        /* 祖先在：真实路径 + 余下的尾巴 */
-            if (strlen(buf) + strlen(slash + 1) + 1 < cap) { snprintf(out, cap, "%s/%s", buf, slash + 1); return; }
+        if (realpath(walk, buf)) {                        /* 祖先在：真实路径 + 原路径剩下的整段尾巴 */
+            /* 尾巴从原始 path 上取（walk 只是截短了的前缀）：缺的不止一层时，
+             * 最后截掉的那段只是尾巴的开头，拿它当尾巴会把更深的段丢掉 */
+            const char *tail = path + strlen(walk);
+            if (strlen(buf) + strlen(tail) + 1 < cap) { snprintf(out, cap, "%s%s", buf, tail); return; }
             break;
         }
     }
