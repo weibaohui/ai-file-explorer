@@ -165,6 +165,20 @@ check "$(selected "$out")" "newdir sub a.txt * link new.txt renamed.txt script.s
 ms=$(setting "$out" watch_ms)
 if [ -n "$ms" ] && [ "$ms" -lt 5000 ]; then ok "睡着也被监听叫醒了（写盘到重扫 ${ms}ms）"; else bad "主循环睡死之后没被监听叫醒（watch_ms=${ms:-无}，看门狗是 30 秒）"; fi
 
+echo "自动刷新（watchroot）：监听的目录本身被改名走、再改回来，页签自己恢复"
+make_src
+out=$(run watchroot "$SRC" 300)
+w=$(setting "$out" watch)
+# 挪走、挪回来是两次分开的变动（中间隔了近一秒），各自都该触发重扫
+if [ "${w:-0}" -ge 2 ]; then ok "根目录的变动触发了重扫（共 $w 次）"; else bad "根目录的变动没触发重扫（SET watch=${w:-无}，要 ≥ 2）"; fi
+# 场景把 $SRC 整个挪走，趁它不在监听路径上的时候往里写 restored.txt，再挪回原位：
+# 挪走、写文件这两步监听都收不到（不在盯着的路径上），能靠的只有挪回来那次 RootChanged
+# ——事件路径就是监听目录自己。列表里出现 restored.txt，就是页签自己恢复的证据
+check "$(selected "$out")" "sub a.txt b.txt link restored.txt script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "目录恢复后页签自己刷新了（挪走期间趁乱写进去的 restored.txt 刷出来了）"
+# 挪回来之后没约过帧：重扫只能是被监听叫醒的（同上面 watch 场景的道理）
+ms=$(setting "$out" watchroot_ms)
+if [ -n "$ms" ] && [ "$ms" -lt 5000 ]; then ok "根目录恢复也被监听叫醒了（挪回到重扫 ${ms}ms）"; else bad "根目录恢复之后没被监听叫醒（watchroot_ms=${ms:-无}，看门狗是 30 秒）"; fi
+
 echo "权限和可执行文件：列表里每一项都写着权限（755、644），带执行位的文件旁边有「可执行」徽标"
 make_src
 want=""
