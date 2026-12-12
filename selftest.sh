@@ -114,7 +114,7 @@ run() {
     [ "${KEEP_SESSION:-0}" = 0 ] && rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_SELFTEST_FAV=$SANDBOX/fav \
+    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
     AFE_SKILLS_DIR=$SANDBOX/skills \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
@@ -661,7 +661,7 @@ out=$(run accentblue "$SRC" 160)
 check "$(propf "$out" accent 1)|$(grep -c '^accent = ' "$SANDBOX/settings.conf")" "blue|0" "换回蓝色：蓝色是默认的，这一项就不存了"
 out=$(run accentclick "$SRC" 240)                         # 在设置框里点绿色的色块（点之前是蓝色）
 check "$(propf "$out" accent 1)|$(sed -n 's/^accent = //p' "$SANDBOX/settings.conf")" "green|green" "设置框里点色块：换了，也存了"
-# 设置里的色块是 theme.c 照 CUI 的颜色表抄的：八种主题色、深浅两种，色块画的颜色都要同界面上实际用的一模一样
+# 八种主题色、深浅两种，色块画的颜色都要同界面上实际用的一模一样
 off=""
 for mode in dark light; do
     for name in neutral violet blue green amber orange coral rose; do
@@ -697,6 +697,60 @@ check "$(setting "$out" theme)|$(sed -n 's/^theme = //p' "$SANDBOX/settings.conf
 out=$(run themesystem "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
+
+echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
+palette_mode_fixture() {
+    sed "s/^theme = .*/theme = $1/" "$SANDBOX/settings.conf" > "$SANDBOX/palette-mode.conf"
+    mv "$SANDBOX/palette-mode.conf" "$SANDBOX/settings.conf"
+}
+printf 'theme = light\naccent = green\nanim = 1\nstatusbar = 0\n' > "$SANDBOX/settings.conf"
+out=$(run palettechoose "$SRC" 220)
+check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
+check "$(sed -n 's/^theme_preset = //p' "$SANDBOX/settings.conf")" "sea-mist" "预设名字存进设置文件"
+if ! only_on palettechoose; then
+    printf 'theme_preset = sea-mist\n' >> "$SANDBOX/settings.conf"
+fi
+if only_on paletteedit; then
+    (full_conf 59) >> "$SANDBOX/settings.conf"
+fi
+out=$(run paletteedit "$SRC" 220)
+check "$(setting "$out" palette)" "海雾|111111" "从颜色选择器保存窗口背景"
+check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/theme-colors.conf")" "111111" "设置已满时仍能把覆盖存进独立配色文件"
+check "$(grep -c '^palette\.' "$SANDBOX/settings.conf")" "0" "自定义配色不占设置条目"
+if ! only_on paletteedit; then
+    printf 'palette.sea-mist.light = 111111\n' > "$SANDBOX/theme-colors.conf"
+fi
+out=$(run palettestart "$SRC" 90)
+check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义背景"
+out=$(run palettedark "$SRC" 120)
+check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预设的深色配色"
+if ! only_on palettedark && only_on palettelight; then
+    palette_mode_fixture dark
+fi
+out=$(run palettelight "$SRC" 120)
+check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
+if only_on palettedark && ! only_on palettelight; then
+    palette_mode_fixture light
+fi
+out=$(run palettereset "$SRC" 220)
+check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/theme-colors.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
+out=$(run palettedefault "$SRC" 120)
+check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
+if only_on paletteunreadable; then
+    printf 'theme = light\ntheme_preset = sea-mist\n' > "$SANDBOX/settings.conf"
+    printf 'palette.sea-mist.light = 245678\n' > "$SANDBOX/theme-colors.conf"
+    chmod 200 "$SANDBOX/theme-colors.conf"
+    if [ ! -r "$SANDBOX/theme-colors.conf" ]; then
+        out=$(run paletteunreadable "$SRC" 220)
+        check "$(note_of "$out")" "无法读取原有配色，颜色未保存" "读不到原配色时拒绝覆盖"
+        chmod 600 "$SANDBOX/theme-colors.conf"
+        check "$(cat "$SANDBOX/theme-colors.conf")" "palette.sea-mist.light = 245678" "原有配色完整保留"
+    else
+        chmod 600 "$SANDBOX/theme-colors.conf"
+        echo "  · 当前测试账号可读 0200 文件，跳过不可读配色场景"
+    fi
+fi
+make_src
 
 echo "配置文件放在个人文件夹下的 .FileExplorer 里；上一版的位置 ~/.ai-file-explorer/ 整个目录搬过来，更早的 ~/Library/Application Support/ai-file-explorer/ 按文件搬过来"
 FAKEHOME=$SANDBOX/home                                    # 假的个人文件夹：程序照「个人文件夹/.FileExplorer/…」去找，找到的、写的都是沙盒里的

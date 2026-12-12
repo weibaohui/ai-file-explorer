@@ -432,13 +432,15 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
     /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
      * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
-     * 色块的颜色是 theme.c 照 CUI 的表抄的，后两栏对不上就是抄错了，或者 CUI 换了色 */
+     * 对比默认主题色的色块和界面实际配色。 */
     if (a->ui) {                     /* 每一帧开头都记下了当帧的上下文；一帧都没画过就不打这两行 */
         cui_ctx *ui = a->ui;
         printf("SET theme=%s %d\n", afe_theme_mode_name(afe_theme_mode(a)), cui_get_theme_mode(ui) == CUI_THEME_DARK);
         cui_accent acc = cui_get_accent(ui);
         cui_color sw = afe_theme_swatch(ui, acc), used = cui_token_color(ui, CUI_TOKEN_ACCENT);
         printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
+        cui_color bg = cui_token_color(ui, CUI_TOKEN_BACKGROUND);
+        printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(afe_theme_preset(a)), bg.r, bg.g, bg.b);
     }
     printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
     printf("SET show_perf=%d\n", a->show_perf);
@@ -2420,6 +2422,37 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (r.w > 0) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101 || frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 101);
+    } else if (!strncmp(what, "palette", 7)) {
+        bool choose = !strcmp(what, "palettechoose");
+        bool edit = !strcmp(what, "paletteedit") || !strcmp(what, "paletteunreadable");
+        bool reset = !strcmp(what, "palettereset");
+        if (frame == 5) {
+            if (choose || edit || reset) {
+                afe_settings_open(a);
+                a->set_tab = AFE_SET_TAB_APPEARANCE;
+            }
+            if (!strcmp(what, "palettedark")) afe_theme_set(a, AFE_THEME_DARK);
+            if (!strcmp(what, "palettelight")) afe_theme_set(a, AFE_THEME_LIGHT);
+            if (!strcmp(what, "palettedefault")) afe_theme_set_preset(a, 0);
+            a->dump_after = choose || edit || reset ? 200 : 60;
+        }
+        if (choose) {
+            selftest_click_rect(ui, a->dbg_palette_preset, frame, 100);
+            if (frame == 125 || frame == 126) cui_input_key(ui, CUI_KEY_DOWN, frame == 125, 0);
+            if (frame == 128 || frame == 129) cui_input_key(ui, CUI_KEY_ENTER, frame == 128, 0);
+        }
+        if (edit) {
+            cui_rect picker = a->dbg_palette_picker;
+            selftest_click_rect(ui, picker, frame, 100);
+            /* 选择器朝下展开，点击弹出层底部的第一个色块。 */
+            cui_rect first_swatch = { picker.x + 12, picker.y + picker.h + 207, 22, 22 };
+            selftest_click_rect(ui, first_swatch, frame, 125);
+            /* 先关闭浮层，再提交草稿。 */
+            cui_rect outside = { picker.x + 280, picker.y + picker.h + 32, 1, 1 };
+            selftest_click_rect(ui, outside, frame, 135);
+            selftest_click_rect(ui, a->dbg_palette_save, frame, 150);
+        }
+        if (reset) selftest_click_rect(ui, a->dbg_palette_reset, frame, 100);
     } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统
@@ -2527,6 +2560,7 @@ static void usage(const char *argv0) {
            "  AFE_TEST_SIZE     自测用的窗口大小，比如 760x480（看小窗口里的排布）\n"
            "  AFE_BOOKMARKS_FILE  收藏夹的存盘位置（默认在 ~/.FileExplorer/）\n"
            "  AFE_SETTINGS_FILE  设置的存盘位置（和收藏夹在同一个文件夹里，叫 settings.conf）\n"
+           "  AFE_PALETTE_FILE   自定义配色的存盘位置（默认 theme-colors.conf）\n"
            "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
            "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"
            "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时按设置里「外观」选的，没设置过就跟着系统）\n",
@@ -2548,12 +2582,14 @@ int main(int argc, char **argv) {
     if (shot) setenv("CUI_SCREENSHOT", shot, 1);
     if (getenv("AFE_HIDDEN")) hidden = true;
 
-    /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页一律指到写不了的地方，
+    /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页和配色指到写不了的地方，
      * 免得哪个场景忘了把环境变量指到沙盒，就把测试数据写进用户真的文件 */
     if (shot || getenv("AFE_SELFTEST")) {
-        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE"};
+        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
             if (!getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
+        const char *palette_file = getenv("AFE_PALETTE_FILE");
+        if (!palette_file || !*palette_file) setenv("AFE_PALETTE_FILE", "/dev/null/afe-selftest", 1);
     }
 
     static afe_app app;
@@ -2603,6 +2639,8 @@ int main(int argc, char **argv) {
         cui_ctx *ui = cui_app_ui(ca);
         app.ui = ui;
         if (!fonts_done) { load_cjk_font(ui); fonts_done = true; }
+        cui_color base_palette[CUI_TOKEN_COUNT];
+        bool custom_palette = afe_theme_begin_palette(&app, base_palette);
 
         selftest_step(ui, &app, selftest, cui_frame_count(ui));
 
@@ -2618,12 +2656,18 @@ int main(int argc, char **argv) {
             snprintf(title, sizeof title, "%s", want);
             cui_app_set_title(ca, title);
         }
+        if (custom_palette) afe_theme_end_palette(&app, base_palette);
+        else if (app.theme_pending) cui_end_frame(ui);
+        if (app.theme_pending) afe_theme_apply(&app);
     }
 
     /* --shot 到了帧数上限要退了，可后台任务还没跑完、转储一直没打（机器特别忙的时候会这样）：
      * 临走前把现在的样子打出来，别让自测拿到空的 */
-    if (selftest && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !app.dumped)
+    if (selftest && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !app.dumped) {
+        cui_color base_palette[CUI_TOKEN_COUNT];
+        afe_theme_begin_palette(&app, base_palette);
         dump_view(&app, cui_frame_count(cui_app_ui(ca)));
+    }
 
     afe_quicklook_release(&app);    /* 预览占着的贴图要在图形环境还在的时候放掉 */
     afe_thumbs_release(&app);       /* 缩略图缓存里的贴图一样 */
