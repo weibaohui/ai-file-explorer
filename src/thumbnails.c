@@ -32,6 +32,7 @@
 #endif
 
 #define AFE_THUMB_QUEUE_MAX 24     /* 排队解码的最多这么多个：可见的格子一屏也就二三十个 */
+#define WAKE_STEP           (1.0f / 60.0f)   /* 解码链每一环隔多久续一次唤醒（一帧） */
 
 /* 排队用的锁：同一时刻只让一个线程解码 */
 static pthread_mutex_t g_gate = PTHREAD_MUTEX_INITIALIZER;
@@ -321,6 +322,7 @@ static void dim_done(afe_job *j) {
             }
         }
     }
+    cui_request_wakeup(a->ui, WAKE_STEP);       /* 尺寸到账：约一帧让瀑布重排 */
     free(r->path);                              /* 一整块 calloc 的数组：整块放 */
     free(r->mtime);
     free(r->size);
@@ -368,6 +370,7 @@ void afe_dim_tick(afe_app *a) {
     snprintf(title, sizeof title, "正在读取图片尺寸（%d 张）", unknown);
     a->dim_job = afe_job_run(a, dim_work, dim_done, r, title);
     a->dim_job->kind = AFE_JOB_QUICKLOOK;
+    cui_request_wakeup(a->ui, WAKE_STEP);       /* 扫描期间界面照常出帧，扫完自动重排 */
 }
 
 void afe_thumb_queue_clear(afe_app *a) {
@@ -398,6 +401,8 @@ void afe_thumb_tick(afe_app *a) {
             if (r->kind != AFE_KIND_IMAGE && r->kind != AFE_KIND_PDF) r->kind = AFE_KIND_IMAGE;
             a->thumb_job = afe_job_run(a, thumb_work, thumb_done, r, "正在生成缩略图");
             a->thumb_job->kind = AFE_JOB_QUICKLOOK;    /* 同类：状态栏上按读取提示画，不画进度条 */
+            /* 链条的每一环都自己续上唤醒：解码完收结果、发下一张，界面不用人点也会一直动 */
+            cui_request_wakeup(a->ui, WAKE_STEP);
         }
     }
     while (a->thumb_n > AFE_THUMB_KEEP) {              /* 超了：把最久没用的放掉（一次放一张，摊平开销） */
@@ -422,6 +427,8 @@ static void thumb_done(afe_job *j) {
     } else {
         thumb_put(a, r, 0, 0, 0);              /* 解不出来的也记一笔（tex == 0），5 秒内不重试 */
     }
+    /* 队列里还有排着的：约一次唤醒接着解码——不然界面睡下去，没人点就再也不动了 */
+    if (a->thumb_qn > 0) cui_request_wakeup(a->ui, WAKE_STEP);
     free(r);
     free(j);
 }

@@ -1792,9 +1792,9 @@ void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
+    afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
-    afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务、兑现上一帧攒下的动作 */
     afe_menu_run(a);                             /* 系统菜单里选中的动作（它可能还要攒一个动作，排在下面兑现）*/
     drain_pending(a);
     afe_drag_frame(ui, a);                       /* 拖动有没有起来、松手落放、访达拖进来的文件 */
