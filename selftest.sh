@@ -1303,19 +1303,9 @@ out=$(run photos "$SRC" 600)
 check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或工具栏）"
 photo=$(setting "$out" photo)
 [ "$(echo "$photo" | cut -d' ' -f1)" -ge 8 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张）" || bad "尺寸没扫出来（已扫/共有：$photo）"
-set -- $(setting "$out" photocell)
-if [ "${1:-0}" -ge 80 ] && [ "${1:-0}" -le 200 ] && [ "${2:-0}" -ge 120 ] && [ "${2:-0}" -le 196 ]; then
-    ok "头一格落在默认行高 180 的范围内（${1}×${2}；行高有起伏，瀑布就是这样）"
-else
-    bad "头一格大小不对（${1}×${2}，行高 180 应在 80–200 × 120–196 里）"
-fi
+check "$(setting "$out" photocell)" "144 180" "默认行高 180：每行等高，非图片格 144×180"
 out=$(run photosize "$SRC" 600)
-set -- $(setting "$out" photocell)
-if [ "${1:-0}" -ge 130 ] && [ "${1:-0}" -le 340 ] && [ "${2:-0}" -ge 200 ] && [ "${2:-0}" -le 316 ]; then
-    ok "行高调到 300：头一格跟着变大（${1}×${2}）"
-else
-    bad "行高 300 时头一格大小不对（${1}×${2}，应在 130–340 × 200–316 里）"
-fi
+check "$(setting "$out" photocell)" "240 300" "行高调到 300：所有行等高变成 300，非图片格 240×300"
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。

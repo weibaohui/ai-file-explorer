@@ -1,13 +1,13 @@
 /*
  * view_photos.c —— 照片视图
  *
- * 图片按原本的长宽比排成一行行贴满宽度的「瀑布」：一行里每张图同高，行高由这一行的图凑出来
- * （Google 相册那一类的排法），不是缩略图视图那种方格子。布局要知道每张图的像素宽高——后台
- * 扫文件头（thumbnails.c 的 afe_dim_tick），没扫到的先当正方形，扫到了下一帧自己重排。
+ * 图片按原本的长宽比展示，所有行统一行高，一张一张往右放，下一张贴不下就整张挪到下一行
+ * （右边留空——每一张都完整展现，绝不裁边）。布局要知道每张图的像素宽高——后台扫文件头
+ * （thumbnails.c 的 afe_dim_tick），没扫到的先当正方形，扫到了下一帧自己重排。
  * 非图片的文件也占一格（画种类图标）：文件不藏起来，光标和框选的规矩跟图标视图一致。
  * 目标行高跟着设置里的 photo_size 走（工具栏上的滑块调，96–400）。
  *
- * 行高有起伏，虚拟列表按「行槽」取齐（槽比目标行高高 AFE_PHOTO_SLOT_PAD），行画在槽的正中。
+ * 行槽 = 目标行高 + 一条缝（AFE_PHOTO_SLOT_PAD）：纵缝和横缝严格相等，四周留空同值。
  * 框选的条目定位用的是「平铺序号」（dir.view 的顺序，瀑布就是把这个顺序分行），所以
  * grid_cols 记成 1、vis_first/vis_last 记条目序号：marquee 的首末换算直接对上。
  */
@@ -33,35 +33,25 @@ static float photo_aspect(const afe_pane *p, int view_row) {
 /* 一行的参数：从第几个条目开始、几张、行高 */
 typedef struct { int start, count; float h; } photo_row;
 
-/* 从 start 开始凑一行：图按目标行高往右排，排满一行就把行高压到正好贴满宽度；
- * 压出来比目标矮一半（最后一张是大宽幅）就把最后一张挪去下一行；最后一行不拉伸，右边留空。
- * 行高夹在槽里（单张全景图自己占一行时压到槽高，右边留空）。返回这行结束在哪个条目 */
+/* 从 start 开始凑一行：所有照片统一按目标行高展示（完整展现，不缩放），
+ * 一张一张往右放，下一张贴不下了就换行（右边留空）；单张比容器还宽的全景图
+ * 缩到容器宽完整展现。返回这行结束在哪个条目 */
 static int photo_row_split(const afe_pane *p, int start, int view_count, float target, float inner_w,
                            photo_row *out) {
     int i = start;
     float sum = 0;                    /* 这一行宽高比的和 */
     int cnt = 0;
-    while (i < view_count && sum * target + AFE_PHOTO_GAP * (float)cnt < inner_w) {
-        sum += photo_aspect(p, i);
+    while (i < view_count) {
+        float a = photo_aspect(p, i);
+        if (cnt > 0 && (sum + a) * target + AFE_PHOTO_GAP * (float)cnt > inner_w) break;   /* 这张贴放不下：换行 */
+        sum += a;
         cnt++;
         i++;
     }
-    /* 行高把照片之间的缝隙也扣掉，一行正好贴满宽度 */
-    float h = sum > 0 ? (inner_w - AFE_PHOTO_GAP * (float)(cnt - 1)) / sum : target;
-    bool last = i >= view_count;
-    /* 行高聚在目标的九成上下：矮了就把最后一张挪去下一行（一行一张例外——单张全景图再矮也只能这样） */
-    while (h < target * 0.9f && cnt > 1) {
-        i--;
-        sum -= photo_aspect(p, i);
-        cnt--;
-        h = sum > 0 ? (inner_w - AFE_PHOTO_GAP * (float)(cnt - 1)) / sum : target;
-        last = i >= view_count;
-    }
-    if (last && h > target) h = target;           /* 最后一行不拉伸：按目标行高排，右边留空 */
-    if (h > target * 1.3f) h = target * 1.3f;     /* 单张全景图自己一行：压到不会溢出为止，右边留空 */
+    if (cnt == 0) { sum = photo_aspect(p, i); cnt = 1; i++; }   /* 单张全景图：缩着也要完整展现 */
     out->start = start;
     out->count = cnt;
-    out->h = h;
+    out->h = target;
     return i;
 }
 
@@ -148,89 +138,71 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     }
 
     float target = a->photo_size;
+    float slot = target + AFE_PHOTO_GAP;        /* 行槽 = 行高 + 缝：纵缝和横缝严格相等 */
     int view_count = p->dir.view_count;
 
-    /* 行高有起伏（跟着图片的长宽比走），CUI 的虚拟列表只会等高行：照片视图自己管虚拟滚动。
-     * 分区一遍定行数和内容总高；滚过多少从内容顶上的哨兵反推（上一帧的矩形，marquee 同一个套路）。
-     * 行的节点高 = 行高 + 底下的缝，所以行与行的纵向间距和照片之间的横向间距严格相等，
-     * 四周的留空也是同一个值 */
+    /* 分区一遍：行数、内容总高、光标那一行的位置 */
     cui_rect area = cui_get_rect(ui, cui_make_id(ui, "filearea"));
     float inner_w = (area.w > 0 ? area.w : 800.0f) - AFE_PHOTO_GAP * 2.0f;
     if (inner_w < 60.0f) inner_w = 60.0f;
     p->grid_cols = 1;                           /* 框选的首末换算直接用条目序号 */
 
+    int rows = 0;
     float content_h = 0;
-    float cursor_y = -1, cursor_h = 0;
+    float cursor_y = -1;
     int view_row_cursor = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
-    float y = 1;
+    float y = 1;                                 /* 哨兵占的 1px 也算在内容里 */
     for (int i = 0; i < view_count;) {
         photo_row row;
         i = photo_row_split(p, i, view_count, target, inner_w, &row);
-        if (view_row_cursor >= row.start && view_row_cursor < row.start + row.count) { cursor_y = (float)y; cursor_h = row.h; }
-        y += row.h + AFE_PHOTO_GAP;
+        if (view_row_cursor >= row.start && view_row_cursor < row.start + row.count) cursor_y = (float)y;
+        y += slot;
+        rows++;
     }
-    content_h = y;                               /* 哨兵占的 1px 也算在内容里 */
+    content_h = y;
+    p->photo_content_h = content_h;
 
     if (p->scroll_to_cursor && cursor_y >= 0) {
         float view_h = area.h > 0 ? area.h - AFE_PHOTO_GAP * 2.0f : 600.0f;
         if (cursor_y < p->vis_y || p->vis_y <= 0) cui_scroll_to(ui, "photorows", cursor_y - AFE_PHOTO_GAP);
-        else if (cursor_y + cursor_h + AFE_PHOTO_GAP > p->vis_y + view_h)
-            cui_scroll_to(ui, "photorows", cursor_y + cursor_h + AFE_PHOTO_GAP - view_h);
+        else if (cursor_y + slot > p->vis_y + view_h) cui_scroll_to(ui, "photorows", cursor_y + slot - view_h);
         p->scroll_to_cursor = false;
     }
 
     afe_ui_file_area_begin(ui, a);
     cui_scroll(ui, .id = "photorows", .width = CUI_FILL, .height = CUI_FILL,
                .pad = AFE_PHOTO_GAP, .gap = 0) {
-        /* 内容顶上的哨兵（1px，永远画）：上一帧它的窗口 y 和容器的差，就是滚过了多少 */
-        cui_box(ui, .id = "sentinel", .width = CUI_FILL, .height = CUI_PX(1)) { }
-        cui_rect sc = cui_get_rect(ui, cui_make_id(ui, "photorows"));
-        cui_rect sent = cui_get_rect(ui, cui_make_id(ui, "sentinel"));
-        float offset = 0, view_h = 600.0f;
-        if (sc.h > 0 && sent.w > 0) offset = (sc.y + AFE_PHOTO_GAP) - sent.y;
-        if (offset < 0) offset = 0;
-        if (sc.h > 0) view_h = sc.h - AFE_PHOTO_GAP * 2.0f;
-
-        int i = 0, row_at = 0;
-        float y = 1;                              /* 哨兵占的 1px */
-        int vis_first = -1, vis_last = -1;
-        float vis_y = 0, drawn_after = 0;
-        while (i < view_count) {
-            photo_row row;
-            int next = photo_row_split(p, i, view_count, target, inner_w, &row);
-            bool visible = (y + row.h + AFE_PHOTO_GAP > offset) && (y < offset + view_h);
-            if (!visible && vis_first >= 0) break;             /* 已经滚过可视区底：后面的不用画 */
-            if (visible) {
-                if (vis_first < 0) {
-                    vis_first = row.start;
-                    vis_y = (float)y;
-                    if (y > 1) cui_box(ui, .id = "top", .width = CUI_FILL, .height = CUI_PX(y - 1.0f)) { }
-                }
-                cui_push_id_int(ui, row_at);
-                cui_row(ui, .id = "row", .width = CUI_FILL, .height = CUI_PX(row.h + AFE_PHOTO_GAP),
-                        .gap = AFE_PHOTO_GAP, .align = CUI_ALIGN_START) {
-                    for (int k = 0; k < row.count; k++) {
-                        int view_row = row.start + k;
-                        photo_cell(ui, a, p, view_row, row.h,
-                                   p->dir.items[p->dir.view[view_row]].kind == AFE_KIND_IMAGE);
+        int first, last;
+        cui_virtual_list(ui, "photorows", rows, slot, CUI_FILL, &first, &last) {
+            /* 从头顺着分行走到可见的那几行（分区确定，行号对得上） */
+            int i = 0, row_at = 0;
+            int vis_first = -1, vis_last = -1;
+            while (i < view_count && row_at < last) {
+                photo_row row;
+                int next = photo_row_split(p, i, view_count, target, inner_w, &row);
+                if (row_at >= first) {
+                    if (vis_first < 0) { vis_first = row.start; p->vis_y = (float)(row_at * slot); }
+                    cui_push_id_int(ui, row_at);
+                    cui_row(ui, .id = "row", .width = CUI_FILL, .height = CUI_PX(target),
+                            .gap = AFE_PHOTO_GAP, .align = CUI_ALIGN_START) {
+                        for (int k = 0; k < row.count; k++) {
+                            int view_row = row.start + k;
+                            photo_cell(ui, a, p, view_row, target,
+                                       p->dir.items[p->dir.view[view_row]].kind == AFE_KIND_IMAGE);
+                        }
                     }
+                    cui_pop_id(ui);
+                    vis_last = row.start + row.count;
                 }
-                cui_pop_id(ui);
-                vis_last = row.start + row.count;
-                drawn_after = y + row.h + AFE_PHOTO_GAP;
+                i = next;
+                row_at++;
             }
-            y += row.h + AFE_PHOTO_GAP;
-            i = next;
-            row_at++;
+            if (vis_first < 0) { vis_first = 0; vis_last = 0; p->vis_y = 0; }
+            p->vis_first = vis_first;           /* 框选的条目序号 */
+            p->vis_last = vis_last;
+            p->page_rows = vis_last - vis_first;
         }
-        if (vis_first < 0) { vis_first = 0; vis_last = 0; vis_y = 0; }
-        p->vis_first = vis_first;                   /* 框选的条目序号 */
-        p->vis_last = vis_last;
-        p->vis_y = vis_y;
-        p->page_rows = vis_last - vis_first;
-        float bottom = content_h - drawn_after;
-        if (vis_first < 0) bottom = content_h - 1.0f;   /* 一行都没画（偏移还没量准的一帧）：垫块兜住行程 */
-        if (bottom > 0) cui_box(ui, .id = "bottompad", .width = CUI_FILL, .height = CUI_PX(bottom)) { }
     }
     afe_ui_file_area_end(ui, a, p);
 }
+
