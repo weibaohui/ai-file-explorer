@@ -82,12 +82,20 @@ typedef struct {
     cui_rect rects[AFE_MAX_TABS];
     uint8_t colors[AFE_MAX_TABS];
     int count, active;
+    float center;
+    bool show_active;
 } afe_strip_paint;
 
 static void paint_active_tab(cui_ctx *ui, cui_rect rect, void *user) {
-    const float *center = user;
-    cui_draw_rect(ui, (cui_rect){ *center - 20, rect.y, 40, rect.h },
-                  CUI_CORNERS(rect.h * 0.5f), cui_color_of(ui, CUI_COLOR_ACCENT));
+    const afe_strip_paint *d = user;
+    if (!d->show_active) return;
+    cui_rect mark = { d->center - 20, rect.y, 40, rect.h };
+    cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
+    int color = d->colors[d->active];
+    if (color)
+        cui_draw_rect_border(ui, mark, corners, tab_color(color), cui_color_of(ui, CUI_COLOR_FOREGROUND), 1);
+    else
+        cui_draw_rect(ui, mark, corners, cui_color_of(ui, CUI_COLOR_ACCENT));
 }
 
 static void paint_strip(cui_ctx *ui, cui_rect rect, void *user) {
@@ -98,11 +106,9 @@ static void paint_strip(cui_ctx *ui, cui_rect rect, void *user) {
         if (r.w < 8) { r.x = d->rects[i].x + 2; r.w = d->rects[i].w - 4; }   /* 窄标签页少留一点 */
         cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
         cui_color color = tab_color(d->colors[i]);
-        if (i == d->active)
-            cui_draw_rect_border(ui, r, corners, color, cui_color_of(ui, CUI_COLOR_FOREGROUND), 1);
-        else
-            cui_draw_rect(ui, r, corners, cui_alpha(color, 0.5f));
+        cui_draw_rect(ui, r, corners, cui_alpha(color, i == d->active ? 1.0f : 0.5f));
     }
+    paint_active_tab(ui, rect, user);
 }
 
 /* ------------------------------------------------------------------ */
@@ -167,18 +173,20 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
     }
 
     int sel = a->tab_active;
+    cui_rect active = d.rects[sel];
+    d.show_active = active.w > 0;
+    if (d.show_active)
+        d.center = cui_animate_spring(ui, cui_make_id(ui, "active-tab-center"),
+                                      active.x + active.w * 0.5f, 0.22f, 0);
     cui_doc_tabs_result r;
-    cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL) {
-        /* 画在文档标签控件顶部的留白内，色条、菜单锚点和标签的命中区域都还是原来的位置。 */
-        cui_rect active = d.rects[sel];
-        if (active.w > 0) {
-            float center = cui_animate_spring(ui, cui_make_id(ui, "active-tab-center"),
-                                             active.x + active.w * 0.5f, 0.22f, 0);
+    cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .justify = CUI_JUSTIFY_END) {
+        r = cui_doc_tabs(ui, "tabs", tabs, a->tab_count, &sel, .shortcuts = false);
+        /* 没有自定义色条时，把标记贴在标签底边，不占布局空间。 */
+        if (!any && d.show_active) {
             cui_push_disabled(ui, true);
-            cui_canvas(ui, "active-tab-mark", CUI_FILL, CUI_PX(3), paint_active_tab, &center, sizeof center);
+            cui_canvas(ui, "active-tab-mark", CUI_FILL, CUI_PX(3), paint_active_tab, &d, sizeof d);
             cui_pop_disabled(ui);
         }
-        r = cui_doc_tabs(ui, "tabs", tabs, a->tab_count, &sel, .shortcuts = false);
     }
 
     if (r.changed) afe_switch_tab(a, sel);
