@@ -703,6 +703,9 @@ printf 'theme = light\naccent = green\nanim = 1\nstatusbar = 0\n' > "$SANDBOX/se
 out=$(run palettechoose "$SRC" 220)
 check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
 check "$(sed -n 's/^theme_preset = //p' "$SANDBOX/settings.conf")" "sea-mist" "预设名字存进设置文件"
+if ! only_on palettechoose; then
+    printf 'theme_preset = sea-mist\n' >> "$SANDBOX/settings.conf"
+fi
 if only_on paletteedit; then
     (full_conf 59) >> "$SANDBOX/settings.conf"
 fi
@@ -710,16 +713,39 @@ out=$(run paletteedit "$SRC" 220)
 check "$(setting "$out" palette)" "海雾|111111" "从颜色选择器保存窗口背景"
 check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/theme-colors.conf")" "111111" "设置已满时仍能把覆盖存进独立配色文件"
 check "$(grep -c '^palette\.' "$SANDBOX/settings.conf")" "0" "自定义配色不占设置条目"
+if ! only_on paletteedit; then
+    printf 'palette.sea-mist.light = 111111\n' > "$SANDBOX/theme-colors.conf"
+fi
 out=$(run palettestart "$SRC" 90)
 check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义背景"
 out=$(run palettedark "$SRC" 120)
 check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预设的深色配色"
+if ! only_on palettedark && only_on palettelight; then
+    printf 'theme = dark\n' >> "$SANDBOX/settings.conf"
+fi
 out=$(run palettelight "$SRC" 120)
 check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
+if only_on palettedark && ! only_on palettelight; then
+    printf 'theme = light\n' >> "$SANDBOX/settings.conf"
+fi
 out=$(run palettereset "$SRC" 220)
 check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/theme-colors.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
 out=$(run palettedefault "$SRC" 120)
 check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
+if only_on paletteunreadable; then
+    printf 'theme = light\ntheme_preset = sea-mist\n' > "$SANDBOX/settings.conf"
+    printf 'palette.sea-mist.light = 245678\n' > "$SANDBOX/theme-colors.conf"
+    chmod 200 "$SANDBOX/theme-colors.conf"
+    if [ ! -r "$SANDBOX/theme-colors.conf" ]; then
+        out=$(run paletteunreadable "$SRC" 220)
+        check "$(note_of "$out")" "无法读取原有配色，颜色未保存" "读不到原配色时拒绝覆盖"
+        chmod 600 "$SANDBOX/theme-colors.conf"
+        check "$(cat "$SANDBOX/theme-colors.conf")" "palette.sea-mist.light = 245678" "原有配色完整保留"
+    else
+        chmod 600 "$SANDBOX/theme-colors.conf"
+        echo "  · 当前测试账号可读 0200 文件，跳过不可读配色场景"
+    fi
+fi
 make_src
 
 echo "配置文件放在个人文件夹下的 .FileExplorer 里；上一版的位置 ~/.ai-file-explorer/ 整个目录搬过来，更早的 ~/Library/Application Support/ai-file-explorer/ 按文件搬过来"

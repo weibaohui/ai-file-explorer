@@ -111,6 +111,7 @@ static void palette_key(char key[32], int preset, bool dark) {
 void afe_theme_palette_load(afe_app *a) {
     char path[AFE_PATH_MAX];
     afe_user_data_file("AFE_PALETTE_FILE", "theme-colors.conf", path, sizeof path);
+    a->theme_colors_loaded = false;
     FILE *fp = fopen(path, "r");
     if (!fp) {
         if (errno != ENOENT) return;
@@ -122,8 +123,10 @@ void afe_theme_palette_load(afe_app *a) {
                 snprintf(a->theme_colors[preset][dark], AFE_SET_VALUE_MAX, "%s", afe_settings_get(a, key));
             }
         }
+        a->theme_colors_loaded = true;
         return;
     }
+    char colors[AFE_THEME_PRESET_COUNT][2][AFE_SET_VALUE_MAX] = {{{0}}};
     char line[AFE_SET_VALUE_MAX + 64];
     while (fgets(line, sizeof line, fp)) {
         if (!strchr(line, '\n') && !feof(fp)) {
@@ -138,11 +141,15 @@ void afe_theme_palette_load(afe_app *a) {
                 char expected[32];
                 palette_key(expected, preset, dark);
                 if (!strcmp(key, expected))
-                    snprintf(a->theme_colors[preset][dark], AFE_SET_VALUE_MAX, "%s", value);
+                    snprintf(colors[preset][dark], AFE_SET_VALUE_MAX, "%s", value);
             }
         }
     }
-    fclose(fp);
+    bool read_ok = !ferror(fp);
+    if (fclose(fp) == 0 && read_ok) {
+        memcpy(a->theme_colors, colors, sizeof colors);
+        a->theme_colors_loaded = true;
+    }
 }
 
 static bool save_palette(const afe_app *a, int changed_preset, bool changed_dark, const char *value) {
@@ -182,6 +189,13 @@ bool afe_theme_color_is_custom(const afe_app *a, int slot) {
 
 bool afe_theme_set_color(afe_app *a, int slot, const cui_color *color) {
     if (slot < 0 || slot >= COLOR_COUNT || !a->ui) return false;
+    if (!a->theme_colors_loaded) {
+        afe_theme_palette_load(a);
+        if (!a->theme_colors_loaded) {
+            afe_note(a, "无法读取原有配色，颜色未保存", CUI_TONE_WARNING);
+            return false;
+        }
+    }
     int preset = afe_theme_preset(a);
     bool dark = cui_get_theme_mode(a->ui) == CUI_THEME_DARK;
     char *old = a->theme_colors[preset][dark];

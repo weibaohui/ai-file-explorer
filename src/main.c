@@ -2424,7 +2424,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 101 || frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 101);
     } else if (!strncmp(what, "palette", 7)) {
         bool choose = !strcmp(what, "palettechoose");
-        bool edit = !strcmp(what, "paletteedit");
+        bool edit = !strcmp(what, "paletteedit") || !strcmp(what, "paletteunreadable");
         bool reset = !strcmp(what, "palettereset");
         if (frame == 5) {
             if (choose || edit || reset) {

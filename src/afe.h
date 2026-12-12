@@ -487,6 +487,7 @@ typedef struct afe_app {
     afe_props props;                  /* 文件夹的「属性」面板 */
     afe_setting settings[AFE_SETTINGS_MAX];
     bool theme_pending;             /* 本帧绘制后应用明暗和基础主题色 */
+    bool theme_colors_loaded;       /* 配色文件读取成功或尚未创建时，才允许写入 */
     char theme_colors[AFE_THEME_PRESET_COUNT][2][AFE_SET_VALUE_MAX];
     int setting_count;
     unsigned term_found;              /* terminal.c 的检测结果的位图，每一位对应 afe_terminals 的一项 */
