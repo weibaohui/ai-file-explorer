@@ -88,7 +88,8 @@ if(AFE_ENABLE_AI)
     src/ai/ai_core.c
     src/ui_ai_menu.c
     src/ui_ai_panel.c
-    src/ui_ai_settings.c)
+    src/ui_ai_settings.c
+    src/ui_ai_menus.c)
   add_subdirectory(third_party/yyjson)
   list(APPEND AFE_LIBS yyjson)
   if(APPLE)

@@ -146,8 +146,25 @@ typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI
 enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1 };
 
 typedef struct {
+    char id[64];                   /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
+    char slug[64];                 /* 所在文件夹名 */
+    char name[64];                 /* 显示名称（meta.json 的 name）*/
+    char desc[160];                /* 描述（meta.json 的 description）*/
+    char version[24];              /* 版本（meta.json 的 version）*/
+    char author[48];               /* 作者（meta.json 的 author）*/
+    bool default_enabled;          /* meta.json 的 enabled（缺省 true）*/
+    bool enabled;                  /* 结合用户设置后的当前是否启用 */
+    bool valid;                    /* meta.json 合法且 skills/ 目录存在 */
+    char err[96];                  /* 无效时的错误提示 */
+    int skill_count;               /* 该包下加载的技能数 */
+} afe_ai_pack;
+
+typedef struct {
     char name[64];                 /* 菜单文案（manifest 的 name）*/
     char slug[64];                 /* 技能的文件夹名 */
+    int pack_idx;                  /* 所属技能包下标（-1 表示散装单技能）*/
+    bool default_enabled;          /* manifest 的 enabled（缺省 true）*/
+    bool enabled;                  /* 当前是否启用 */
     char accept[8][16];            /* 适用扩展名（小写、不带点；"*" 是任意文件）*/
     int accept_n;
     bool top;                      /* manifest 的 position：top 排在「智能重命名」前面，默认排后面 */
@@ -177,9 +194,11 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */
     cui_rect dbg_sec;              /* 自测：那一栏上一帧的矩形 */
     afe_job *ping;  bool ping_ok;  char ping_msg[192];   /* 「测试连接」 */
-    /* 声明式技能（ai_skill.c）：skills 文件夹里的 manifest.json + SKILL.md，
-     * 级联菜单打开时重扫一遍，放进去新技能菜单立刻就有 */
-    afe_ai_skill skills[12];       /* 加载好的技能，最多 12 个 */
+    /* 声明式技能（ai_skill.c）：支持技能包（meta.json + skills/）与散装单技能（manifest.json + SKILL.md），
+     * 级联菜单打开或设置里点重新扫描时扫描，放进去新技能包菜单立刻就有 */
+    afe_ai_pack packs[16];         /* 识别到的技能包，最多 16 个 */
+    int pack_n;
+    afe_ai_skill skills[32];       /* 加载好的技能，最多 32 个 */
     int skill_n;                   /* 加载了几个 */
     afe_job *skill_job;            /* 正在后台转换的那个（一次一个）*/
     bool skills_scanned;           /* 这一次级联打开已经扫过 skills 文件夹（关掉就清，下次再扫）*/
@@ -196,6 +215,7 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     cui_rect dbg_test;             /* 设置框里的「测试连接」*/
     cui_rect dbg_switch;           /* 设置框里的「启用 AI 功能」*/
     cui_rect dbg_url;              /* 设置框里的接口地址 */
+    cui_rect dbg_pack_sw[4];       /* 设置框「AI 菜单」里前 4 个包开关的矩形 */
 };
 
 /* ------------------------------------------------------------------ */
@@ -245,11 +265,16 @@ typedef struct afe_ai_row {
 /* ------------------------------------------------------------------ */
 
 void afe_skills_rescan(afe_app *a);               /* 重新扫 skills 文件夹（级联菜单每次打开都扫）*/
+bool afe_skills_dir_path(char *out, size_t cap);  /* 扩展目录路径（~/.FileExplorer/skills 或 AFE_SKILLS_DIR）*/
 int afe_skills_count(const afe_app *a);
+int afe_skills_enabled_count(const afe_app *a);
+bool afe_skills_enabled(const afe_app *a, int i);
 const char *afe_skills_name(const afe_app *a, int i);
 bool afe_skills_top(const afe_app *a, int i);
 bool afe_skills_accepts(const afe_app *a, int i, const char *ext);   /* ext：小写、不带点 */
 bool afe_skills_accept_name(const afe_app *a, int i, const char *name);   /* 按文件名查它的扩展名再问 */
+void afe_pack_set_enabled(afe_app *a, int pack_idx, bool on);
+void afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on);
 void afe_skill_run(afe_app *a, int i);            /* 点了菜单项：后台把选中的文件转成 .md */
 void afe_skill_release(afe_app *a);               /* 退出收尾：把没跑完的转换任务叫停 */
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,

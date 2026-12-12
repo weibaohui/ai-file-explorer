@@ -30,12 +30,14 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item);
 /* 设置框里的「AI」那一栏；设置框刚打开的时候调一次 afe_ai_settings_open，把存着的值抄进输入框 */
 void afe_ai_settings(cui_ctx *ui, afe_app *a);
 void afe_ai_settings_open(afe_app *a);
-/* 设置框马上要打开了：让它画出来以后滚到 AI 那一栏（那一栏排在最后）*/
+/* 设置框马上要打开了：切到左边的「AI」那一栏（以前是滚到最后）*/
 void afe_ai_settings_scroll_to(afe_app *a);
 /* 标题栏里 AI 按钮上一帧的矩形（没画出来高为 0）：afe_title_blank 判断哪一块不是空白处要用 */
 cui_rect afe_ai_button_rect(const afe_app *a);
-/* 设置框刚画出来的时候调：从右键菜单的「AI 设置…」进来的话，把排在最后的 AI 那一栏滚进可见范围 */
+/* 设置框刚画出来的时候调：从右键菜单的「AI 设置…」进来的话，切到「AI」那一栏 */
 void afe_ai_settings_reveal(cui_ctx *ui, afe_app *a);
+/* 设置框「AI 菜单」那一栏：列出识别到的技能包，开关、打开目录、重新扫描 */
+void afe_ai_menus_settings(cui_ctx *ui, afe_app *a);
 
 bool afe_ai_busy(const afe_app *a);                   /* 有任务正在改盘上的文件：这时候不能走、不能再开一个 */
 void afe_ai_dump(const afe_app *a);                   /* 自测的转储：SET ai… 和 AIOP 行 */

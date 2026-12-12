@@ -66,19 +66,11 @@ void afe_ai_settings_open(afe_app *a) {
 }
 
 void afe_ai_settings_scroll_to(afe_app *a) {
-    if (a->ai) a->ai->reveal = true;
+    a->set_tab = AFE_SET_TAB_AI;
 }
 
 void afe_ai_settings_reveal(cui_ctx *ui, afe_app *a) {
-    afe_ai *ai = a->ai;
-    if (!ai || !ai->reveal) return;
-    if (ai->dbg_sec.h <= 0) return;               /* 上一帧还没画到那一栏：等画到了再滚 */
-    /* 设置框自己的滚动区（setbody）以外，有的 CUI 版本还给对话框的内容套了一层滚动区（#dialog-body）：
-     * 那时候装不下是外层在滚，setbody 的高度就是内容自己的高度，滚不动。两层都叫一声——
-     * 没有这一层、或者滚不动的那层，什么都不做 */
-    cui_scroll_reveal(ui, "setbody", ai->sec_id);
-    cui_scroll_reveal(ui, "#dialog-body", ai->sec_id);
-    ai->reveal = false;
+    (void)ui; (void)a;
 }
 
 void afe_ai_settings(cui_ctx *ui, afe_app *a) {
@@ -88,20 +80,18 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
     afe_ai_cfg c;
     afe_ai_cfg_load(a, &c);
 
-    /* 这一栏最底下那一行（「测试连接」）的编号和矩形：reveal 按它算滚到哪儿。编号要在进到这一行以前算
-     * （行里面的编号多套着一层），矩形是上一帧的 */
     ai->sec_id = cui_make_id(ui, "aitest");
     ai->dbg_sec = (cui_rect){ 0, 0, 0, 0 };
-    cui_box(ui, .height = CUI_PX(8));
-    cui_label(ui, "AI");
+    cui_label(ui, "AI 接口");
 
     bool on = c.enabled;
     if (cui_switch(ui, "启用 AI 功能", &on))
         afe_settings_set(a, "ai.enabled", on ? "1" : "");
     ai->dbg_switch = cui_get_rect(ui, cui_last_id(ui));    /* 上一帧的矩形（自测要去点它）*/
-    if (ai->skill_n) {                                /* 声明式技能：装了几个就说几个，没有就不提 */
+    int enabled_sk = afe_skills_enabled_count(a);
+    if (enabled_sk > 0) {                             /* 声明式技能：启用的有几个就说几个，没有就不提 */
         char sk[96];
-        snprintf(sk, sizeof sk, "已加载 %d 个技能（skills 文件夹里，一个技能一个子文件夹）", ai->skill_n);
+        snprintf(sk, sizeof sk, "已启用 %d 个 AI 菜单（可在左侧「AI 菜单」管理）", enabled_sk);
         cui_text(ui, sk, .size = 12, .color = CUI_COLOR_TEXT_MUTED);
     }
 

@@ -171,9 +171,24 @@ AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只�
 （重开程序以后那一趟的撤销就没有了）；改名这一版只会改名，不会整理文件夹；正文也不读整篇——勾了「附带文本文件的开头」
 也只读前 1 KB（技能那一路才读正文，最多 256 KB）。这些等这一版用过了再做。
 
-## 声明式技能
+## 声明式技能与 AI 菜单包
 
-skills 文件夹（`~/.FileExplorer/skills/`）里一个技能一个子文件夹：`manifest.json` 描述它，`SKILL.md` 是发给模型的
+在 `~/.FileExplorer/skills/` 中既可以放**技能包**（推荐，方便整套分发与管理），也兼容直接放**独立技能**：
+
+- **技能包**：一个子文件夹内包含 `meta.json` 与 `skills/` 目录：
+  ```
+  ~/.FileExplorer/skills/<包名>/
+  ├── meta.json
+  └── skills/
+      └── <技能名>/
+          ├── manifest.json
+          └── SKILL.md
+  ```
+  `meta.json` 示例：`{"id":"office-pack","name":"办公文档工具","description":"常用文档处理菜单","version":"1.0.0","author":"...","enabled":true}`（`id`、`description`、`version`、`author`、`enabled` 均为可选）。
+  可在「设置 → AI 菜单」中查看已识别的技能包、单独启用/禁用、打开扩展目录或重新扫描。
+- **独立技能**：直接在 `~/.FileExplorer/skills/<技能名>/` 下放置 `manifest.json` + `SKILL.md`。
+
+每个技能目录下的 `manifest.json` 描述它，`SKILL.md` 是发给模型的
 任务说明（当 system 消息）。`manifest.json` 必填的只有 `name`（菜单文案）和 `accept`（适用的扩展名数组，`"*"` 是任意文件，
 不写也当任意文件都能用）；`position` 写 `"top"` 排在「智能重命名」前面，不写排后面。选中的是单个文件、扩展名对得上，
 右键「AI 智能操作」的级联菜单里就有这一项；点下去在后台把文件交给模型，界面照常走。
