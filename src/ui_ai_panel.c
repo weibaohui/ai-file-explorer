@@ -11,6 +11,9 @@
  *   EXECUTING 进度，能叫停（叫停是后面的不做，改过的留着，能撤销）
  *   做完了    结果逐条列出来，能撤销、能收起
  *
+ * 没有任务、但挂着技能的结果（output=panel 的技能，比如「总结文件内容」）：整页 Markdown
+ * 渲染模型的回答，底下「复制」「完成」。任务还在的时候任务优先，收了再显示它。
+ *
  * 没有转圈的动画：进度条只画已经问完的批次、已经改完的项数，数字不变它就不动。
  */
 #include "ai/ai_internal.h"
@@ -26,11 +29,11 @@ static bool is_result(int state) {
     return state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
 }
 
-static void panel_header(cui_ctx *ui, afe_app *a, bool busy) {
+static void panel_header(cui_ctx *ui, afe_app *a, const char *title, bool busy) {
     cui_row(ui, .width = CUI_FILL, .pad_left = 14, .pad_right = 10, .pad_top = 10, .pad_bottom = 8, .gap = 8,
             .align = CUI_ALIGN_CENTER) {
         cui_icon(ui, CUI_ICON_SPARKLES, 16, CUI_COLOR_ACCENT);
-        cui_label(ui, "智能重命名");
+        cui_label(ui, title);
         cui_spacer(ui);
         if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .disabled = busy,
                             .tooltip = busy ? "改完才能收起" : "收起"))
@@ -330,6 +333,36 @@ void afe_ai_panel_toggle(afe_app *a) {
 }
 
 /* ------------------------------------------------------------------ */
+/* 技能的结果（output=panel）：Markdown 渲染，能复制、能收               */
+/* ------------------------------------------------------------------ */
+static void screen_skill_result(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    afe_ai_result *res = ai->result;
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 12, .pad_top = 12) {
+        cui_scroll(ui, .id = "airesult", .width = CUI_FILL, .height = CUI_FILL, .gap = 10) {
+            cui_card(ui, .width = CUI_FILL, .pad = 12) {
+                cui_label(ui, res->skill);
+                cui_text(ui, res->src, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            }
+            (void)cui_markdown(ui, "airesultmd", res->text);
+        }
+    }
+    cui_separator(ui);
+    cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .pad_bottom = 12, .gap = 8) {
+        if (cui_button(ui, "复制", .icon = CUI_ICON_COPY, .full_width = true)) {
+            if (afe_native_clipboard_set(res->text)) afe_note(a, "已复制到剪贴板", CUI_TONE_SUCCESS);
+            else afe_note(a, "复制不进剪贴板", CUI_TONE_DANGER);
+        }
+        ai->dbg_copy = cui_get_rect(ui, cui_make_id(ui, "复制"));
+        if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .full_width = true)) {
+            afe_ai_result_release(a);              /* 和任务屏的「完成」一样：清掉、面板也收起 */
+            ai->panel = false;
+        }
+        ai->dbg_result_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
+    }
+}
+
+/* ------------------------------------------------------------------ */
 /* 整块面板                                                            */
 /* ------------------------------------------------------------------ */
 void afe_ai_panel(cui_ctx *ui, afe_app *a) {
@@ -341,11 +374,13 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
     float w = AFE_MIN(360.0f, AFE_MAX(280.0f, vp.x * 0.27f));   /* 窗口窄的时候窄一点，给文件区域留地方 */
 
     ai->dbg_chk = ai->dbg_edit = ai->dbg_start = ai->dbg_confirm = ai->dbg_reset = ai->dbg_cancel = ai->dbg_undo =
-        ai->dbg_done = ai->dbg_text = (cui_rect){ 0, 0, 0, 0 };
+        ai->dbg_done = ai->dbg_text = ai->dbg_copy = ai->dbg_result_done = (cui_rect){ 0, 0, 0, 0 };
 
     cui_separator(ui);                             /* 和文件区域之间的一道线，同侧栏那一道 */
     cui_column(ui, .id = "aipanel", .width = CUI_PX(w), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
-        panel_header(ui, a, state == AFE_AI_EXECUTING);
+        panel_header(ui, a,
+                     t ? "智能重命名" : ai->result ? ai->result->skill : "AI 智能操作",
+                     state == AFE_AI_EXECUTING);
         cui_separator(ui);
 
         if (listing) {
@@ -363,6 +398,8 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
             }
             if (state == AFE_AI_REVIEWING) footer_review(ui, a);
             else footer_result(ui, a);
+        } else if (!t && ai->result) {
+            screen_skill_result(ui, a);            /* 技能的回答（output=panel）：任务优先，任务收了再显示它 */
         } else {
             cui_scroll(ui, .id = "aibody", .width = CUI_FILL, .height = CUI_FILL, .pad = 12, .gap = 10) {
                 if (!t) screen_hint(ui, a);

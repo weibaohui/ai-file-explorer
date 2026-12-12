@@ -1,0 +1,1 @@
+{"name":"识别图片内容","accept":["png","jpg","jpeg","gif","webp","bmp"],"position":"top","input":"image","output":"panel"}

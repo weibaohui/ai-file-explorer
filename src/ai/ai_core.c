@@ -26,6 +26,7 @@ void afe_ai_release(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
     afe_skill_release(a);             /* 技能的转换任务一并叫停 */
+    afe_ai_result_release(a);         /* 面板上挂着的技能结果也放掉 */
     /* 还在跑的叫停。进程都要退出了，它们的收尾不会再跑：请求、任务连同它们各一份的拷贝就不放了。
      * 改名改到一半的那一个：等它把手上的这一项做完、操作记录跟上再走（最多等两秒） */
     if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }
@@ -76,6 +77,7 @@ void afe_ai_dump(const afe_app *a) {
     set_str("ai.host", url_ok ? host : "!");
     set_int("ai.keylen", c.key[0] ? (long)strlen(c.key) : 0);
     set_int("ai.panel", ai->panel);
+    set_int("ai.result", ai->result ? 1 : 0);         /* 面板上挂着技能结果（output=panel 的回答）*/
     set_int("ai.ping", ai->ping ? 1 : ai->ping_ok ? 2 : 3);   /* 1 在测，2 上一次测通了，3 上一次没测通 */
     set_str("ai.pingmsg", ai->ping_msg);
     set_int("ai.menurow", ai->dbg_row.h > 0);
@@ -88,7 +90,10 @@ void afe_ai_dump(const afe_app *a) {
     for (int i = 0; i < ai->skill_n; i++) {
         char key[24], val[32];
         snprintf(key, sizeof key, "ai.skillout%d", i);
-        set_str(key, ai->skills[i].out_mode == AFE_SKILL_OUT_CLIPBOARD ? "clipboard" : "sibling");
+        set_str(key, ai->skills[i].out_mode == AFE_SKILL_OUT_CLIPBOARD ? "clipboard"
+                    : ai->skills[i].out_mode == AFE_SKILL_OUT_PANEL ? "panel" : "sibling");
+        snprintf(key, sizeof key, "ai.skillin%d", i);
+        set_str(key, ai->skills[i].in_image ? "image" : "text");
         snprintf(key, sizeof key, "ai.skillutpl%d", i);
         size_t un = strlen(ai->skills[i].user_tpl);
         snprintf(val, sizeof val, un ? "%zu" : "-", un);

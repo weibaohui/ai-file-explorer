@@ -4,8 +4,9 @@
  * 级联菜单的做法同「打开方式 ›」（ui_openwith.c）：弹出层挂在那一项前面一个零尺寸的画布上，
  * 鼠标停上去就展开，挪到别的项上满两帧才收起，按 Esc 只收起它。
  *
- * 第一版只有一件事：「智能重命名…」。指导里的后几个阶段（分析目录结构、整理目录、查重……）
- * 以后都往这里加，所以先做成一个级联菜单。
+ * 第一版只有一件事：「智能重命名…」。现在它是 skills 文件夹里 kind="rename" 的任务型技能
+ * （SKILL.md 就是发给模型的 system 契约），和一段话的普通技能混在同一个级联菜单里；
+ * 别的 AI 功能以后也照这个样子往这里加。
  *
  * AI 没启用、没填密钥、选中里没有能改名的项：这一项灰着就够了，不另写解释。
  */
@@ -15,7 +16,6 @@
 #include <string.h>
 
 #define AI_LABEL    "AI 智能操作"
-#define AI_RENAME   "智能重命名…"
 #define AI_SETTINGS "AI 设置…"
 
 static bool in_rect(cui_rect r, cui_vec2 m) {
@@ -42,10 +42,10 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     const char *why = NULL;
     if (afe_ai_busy(a)) why = "AI 正在改名字";
     else if (!afe_ai_ready(a)) why = "还没有启用 AI";
-    else if (files == 0) why = "没有能改名的项目";
     ai->menu_drawn = true;
-    ai->ready = why == NULL;                      /* 自测的转储要看：这一项能不能点、为什么 */
-    snprintf(ai->hint, sizeof ai->hint, "%s", why ? why : "");
+    /* 「智能重命名」现在是 kind=rename 的技能：能点 = 全局没拦、且选中里真有能改名的项 */
+    ai->ready = why == NULL && files > 0;
+    snprintf(ai->hint, sizeof ai->hint, "%s", why ? why : files > 0 ? "" : "没有能改名的项目");
 
     /* 菜单是刚打开的（或者隔了几帧才又画到这一项）：上次留下的状态都不要 */
     uint64_t frame = cui_frame_count(ui);
@@ -95,7 +95,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     afe_skills_rescan(a);
     bool one_file = p->sel.count == 1 && !p->dir.items[item].is_dir && !p->dir.items[item].is_link;
     const char *iname = afe_entry_name(&p->dir, item);
-    bool pick = false;
+    bool seen = false;                            /* 这一帧画没画过「智能重命名」这一项（转储 ai.menuitem）*/
     int shown = 0;
     cui_rect first = { 0, 0, 0, 0 };                 /* 这一帧显示的第一个菜单项（顶技能排最前时是它）*/
     ai->dbg_skill_n = 0;
@@ -103,18 +103,27 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         for (int i = 0; i < afe_skills_count(a); i++) {
             if (!afe_skills_enabled(a, i)) continue;
             if (afe_skills_top(a, i) != (pass == 0)) continue;
-            if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
-            bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
-            cui_rect r = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
+            cui_rect r = { 0, 0, 0, 0 };
+            if (ai->skills[i].is_rename) {
+                /* 任务型的（智能重命名）：对「选中 ≥1」显示（替身不算），不按扩展名过滤 */
+                if (files == 0) continue;
+                char rlabel[72];
+                snprintf(rlabel, sizeof rlabel, "%s…", afe_skills_name(a, i));
+                bool rp = cui_menu_item(ui, rlabel, .icon = CUI_ICON_PENCIL, .disabled = why != NULL);
+                r = cui_get_rect(ui, cui_make_id(ui, rlabel));
+                if (!seen) { ai->dbg_item = r; seen = true; }
+                if (rp) { ai->open = false; afe_skill_run(a, i); }
+            } else {
+                /* 一段话的技能：只对选中的单个文件显示（按扩展名适用）*/
+                if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
+                bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
+                r = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
+                if (sk_pick) { ai->open = false; afe_skill_run(a, i); }
+            }
             if (first.w <= 0) first = r;
             if (shown < 4) ai->dbg_skill[shown] = r;
             if (shown < 4) ai->dbg_skill_n = shown + 1;
             shown++;
-            if (sk_pick) { ai->open = false; afe_skill_run(a, i); }
-        }
-        if (pass == 0) {
-            pick = cui_menu_item(ui, AI_RENAME, .icon = CUI_ICON_PENCIL, .disabled = why != NULL);
-            ai->dbg_item = cui_get_rect(ui, cui_make_id(ui, AI_RENAME));
         }
     }
     cui_menu_separator(ui);
@@ -126,10 +135,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     if (first.w > 0 && s.w > 0)                                  /* 第一个菜单项到「AI 设置」：鼠标在里面就不收起 */
         ai->box = (cui_rect){ first.x - 8, first.y - 6, first.w + 16, (s.y + s.h) - first.y + 12 };
 
-    if (pick) {
-        ai->open = false;
-        afe_ai_task_begin(a, p);        /* 只是读选中的项目、建清单，不改列表：可以当场做 */
-    } else if (setup) {
+    if (setup) {
         ai->open = false;
         a->pend_kind = AFE_PEND_AI_SETTINGS;   /* 菜单收起的这几帧里设置框还没画：留到下一帧开头 */
     }

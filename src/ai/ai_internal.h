@@ -56,6 +56,10 @@ int  afe_ai_timeout(void);                                     /* 一次请求�
  * 出错时 err 里是给用户看的一句话，已经把密钥从服务端的原话里抹掉 */
 bool afe_ai_chat(const afe_ai_cfg *c, const char *system, const char *user, int max_tokens,
                  const volatile int *cancel, char **text, char *err, size_t errcap);
+/* 同上，多带一张图片（data URL，data:image/png;base64,… 那种）：content 用数组那套发出去。
+ * 技能的 input=image 走这一个；不带图的一律走 afe_ai_chat */
+bool afe_ai_chat_image(const afe_ai_cfg *c, const char *system, const char *user, const char *image,
+                       int max_tokens, const volatile int *cancel, char **text, char *err, size_t errcap);
 /* 「测试连接」：同一次最短的对话。成功时 err 是空的 */
 bool afe_ai_ping(const afe_ai_cfg *c, const volatile int *cancel, char *err, size_t errcap);
 
@@ -124,6 +128,8 @@ typedef struct afe_ai_task {
     uint64_t seq;                  /* 每建一个任务加一：后台回来时靠它认任务（放掉以后的内存会被重新分配，指针会对不上）*/
     char id[48];                   /* 操作记录的文件名用它 */
     char root[AFE_PATH_MAX];       /* 这些文件所在的文件夹 */
+    char system[8192];             /* 发给模型的 system 提示词：kind=rename 的技能把它写成 SKILL.md。
+                                    * 空着用内置的那份契约（老入口、自测直接 begin 的场景）*/
     int state;
     int strategy;  char project[64];  bool send_text;   /* 用户选的 */
     afe_ai_file *files;  int n;
@@ -142,8 +148,16 @@ typedef struct afe_ai_task {
 typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI_REASON_MAX]; } afe_ai_sugg;
 
 /* 技能回答的去向（manifest 的 output）：缺省按 sibling 处理——落成源文件旁边的「原名.md」；
- * clipboard 是只复制进剪贴板，不落盘。写了别的值也按 sibling */
-enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1 };
+ * clipboard 是只复制进剪贴板，不落盘；panel 是挂进右边的 AI 面板（Markdown 渲染，能复制）。
+ * 写了别的值也按 sibling */
+enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1, AFE_SKILL_OUT_PANEL = 2 };
+
+/* 挂在面板上的技能结果（最新的一次顶掉上一次）。text 是 malloc 的回答 */
+typedef struct afe_ai_result {
+    char skill[64];                /* 哪个技能出的（manifest 的 name，面板标题用它）*/
+    char src[AFE_NAME_MAX];        /* 源文件的名字 */
+    char *text;
+} afe_ai_result;
 
 typedef struct {
     char id[AFE_NAME_MAX];         /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
@@ -173,10 +187,16 @@ typedef struct {
                                     * {{content}} 换成值，认不得的原样保留。空串是没写：照旧用拼好的
                                     * 默认消息，老技能的行为一个字不变 */
     int out_mode;                  /* manifest 的 output：AFE_SKILL_OUT_*，缺省（和别的值）落盘 */
+    bool in_image;                 /* manifest 的 input："image" 是把选中的文件当图片发给模型
+                                    * （base64 附在请求里）；没写（或别的值）走正文那一路 */
+    bool is_rename;                /* manifest 的 kind："rename" 是任务型技能——回答不走「一段话」，
+                                    * 走重命名方案的全套（清单、面板逐条确认、操作记录、撤销）。
+                                    * SKILL.md 是发给模型的 system 提示词；菜单项对「选中 ≥1」显示 */
 } afe_ai_skill;
 
 struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
+    afe_ai_result *result;         /* 面板上挂着的技能结果（output=panel；最新的顶掉旧的）*/
     afe_ai_task *task;             /* 现在这个任务；NULL 没有 */
     afe_job *job;                  /* 正在给它干活的后台任务 */
     int opt_strategy;  char opt_project[64];  bool opt_text;   /* 开始分析那一屏里选的 */
@@ -205,6 +225,7 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     /* 自测：上一帧各块的矩形（高为 0 是这一帧没画出来）*/
     cui_rect dbg_btn;              /* 标题栏里的 AI 按钮 */
     cui_rect dbg_start, dbg_confirm, dbg_undo, dbg_reset, dbg_cancel, dbg_done;   /* 面板里的几个按钮 */
+    cui_rect dbg_copy, dbg_result_done;   /* 结果屏的「复制」「完成」 */
     cui_rect dbg_text;              /* 「附带文本文件的开头」那个勾选框 */
     cui_rect dbg_chk, dbg_edit;    /* 方案里第一行的勾选框、新名字的输入框（上一帧的矩形）*/
     cui_id dbg_chk0;               /* 那个勾选框的编号（画完它以后才知道）*/
@@ -277,6 +298,7 @@ bool afe_pack_set_enabled(afe_app *a, int pack_idx, bool on);
 bool afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on);
 void afe_skill_run(afe_app *a, int i);            /* 点了菜单项：后台把选中的文件转成 .md */
 void afe_skill_release(afe_app *a);               /* 退出收尾：把没跑完的转换任务叫停 */
+void afe_ai_result_release(afe_app *a);           /* 放掉面板上挂着的技能结果（换新、完成、退出）*/
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
                          char *file_out, size_t cap, char *err, size_t errcap);
 bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
