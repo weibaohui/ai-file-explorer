@@ -84,14 +84,24 @@ typedef struct {
     int count, active;
 } afe_strip_paint;
 
+static void paint_active_tab(cui_ctx *ui, cui_rect rect, void *user) {
+    const float *center = user;
+    cui_draw_rect(ui, (cui_rect){ *center - 20, rect.y, 40, rect.h },
+                  CUI_CORNERS(rect.h * 0.5f), cui_color_of(ui, CUI_COLOR_ACCENT));
+}
+
 static void paint_strip(cui_ctx *ui, cui_rect rect, void *user) {
     const afe_strip_paint *d = user;
     for (int i = 0; i < d->count; i++) {
         if (!d->colors[i] || d->rects[i].w <= 0) continue;
         cui_rect r = { d->rects[i].x + 12, rect.y, d->rects[i].w - 24, rect.h };
         if (r.w < 8) { r.x = d->rects[i].x + 2; r.w = d->rects[i].w - 4; }   /* 窄标签页少留一点 */
-        cui_draw_rect(ui, r, CUI_CORNERS(rect.h * 0.5f),
-                      cui_alpha(tab_color(d->colors[i]), i == d->active ? 1.0f : 0.5f));
+        cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
+        cui_color color = tab_color(d->colors[i]);
+        if (i == d->active)
+            cui_draw_rect_border(ui, r, corners, color, cui_color_of(ui, CUI_COLOR_FOREGROUND), 1);
+        else
+            cui_draw_rect(ui, r, corners, cui_alpha(color, 0.5f));
     }
 }
 
@@ -142,9 +152,6 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
         tabs[i].tooltip = a->tabs[i].dir.path;
         tabs[i].dirty = false;
     }
-    int sel = a->tab_active;
-    cui_doc_tabs_result r = cui_doc_tabs(ui, "tabs", tabs, a->tab_count, &sel, .shortcuts = false);
-
     /* 矩形要在动数组之前记：它是按"上一帧的标题"存的，一挪位置，标题里的序号就变了。
      * 色条这一帧要用的颜色也一起先记下来 */
     afe_strip_paint d;
@@ -157,6 +164,21 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
         d.rects[i] = a->tab_rects[i];
         d.colors[i] = a->tabs[i].color;
         any |= a->tabs[i].color != 0;
+    }
+
+    int sel = a->tab_active;
+    cui_doc_tabs_result r;
+    cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL) {
+        /* 画在文档标签控件顶部的留白内，色条、菜单锚点和标签的命中区域都还是原来的位置。 */
+        cui_rect active = d.rects[sel];
+        if (active.w > 0) {
+            float center = cui_animate_spring(ui, cui_make_id(ui, "active-tab-center"),
+                                             active.x + active.w * 0.5f, 0.22f, 0);
+            cui_push_disabled(ui, true);
+            cui_canvas(ui, "active-tab-mark", CUI_FILL, CUI_PX(3), paint_active_tab, &center, sizeof center);
+            cui_pop_disabled(ui);
+        }
+        r = cui_doc_tabs(ui, "tabs", tabs, a->tab_count, &sel, .shortcuts = false);
     }
 
     if (r.changed) afe_switch_tab(a, sel);
