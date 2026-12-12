@@ -4,6 +4,7 @@
 # 被忽略的东西都还在磁盘上，用 git status --ignored 能看到。
 /*
 !/.gitignore
+!/AGENTS.md
 !/README.md
 !/CMakeLists.txt
 !/build.sh
