@@ -158,9 +158,9 @@ static void sidebar_section(cui_ctx *ui, afe_app *a) {
     }
 }
 
-static void nav_tab(cui_ctx *ui, afe_app *a, int tab, const char *label, const char *icon) {
-    if (cui_nav_item(ui, label, .icon = icon, .selected = a->set_tab == tab, .group = "setnav"))
-        a->set_tab = tab;
+static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
+    if (cui_list_item(ui, label, .icon = icon, .selected = a->set_tab == tab))
+        *next_tab = tab;
     if (a->selftest && tab >= 0 && tab < 7)
         a->dbg_set_tab[tab] = cui_get_rect(ui, cui_last_id(ui));
 }
@@ -172,21 +172,22 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
     if (!a->ai && (a->set_tab == AFE_SET_TAB_AI || a->set_tab == AFE_SET_TAB_AI_MENUS))
         a->set_tab = AFE_SET_TAB_GENERAL;
 
+    int next_tab = a->set_tab;
     cui_dialog(ui, "设置", &a->dlg_settings, .width = 660) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_PX(350), .gap = 12) {
             /* 左侧竖向 Tabs 导航栏 */
             cui_column(ui, .width = CUI_PX(144), .height = CUI_FILL, .gap = 2) {
-                nav_tab(ui, a, AFE_SET_TAB_GENERAL,    "通用",     CUI_ICON_SLIDERS_HORIZONTAL);
-                nav_tab(ui, a, AFE_SET_TAB_APPEARANCE, "外观",     CUI_ICON_SUN);
-                nav_tab(ui, a, AFE_SET_TAB_TERMINAL,   "终端",     CUI_ICON_TERMINAL);
-                nav_tab(ui, a, AFE_SET_TAB_OPENWITH,   "打开方式", CUI_ICON_EXTERNAL_LINK);
-                nav_tab(ui, a, AFE_SET_TAB_SIDEBAR,    "侧栏",     CUI_ICON_PANEL_LEFT);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_GENERAL,    "通用",     CUI_ICON_SLIDERS_HORIZONTAL);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_APPEARANCE, "外观",     CUI_ICON_SUN);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_TERMINAL,   "终端",     CUI_ICON_TERMINAL);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_OPENWITH,   "打开方式", CUI_ICON_EXTERNAL_LINK);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_SIDEBAR,    "侧栏",     CUI_ICON_PANEL_LEFT);
                 if (a->ai) {
                     cui_box(ui, .height = CUI_PX(4));
                     cui_separator(ui);
                     cui_box(ui, .height = CUI_PX(4));
-                    nav_tab(ui, a, AFE_SET_TAB_AI,       "AI 接口",  CUI_ICON_SPARKLES);
-                    nav_tab(ui, a, AFE_SET_TAB_AI_MENUS, "AI 菜单",  CUI_ICON_PACKAGE);
+                    nav_tab(ui, a, &next_tab, AFE_SET_TAB_AI,       "AI 接口",  CUI_ICON_SPARKLES);
+                    nav_tab(ui, a, &next_tab, AFE_SET_TAB_AI_MENUS, "AI 菜单",  CUI_ICON_PACKAGE);
                 }
             }
 
@@ -216,5 +217,11 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
         cui_dialog_footer(ui) {
             if (cui_button(ui, "好", .variant = CUI_BUTTON_PRIMARY)) a->dlg_settings = false;
         }
+    }
+
+    /* 当前帧的导航和内容共用同一个页签，点击结果留给下一帧。 */
+    if (next_tab != a->set_tab) {
+        a->set_tab = next_tab;
+        cui_request_redraw(ui);
     }
 }
