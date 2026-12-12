@@ -220,10 +220,10 @@ static void selftest_make_media(const char *dir) {
 static void print_rect(const char *name, cui_rect r) { printf("SET %s=%.0f %.0f %.0f %.0f\n", name, r.x, r.y, r.w, r.h); }
 
 /* 自测：在标题栏那一行上的几个地方各按一下鼠标，记下哪些算空白处（该拖窗口的）。
- * 从低位到高位：红黄绿按钮底下、工具栏上、过滤框上、设置按钮上、过滤框和设置按钮之间、
- * 这一行的最右边、这一行的下面（标签栏）、最左边、红黄绿按钮组中央 */
+ * 从低位到高位：红黄绿按钮底下、工具栏上、文件名过滤框上、设置按钮上、过滤框和漏斗按钮之间、
+ * 这一行的最右边、这一行的下面（标签栏）、最左边、红黄绿按钮组中央、漏斗按钮上 */
 static void selftest_title_hits(afe_app *a) {
-    cui_rect r = a->title.row, tools = a->title.tools, s = a->title.search, g = a->title.gear;
+    cui_rect r = a->title.row, tools = a->title.tools, s = a->title.search, f = a->title.filter, g = a->title.gear;
     cui_rect lights;
     bool has_lights = afe_native_lights(&lights);
     float mid = r.y + r.h * 0.5f;
@@ -232,12 +232,13 @@ static void selftest_title_hits(afe_app *a) {
                    (afe_native_test_blank(tools.x + tools.w * 0.5f, tools.y + tools.h * 0.5f) ? 2 : 0) |
                    (afe_native_test_blank(s.x + s.w * 0.5f, s.y + s.h * 0.5f) ? 4 : 0) |
                    (afe_native_test_blank(g.x + g.w * 0.5f, g.y + g.h * 0.5f) ? 8 : 0) |
-                   (afe_native_test_blank((s.x + s.w + g.x) * 0.5f, mid) ? 16 : 0) |
+                   (afe_native_test_blank((s.x + s.w + f.x) * 0.5f, mid) ? 16 : 0) |
                    (afe_native_test_blank(edge, mid) ? 32 : 0) |
                    (afe_native_test_blank(edge, r.y + r.h + 4) ? 64 : 0) |
                    (afe_native_test_blank(2, mid) ? 128 : 0) |
                    (has_lights && afe_native_test_blank(lights.x + lights.w * 0.5f,
-                                                       lights.y + lights.h * 0.5f) ? 256 : 0);
+                                                       lights.y + lights.h * 0.5f) ? 256 : 0) |
+                   (afe_native_test_blank(f.x + f.w * 0.5f, mid) ? 512 : 0);
 }
 
 /* 自测：右键点第 tab 个标签页，等菜单出来（第 200 帧），把鼠标挪到「跳转到收藏的文件夹」上，级联菜单就展开了 */
@@ -506,6 +507,8 @@ static void dump_view(afe_app *a, uint64_t frame) {
         printf("SET photocell=%.0f %.0f\n", a->dbg_photo.w, a->dbg_photo.h);   /* 照片视图头一张照片的大小 */
     }
     printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
+    printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter_open);
+    printf("SET sidebar=%d %.0f\n", a->sidebar_hidden, a->filearea.x);
     printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
     /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
      * 以及那一行上几个地方按鼠标算不算空白处（titlehit 场景写进 dbg_title）*/
@@ -2281,6 +2284,51 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (frame == 102) cui_input_key(ui, CUI_KEY_NONE, false, 0);
             selftest_click_rect(ui, a->dbg_del_btn, frame, 150);
         }
+    } else if (!strncmp(what, "folderfilter", 12)) {
+        if (frame == 5) a->dump_after = 170;
+        selftest_click_rect(ui, a->title.filter, frame, 20);
+        if (frame == 55 && a->filter_open && (!strcmp(what, "folderfilter") || !strcmp(what, "folderfilterreset"))) {
+            a->filter_draft.type = AFE_TYPE_EXTENSION;
+            snprintf(a->filter_draft.extension, sizeof a->filter_draft.extension, " .PDF ");
+            a->filter_draft.size = AFE_SIZE_UNDER_1MB;
+            a->filter_draft.date = AFE_DATE_TODAY;
+            afe_set_query(a, "报告");
+            if (afe_active(a)->dir.view_count > 0) afe_select_only(a, afe_active(a)->dir.view[0]);
+        }
+        if (!strcmp(what, "folderfiltertype")) {
+            selftest_click_rect(ui, a->dbg_filter_type, frame, 55);
+            if (frame == 75) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+            if (frame == 76) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+            if (frame == 82) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+            if (frame == 83) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+        }
+        if (!strcmp(what, "folderfilter") || !strcmp(what, "folderfiltertype"))
+            selftest_click_rect(ui, a->dbg_filter_apply, frame, 110);
+        if (!strcmp(what, "folderfilterreset")) {
+            if (frame == 100) afe_set_filter(a, &(afe_filter){.type = AFE_TYPE_IMAGE});
+            if (frame == 110) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+            if (frame == 111) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+            if (frame == 130 && in_src) { afe_set_query(a, ""); afe_go(a, arg, true); }
+        }
+    } else if (!strcmp(what, "folderview")) {
+        if (frame == 5) a->dump_after = 160;
+        selftest_click_rect(ui, a->dbg_view_mode[AFE_VIEW_GRID], frame, 30);
+        if (frame == 60 && in_src) afe_go(a, arg, true);
+        if (frame == 90 && in_dst) {
+            a->dbg_key[0] = (int)afe_active(a)->view;
+            afe_back(a);
+        }
+    } else if (!strcmp(what, "sidebartoggle")) {
+        if (frame == 5) a->dump_after = 150;
+        selftest_click_rect(ui, a->dbg_sidebar_toggle, frame, 25);
+    } else if (!strcmp(what, "thumbsizeclick")) {
+        if (frame == 5) a->dump_after = 160;
+        selftest_click_rect(ui, a->dbg_view_mode[AFE_VIEW_THUMB], frame, 20);
+        selftest_click_rect(ui, a->dbg_view_size, frame, 65);
+        cui_rect right_half = a->dbg_view_slider;
+        right_half.x += right_half.w * 0.5f;
+        right_half.w *= 0.5f;
+        selftest_click_rect(ui, right_half, frame, 110);
     } else if (!strcmp(what, "thumb") || !strcmp(what, "thumbzoom")) {
         /* 缩略图视图：selftest_make_media 造的图片在后台解成贴图，缓存里对上号；⌘3 或菜单换过来。
          * thumbzoom 再把大小改到 200（滑块拖动的效果，视图按它重新排格子） */

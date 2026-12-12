@@ -347,16 +347,91 @@ static bool name_contains(const char *name, const char *needle) {
     return false;
 }
 
-void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden) {
+bool afe_filter_active(const afe_filter *f) {
+    return f && (f->type != AFE_TYPE_ANY || f->size != AFE_SIZE_ANY || f->date != AFE_DATE_ANY);
+}
+
+static bool filter_type_matches(const afe_filter *f, const afe_entry *e, const char *name) {
+    switch (f->type) {
+    case AFE_TYPE_ANY: return true;
+    case AFE_TYPE_FOLDER: return e->kind == AFE_KIND_FOLDER;
+    case AFE_TYPE_FILE: return e->kind != AFE_KIND_FOLDER;
+    case AFE_TYPE_DOCUMENT:
+        return e->kind == AFE_KIND_DOC || e->kind == AFE_KIND_PDF ||
+               e->kind == AFE_KIND_SHEET || e->kind == AFE_KIND_SLIDE;
+    case AFE_TYPE_IMAGE: return e->kind == AFE_KIND_IMAGE;
+    case AFE_TYPE_AUDIO: return e->kind == AFE_KIND_AUDIO;
+    case AFE_TYPE_VIDEO: return e->kind == AFE_KIND_VIDEO;
+    case AFE_TYPE_ARCHIVE: return e->kind == AFE_KIND_ARCHIVE;
+    case AFE_TYPE_INSTALLER:
+    case AFE_TYPE_EXTENSION: {
+        if (e->kind == AFE_KIND_FOLDER) return false;
+        const char *dot = strrchr(name, '.');
+        if (!dot || dot == name || !dot[1]) return false;
+        const char *ext = dot + 1;
+        if (f->type == AFE_TYPE_EXTENSION) return strcasecmp(ext, f->extension) == 0;
+        static const char *const installers[] = {"pkg", "mpkg", "dmg", "msi", "msix", "deb", "rpm", "apk", NULL};
+        return ext_is(ext, installers);
+    }
+    }
+    return false;
+}
+
+static int64_t local_midnight(cui_date date, int day_offset) {
+    struct tm tm = {.tm_year = date.year - 1900, .tm_mon = date.month - 1,
+                    .tm_mday = date.day + day_offset, .tm_isdst = -1};
+    return (int64_t)mktime(&tm);
+}
+
+static void filter_dates(const afe_filter *f, int64_t *since, int64_t *before) {
+    if (f->date == AFE_DATE_ANY) return;
+    if (f->date == AFE_DATE_CUSTOM) {
+        if (f->start.year) *since = local_midnight(f->start, 0);
+        if (f->end.year) *before = local_midnight(f->end, 1);
+        return;
+    }
+    time_t now = time(NULL);
+    struct tm tm;
+    if (!localtime_r(&now, &tm)) return;
+    cui_date today = {tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday};
+    static const int offsets[] = {
+        [AFE_DATE_TODAY] = 0, [AFE_DATE_YESTERDAY] = -1, [AFE_DATE_WEEK] = -6,
+        [AFE_DATE_MONTH] = -29, [AFE_DATE_YEAR] = -364
+    };
+    *since = local_midnight(today, offsets[f->date]);
+    *before = local_midnight(today, f->date == AFE_DATE_YESTERDAY ? 0 : 1);
+}
+
+void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden,
+                          const afe_filter *filter) {
     if (d->view_cap < d->count + 1) {
         d->view_cap = d->count + 1;
         d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
         d->view_tmp = xrealloc(d->view_tmp, (size_t)d->view_cap * sizeof *d->view_tmp);
     }
+    const afe_filter empty = {0};
+    if (!filter) filter = &empty;
+    static const uint64_t size_edges[] = {0, 1000000, 10000000, 100000000, 1000000000};
+    uint64_t min_size = 0, max_size = UINT64_MAX;
+    if (filter->size == AFE_SIZE_CUSTOM) {
+        min_size = filter->min_bytes;
+        max_size = filter->max_bytes;
+    } else if (filter->size != AFE_SIZE_ANY) {
+        min_size = size_edges[filter->size - 1];
+        if (filter->size != AFE_SIZE_1GB_UP) max_size = size_edges[filter->size] - 1;
+    }
+    int64_t since = INT64_MIN, before = INT64_MAX;
+    filter_dates(filter, &since, &before);
+
     int n = 0;
     for (int i = 0; i < d->count; i++) {
-        if (!show_hidden && d->items[i].is_hidden) continue;
-        if (query && *query && !name_contains(d->names + d->items[i].name_off, query)) continue;
+        const afe_entry *e = &d->items[i];
+        const char *name = d->names + e->name_off;
+        if (!show_hidden && e->is_hidden) continue;
+        if (query && *query && !name_contains(name, query)) continue;
+        if (!filter_type_matches(filter, e, name)) continue;
+        if (filter->size != AFE_SIZE_ANY && (e->is_dir || e->size < min_size || e->size > max_size)) continue;
+        if (e->mtime < since || e->mtime >= before) continue;
         d->view[n++] = i;
     }
     if (n > 1) sort_view(d, n, key, desc);

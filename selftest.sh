@@ -1183,7 +1183,7 @@ check "$(setting "$out" thits)" "177" "原生按钮和工具栏控件不触发�
 out=$(run titledialog "$SRC" 160)                           # 设置框开着
 check "$(setting "$out" thits)" "0" "对话框开着的时候，这一行哪儿都不拖"
 out=$(AFE_TEST_SIZE=760x480 run titlehit "$SRC" 160 titlesmall)   # 小窗口
-check "$(setting "$out" thits) $(setting "$out" title)" "145 0 0 760 48" "小窗口里也一样：工具栏、过滤框、设置按钮挤在一行里"
+check "$(setting "$out" thits) $(setting "$out" title)" "177 0 0 760 48" "小窗口里也一样：工具栏、文件名过滤框、漏斗和设置按钮在一行里"
 
 echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
 make_src
@@ -1300,13 +1300,43 @@ check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这�
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
 
-echo "缩略图视图：⌘3 换过去，图片和 PDF 在后台解成小图；工具栏的滑块调格子大小"
+echo "顶部筛选、文件夹视图、收起侧栏"
+make_src
+touch "$SRC/其他.pdf" "$SRC/报告.txt"
+touch -t 200001010000 "$SRC/报告-旧.pdf"
+dd if=/dev/zero of="$SRC/报告-大.pdf" bs=1000000 count=1 2>/dev/null
+out=$(run folderfilter "$SRC" 220)
+check "$(setting "$out" filter)" "9 1 1 0" "从顶部按钮打开筛选并应用自定义扩展名、大小、日期"
+check "$(selected "$out")" "报告.pdf " "文件名、扩展名、大小、日期取交集，应用后清除旧选择"
+out=$(run folderfiltertype "$SRC" 220)
+check "$(setting "$out" filter)|$(selected "$out")" "1 0 0 0|sub " "从类型下拉菜单选中文件夹并应用"
+printf '目标目录文件\n' > "$DST/target.txt"
+out=$(run folderfilterreset "$SRC" 220)
+check "$(setting "$out" filter)|$(selected "$out")" "0 0 0 0|target.txt " "切换目录时清除上一目录的筛选"
+out=$(AFE_FOLDER_VIEWS_FILE=$SANDBOX/folder-views run folderview "$SRC" 220)
+check "$(setting "$out" view)|$(setting "$out" key0)" "1|0 key1=0" "状态栏切换成图标，另一目录仍是列表，返回后恢复图标"
+out=$(AFE_FOLDER_VIEWS_FILE=$SANDBOX/folder-views run order "$SRC")
+check "$(setting "$out" view)" "1" "重启后，同一文件夹仍以图标视图显示"
+out=$(run sidebartoggle "$SRC" 200)
+check "$(setting "$out" sidebar)" "1 0" "点左上按钮收起侧栏，文件区扩到左边"
+out=$(run sidebartoggle "$SRC" 200 "$SRC" sidebaropen)
+sidebar=$(setting "$out" sidebar)
+if [ "${sidebar%% *}" = 0 ] && [ "${sidebar#* }" -gt 0 ]; then ok "保留收起状态，点同一按钮重新展开"
+else bad "侧栏未展开（状态和文件区位置：$(setting "$out" sidebar)）"; fi
+
+echo "缩略图视图：⌘3 换过去，图片和 PDF 在后台解成小图；状态栏的大小菜单调格子大小"
 make_src
 out=$(run thumb "$SRC" 600)
-check "$(setting "$out" view)" "2" "缩略图视图换过去了（⌘3 或菜单或工具栏）"
+check "$(setting "$out" view)" "2" "缩略图视图换过去了（⌘3 或菜单或状态栏）"
 thumb=$(setting "$out" thumb)
 [ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：$thumb）"
 check "$(setting "$out" thumbcell)" "128 152" "默认大小 112：格子 128×152"
+out=$(run thumbsizeclick "$SRC" 200)
+check "$(setting "$out" view)" "2" "点右下角的缩略图图标切换视图"
+size=$(sed -n 's/^thumb_size *= *//p' "$SANDBOX/settings.conf")
+if [ "${size%%.*}" -gt 112 ] 2>/dev/null; then ok "点右下角尺寸读数打开滑块，调整后存盘"
+else bad "尺寸滑块未存盘（thumb_size：${size:-无}）"; fi
+sed -i '' '/^thumb_size *=/d' "$SANDBOX/settings.conf"
 out=$(run thumbzoom "$SRC" 600)
 check "$(setting "$out" thumbcell)" "216 240" "大小调到 200：格子跟着变成 216×240"
 check "$(setting "$out" view)" "2" "视图没变，还是缩略图"
@@ -1314,7 +1344,7 @@ check "$(setting "$out" view)" "2" "视图没变，还是缩略图"
 echo "照片视图：⌘4 换过去，图片按原本的长宽比排成瀑布（尺寸后台扫头）；滑块调行高"
 make_src
 out=$(run photos "$SRC" 600)
-check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或工具栏）"
+check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或状态栏）"
 photo=$(setting "$out" photo)
 [ "$(echo "$photo" | cut -d' ' -f1)" -ge 7 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张；照片.jpg 是文本伪装的假图，读不出尺寸）" || bad "尺寸没扫出来（已扫/共有：${photo}）"
 check "$(setting "$out" photocell)" "144 180" "默认行高 180：每行等高，非图片格 144×180"

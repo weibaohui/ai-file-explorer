@@ -226,9 +226,9 @@ void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p) {
         afe_ui_file_area_begin(ui, a);
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                    .justify = CUI_JUSTIFY_CENTER) {
-            if (p->query[0])
+            if (p->query[0] || afe_filter_active(&p->filter))
                 cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
-                                .description = "换个关键词，或清空过滤框");
+                                .description = "调整筛选条件或清空文件名过滤");
             else if (p->show_hidden)
                 cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
             else

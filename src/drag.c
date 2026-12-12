@@ -112,7 +112,7 @@ static void tabs_drop_dragged(afe_app *a, int after_tab) {
 }
 
 void afe_drag_frame(cui_ctx *ui, afe_app *a) {
-    cui_rect sidebar = cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+    cui_rect sidebar = a->sidebar_hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
     cui_vec2 m = cui_mouse_pos(ui);
 
     /* 访达拖进来的文件：落在侧栏上就收藏其中的文件夹，落在标签栏上就各开一个标签页
@@ -226,7 +226,7 @@ void afe_drag_overlay(cui_ctx *ui, afe_app *a) {
     if (!internal && !external) return;
     afe_drag_paint d;
     memset(&d, 0, sizeof d);
-    d.sidebar = cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+    d.sidebar = a->sidebar_hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
     d.tabs = a->tab_strip;
     d.tabs.y -= AFE_TAB_ZONE_H;                   /* 色条往上这一段是标签栏 */
     d.tabs.h += AFE_TAB_ZONE_H + a->tab_strip.h;

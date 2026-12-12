@@ -110,7 +110,35 @@ typedef struct afe_entry {
 } afe_entry;
 
 typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_COUNT } afe_sort_key;
-typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS } afe_view_mode;
+typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS, AFE_VIEW_COUNT } afe_view_mode;
+
+/* 筛选条件取交集，与文件名过滤一起作用于当前目录的视图索引。 */
+typedef enum {
+    AFE_TYPE_ANY, AFE_TYPE_FOLDER, AFE_TYPE_FILE, AFE_TYPE_DOCUMENT,
+    AFE_TYPE_IMAGE, AFE_TYPE_AUDIO, AFE_TYPE_VIDEO, AFE_TYPE_ARCHIVE,
+    AFE_TYPE_INSTALLER, AFE_TYPE_EXTENSION
+} afe_filter_type;
+
+typedef enum {
+    AFE_SIZE_ANY, AFE_SIZE_UNDER_1MB, AFE_SIZE_1_TO_10MB, AFE_SIZE_10_TO_100MB,
+    AFE_SIZE_100MB_TO_1GB, AFE_SIZE_1GB_UP, AFE_SIZE_CUSTOM
+} afe_filter_size;
+
+typedef enum {
+    AFE_DATE_ANY, AFE_DATE_TODAY, AFE_DATE_YESTERDAY, AFE_DATE_WEEK,
+    AFE_DATE_MONTH, AFE_DATE_YEAR, AFE_DATE_CUSTOM
+} afe_filter_date;
+
+typedef struct {
+    afe_filter_type type;
+    afe_filter_size size;
+    afe_filter_date date;
+    char extension[32];
+    uint64_t min_bytes, max_bytes;    /* 自定义大小的闭区间 */
+    cui_date start, end;              /* 自定义日期，首尾当天均包含 */
+} afe_filter;
+
+#define AFE_FILTER_POPOVER "folder-filter"
 
 /* 照片视图（view_photos.c）：图片按原本的长宽比排成一行行贴满宽度的「瀑布」，行高可调。
  * 布局要知道每张图的像素宽高（后台扫出来，没扫到的先当正方形，到了再重排） */
@@ -167,6 +195,8 @@ typedef struct afe_pane {
     afe_view_mode view;
     bool show_hidden;
     char query[128];
+    afe_filter filter;
+    unsigned filter_revision;
     char title[AFE_NAME_MAX];        /* 页签标题（含 "##序号" 身份后缀） */
     int ctx_row;                     /* 右键菜单所在的视图行，-1 表示没有 */
     double last_click_t;
@@ -408,7 +438,16 @@ typedef struct afe_openwith {
 
 typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
 
+typedef struct afe_folder_view afe_folder_view;
+
 typedef struct afe_app {
+    afe_folder_view *folder_views;
+    afe_filter filter_draft;
+    char filter_min[32], filter_max[32];
+    bool filter_open, sidebar_hidden;
+
+    uint64_t filter_uid;
+    char filter_path[AFE_PATH_MAX];
     cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
     afe_ai *ai;                       /* AI 文件管理（面板、任务、设置里正在编辑的内容）。不带 AI 的构建里是 NULL */
     cui_app *ca;                      /* CUI 的应用（窗口、事件循环）。「跟着系统换明暗」的开关在它上面，main.c 建好后记下来（theme.c 用）*/
@@ -533,6 +572,8 @@ typedef struct afe_app {
      *   [3] 级联菜单最底下的「管理收藏夹…」*/
     cui_rect dbg_fav[4];
     int dbg_key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    cui_rect dbg_filter_type, dbg_filter_apply, dbg_sidebar_toggle;
+    cui_rect dbg_view_mode[AFE_VIEW_COUNT], dbg_view_size, dbg_view_slider;
     int dbg_title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
     bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（ui_dialogs.c 的 afe_ui_file_area_begin 写）*/
     cui_rect dbg_ctx[5];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」「属性」上一帧的矩形 */
@@ -569,7 +610,7 @@ typedef struct afe_app {
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
-    struct { cui_rect row, tools, search, gear; } title;
+    struct { cui_rect row, tools, search, filter, gear; } title;
     cui_rect filearea;                /* 文件区域上一帧的矩形。native_mac.m 只把这一片里的 ⌃ 点接成加选（afe_in_file_area）*/
 
     /* 延迟动作：行/格子/表头里触发的动作不能当场改目录
@@ -690,7 +731,7 @@ typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1 } afe_loa
  * 返回 AFE_LOAD_SLOW，由调用方转给后台线程；budget_ms < 0 表示不限时。
  * 可以在任意线程上调用：排序不用全局状态，两个线程各排各的目录互不影响 */
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
-void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden);
+void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden, const afe_filter *filter);
 const char *afe_entry_name(const afe_dir *d, int i);
 afe_kind afe_kind_of(const char *name, bool is_dir);   /* 按扩展名认种类（fs.c 列表行用的同一个）*/
 const char *afe_kind_label(afe_kind k);
@@ -1022,6 +1063,13 @@ void afe_toggle_hidden(afe_app *a);
 void afe_set_sort(afe_app *a, afe_sort_key key);
 void afe_sort_click(afe_app *a, afe_sort_key key);
 void afe_set_query(afe_app *a, const char *q);
+void afe_set_filter(afe_app *a, const afe_filter *filter);
+bool afe_filter_active(const afe_filter *filter);
+void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p);
+void afe_folder_views_load(afe_app *a);
+void afe_folder_views_free(afe_app *a);
+afe_view_mode afe_folder_view_get(const afe_app *a, const char *path);
+void afe_folder_view_save(afe_app *a, const char *path, afe_view_mode view);
 
 void afe_new_tab(afe_app *a);
 void afe_close_tab(afe_app *a, int index);
