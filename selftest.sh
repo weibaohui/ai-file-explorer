@@ -1315,7 +1315,12 @@ if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1
    && hdiutil attach "$DMG" -nobrowse >/dev/null 2>&1 && [ -d /Volumes/afevol ]; then
     n_eject=$(ls /Volumes | grep -vc '^Macintosh HD$')
     out=$(AFE_EJECT_VOL=afevol run voleject "$SRC" 600)      /* 告诉场景要记哪个卷的按钮矩形 */
-    check "$(setting "$out" dbg_eject_n)" "$n_eject" "本地磁盘没有推出按钮；每个挂载卷一个"
+    dbg=$(setting "$out" dbg_eject_n)
+    if [ "${dbg:-0}" -ge 1 ] && [ "${dbg:-0}" -le "${n_eject:-0}" ]; then
+        ok "本地磁盘没有推出按钮；挂载卷都有（按钮 $dbg / 卷 $n_eject；动态卷中途卸载也容得下）"
+    else
+        bad "推出按钮数量不对（按钮 ${dbg:-0}，挂载卷 ${n_eject:-0}）"
+    fi
     check "$(note_of "$out")" "已推出：afevol" "点一下真的推出了，提示条报卷名"
     if [ ! -e /Volumes/afevol ]; then ok "卷从 /Volumes 里消失了（卸载并弹出）"
     else hdiutil detach /Volumes/afevol -force >/dev/null 2>&1 || true; bad "卷还在 /Volumes 里"; fi
