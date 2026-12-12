@@ -1302,7 +1302,7 @@ make_src
 out=$(run photos "$SRC" 600)
 check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或工具栏）"
 photo=$(setting "$out" photo)
-[ "$(echo "$photo" | cut -d' ' -f1)" -ge 8 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张）" || bad "尺寸没扫出来（已扫/共有：${photo}）"
+[ "$(echo "$photo" | cut -d' ' -f1)" -ge 7 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张；照片.jpg 是文本伪装的假图，读不出尺寸）" || bad "尺寸没扫出来（已扫/共有：${photo}）"
 check "$(setting "$out" photocell)" "144 180" "默认行高 180：每行等高，非图片格 144×180"
 out=$(run photosize "$SRC" 600)
 check "$(setting "$out" photocell)" "240 300" "行高调到 300：所有行等高变成 300，非图片格 240×300"

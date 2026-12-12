@@ -332,8 +332,10 @@ static void dim_done(afe_job *j) {
     free(j);
 }
 
-/* 每帧调一次：页签里还有不知道尺寸的图片（photo_w == 0）就交给后台扫一遍 */
+/* 每帧调一次：页签里还有不知道尺寸的图片（photo_w == 0）就交给后台扫一遍。
+ * 只在照片视图里干活：别的视图不扫尺寸也不续唤醒 */
 void afe_dim_tick(afe_app *a) {
+    if (afe_active(a)->view != AFE_VIEW_PHOTOS) return;
     if (a->dim_job) return;
     afe_pane *p = afe_active(a);
     if (!p->photo_w || p->loading || p->dir.count <= 0) return;
@@ -379,8 +381,10 @@ void afe_thumb_queue_clear(afe_app *a) {
 
 static void thumb_done(afe_job *j);           /* 解码完了在界面线程上接结果（定义在下面） */
 
-/* 排队的头一个交给后台（一次一张）；缓存超了放掉最久没画上界面的 */
+/* 排队的头一个交给后台（一次一张）；缓存超了放掉最久没画上界面的。
+ * 只在缩略图视图里干活：别的视图既不排队也不解码，也不为它们续唤醒 */
 void afe_thumb_tick(afe_app *a) {
+    if (afe_active(a)->view != AFE_VIEW_THUMB) return;
     if (!a->thumb_job && a->thumb_qn > 0) {
         afe_thumb_req *r = calloc(1, sizeof *r);
         if (r) {
