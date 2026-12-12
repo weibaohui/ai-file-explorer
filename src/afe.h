@@ -179,6 +179,7 @@ typedef struct afe_pane {
     int grid_cols;                   /* 图标视图每行列数（上一帧算出的）；照片视图里是 1 */
     uint32_t *photo_w, *photo_h;     /* 照片视图用：每个文件的像素宽高（后台扫出来的，0 还不知道），按条目下标 */
     int photo_dims_n;                /* 上面两个数组的长度（读目录时按条目数分配） */
+    float photo_content_h;           /* 照片视图整个瀑布的内容高度（每帧分区算出，框选自动滚动用） */
     uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     bool loading;                    /* 后台线程正在读这个目录 */
