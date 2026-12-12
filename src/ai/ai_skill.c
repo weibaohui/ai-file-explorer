@@ -14,10 +14,23 @@
  * 同名的一律不盖，换下一个序号；写了 "output":"clipboard" 就只复制进剪贴板，不落盘。
  * 网络和读写都在后台线程上，界面线程只收一句「已生成 xxx.md」或「已复制到剪贴板」。
  *
+ * output 写 "panel" 的技能（总结这类）：回答不落盘、不进剪贴板，挂到右边的 AI 面板上
+ * （Markdown 渲染，面板里给「复制」），面板打开就是反馈。
+ *
+ * kind 写 "rename" 的技能是任务型的：回答不当「一段话」，走重命名方案的全套——
+ * afe_ai_task_begin 建清单、面板里逐条确认、操作记录、撤销。SKILL.md 就是发给模型的
+ * system 提示词（内置契约搬到技能文件里了）。菜单项对「选中 ≥1」显示，和普通技能的
+ * 「单选文件」不一样。
+ *
  * user 消息默认是程序拼好的那条（文件名、大小、正文）；manifest 里写了 "user" 就照它当模板
  * 渲染：{{filename}} {{ext}} {{size}} {{content}} 四个占位符换成值，认不得的原样保留。
  * 正文读不出来或者看着像二进制的时候，{{content}} 换成一句说明——不装作读过（和默认消息
  * 同一个语义）。技能只是提示词和菜单文案，渲染不出任何执行不了的东西（指南 M4 的红线）。
+ *
+ * manifest 写了 "input":"image" 的技能走图片这一路：整个文件读进来编成 base64，拼成 data URL
+ * 附在请求里（OpenAI 兼容接口的 image_url 那套），模型是真的看着图片回答。只认几种常见图片
+ * 扩展名，大小有界；带 user 模板的照旧渲染，只是 {{content}} 对图片没有意义，换的还是那句
+ * 「读不出来」。没写 input 的老技能一个字不变。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -38,6 +51,7 @@
 #include <unistd.h>
 
 #define SKILL_CONTENT_MAX (256u << 10)   /* 发给模型的正文最多这么多字节 */
+#define SKILL_IMAGE_MAX  (8u << 20)      /* 发给模型的图片最多这么多字节（base64 之后约 1.33 倍）*/
 #define PACK_MAX 16                      /* 最多加载这么多个技能包（与 afe_ai 里的数组一致）*/
 #define SKILL_MAX 32                     /* 最多加载这么多个技能（与 afe_ai 里的数组一致）*/
                                        /* 正文读不出来/像二进制时，{{content}}（和默认消息）用的说明 */
@@ -198,14 +212,21 @@ static bool load_single_skill(const afe_app *app, afe_ai *ai, const char *sub, c
     }
     yyjson_val *pos = yyjson_obj_get(root, "position");
     sk->top = yyjson_is_str(pos) && !strcmp(yyjson_get_str(pos), "top");
+    yyjson_val *inp = yyjson_obj_get(root, "input");
+    sk->in_image = yyjson_is_str(inp) && !strcmp(yyjson_get_str(inp), "image");
     yyjson_val *utpl = yyjson_obj_get(root, "user");
     if (yyjson_is_str(utpl)) {                    /* 只认字符串：空串等于没写，照旧用默认消息 */
         snprintf(sk->user_tpl, sizeof sk->user_tpl, "%s", yyjson_get_str(utpl));
         afe_ai_cut_utf8(sk->user_tpl, sizeof sk->user_tpl);
     }
     yyjson_val *dest = yyjson_obj_get(root, "output");
-    sk->out_mode = yyjson_is_str(dest) && !strcmp(yyjson_get_str(dest), "clipboard")
-                       ? AFE_SKILL_OUT_CLIPBOARD : AFE_SKILL_OUT_SIBLING;   /* 缺省、别的值：落盘 */
+    sk->out_mode = AFE_SKILL_OUT_SIBLING;             /* 缺省、别的值：落盘 */
+    if (yyjson_is_str(dest)) {
+        if (!strcmp(yyjson_get_str(dest), "clipboard")) sk->out_mode = AFE_SKILL_OUT_CLIPBOARD;
+        else if (!strcmp(yyjson_get_str(dest), "panel")) sk->out_mode = AFE_SKILL_OUT_PANEL;
+    }
+    yyjson_val *knd = yyjson_obj_get(root, "kind");
+    sk->is_rename = yyjson_is_str(knd) && !strcmp(yyjson_get_str(knd), "rename");
     yyjson_doc_free(doc);
 
     snprintf(file, sizeof file, "%s/SKILL.md", sub);
@@ -413,6 +434,7 @@ bool afe_skills_accepts(const afe_app *a, int i, const char *ext) {
 typedef struct afe_skill_req {
     afe_app *a;
     afe_ai_cfg cfg;                   /* 点下去那一刻的配置 */
+    char skill[64];                   /* 技能名（manifest 的 name）：output=panel 时面板标题用它 */
     char dir[AFE_PATH_MAX];           /* 源文件所在的文件夹（生成的 .md 也放这里）*/
     char src[AFE_PATH_MAX];           /* 源文件的完整路径 */
     char name[AFE_NAME_MAX];          /* 源文件名 */
@@ -420,6 +442,8 @@ typedef struct afe_skill_req {
     char prompt[8192];                /* SKILL.md 的任务说明 */
     char user_tpl[8192];              /* manifest 的 user：写了就照它渲染，没写走默认拼法 */
     int out_mode;                     /* manifest 的 output：AFE_SKILL_OUT_* */
+    bool in_image;                    /* manifest 的 input=image：源文件整个编成 base64 附在请求里 */
+    char *image;                      /* 图片的 data URL（in_image 且读成了才带上，skill_done 放掉）*/
     char *answer;                     /* output=clipboard：回答带回去，主线程上贴进剪贴板（AppKit）*/
     char out[AFE_PATH_MAX];           /* 生成的 .md（成功时写上）*/
     char mdname[AFE_NAME_MAX + 8];    /* 生成的 .md 文件名 */
@@ -463,6 +487,79 @@ static bool skill_read_text(const char *path, char **out, size_t *out_n, bool *b
     if (ctrl > 1) { free(buf); *binary = true; return false; }
     buf[n] = 0;
     *out = buf; *out_n = n;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* 图片这一路：整个文件编成 base64 附在请求里（input=image 的技能）       */
+/* ------------------------------------------------------------------ */
+
+/* 认得的图片扩展名和它们的 MIME（data URL 用）。扩展名已经是小写、不带点的 */
+static const char *skill_image_mime(const char *ext) {
+    if (!strcmp(ext, "png")) return "image/png";
+    if (!strcmp(ext, "jpg") || !strcmp(ext, "jpeg")) return "image/jpeg";
+    if (!strcmp(ext, "gif")) return "image/gif";
+    if (!strcmp(ext, "webp")) return "image/webp";
+    if (!strcmp(ext, "bmp")) return "image/bmp";
+    return NULL;
+}
+
+/* base64 编码（RFC 4648，带 padding）。malloc 出来，调用方放掉；分不出来返回 NULL */
+static char *skill_base64(const unsigned char *src, size_t n) {
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *out = malloc(((n + 2) / 3) * 4 + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        bool one = i + 1 >= n, two = i + 2 >= n;         /* 收尾凑不齐三个字节：用 0 补、用 = 占 */
+        unsigned v = (unsigned)src[i] << 16;
+        if (!one) v |= (unsigned)src[i + 1] << 8;
+        if (!two) v |= (unsigned)src[i + 2];
+        out[o++] = tab[(v >> 18) & 63];
+        out[o++] = tab[(v >> 12) & 63];
+        out[o++] = one ? '=' : tab[(v >> 6) & 63];
+        out[o++] = two ? '=' : tab[v & 63];
+    }
+    out[o] = 0;
+    return out;
+}
+
+/* 读整个图片文件（有界），编成 base64，拼成 data URL。返回 false 时 err 里写明原因，
+ * 不发请求。和 skill_read_text 一个口径：大小、类型先核对，读一半断了也明说 */
+static bool skill_read_image(const char *path, const char *ext, char **out, char *err, size_t errcap) {
+    *out = NULL;
+    const char *mime = skill_image_mime(ext);
+    if (!mime) { snprintf(err, errcap, "这个技能只认图片（png、jpg、gif、webp、bmp）"); return false; }
+    /* 先用非阻塞方式打开，再确认是普通文件，避免在检查前卡在管道上。 */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); close(fd); return false; }
+    if (!S_ISREG(st.st_mode)) { snprintf(err, errcap, "它不是常规文件"); close(fd); return false; }
+    if (st.st_size == 0) { snprintf(err, errcap, "这个图片文件是空的"); close(fd); return false; }
+    if (st.st_size > (off_t)SKILL_IMAGE_MAX) {
+        snprintf(err, errcap, "图片超过 %u MB，这一版识别不了", (unsigned)(SKILL_IMAGE_MAX >> 20));
+        close(fd); return false;
+    }
+    size_t n = (size_t)st.st_size;
+    unsigned char *buf = malloc(n);
+    if (!buf) { snprintf(err, errcap, "内存不够，读不了这张图片"); close(fd); return false; }
+    size_t got = 0;
+    while (got < n) {
+        ssize_t k = pread(fd, buf + got, n - got, (off_t)got);
+        if (k <= 0) { snprintf(err, errcap, "图片读到一半断了，发不出去"); free(buf); close(fd); return false; }
+        got += (size_t)k;
+    }
+    close(fd);
+    char *b64 = skill_base64(buf, n);
+    free(buf);
+    if (!b64) { snprintf(err, errcap, "内存不够，图片编不了码"); return false; }
+    size_t cap = strlen("data:") + strlen(mime) + strlen(";base64,") + strlen(b64) + 1;
+    char *url = malloc(cap);
+    if (!url) { free(b64); snprintf(err, errcap, "内存不够，图片拼不出附件"); return false; }
+    snprintf(url, cap, "data:%s;base64,%s", mime, b64);   /* 少算一个字节都会把收尾的 = 截掉 */
+    free(b64);
+    *out = url;
     return true;
 }
 
@@ -515,8 +612,18 @@ static void skill_work(afe_job *j) {
     char *content = NULL;
     size_t content_n = 0;
     bool binary = false;
-    bool have_text = skill_read_text(r->src, &content, &content_n, &binary, r->err, sizeof r->err);
-    if (!have_text && !binary) return;                /* 真的读不了：错误已经在 r->err 里，不请求模型、不建文件 */
+    bool have_text = false;
+
+    char ext[16];
+    item_ext(ext, sizeof ext, r->name);
+    if (r->in_image) {
+        /* 图片这一路：没有「正文」的概念，整个文件就是附件。读不成（打不开、太大……）错误
+         * 已经在 r->err 里：不请求模型、不建文件 */
+        if (!skill_read_image(r->src, ext, &r->image, r->err, sizeof r->err)) return;
+    } else {
+        have_text = skill_read_text(r->src, &content, &content_n, &binary, r->err, sizeof r->err);
+        if (!have_text && !binary) return;                /* 真的读不了：错误已经在 r->err 里，不请求模型、不建文件 */
+    }
 
     /* 大小：老拼法给默认消息用（历史行为，一个字不动）；{{size}} 用 afe_fmt_size 的原话 */
     char size_line[64] = "大小读不出来";
@@ -530,15 +637,19 @@ static void skill_work(afe_job *j) {
     }
 
     /* user 消息：写了模板的照模板渲染（认得的占位符换掉，认不得的原样保留）；没写的走老拼法，
-     * 一个字都不改。二进制的没有正文，换成一句说明，不装作读过 */
-    char ext[16];
-    item_ext(ext, sizeof ext, r->name);
+     * 一个字都不改。二进制的没有正文，换成一句说明，不装作读过。图片这一路没有正文，
+     * {{content}}（和默认消息里的正文段）都换不成值——图片本身附在请求里，模板只管说话 */
     const char *body = have_text ? content : SKILL_NO_TEXT;
     size_t body_n = have_text ? content_n : strlen(SKILL_NO_TEXT);
     char *user = NULL;
     if (r->user_tpl[0]) {
         user = skill_render_user(r->user_tpl, r->name, ext, size_txt, body, body_n, r->err, sizeof r->err);
         if (!user) { free(content); return; }    /* err 里已说明，不请求模型、不建文件 */
+    } else if (r->in_image) {
+        size_t cap = 512;
+        user = malloc(cap);
+        if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); free(content); return; }
+        snprintf(user, cap, "文件名：%s\n大小：%s\n\n请看附带的这张图片。", r->name, size_line);
     } else {
         size_t cap = content_n + 1024;
         user = malloc(cap);
@@ -549,10 +660,12 @@ static void skill_work(afe_job *j) {
     }
 
     char *md = NULL;
-    r->ok = afe_ai_chat(&r->cfg, r->prompt, user, 8192, &j->cancel, &md, r->err, sizeof r->err);
+    r->ok = r->in_image
+        ? afe_ai_chat_image(&r->cfg, r->prompt, user, r->image, 8192, &j->cancel, &md, r->err, sizeof r->err)
+        : afe_ai_chat(&r->cfg, r->prompt, user, 8192, &j->cancel, &md, r->err, sizeof r->err);
     if (r->ok && md && md[0]) {
-        if (r->out_mode == AFE_SKILL_OUT_CLIPBOARD) {
-            /* 进剪贴板的：回答带回去，主线程上贴（AppKit 在界面线程上用最稳当），不落盘 */
+        if (r->out_mode == AFE_SKILL_OUT_CLIPBOARD || r->out_mode == AFE_SKILL_OUT_PANEL) {
+            /* 进剪贴板/进面板的：回答整个带回去，主线程上再安置（AppKit 在界面线程上用最稳当），不落盘 */
             r->answer = md;
             md = NULL;
         } else {
@@ -601,7 +714,22 @@ static void skill_done(afe_job *j) {
     afe_app *a = r->a;
     afe_ai *ai = a->ai;
     if (ai && ai->skill_job == j) ai->skill_job = NULL;
-    if (r->ok && r->answer) {
+    if (r->ok && r->answer && r->out_mode == AFE_SKILL_OUT_PANEL && ai) {
+        /* output=panel：回答挂进右边的 AI 面板（最新的一次顶掉旧的），面板打开就是反馈，不另提示条 */
+        afe_ai_result *res = calloc(1, sizeof *res);
+        if (res) {
+            snprintf(res->skill, sizeof res->skill, "%s", r->skill);
+            snprintf(res->src, sizeof res->src, "%s", r->name);
+            res->text = r->answer;
+            r->answer = NULL;
+            afe_ai_result_release(a);
+            ai->result = res;
+            ai->result_version++;
+            ai->panel = true;
+        } else {
+            afe_note(a, "内存不够，结果放不进面板", CUI_TONE_DANGER);
+        }
+    } else if (r->ok && r->answer) {
         /* output=clipboard：回答进剪贴板，不落盘也不刷新页签。贴不进去按失败说，不谎报成 */
         if (afe_native_clipboard_set(r->answer)) afe_note(a, "已复制到剪贴板", CUI_TONE_SUCCESS);
         else afe_note(a, "复制不进剪贴板", CUI_TONE_DANGER);
@@ -618,6 +746,7 @@ static void skill_done(afe_job *j) {
         afe_note(a, r->err, CUI_TONE_DANGER);
     }
     free(r->answer);
+    free(r->image);
     free(r);
     free(j);
 }
@@ -630,11 +759,38 @@ void afe_skill_release(afe_app *a) {
     ai->skill_job = NULL;
 }
 
+void afe_ai_result_release(afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai || !ai->result) return;
+    free(ai->result->text);
+    free(ai->result);
+    ai->result = NULL;
+}
+
 void afe_skill_run(afe_app *a, int i) {
     afe_ai *ai = a->ai;
     if (!ai) return;
     afe_skills_rescan(a);                         /* 直接入口（自测）也先扫一遍，和菜单看到的一致 */
     if (i < 0 || i >= ai->skill_n) { afe_note(a, "没有这个技能", CUI_TONE_WARNING); return; }
+
+    /* kind=rename 的任务型技能：不建转换任务，走重命名方案的全套。SKILL.md 是发给模型的
+     * system 提示词，技能的 prompt 数组就有 8 KB，正好整个放下 */
+    if (ai->skills[i].is_rename) {
+        if (afe_ai_busy(a)) { afe_note(a, "AI 正在改名字", CUI_TONE_WARNING); return; }
+        if (!afe_ai_ready(a)) { afe_note(a, "还没有启用 AI", CUI_TONE_WARNING); return; }
+        afe_pane *p = afe_active(a);
+        /* 能改名的项（替身不算）一个都没有：和菜单灰着时那句说明一个意思 */
+        bool any = false;
+        for (int r = 0; r < p->dir.view_count && !any; r++) {
+            int idx = p->dir.view[r];
+            any = idx >= 0 && idx < p->dir.count && p->sel.flags && p->sel.flags[idx] && !p->dir.items[idx].is_link;
+        }
+        if (!any) { afe_note(a, "没有能改名的项目（替身不改名）", CUI_TONE_WARNING); return; }
+        afe_ai_task_begin(a, p);                  /* 清单建好了、面板打开了：把 system 换成 SKILL.md */
+        if (ai->task) snprintf(ai->task->system, sizeof ai->task->system, "%s", ai->skills[i].prompt);
+        return;
+    }
+
     if (ai->skill_job) { afe_note(a, "上一次转换还在跑", CUI_TONE_WARNING); return; }
     if (!afe_ai_ready(a)) { afe_note(a, "还没有启用 AI", CUI_TONE_WARNING); return; }
 
@@ -652,10 +808,15 @@ void afe_skill_run(afe_app *a, int i) {
     char ext[16];
     item_ext(ext, sizeof ext, afe_entry_name(&p->dir, sel));
     if (!afe_skills_accepts(a, i, ext)) { afe_note(a, "这个技能不适用于这类文件", CUI_TONE_WARNING); return; }
+    /* input=image 的技能还得是真图片：accept 写漏了在这儿兜底，别把正文那一路糊弄过去 */
+    if (ai->skills[i].in_image && !skill_image_mime(ext)) {
+        afe_note(a, "这个技能只认图片（png、jpg、gif、webp、bmp）", CUI_TONE_WARNING); return;
+    }
 
     afe_skill_req *r = calloc(1, sizeof *r);
     if (!r) return;
     r->a = a;
+    snprintf(r->skill, sizeof r->skill, "%s", ai->skills[i].name);
     afe_ai_cfg_load(a, &r->cfg);                      /* 点下去那一刻的配置 */
     afe_path_join(r->src, sizeof r->src, p->dir.path, afe_entry_name(&p->dir, sel));
     afe_path_parent(r->src, r->dir, sizeof r->dir);
@@ -667,6 +828,7 @@ void afe_skill_run(afe_app *a, int i) {
     snprintf(r->prompt, sizeof r->prompt, "%s", ai->skills[i].prompt);
     snprintf(r->user_tpl, sizeof r->user_tpl, "%s", ai->skills[i].user_tpl);
     r->out_mode = ai->skills[i].out_mode;
+    r->in_image = ai->skills[i].in_image;
 
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "%s：%s", ai->skills[i].name, r->name);

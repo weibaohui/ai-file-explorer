@@ -79,6 +79,7 @@ typedef struct afe_ai_an {
     uint64_t task_seq;            /* 回来时对一下号：还是不是现在这个任务 */
     afe_ai_cfg cfg;               /* 开始那一刻的配置（中途改设置不影响这一趟）*/
     char root[AFE_PATH_MAX];
+    char system[8192];            /* 发给模型的 system：任务上写的（kind=rename 的技能），空着用内置契约 */
     int strategy;  char project[64];  bool send_text;
     afe_ai_file *files;  int n;   /* 清单的拷贝：身份、正文开头都在后台补上 */
     afe_ai_sugg *sugg;  int sugg_n;
@@ -172,8 +173,8 @@ static void an_work(afe_job *j) {
         int from = b * AFE_AI_BATCH, count = AFE_MIN(AFE_AI_BATCH, kept - from);
         char *user = build_user(x, from, count, folder);
         char *text = NULL;
-        bool ok = user && afe_ai_chat(&x->cfg, AI_SYSTEM, user, AI_MAX_TOKENS, &j->cancel, &text,
-                                      x->error, sizeof x->error);
+        bool ok = user && afe_ai_chat(&x->cfg, x->system[0] ? x->system : AI_SYSTEM, user, AI_MAX_TOKENS,
+                                      &j->cancel, &text, x->error, sizeof x->error);
         free(user);
         if (!ok) {
             if (afe_job_cancelled(j)) { close(dfd); return; }   /* 是用户叫停的：不算失败，收尾时按「已取消」算 */
@@ -686,6 +687,7 @@ void afe_ai_task_start(afe_app *a) {
     x->task_seq = t->seq;
     x->cfg = cfg;
     snprintf(x->root, sizeof x->root, "%s", t->root);
+    snprintf(x->system, sizeof x->system, "%s", t->system[0] ? t->system : AI_SYSTEM);
     x->strategy = t->strategy;
     snprintf(x->project, sizeof x->project, "%s", t->project);
     x->send_text = t->send_text;

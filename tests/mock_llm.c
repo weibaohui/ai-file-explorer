@@ -35,7 +35,8 @@
  *   mock-redirect        302，想让程序跳到别的地址去
  *   mock-md             给声明式技能用的：回答是一份纯 Markdown 正文
  *   mock-echo           也给声明式技能用的：把收到的 user 消息原样带回答案里——
- *                        自测好断言「发给模型的就是渲染后的模板」（从剪贴板、生成的 .md 里对答案）
+ *                        自测好断言「发给模型的就是渲染后的模板」（从剪贴板、生成的 .md 里对答案）。
+ *                        user 的 content 是数组（带图的请求）也认：取数组里 text 那一项
  *   mock-slow            睡 6 秒再回答，对方先断了就提前收手（测超时、取消）
  *   别的                 同 mock-ok
  *
@@ -263,11 +264,15 @@ static void respond(int fd, int status, const char *body, const char *extra) {
 }
 
 /* 从请求正文里把 user 那条消息抽出来（声明式技能的对答案用）。messages 里 user 排在 system
- * 后面，取最后一个 "content":"；字符串的边界按 JSON 的规矩认：反斜杠护住的引号不算到头，
- * 路上的转义顺手还原。找不到返回 false */
+ * 后面，取最后一个 "content":"；带图的那套（技能的 input=image）user 的 content 是个数组，
+ * 文字写在数组里 "text" 那一项——两个都找一遍，取靠后的那个。字符串的边界按 JSON 的规矩认：
+ * 反斜杠护住的引号不算到头，路上的转义顺手还原。找不到返回 false */
 static bool user_message_of(const char *body, char *out, size_t cap) {
     const char *p = NULL;
     for (const char *q = body; (q = strstr(q, "\"content\":\"")) != NULL; q++) p = q + 11;
+    const char *tp = NULL;
+    for (const char *q = body; (q = strstr(q, "\"text\":\"")) != NULL; q++) tp = q + 8;
+    if (tp && (!p || tp > p)) p = tp;                 /* content 是数组：文字在 "text" 里，它更靠后 */
     if (!p) return false;
     size_t o = 0;
     for (; *p && o + 1 < cap; p++) {

@@ -459,6 +459,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
     /* 本程序自己的 CPU 占用（selfres、selfbusy 场景）：百分数乘 10 取整（-10 是还没量出来） */
     printf("SET self=%d\n", (int)(a->self_cpu < 0.0f ? -10.0f : a->self_cpu * 10.0f + 0.5f));
     printf("SET settings_open=%d\n", a->dlg_settings);
+    printf("SET set_tab=%d\n", a->set_tab);
     printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
     printf("SET session_restore=%d\n", afe_session_restore_on(a));
     printf("SET tab_menu_open=%d\n", a->dbg_fg[0]);
@@ -1114,6 +1115,26 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
      * 以下凡是启动命令的都只在自己的沙盒里跑（in_src）*/
     else if (!strcmp(what, "settings")) {        /* 设置对话框的样子（截图）*/
         if (frame == 5) afe_settings_open(a);
+    } else if (!strncmp(what, "settab", 6)) {   /* 临时调试：settab<数字> 点第 k 项；settabs:3,1,6 依次点这几项 */
+        int seq[16], n = 0;
+        if (what[6] == 's' || what[6] == 'f') {
+            for (const char *p = what + 8; *p && n < 16; p++) {
+                if (*p >= '0' && *p <= '6') seq[n++] = *p - '0';
+            }
+        } else if (what[6] >= '0' && what[6] <= '6') {
+            seq[n++] = what[6] - '0';
+        }
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 100 + (uint64_t)n * (what[6] == 'f' ? 3 : 40) + 60; }
+        for (int i = 0; i < n; i++)
+            selftest_click_rect(ui, a->dbg_set_tab[seq[i]], frame, 100 + (uint64_t)i * (what[6] == 'f' ? 3 : 40));
+    } else if (!strncmp(what, "settabr", 7) && what[7] >= '0' && what[7] <= '6') {   /* 临时调试：走真的 AppKit 事件队列点第 k 项 */
+        int k = what[7] - '0';
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 170; }
+        if (frame == 20) afe_native_test_show_transparent();
+        if (frame == 100 || frame == 103) {
+            cui_rect r = a->dbg_set_tab[k];
+            afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h * 0.5f, frame == 100, false);
+        }
     } else if (!strcmp(what, "termscan")) {      /* 装了哪些终端 */
         if (frame == 5) afe_terminal_scan(a);
     } else if (!strcmp(what, "setpick")) {       /* 在设置框里点一个第三方终端的单选项。
@@ -1587,6 +1608,41 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 100) afe_select_by_name(a, "blob.bin");
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->dump_after = frame + 40;
+    }
+    else if (!strcmp(what, "skillimg") || !strcmp(what, "skillimgfifo")) {
+        /* 按名字选中 logo.png。同一路径分别放普通文件和管道，测试图片输入和类型检查。 */
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 100) afe_select_by_name(a, "logo.png");
+        if (frame == 150) afe_skill_run(a, 0);
+        if (frame == 152) a->dump_after = frame + 40;
+    }
+    else if (!strncmp(what, "skillpanel", 10)) {  /* output=panel 的技能：回答挂进右边的 AI 面板（跟重命名
+                                                   * 任务同一个框），Markdown 渲染、面板自己打开。后缀 copy
+                                                   * 到点上点「复制」（剪贴板对答案），done 点「完成」（清掉
+                                                   * 结果、面板收起）。不赌行序，按名字选中 */
+        bool copy = !strcmp(what, "skillpanelcopy"), done = !strcmp(what, "skillpaneldone");
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 100) afe_select_by_name(a, "b.txt");
+        if (frame == 150) afe_skill_run(a, 0);
+        if (frame == 152 && !copy && !done) a->dump_after = frame + 60;   /* 转换收工、面板画出来就打转储 */
+        if (copy) { selftest_click_rect(ui, a->ai->dbg_copy, frame, 240); if (frame == 242) a->dump_after = frame + 40; }
+        if (done) { selftest_click_rect(ui, a->ai->dbg_result_done, frame, 240); if (frame == 242) a->dump_after = frame + 40; }
+    }
+    else if (!strcmp(what, "renamemenu")) {       /* 智能重命名现在是 kind=rename 的技能：右键 →
+                                                   * AI 智能操作 › 技能项，点下去建的是同一个重命名任务、
+                                                   * 开的是同一个面板；「开始分析」发的 system 就是 SKILL.md
+                                                   * （mock 抓到的请求体里找得到标志句） */
+        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 60) afe_select_only(a, afe_active(a)->dir.view[0]);
+        if (frame == 100) { cui_rect r = a->dbg_row[0];   /* 右键第一行（选中的就是它）*/
+                            cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        if (frame == 200) { cui_rect r = a->ai->dbg_row;   /* 停在「AI 智能操作」上：级联菜单展开 */
+                            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f); }
+        selftest_click_rect(ui, a->ai->dbg_skill[0], frame, 300);
+        selftest_click_rect(ui, a->ai->dbg_start, frame, 380);
+        if (frame == 382) a->dump_after = frame + 300;   /* 分析是后台任务：收工再打转储 */
     }
     else if (!strcmp(what, "aimenupack")) {       /* 设置「AI 菜单」栏：识别 meta.json + skills/ 技能包，点开关关闭 */
         if (frame == 5) { afe_settings_open(a); a->dump_after = 180; }

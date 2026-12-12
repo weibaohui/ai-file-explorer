@@ -12,6 +12,8 @@
 !/.github/
 !/assets/
 !/src/
+# 声明式技能的源文件夹：智能重命名、总结文件内容、识别图片内容（装到 ~/.FileExplorer/skills/ 用）
+!/skills/
 # 自测用的假模型服务（tests/mock_llm.c），只在本机回环地址上听
 !/tests/
 # 带进仓库的第三方库：现在只有 yyjson（JSON 读写，MIT）

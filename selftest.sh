@@ -4,6 +4,7 @@
 #
 # 用法:
 #   ./selftest.sh [截图目录]      # 默认 build/shots；需要先 ./build.sh
+#   AFE_ONLY=skill,renamemenu ./selftest.sh   # 只跑场景名含这些片段的（改了哪里就测哪里，不全量跑）
 #
 # 沙盒建在 /tmp 下，跑完自动删除。截图留着供人眼复查。
 set -u
@@ -47,8 +48,25 @@ foreign_watch_pid=$!
 trap 'kill "$foreign_watch_pid" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
 
 pass=0; fail=0
-ok()   { pass=$((pass + 1)); echo "  ✓ $1"; }
-bad()  { fail=$((fail + 1)); echo "  ✗ $1"; }
+# 只跑部分场景（改了哪里就测哪里，不用每次全量）：AFE_ONLY=片段1,片段2 ./selftest.sh
+# 场景名（run/airun/aishot 的第一个参数）含其中任一片段才真的启动程序；没命中的场景连同
+# 它的核对一起跳过（不计进通过/失败），被跳过的 run/airun 输出一条占位的 VIEW 行，
+# 下游按 0 解析不会崩。不设就是全量。例：AFE_ONLY=skill,renamemenu ./selftest.sh
+# 段落级的准备（装 DMG、起假模型、造大目录）照旧会跑，只是里面的场景被跳过
+ONLY=${AFE_ONLY:-}
+SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
+rm -f "$SKIPF"
+only_on() {
+    [ -z "$ONLY" ] && return 0
+    local IFS=','
+    for pat in $ONLY; do
+        [ -z "$pat" ] && continue
+        case "$1" in *"$pat"*) return 0 ;; esac
+    done
+    return 1
+}
+ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
+bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
@@ -60,8 +78,8 @@ real_same() {
         echo "  · 自测跑着的时候别处也开着 ai-file-explorer（PID ${foreign}），它也在写真的配置文件：「$2」比不出来，跳过"
     else bad "$3（期望 ${real_sum0}，实际 ${1}）"; fi
 }
-ok()   { pass=$((pass + 1)); echo "  ✓ $1"; }
-bad()  { fail=$((fail + 1)); echo "  ✗ $1"; }
+ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
+bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 跑一个场景并截一张图。程序把当前视图、后台任务进度、收藏夹和设置打到标准输出：第一行是
@@ -91,6 +109,8 @@ check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实�
 # （只有不指定才会恢复上次的标签页）。每次启动之前把上次的标签页清掉，场景都从一张标签页开始；
 # 要接着上次的跑，就在前面加 KEEP_SESSION=1
 run() {
+    if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+    rm -f "$SKIPF"
     [ "${KEEP_SESSION:-0}" = 0 ] && rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
@@ -320,12 +340,12 @@ check "$(selected "$out")" "sub a.txt * b.txt * link * script.sh * 报告.pdf * 
 out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
 check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
 out=$(run marqueescroll "$BIG" 760)                          # 大目录：从左边的留白按下去，拖到文件区域下面
-set -- $(setting "$out" vis)
+set -- $(setting "$out" vis) 0
 [ "$1" -ge 10 ] && ok "拖到文件区域下面：列表自己往下滚（滚到了第 $1 行）" || bad "拖出可见范围没有自动滚动（还在第 $1 行）"
-set -- $(setting "$out" sel)
+set -- $(setting "$out" sel) 0
 [ "$1" -ge 12 ] && ok "滚过去的项目都留在选择里（选着 $1 项）" || bad "滚动的时候选择没跟上（只选着 $1 项）"
 out=$(run marqueescrollinstant "$BIG" 760)                   # 减少动效：滚动是一步到位的
-set -- $(setting "$out" vis)
+set -- $(setting "$out" vis) 0
 [ "$1" -ge 10 ] && ok "系统设了「减少动效」时也会自动滚动（滚到了第 $1 行）" || bad "减少动效时拖出可见范围没有自动滚动（还在第 $1 行）"
 
 echo "多选以后右键：菜单里的动作作用在全部选中项上"
@@ -1329,7 +1349,7 @@ make_src
 out=$(run thumb "$SRC" 600)
 check "$(setting "$out" view)" "2" "缩略图视图换过去了（⌘3 或菜单或状态栏）"
 thumb=$(setting "$out" thumb)
-[ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：$thumb）"
+[ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：${thumb}）"
 check "$(setting "$out" thumbcell)" "128 152" "默认大小 112：格子 128×152"
 out=$(run thumbsizeclick "$SRC" 200)
 check "$(setting "$out" view)" "2" "点右下角的缩略图图标切换视图"
@@ -1361,7 +1381,7 @@ if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1
     out=$(AFE_EJECT_VOL=afevol run voleject "$SRC" 600)      # 告诉场景要记哪个卷的按钮矩形
     dbg=$(setting "$out" dbg_eject_n)
     if [ "${dbg:-0}" -ge 1 ] && [ "${dbg:-0}" -le "${n_eject:-0}" ]; then
-        ok "本地磁盘没有推出按钮；挂载卷都有（按钮 $dbg / 卷 $n_eject；动态卷中途卸载也容得下）"
+        ok "本地磁盘没有推出按钮；挂载卷都有（按钮 $dbg / 卷 ${n_eject}；动态卷中途卸载也容得下）"
     else
         bad "推出按钮数量不对（按钮 ${dbg:-0}，挂载卷 ${n_eject:-0}）"
     fi
@@ -1546,7 +1566,7 @@ else
     mockclear() { MOCKN=$((MOCKN + $(mockreq))); : > "$MOCK/requests.log"; }           # 从头数
     mockline()  { sed -n "s/^#$((MOCKN + $1)) //p" "$MOCK/requests.log"; }             # 清空以后第几个请求在日志里的那一行（去掉开头的编号）
     # 这个请求里用户那一段（文件清单在这儿）。清单是嵌在字符串里的 JSON：引号前面的反斜杠去掉，正文里的换行还留着两个反斜杠
-    mockbody()  { sed 's/.*"role":"user"//;s/\\"/"/g' "$MOCK/$((MOCKN + $1)).json"; }
+    mockbody()  { sed 's/.*"role":"user"//;s/\\"/"/g' "$MOCK/$((MOCKN + $1)).json" 2>/dev/null; }
     # 沙盒里的样本文件：两个 txt（扩展名相同，好测「名字被占」）、md、csv、一个没有扩展名的、一个文件夹
     make_ai() {
         rm -rf "$AISRC" "$SANDBOX/ai-tasks"; mkdir -p "$AISRC"
@@ -1570,13 +1590,18 @@ else
     AI_DIR_FILES="README a.txt b.txt data.csv link notes.md proj.backup sub "
     AI_DIR_DONE="AI-README AI-a.txt AI-b.txt AI-data.csv AI-notes.md AI-proj.backup AI-sub link "
 
-    # 沙盒里的设置：启用 AI，接口指向假模型（模型名由 $1 给；端口不给就是假模型的那个），密钥是假的
+    # 沙盒里的设置：启用 AI，接口指向假模型（模型名由 $1 给；端口不给就是假模型的那个），密钥是假的。
+    # 顺手种上「智能重命名」的技能夹具（kind=rename，现在它就是技能）：走右键菜单的场景靠它。
+    # 专门测技能的场景会在这之后把 skills/ 整个删掉换成自己的，两不耽误
     ai_settings() {
         { echo "ai.enabled = 1"
           echo "ai.url = http://127.0.0.1:${2:-$(cat "$MOCK/port.txt")}/v1"
           echo "ai.model = $1"
           echo "ai.key = ${AIKEY}"
         } > "$SANDBOX/settings.conf"
+        mkdir -p "$SANDBOX/skills/rename-skill"
+        printf '{"name":"智能重命名","kind":"rename"}\n' > "$SANDBOX/skills/rename-skill/manifest.json"
+        printf '自测标志：重命名契约来自 SKILL.md。\n请给每个文件建议更规范的名字。\n' > "$SANDBOX/skills/rename-skill/SKILL.md"
     }
     ai()    { echo "$1" | sed -n 's/^SET ai.state=/state=/p'; }        # 任务的状态和几个计数（状态放在最前面，补上栏名好取）
     aif()   { echo "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; }       # …里的哪一栏（栏里没有空格的）
@@ -1600,6 +1625,8 @@ else
     }
     # 同 run，只是多给 AFE_AI_EARLY：转储一打完就退（这些场景只看转储，不为截图，不用干等到帧数上限）
     airun() {
+        if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+        rm -f "$SKIPF"
         rm -f "$SANDBOX/session.txt"
         frames=${2:-900}                           # 默认第 900 帧（15 秒上下）截一张图就退出；拖时间的场景多给一些
         AFE_SELFTEST=$1 AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_AI_EARLY=1 \
@@ -1608,7 +1635,7 @@ else
         AFE_SKILLS_DIR=${AFE_SKILLS_DIR:-$SANDBOX/skills} \
         CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/ai-work.png" "$AISRC" 2>/dev/null | sed -n '/^VIEW/,$p'
     }
-    aishot() { run "$1" "$AISRC" "$2" "$AISRC" "$3" >/dev/null; echo "    $SHOTS/$3.png"; }
+    aishot() { if only_on "$1"; then run "$1" "$AISRC" "$2" "$AISRC" "$3" >/dev/null; echo "    $SHOTS/$3.png"; fi; }
 
     echo "  走一遍：全选 → 智能重命名 → 开始分析 → 方案 → 确认改名"
     make_ai; ai_settings mock-ok; mockclear
@@ -1733,8 +1760,10 @@ else
     if mockbody 1 | grep -Fq '{{content}}'; then bad "{{content}} 没换掉，原样发出去了"; else ok "占位符本身没有漏出去"; fi
     if mockbody 1 | grep -Fq '文件名：'; then bad "写了 user 模板还在发默认消息的那套字样"; else ok "写了 user 模板就不再发默认消息"; fi
     expect=$(printf '请处理文件 b.txt（扩展名 txt，6 字节）：\nbravo\n\n没写过的占位符 {{mystery}} 原样保留。')
-    clip=$(pbpaste 2>/dev/null)
-    check "$clip" "$expect" "剪贴板里就是假模型的回答（收到的 user 消息原样带回，一字不差）"
+    if only_on skillclip; then
+        clip=$(pbpaste 2>/dev/null)
+        check "$clip" "$expect" "剪贴板里就是假模型的回答（收到的 user 消息原样带回，一字不差）"
+    fi
 
     # 新字段二：{{content}} 的二进制语义。模板技能遇上二进制文件：不装作读过，{{content}}
     # 换成那句说明文字；没写 output 照旧按 sibling 落成旁边的 .md（mock-echo 把收到的 user
@@ -1751,7 +1780,73 @@ else
     if mockbody 1 | grep -Fq 'u0001'; then bad "二进制的字节还是跟着发出去了"; else ok "二进制的字节一个都没发出去"; fi
     grep -Fq "（这个文件的正文读不出来，只能看到上面的信息）" "$AISRC/blob.md" && ok "blob.md 里就是渲染后的模板（模型的回答）" || bad "blob.md 的内容不对"
 
+    # 新字段三：manifest 的 "input":"image"。图片整个读进来编成 base64，拼成 data URL 附在请求
+    # 里（请求体里找得到 image_url 那一套和图片自己的 base64），回答落在旁边的 logo.md（mock-echo
+    # 把收到的 user 消息原样带回：.md 里就是默认消息那几行）。图片的内容是什么不挑（PBM 头也行），
+    # 请求按扩展名认 MIME
+    make_ai; ai_settings mock-echo; mockclear
+    printf 'P1\n2 2\n1 0 0 1 1 0 0 1\n' > "$AISRC/logo.png"
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/see-img"
+    printf '{"name":"识别图片内容","accept":["png"],"input":"image"}\n' > "$SKILLS/see-img/manifest.json"
+    printf '请描述这张图片。\n' > "$SKILLS/see-img/SKILL.md"
+    out=$(airun skillimg)
+    check "$(setting "$out" ai.skills)" "1" "input=image 的技能也加载成了菜单项"
+    check "$(setting "$out" ai.skillin0)" "image" "转储里带上 input 的值"
+    [ -f "$AISRC/logo.md" ] && ok "图片识别的结果落成了 logo.md（没写 output：照旧 sibling）" || bad "没有生成 logo.md"
+    grep -Fq "请看附带的这张图片" "$AISRC/logo.md" && ok "logo.md 里是 user 消息那几行（mock-echo 原样带回）" || bad "logo.md 的内容不对"
+    mockbody 1 | grep -Fq '"type":"image_url"' && ok "请求里带着 image_url 那一项（OpenAI 兼容的数组写法）" || bad "请求里没有 image_url"
+    b64=$(base64 -i "$AISRC/logo.png" | tr -d '\n')
+    mockbody 1 | grep -Fq "data:image/png;base64,$b64" && ok "图片整个编成 base64 附在请求里" || bad "图片的 base64 没跟着发出去"
+    mockbody 1 | grep -Fq "请看附带的这张图片" && ok "默认消息说的是看附图" || bad "发给模型的默认消息不对"
+    if mockbody 1 | grep -Fq '正文：'; then bad "图片技能还在发「正文」那套默认消息"; else ok "图片技能没有正文那套字样（图片本体就是附件）"; fi
+
+    if only_on skillimgfifo; then
+        make_ai; mockclear
+        mkfifo "$AISRC/logo.png"
+        out=$(airun skillimgfifo 400)
+        check "$(note_of "$out")|$(mockreq)" "它不是常规文件|0" "图片扩展名的管道立即报错，没有请求模型"
+    fi
+
+    # output=panel 的技能：回答不落盘不进剪贴板，挂进右边的 AI 面板（跟重命名任务同一个框，
+    # Markdown 渲染），面板自己打开。面板里「复制」把回答原样放进剪贴板，「完成」清掉、面板收起
+    make_ai; ai_settings mock-md; mockclear
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/sum-pan"
+    printf '{"name":"总结文件内容","accept":["*"],"output":"panel"}\n' > "$SKILLS/sum-pan/manifest.json"
+    printf '把文件总结一下。\n' > "$SKILLS/sum-pan/SKILL.md"
+    if only_on skillpanel; then
+        before=$(pbpaste 2>/dev/null)
+        out=$(airun skillpanel)
+        check "$(setting "$out" ai.skillout0)" "panel" "转储里带上 output=panel"
+        check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "1|1" "回答挂进了 AI 面板，面板自己打开了"
+        [ -f "$AISRC/b.md" ] && bad "output=panel 落盘了：源文件旁边出现了 b.md" || ok "output=panel 不落盘：源文件旁边没有 b.md"
+        check "$(pbpaste 2>/dev/null)" "$before" "没点复制：剪贴板内容保持原样"
+    fi
+    if only_on skillpanelcopy; then
+        out=$(airun skillpanelcopy)
+        check "$(note_of "$out")" "已复制到剪贴板" "面板里的「复制」把回答放进剪贴板"
+        clip=$(pbpaste 2>/dev/null)
+        case "$clip" in *"# 转换结果"*) ok "剪贴板里就是模型的回答（mock-md 那份 Markdown）";; *) bad "剪贴板里不是模型的回答";; esac
+    fi
+    out=$(airun skillpaneldone)
+    check "$(setting "$out" ai.result)|$(setting "$out" ai.panel)" "0|0" "「完成」清掉结果、面板收起"
+
+    # 智能重命名是 kind=rename 的技能了：右键 → AI 智能操作 › 技能项（对「选中 ≥1」显示），
+    # 点下去建的是同一个重命名任务、开的是同一个面板；「开始分析」发的 system 就是 SKILL.md
+    # （上面的场景把 skills/ 留成了自己的夹具：删掉，只留 ai_settings 种的 rename 技能）
+    make_ai; ai_settings mock-ok; mockclear
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/rename-skill"
+    printf '{"name":"智能重命名","kind":"rename"}\n' > "$SKILLS/rename-skill/manifest.json"
+    printf '自测标志：重命名契约来自 SKILL.md。\n请给每个文件建议更规范的名字。\n' > "$SKILLS/rename-skill/SKILL.md"
+    out=$(airun renamemenu)
+    check "$(setting "$out" ai.skills)|$(setting "$out" ai.skillin0)" "1|text" "rename 技能也加载成菜单项（转储里 input 是 text）"
+    check "$(setting "$out" ai.menuitem)|$(setting "$out" ai.menuready)" "1|1" "级联菜单里画出了「智能重命名」这一项，能点"
+    check "$(setting "$out" ai.task)|$(setting "$out" ai.panel)" "1|1" "点了技能项：建的是同一个重命名任务、开的是同一个面板"
+    check "$(aist "$out" state)" "reviewing" "「开始分析」走完：方案出来了（走的是技能这一路）"
+    mockbody 1 | grep -Fq "命名策略" && ok "user 消息还是老拼法（策略、文件夹、清单）" || bad "user 消息不对"
+    grep -Fq "自测标志：重命名契约来自 SKILL.md。" "$MOCK/$((MOCKN + 1)).json" && ok "发给模型的 system 就是 SKILL.md（内置契约搬家成功；mockbody 只切 user 段，system 得看原始文件）" || bad "system 不是技能的提示词"
+
     echo "  AI 菜单管理：meta.json + skills/ 技能包自动识别，并在设置里开关"
+    make_ai; ai_settings mock-ok; mockclear
     rm -rf "$SANDBOX/skills"
     mkdir -p "$SANDBOX/skills/office-pack/skills/md-conv"
     cat > "$SANDBOX/skills/office-pack/meta.json" <<'EOF'
@@ -1761,7 +1856,6 @@ EOF
 {"name":"转成 Markdown","accept":["*"]}
 EOF
     printf '请转成 Markdown。\n' > "$SANDBOX/skills/office-pack/skills/md-conv/SKILL.md"
-    make_ai; ai_settings mock-ok
     out=$(airun aimenuenabled)
     check "$(setting "$out" ai.skills)|$(setting "$out" ai.submenu)|$(setting "$out" ai.menuskills)" \
           "1|1|1" "技能包启用时，级联菜单显示已加载的技能"
@@ -1822,6 +1916,10 @@ EOF
     check "$(setting "$out" ai.panel)|$(setting "$out" ai.task)" "1|0" "没任务的时候开了又关、再开：都还是「没有任务」那一屏"
     make_ai
     printf 'ai.url = http://127.0.0.1:%s/v1\nai.model = mock-ok\nai.key = %s\n' "$(cat "$MOCK/port.txt")" "$AIKEY" > "$SANDBOX/settings.conf"
+    mkdir -p "$SANDBOX/no-skills"
+    out=$(AFE_SKILLS_DIR="$SANDBOX/no-skills" airun 'airename-sel+menuset')
+    check "$(setting "$out" ai.skills)|$(setting "$out" settings_open)|$(setting "$out" set_tab)" "0|1|5" \
+          "没有可用技能时仍能从右键的「AI 设置…」打开 AI 接口页"
     out=$(airun 'airename-sel+menuset+on' 1800)
     check "$(setting "$out" ai.enabled)|$(grep -c '^ai.enabled = 1$' "$SANDBOX/settings.conf")" "1|1" "右键 → AI 智能操作 › AI 设置…：设置框打开了，排在最后的 AI 那一栏滚到了眼前，开关点得到"
     out=$(airun 'airename-sel+menuset+ping' 1800)
@@ -2001,7 +2099,7 @@ EOF
     # 等到第一项改成（每改一项以前睡 1.5 秒，来得及）。机器再忙也给它 90 秒：等到了立刻往下走，平时不多花时间
     i=0; while [ "$i" -lt 900 ] && ! grep -q '"status": "done"' "$SANDBOX/ai-tasks/"*.json 2>/dev/null; do sleep 0.1; i=$((i + 1)); done
     kill -9 "$killpid" 2>/dev/null; wait "$killpid" 2>/dev/null
-    set -- $(journaldisk "$AISRC")               # 改成了几项、操作记录同磁盘对不上的有几项
+    set -- $(journaldisk "$AISRC") 0 0               # 改成了几项、操作记录同磁盘对不上的有几项
     if [ "$1" -ge 1 ] && [ "$1" -le 4 ] && [ "$2" = 0 ]; then
         ok "改到第 $(( $1 + 1 )) 项的时候被强杀：操作记录里改成的 $1 项、没改到的几项，同磁盘上的名字都对得上"
     else
@@ -2013,7 +2111,7 @@ EOF
     echo "  改到一半退出程序：等改名的那一线程把手上的做完、操作记录跟上才走"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+quit' 1800)
-    set -- $(journaldisk "$AISRC")               # 改成了几项、操作记录同磁盘对不上的有几项
+    set -- $(journaldisk "$AISRC") 0 0               # 改成了几项、操作记录同磁盘对不上的有几项
     if [ "$1" -ge 1 ] && [ "$1" -le 4 ] && [ "$2" = 0 ]; then
         ok "改到第 $(( $1 + 1 )) 项的时候退出：改成的 $1 项、没改到的几项，操作记录同磁盘上的名字对得上"
     else
@@ -2135,5 +2233,5 @@ fi
 
 real_same "$(real_sum)" "截图场景也没动到用户真的配置文件" "截图场景动到用户真的配置文件了"
 echo
-echo "全部完成：通过 $pass 项，失败 $fail 项。截图在 $SHOTS"
+echo "全部完成：通过 $pass 项，失败 $fail 项。截图在 $SHOTS${ONLY:+（AFE_ONLY=${ONLY}：只跑了匹配的场景）}"
 [ "$fail" = 0 ]
