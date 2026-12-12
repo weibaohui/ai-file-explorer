@@ -1751,6 +1751,26 @@ else
     if mockbody 1 | grep -Fq 'u0001'; then bad "二进制的字节还是跟着发出去了"; else ok "二进制的字节一个都没发出去"; fi
     grep -Fq "（这个文件的正文读不出来，只能看到上面的信息）" "$AISRC/blob.md" && ok "blob.md 里就是渲染后的模板（模型的回答）" || bad "blob.md 的内容不对"
 
+    echo "  AI 菜单管理：meta.json + skills/ 技能包自动识别，并在设置里开关"
+    rm -rf "$SANDBOX/skills"
+    mkdir -p "$SANDBOX/skills/office-pack/skills/md-conv"
+    cat > "$SANDBOX/skills/office-pack/meta.json" <<'EOF'
+{"id":"office-pack","name":"办公文档工具","description":"测试用技能包","version":"1.0.0"}
+EOF
+    cat > "$SANDBOX/skills/office-pack/skills/md-conv/manifest.json" <<'EOF'
+{"name":"转成 Markdown","accept":["*"]}
+EOF
+    printf '请转成 Markdown。\n' > "$SANDBOX/skills/office-pack/skills/md-conv/SKILL.md"
+    make_ai; ai_settings mock-ok
+    out=$(airun aimenupack)
+    check "$(setting "$out" ai.packs)" "1" "识别到 1 个技能包（meta.json + skills/）"
+    check "$(setting "$out" ai.skills)" "1" "技能包里的 1 个技能已加载"
+    check "$(setting "$out" ai.skills_enabled)" "0" "在设置「AI 菜单」里点开关关掉后，启用的菜单变成 0"
+    check "$(sed -n 's/^ai\.packs_disabled = //p' "$SANDBOX/settings.conf")" "office-pack" "禁用状态已存进 settings.conf"
+    out=$(airun aimenudisabled)
+    check "$(setting "$out" ai.menuskills)" "0" "技能包禁用后，右键「AI 智能操作」级联菜单里不再显示它的菜单"
+    rm -rf "$SANDBOX/skills"
+
 
     echo "  撤销：倒着改回去，一个不少"
     make_ai; ai_settings mock-ok; mockclear

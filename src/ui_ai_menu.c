@@ -101,6 +101,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     ai->dbg_skill_n = 0;
     for (int pass = 0; pass < 2; pass++) {
         for (int i = 0; i < afe_skills_count(a); i++) {
+            if (!afe_skills_enabled(a, i)) continue;
             if (afe_skills_top(a, i) != (pass == 0)) continue;
             if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
             bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);

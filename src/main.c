@@ -255,16 +255,6 @@ static void selftest_tab_jump(cui_ctx *ui, afe_app *a, uint64_t frame, int tab) 
     }
 }
 
-/* 自测：把设置框的正文滚到底。对话框矮的时候下半截要在里面滚动才够得着（「打开方式」那一栏排在前面，
- * 把「状态栏」「标签页」「个人收藏」挤到了下面）。滚轮只给鼠标正底下的滚动区域，所以先把鼠标停进正文里 */
-static void selftest_settings_scroll(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at) {
-    if (frame == at) {
-        cui_rect r = a->dbg_ow_add[0];          /* 「打开方式」那一栏的扩展名输入框：一定在正文里 */
-        cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
-    }
-    if (frame == at + 1 || frame == at + 2) cui_input_scroll(ui, 0, -3000);   /* dy 为负是往下滚 */
-}
-
 /* 自测：第 at 帧把鼠标挪到一个上一帧的矩形中间，下一帧按下左键，再下一帧松开 */
 static void selftest_click_rect(cui_ctx *ui, cui_rect r, uint64_t frame, uint64_t at) {
     if (frame == at) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -1130,6 +1120,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                                                  * 截图模式头几十帧跑得飞快，对话框那时还在淡入，
                                                  * 所以等到第 100 帧再点，转储也要等点击之后 */
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_TERMINAL], frame, 60);
         if (frame == 100) {
             cui_rect r = a->dbg_row[2];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -1177,7 +1168,7 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         }
     } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
-        selftest_settings_scroll(ui, a, frame, 60);     /* 那一栏在对话框的下半截：先把正文滚到底 */
+        selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_SIDEBAR], frame, 60);
         if (frame == 100) {
             cui_rect r = a->dbg_row[5];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -1194,7 +1185,6 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
     } else if (!strcmp(what, "setsessionclick")) {   /* 在设置框里点掉"启动时恢复上次的标签页"（同 setpick，要等淡入结束）*/
         if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
-        selftest_settings_scroll(ui, a, frame, 60);     /* 同上：先把正文滚到底 */
         if (frame == 100) {
             cui_rect r = a->dbg_row[4];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
@@ -1597,6 +1587,22 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 100) afe_select_by_name(a, "blob.bin");
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->dump_after = frame + 40;
+    }
+    else if (!strcmp(what, "aimenupack")) {       /* 设置「AI 菜单」栏：识别 meta.json + skills/ 技能包，点开关关闭 */
+        if (frame == 5) { afe_settings_open(a); a->dump_after = 180; }
+        selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
+        selftest_click_rect(ui, a->ai->dbg_pack_sw[0], frame, 120);
+    }
+    else if (!strcmp(what, "aimenudisabled")) {   /* 技能包被禁用后，右键级联菜单里不再出现该包下的技能 */
+        if (frame == 5) a->dump_after = 200;
+        if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;
+                            cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+        if (frame == 140) {
+            cui_rect r = a->ai->dbg_row;
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
     }
 #endif
     else if (!strcmp(what, "residentclose")) {  /* 常驻：⌘W 关最后一张只是把窗口收起来，程序还在（转储打得出来就是还活着）*/
@@ -2376,7 +2382,8 @@ static void selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             if (dialog) afe_settings_open(a);
             a->dump_after = dialog ? 200 : 60;
         }
-        /* 等设置框淡入完再点。选择器上一帧的矩形分三段，最后一段是「深色」；色块的矩形按下标取 */
+        /* 等设置框淡入完再点。先切到「外观」标签页，再点选择器或色块 */
+        if (strstr(what, "click")) selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_APPEARANCE], frame, 100);
         if (strstr(what, "click") && frame == 150) {
             cui_rect r = swatch ? a->dbg_accent[CUI_ACCENT_GREEN] : a->dbg_theme_seg;
             cui_input_mouse_move(ui, r.x + r.w * (swatch ? 0.5f : 5.0f / 6.0f), r.y + r.h * 0.5f);

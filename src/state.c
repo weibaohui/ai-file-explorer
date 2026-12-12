@@ -1226,6 +1226,7 @@ void afe_set_anim(afe_app *a, bool on) {
 void afe_settings_open(afe_app *a) {
     /* 命令框里放当前生效的那一行：它就是设置里的值，没设过就是默认值 */
     snprintf(a->set_cmd, sizeof a->set_cmd, "%s", afe_terminal_command(a));
+    a->set_tab = AFE_SET_TAB_GENERAL;
     a->dlg_settings = true;
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */
     afe_openwith_refresh(a);         /* 打开方式的规则各用哪个应用、还在不在 */
@@ -1709,8 +1710,9 @@ static void drain_pending(afe_app *a) {
         afe_go(a, a->pend_path, true);
         break;
     case AFE_PEND_TAB_OPEN:  afe_tab_open(a, a->pend_path, a->pend_name); break;
-    case AFE_PEND_OPENWITH_SETTINGS:                 /* 右键菜单的「其他应用…」：打开设置框，扩展名先填好 */
+    case AFE_PEND_OPENWITH_SETTINGS:                 /* 右键菜单的「其他应用…」：打开设置框，切到「打开方式」，扩展名先填好 */
         afe_settings_open(a);
+        a->set_tab = AFE_SET_TAB_OPENWITH;
         snprintf(a->ow.ext, sizeof a->ow.ext, "%s", a->pend_name);
         a->ow.sel = -1;
         a->ow.last_count = -1;

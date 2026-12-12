@@ -509,6 +509,7 @@ typedef struct afe_app {
     char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
     char dlg_text[AFE_NAME_MAX];
     char set_cmd[AFE_SET_VALUE_MAX];  /* 设置框里正在编辑的终端命令 */
+    int set_tab;                      /* 设置框左边竖向标签：AFE_SET_TAB_* */
     char dlg_target[AFE_PATH_MAX];
     afe_transfer *pend_transfer;      /* 等用户选同名处理方式的搬运 */
     int pend_conflicts;
@@ -607,6 +608,7 @@ typedef struct afe_app {
     unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
     cui_rect dbg_theme_seg;          /* 自测用：设置框「外观」里那一段选择器上一帧的矩形（ui_settings.c 每帧重写）*/
     cui_rect dbg_accent[CUI_ACCENT_COUNT];   /* 自测用：主题色的色块上一帧的矩形，下标同 cui_accent */
+    cui_rect dbg_set_tab[7];         /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
 
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
@@ -1122,6 +1124,17 @@ void afe_set_resident(afe_app *a, bool on);      /* 改了就存盘，并当场�
 bool afe_anim_on(const afe_app *a);              /* 动画开着没有（默认关：一步到位）*/
 void afe_set_anim(afe_app *a, bool on);          /* 改了就存盘，并当场切换（CUI 的 reduced motion）*/
 void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
+/* 设置框左边的竖向标签。打开设置框时回到「通用」；从「打开方式 › 其他应用…」
+ * 「AI 设置…」进来时会切到对应那一栏 */
+enum {
+    AFE_SET_TAB_GENERAL = 0,          /* 通用：常驻、动画、状态栏、标签页 */
+    AFE_SET_TAB_APPEARANCE,           /* 外观 */
+    AFE_SET_TAB_TERMINAL,             /* 在终端中打开 */
+    AFE_SET_TAB_OPENWITH,             /* 打开方式 */
+    AFE_SET_TAB_SIDEBAR,              /* 侧栏的个人收藏 */
+    AFE_SET_TAB_AI,                   /* AI 接口（不带 AI 的构建没有这一栏）*/
+    AFE_SET_TAB_AI_MENUS              /* AI 菜单：技能包（不带 AI 的构建没有这一栏）*/
+};
 void afe_note(afe_app *a, const char *msg, cui_tone tone);
 void afe_places_rebuild(afe_app *a);
 /* 个人收藏的第 index 项现在进不进侧栏：这个机器上有这个文件夹，并且设置里没把它关掉 */
