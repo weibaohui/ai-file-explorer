@@ -2145,7 +2145,14 @@ else
     rm -rf "$SKILLS"; mkdir -p "$SKILLS/rename-skill"
     printf '{"name":"智能重命名","kind":"rename"}\n' > "$SKILLS/rename-skill/manifest.json"
     printf '自测标志：重命名契约来自 SKILL.md。\n请给每个文件建议更规范的名字。\n' > "$SKILLS/rename-skill/SKILL.md"
+    # 这个场景要开着右键菜单等五秒上下：目录一被重读菜单就关了，后面全跟着挂。重读是文件监听触发的——
+    # 别的程序动了这个文件夹，或者机器上文件活动太猛（另一份自测在跑）时监听报事件丢失，所有页签都重读。
+    # 这里测的是菜单这条路，和监听无关：关掉它（监听自己有专门的场景）。
+    # 写成 AFE_WATCH=0 out=$(…) 是传不进去的（临时变量不跟着命令替换走）：得显式导出，用完撤掉
+    AFE_WATCH=0; export AFE_WATCH
     out=$(airun renamemenu)
+    unset AFE_WATCH
+    check "$(setting "$out" watch)" "0" "这个场景关着文件监听：中途没有重读把菜单关掉"
     check "$(setting "$out" ai.skills)|$(setting "$out" ai.skillin0)" "1|text" "rename 技能也加载成菜单项（转储里 input 是 text）"
     check "$(setting "$out" ai.menuitem)|$(setting "$out" ai.menuready)" "1|1" "级联菜单里画出了「智能重命名」这一项，能点"
     check "$(setting "$out" ai.task)|$(setting "$out" ai.panel)" "1|1" "点了技能项：建的是同一个重命名任务、开的是同一个面板"
