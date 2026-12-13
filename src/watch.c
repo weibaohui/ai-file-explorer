@@ -22,7 +22,7 @@
  * 自己，丢了这一路就漏刷。子文件夹里面的变化报的是更深一层，天然不会误伤上级。
  */
 #include "app.h"
-#include "native.h"
+#include "platform/native.h"
 
 #ifdef __APPLE__
 

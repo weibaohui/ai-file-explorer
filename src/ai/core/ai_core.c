@@ -9,7 +9,7 @@
  * 空闲：面板开着但没有任务在跑的时候，这里不申请任何唤醒，事件循环照常睡眠。
  * 只有后台任务在跑的那一会儿才由任务那套机制定时醒来看进度。
  */
-#include "ai_internal.h"
+#include "../ai_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,7 +19,6 @@ void afe_ai_init(afe_app *a) {
     afe_ai *ai = calloc(1, sizeof *ai);
     if (!ai) return;                 /* 建不出来就当这次没带 AI：菜单里的入口是灰的，别的照常 */
     ai->opt_strategy = AFE_AI_STRAT_PLAIN;
-    afe_ai_stream_init(&ai->stream);
     a->ai = ai;
 }
 
@@ -35,7 +34,6 @@ void afe_ai_release(afe_app *a) {
     afe_job_detach(&ai->ping);
     afe_ai_workers_wait(2000);
     afe_ai_task_free(ai->task);
-    afe_ai_stream_free(&ai->stream);   /* 等还在写的收了手再放流缓冲 */
     free(ai);
     a->ai = NULL;
 }

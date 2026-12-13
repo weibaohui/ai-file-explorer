@@ -20,7 +20,7 @@
 #endif
 
 #include "app.h"
-#include "native.h"
+#include "platform/native.h"
 
 #include <stdlib.h>
 #include <string.h>

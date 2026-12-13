@@ -71,13 +71,17 @@ typedef struct afe_dir {
 } afe_dir;
 
 void afe_dir_free(afe_dir *d);
-typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1 } afe_load_status;
+typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1, AFE_LOAD_CANCELLED = 2 } afe_load_status;
 /* 读入目录全部条目（含隐藏项）；隐藏项的过滤在 rebuild_view 里做。
  * budget_ms >= 0 时在调用线程上最多花这么久：超时就丢掉已读的，把 *d 清空到只剩 path，
  * 返回 AFE_LOAD_SLOW，由调用方转给后台线程；budget_ms < 0 表示不限时。
  * 可以在任意线程上调用：排序不用全局状态，两个线程各排各的目录互不影响 */
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
 void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden, const afe_filter *filter);
+/* 后台版本以原子方式读取取消标志。取消后不发布部分目录或视图。 */
+afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel);
+bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
+                                bool show_hidden, const afe_filter *filter, const volatile int *cancel);
 const char *afe_entry_name(const afe_dir *d, int i);
 afe_kind afe_kind_of(const char *name, bool is_dir);   /* 按扩展名认种类（fs.c 列表行用的同一个）*/
 const char *afe_kind_label(afe_kind k);

@@ -19,17 +19,13 @@
 #endif
 
 #include "app.h"
+#include "platform/media.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
-#if defined(__APPLE__)
-#include <CoreFoundation/CoreFoundation.h>
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
-#endif
 
 #define AFE_THUMB_QUEUE_MAX 24     /* 排队解码的最多这么多个：可见的格子一屏也就二三十个 */
 #define WAKE_STEP           (1.0f / 60.0f)   /* 解码链每一环隔多久续一次唤醒（一帧） */
@@ -47,127 +43,9 @@ typedef struct {
     int64_t mtime;
     uint64_t size;
     uint8_t kind;                 /* 发起时目录条目上的种类：IMAGE 解图，PDF 解第一页 */
-    uint8_t *pixels;              /* 解出来的 RGBA，从上往下，每行 w*4 字节；用完要 free */
-    int w, h;
+    afe_bitmap bitmap;
 } afe_thumb_req;
 
-#if defined(__APPLE__)
-
-static CFURLRef thumb_url(const char *path) {
-    CFStringRef s = CFStringCreateWithFileSystemRepresentation(NULL, path);
-    if (!s) return NULL;
-    CFURLRef url = CFURLCreateWithFileSystemPath(NULL, s, kCFURLPOSIXPathStyle, false);
-    CFRelease(s);
-    return url;
-}
-
-/* 解出来先是一块预乘过的 alpha，贴图要普通的：把颜色除回去（同快速预览的写法） */
-static void thumb_unpremultiply(uint8_t *buf, size_t n) {
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *p = buf + i * 4;
-        int a = p[3];
-        if (!a || a == 255) continue;
-        p[0] = (uint8_t)AFE_MIN(255, p[0] * 255 / a);
-        p[1] = (uint8_t)AFE_MIN(255, p[1] * 255 / a);
-        p[2] = (uint8_t)AFE_MIN(255, p[2] * 255 / a);
-    }
-}
-
-static bool thumb_bitmap(CGImageRef img, uint8_t **out, int *w, int *h) {
-    size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
-    if (!iw || !ih || iw > AFE_THUMB_PIXELS * 4 || ih > AFE_THUMB_PIXELS * 4) return false;
-    size_t stride = iw * 4;
-    uint8_t *buf = calloc(1, stride * ih);
-    if (!buf) return false;
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    CGContextRef ctx = CGBitmapContextCreate(buf, iw, ih, 8, stride, cs,
-                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(cs);
-    if (!ctx) { free(buf); return false; }
-    CGContextDrawImage(ctx, CGRectMake(0, 0, iw, ih), img);
-    CGContextRelease(ctx);
-    thumb_unpremultiply(buf, iw * ih);
-    *out = buf;
-    *w = (int)iw;
-    *h = (int)ih;
-    return true;
-}
-
-static bool thumb_decode_image(const char *path, afe_thumb_req *r) {
-    CFURLRef url = thumb_url(path);
-    if (!url) return false;
-    CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
-    CFRelease(url);
-    if (!src) return false;
-    int32_t max_px = AFE_THUMB_PIXELS;
-    CFNumberRef max_n = CFNumberCreate(NULL, kCFNumberIntType, &max_px);
-    const void *keys[] = { kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceCreateThumbnailFromImageAlways,
-                           kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCacheImmediately };
-    const void *vals[] = { max_n, kCFBooleanTrue, kCFBooleanTrue, kCFBooleanTrue };
-    CFDictionaryRef opts = CFDictionaryCreate(NULL, keys, vals, 4,
-                                              &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CGImageRef img = opts ? CGImageSourceCreateThumbnailAtIndex(src, 0, opts) : NULL;
-    if (opts) CFRelease(opts);
-    CFRelease(max_n);
-    CFRelease(src);
-    if (!img) return false;
-    bool ok = thumb_bitmap(img, &r->pixels, &r->w, &r->h);
-    CGImageRelease(img);
-    return ok;
-}
-
-/* PDF：画第一页（快速预览同一套画法，缩到缩略图的尺寸） */
-static bool thumb_decode_pdf(const char *path, afe_thumb_req *r) {
-    CFURLRef url = thumb_url(path);
-    if (!url) return false;
-    CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
-    CFRelease(url);
-    if (!doc) return false;
-    CGPDFPageRef page = CGPDFDocumentGetPage(doc, 1);
-    bool ok = false;
-    if (page) {
-        CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
-        if (CGRectIsEmpty(box)) box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-        CGFloat wpt = box.size.width, hpt = box.size.height;
-        if (wpt > 0 && hpt > 0) {
-            int rot = CGPDFPageGetRotationAngle(page);
-            bool sideways = rot == 90 || rot == 270;
-            CGFloat out_w = sideways ? hpt : wpt, out_h = sideways ? wpt : hpt;
-            CGFloat scale = AFE_THUMB_PIXELS / AFE_MAX(out_w, out_h);
-            size_t pw = (size_t)ceilf((float)out_w * scale), ph = (size_t)ceilf((float)out_h * scale);
-            uint8_t *buf = calloc(1, pw * ph * 4);
-            CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef ctx = buf && rgb ? CGBitmapContextCreate(buf, pw, ph, 8, pw * 4, rgb,
-                                             kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
-            if (rgb) CGColorSpaceRelease(rgb);
-            if (ctx) {
-                CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);      /* 纸是白的 */
-                CGContextFillRect(ctx, CGRectMake(0, 0, pw, ph));
-                CGContextSaveGState(ctx);
-                CGContextScaleCTM(ctx, scale, scale);
-                if (rot == 90)       { CGContextTranslateCTM(ctx, wpt, 0);   CGContextRotateCTM(ctx, M_PI_2);  }
-                else if (rot == 180) { CGContextTranslateCTM(ctx, wpt, hpt);  CGContextRotateCTM(ctx, M_PI);    }
-                else if (rot == 270) { CGContextTranslateCTM(ctx, 0, hpt);    CGContextRotateCTM(ctx, -M_PI_2); }
-                CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
-                CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-                CGContextDrawPDFPage(ctx, page);
-                CGContextRestoreGState(ctx);
-                CGContextRelease(ctx);
-                thumb_unpremultiply(buf, pw * ph);
-                r->pixels = buf;
-                r->w = (int)pw;
-                r->h = (int)ph;
-                ok = true;
-            } else {
-                free(buf);
-            }
-        }
-    }
-    CGPDFDocumentRelease(doc);
-    return ok;
-}
-
-#endif /* __APPLE__ */
 
 /* 把解码好的贴图按宽高比缩进矩形正中（缩略图视图的方格、照片视图的瀑布格子共用） */
 void afe_draw_thumb_pic(cui_ctx *ui, cui_rect r, void *user) {
@@ -183,21 +61,14 @@ void afe_draw_thumb_pic(cui_ctx *ui, cui_rect r, void *user) {
 static void thumb_work(afe_job *j) {
     afe_thumb_req *r = j->user;
     if (afe_job_cancelled(j)) return;
-#if defined(__APPLE__)
-    if (r->kind == AFE_KIND_PDF) {
-        pthread_mutex_lock(&g_gate);
-        bool ok = !afe_job_cancelled(j) && thumb_decode_pdf(r->path, r);
-        pthread_mutex_unlock(&g_gate);
-        if (ok) return;
-    } else {
-        pthread_mutex_lock(&g_gate);
-        bool ok = !afe_job_cancelled(j) && thumb_decode_image(r->path, r);
-        pthread_mutex_unlock(&g_gate);
-        if (ok) return;
+    pthread_mutex_lock(&g_gate);
+    if (!afe_job_cancelled(j)) {
+        if (r->kind == AFE_KIND_PDF)
+            afe_render_pdf(r->path, 1, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
+        else
+            afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
     }
-#endif
-    free(r->pixels);            /* 解不出来：像素放掉，贴图就没有，界面上照旧画种类图标 */
-    r->pixels = NULL;
+    pthread_mutex_unlock(&g_gate);
 }
 
 /* ------------------------------------------------------------------ */
@@ -279,32 +150,11 @@ typedef struct {
 
 static void dim_work(afe_job *j) {
     afe_dim_req *r = j->user;
-#if defined(__APPLE__)
     for (int i = 0; i < r->n; i++) {
         if (afe_job_cancelled(j)) return;
         if (!r->path[i][0]) continue;
-        CFURLRef url = thumb_url(r->path[i]);
-        if (!url) continue;
-        CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
-        if (!src) { CFRelease(url); continue; }
-        CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
-        if (props) {
-            CFNumberRef nw = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
-            CFNumberRef nh = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
-            int w = 0, h = 0;
-            if (nw) CFNumberGetValue(nw, kCFNumberIntType, &w);
-            if (nh) CFNumberGetValue(nh, kCFNumberIntType, &h);
-            /* 手机照片带方向标记：横竖拍出来的宽高要对调，排出来才是看到的那个方向 */
-            CFNumberRef orient = CFDictionaryGetValue(props, kCGImagePropertyOrientation);
-            int o = 0;
-            if (orient) CFNumberGetValue(orient, kCFNumberIntType, &o);
-            if (o >= 5 && o <= 8) { int t = w; w = h; h = t; }
-            if (w > 0 && h > 0) { r->w[i] = (uint32_t)w; r->h[i] = (uint32_t)h; }
-            CFRelease(props);
-        }
-        CFRelease(src);
+        afe_image_dimensions(r->path[i], &r->w[i], &r->h[i]);
     }
-#endif
 }
 
 static void dim_done(afe_job *j) {
@@ -421,10 +271,10 @@ static void thumb_done(afe_job *j) {
     afe_thumb_req *r = j->user;
     afe_app *a = r->a;
     if (a->images.thumb_job == j) a->images.thumb_job = NULL;
-    if (r->pixels) {
-        cui_texture tex = cui_image_create(a->ui, r->w, r->h, r->pixels);
-        if (tex) thumb_put(a, r, tex, r->w, r->h);
-        free(r->pixels);
+    if (r->bitmap.pixels) {
+        cui_texture tex = cui_image_create(a->ui, r->bitmap.w, r->bitmap.h, r->bitmap.pixels);
+        if (tex) thumb_put(a, r, tex, r->bitmap.w, r->bitmap.h);
+        free(r->bitmap.pixels);
     } else {
         thumb_put(a, r, 0, 0, 0);              /* 解不出来的也记一笔（tex == 0），5 秒内不重试 */
     }

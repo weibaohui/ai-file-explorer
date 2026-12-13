@@ -17,7 +17,7 @@
 #endif
 
 #include "app.h"
-#include "native.h"
+#include "platform/native.h"
 
 #include <stdio.h>
 #include <stdlib.h>

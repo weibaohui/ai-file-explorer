@@ -270,14 +270,15 @@ void afe_paste(afe_app *a) {
     }
     /* 在交给传输线程之前，同一次剪切只能提交一次。 */
     if (a->transfers.clip.cut) {
-        for (afe_job *j = a->jobs; j; j = j->app_next)
-            if (j->done == check_done && ((afe_transfer *)j->user)->clip_revision == a->transfers.clip_revision) return;
+        const afe_job *j = NULL;
+        while ((j = afe_jobs_next(a, AFE_JOB_PREFLIGHT, j)))
+            if (((afe_transfer *)j->user)->clip_revision == a->transfers.clip_revision) return;
         for (afe_transfer *q = a->transfers.pending; q; q = q->next)
             if (q->clip_revision == a->transfers.clip_revision) return;
     }
     afe_transfer *t = transfer_alloc(a, a->transfers.clip.dir, p, a->transfers.clip.cut, a->transfers.clip.count);
     for (int i = 0; i < t->count; i++) t->names[i] = xstrdup(a->transfers.clip.names[i]);
-    afe_job *job = afe_job_run_async(a, AFE_JOB_TRANSFER, check_work, check_done, t, "正在检查同名项目");
+    afe_job *job = afe_job_run_async(a, AFE_JOB_PREFLIGHT, check_work, check_done, t, "正在检查同名项目");
     if (!job) {
         transfer_free(t);
         afe_note(a, "无法检查同名项目，请稍后重试", CUI_TONE_DANGER);
@@ -314,8 +315,8 @@ void afe_transfers_tick(cui_ctx *ui, afe_app *a) {
     if (a->transfers.pending && !afe_any_dialog(a) && !a->filter.open)
         a->dialogs.conflict = true;
     double now = cui_time(ui);
-    for (afe_job *j = a->jobs; j; j = j->app_next) {
-        if (j->done != transfer_done) continue;
+    const afe_job *j = NULL;
+    while ((j = afe_jobs_next(a, AFE_JOB_TRANSFER, j))) {
         afe_transfer *t = j->user;
         int moved = __atomic_load_n(&t->moved_items, __ATOMIC_RELAXED);
         if (moved == t->shown || now - t->last_refresh < 0.5) continue;

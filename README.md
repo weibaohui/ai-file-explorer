@@ -128,7 +128,8 @@ xattr -cr /Applications/FileExplorer.app
 新增字段时先确定由哪个模块管理。跨模块入口可以包含 `afe.h`，独立模块直接包含所需头文件。
 
 打开文件夹时，`browser/pane.c` 发起读取，`fs.c` 生成目录快照和可见条目索引，`views/` 按索引绘制。
-后台返回的结果必须同时匹配页签的 `uid` 和当前的加载序号 `load_gen`。同步和异步读取共用收尾逻辑，确保切换目录后能正确结束加载、恢复选择。
+切换目录、刷新或关闭页签时会取消上一次加载。后台在读取条目、筛选和归并排序时检查取消标志，已进入的系统调用仍需等它返回。
+后台返回的结果必须匹配页签的 `uid`、当前任务和加载序号 `load_gen`。同步和异步读取共用收尾逻辑，确保切换目录后能正确结束加载、恢复选择。
 
 | 要改的行为 | 从哪里开始 | 分工 |
 | --- | --- | --- |
@@ -141,9 +142,14 @@ xattr -cr /Applications/FileExplorer.app
 | 列表、图标、缩略图、照片的布局 | `src/views/view_*.c` | 处理可见范围和布局。行按钮或卡片之后立即调用 `afe_ui_item_input`，以便菜单挂在正确的控件上 |
 | 侧栏位置和个人收藏显示偏好 | `src/places.c` | 挂载卷和系统目录在这里列出。用户自己添加的收藏夹由 `bookmarks.c` 管理 |
 | 复制、移动、制作副本和彻底删除 | `src/transfer.c`、`src/delete.c` | 管理请求、确认和刷新。磁盘操作在 `ops.c`，后台调度在 `jobs.c` |
-| AI 功能 | `src/ai/` | 应用通过 `ai.h` 调用，关闭 AI 时由 `ai_stub.c` 提供空实现。面板在 `ai/ui/`，重命名方案的编辑、校验和重试由 `ai_task.c` 管理 |
-| 离屏自测 | `tests/selftest.c`、`selftest.sh` | 前者随程序编译，按帧注入输入并导出状态，后者准备沙盒并核对结果 |
+| AI 入口、设置与模型通信 | `src/ai/core/`、`src/ai/client/` | 应用调用 `ai.h`，关闭 AI 时由 `ai_stub.c` 提供空实现。模型请求、流式解析与 HTTP 适配在 client 中 |
+| AI 技能和对话 | `src/ai/skills/`、`src/ai/conversation/` | catalog 负责发现和启用技能，input 读取输入，run 执行技能。对话历史、追问与重新生成由 result 管理 |
+| AI 重命名 | `src/ai/rename/` | task 管理选择和状态，analyze 生成建议，ai_plan 校验，execute 执行或撤销，ai_journal 记录变更 |
+| AI 界面 | `src/ai/ui/` | 绘制菜单、设置和面板。首答与追问各自持有流式缓冲区，界面只在请求有效时读取快照 |
+| 系统接口与媒体解码 | `src/platform/` | native 对接窗口和系统菜单，media 负责缩略图与自绘预览共用的图片解码、PDF 渲染和照片尺寸读取。macOS 系统快速预览仍由 Quick Look 绘制 |
+| 离屏自测 | `tests/selftest.c`、`tests/scenarios/`、`selftest.sh` | 入口按帧分派，场景按功能分文件，input 和 dump 提供输入与转储。脚本准备沙盒并核对结果 |
 
+粘贴预检和实际传输分别使用 `AFE_JOB_PREFLIGHT` 和 `AFE_JOB_TRANSFER`，通过 `afe_jobs_next` 按类型查询。
 粘贴时，`transfer.c` 先保存源目录、目标目录和名字，在后台检查同名文件。弹窗只读取预检结果，最多展示五个示例。
 用户选择替换后，后台会按设备号和 inode 复核目标。预检期间新复制的内容不会被旧剪切任务清空。
 

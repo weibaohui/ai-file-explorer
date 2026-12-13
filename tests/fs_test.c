@@ -13,6 +13,15 @@ int main(void) {
     CHECK(afe_dir_load(&reload, ".", -1) == AFE_LOAD_OK);
     CHECK(afe_dir_load(&reload, reload.path, -1) == AFE_LOAD_OK);
     CHECK(!strcmp(reload.path, "."));
+    volatile int stop = 1;
+    CHECK(!afe_dir_rebuild_cancelable(&reload, AFE_SORT_NAME, false, NULL, true, NULL, &stop));
+    CHECK(!reload.view_count);
+    CHECK(afe_dir_load_cancelable(&reload, ".", -1, &stop) == AFE_LOAD_CANCELLED);
+    CHECK(!reload.loaded && !reload.items && !reload.count);
+    stop = 0;
+    CHECK(afe_dir_load_cancelable(&reload, ".", -1, &stop) == AFE_LOAD_OK);
+    CHECK(afe_dir_rebuild_cancelable(&reload, AFE_SORT_NAME, false, NULL, true, NULL, &stop));
+    CHECK(reload.count == reload.view_count);
     afe_dir_free(&reload);
 
     /* 在实行夏令时的时区，这一天可能只有 23 小时。 */

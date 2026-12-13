@@ -11,7 +11,7 @@ struct cui_ctx;
 typedef void (*afe_job_work)(afe_job *j);   /* 在工作线程里跑：只碰磁盘和 j 上的计数，不碰界面状态 */
 typedef void (*afe_job_done)(afe_job *j);   /* 界面线程接收或释放 user，返回后由 jobs.c 释放 j */
 
-typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI } afe_job_kind;
+typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT } afe_job_kind;
 /* LAUNCH、QUICKLOOK、PROPS、AI：状态栏不画（一闪而过，或者进度画在别处）*/
 
 struct afe_job {
@@ -36,6 +36,8 @@ afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_d
 /* 同上，但起不了线程时返回 NULL、什么都不做（user 还是调用方的）：给「可以不做的事」用，
  * 比如统计文件夹大小——把它放到界面线程上跑会把界面卡住 */
 afe_job *afe_job_run_async(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title);
+/* 界面线程按类型遍历任务。首次传 NULL，之后传上次返回的任务，期间不可 poll。 */
+const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous);
 bool afe_job_cancelled(const afe_job *j);
 void afe_job_cancel(afe_job *j);
 /* 界面不再等它了：它跑完之前也不为它申请唤醒（结果回来时照常收尾）*/

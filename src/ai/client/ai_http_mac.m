@@ -151,7 +151,7 @@ bool afe_http_post_ex(const char *url, const char *auth, const char *body, int t
         [task resume];
 
         while (dispatch_semaphore_wait(d.done, dispatch_time(DISPATCH_TIME_NOW, 100 * NSEC_PER_MSEC)) != 0) {
-            if (cancel && *cancel) { d.stopped = YES; [task cancel]; }
+            if (cancel && __atomic_load_n(cancel, __ATOMIC_RELAXED)) { d.stopped = YES; [task cancel]; }
         }
         [session finishTasksAndInvalidate];
 

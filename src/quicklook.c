@@ -28,7 +28,9 @@
 
 #include "app.h"
 #include "ops.h"
-#include "native.h"
+#include "platform/native.h"
+#include "platform/media.h"
+#include <strings.h>
 
 #include <pthread.h>
 #include <stdio.h>
@@ -37,11 +39,6 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
-#include <CoreFoundation/CoreFoundation.h>
-#include <CoreGraphics/CoreGraphics.h>
-#include <ImageIO/ImageIO.h>
-#endif
 
 #define QL_MAX_PIXELS    2560        /* 图片最长的一边最多解码到这么多像素 */
 #define QL_PAGE_PIXELS   2000        /* PDF 的一页最长的一边渲染到这么多像素 */
@@ -80,9 +77,7 @@ typedef struct afe_ql_req {
     int want_page;                  /* PDF：要第几页（1 起）。0 是头一回，读完总页数后渲染第一页 */
 
     int type;                       /* 结果：AFE_QL_IMAGE / PDF / TEXT / FOLDER / INFO / FAILED */
-    uint8_t *pixels;                /* 图片，或 PDF 的一页：RGBA，每行 w * 4 字节，从上往下 */
-    int w, h;
-    int page, pages;                /* PDF：渲染的是第几页、一共几页 */
+    afe_bitmap bitmap;
     char *text;  size_t text_size;  /* 文本的全部字节 */
     afe_ql_line *lines;  int line_count;  bool truncated;
     afe_dir dir;                    /* 文件夹的内容，已经排好序 */
@@ -90,158 +85,12 @@ typedef struct afe_ql_req {
 
 static void req_free(afe_ql_req *r) {
     if (!r) return;
-    free(r->pixels);
+    free(r->bitmap.pixels);
     free(r->text);
     free(r->lines);
     afe_dir_free(&r->dir);
     free(r);
 }
-
-/* ------------------------------------------------------------------ */
-/* 解码（只在后台线程上跑）                                            */
-/* ------------------------------------------------------------------ */
-
-#if defined(__APPLE__)
-
-/* 把一张 CGImage 画进一块 RGBA 内存（不预乘 alpha）。成功时 *out 是 malloc 出来的，
- * 用完要 free */
-static bool bitmap_from_image(CGImageRef img, uint8_t **out, int *w, int *h) {
-    size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
-    if (!iw || !ih || iw > 16384 || ih > 16384) return false;
-    size_t stride = iw * 4;
-    uint8_t *buf = calloc(1, stride * ih);
-    if (!buf) return false;
-    CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-    /* 内存里一个像素四个字节，依次是 R G B A */
-    CGContextRef ctx = CGBitmapContextCreate(buf, iw, ih, 8, stride, cs, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
-    CGColorSpaceRelease(cs);
-    if (!ctx) { free(buf); return false; }
-    CGContextSetRenderingIntent(ctx, kCGRenderingIntentPerceptual);
-    CGContextDrawImage(ctx, CGRectMake(0, 0, iw, ih), img);
-    CGContextRelease(ctx);
-    /* CoreGraphics 给的是预乘过的 alpha（颜色已经乘过透明度）；贴图要的是普通的 */
-    size_t n = iw * ih;
-    for (size_t i = 0; i < n; i++) {
-        uint8_t *p = buf + i * 4;
-        int a = p[3];
-        if (!a || a == 255) continue;
-        p[0] = (uint8_t)AFE_MIN(255, p[0] * 255 / a);
-        p[1] = (uint8_t)AFE_MIN(255, p[1] * 255 / a);
-        p[2] = (uint8_t)AFE_MIN(255, p[2] * 255 / a);
-    }
-    *out = buf;
-    *w = (int)iw;
-    *h = (int)ih;
-    return true;
-}
-
-static CFURLRef url_of(const char *path) {
-    CFStringRef s = CFStringCreateWithFileSystemRepresentation(NULL, path);
-    if (!s) return NULL;
-    CFURLRef url = CFURLCreateWithFileSystemPath(NULL, s, kCFURLPOSIXPathStyle, false);
-    CFRelease(s);
-    return url;
-}
-
-static bool decode_image(const char *path, afe_ql_req *r) {
-    CFURLRef url = url_of(path);
-    if (!url) return false;
-    CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
-    CFRelease(url);
-    if (!src) return false;
-
-    /* 解码的时候就把最长边缩到 QL_MAX_PIXELS，顺带把手机照片的旋转方向摆正 */
-    int32_t max_px = QL_MAX_PIXELS;
-    CFNumberRef max_n = CFNumberCreate(NULL, kCFNumberIntType, &max_px);
-    const void *keys[] = { kCGImageSourceThumbnailMaxPixelSize, kCGImageSourceCreateThumbnailFromImageAlways,
-                           kCGImageSourceCreateThumbnailWithTransform, kCGImageSourceShouldCacheImmediately };
-    const void *vals[] = { max_n, kCFBooleanTrue, kCFBooleanTrue, kCFBooleanTrue };
-    CFDictionaryRef opts = CFDictionaryCreate(NULL, keys, vals, 4, &kCFCopyStringDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    CGImageRef img = opts ? CGImageSourceCreateThumbnailAtIndex(src, 0, opts) : NULL;
-    if (opts) CFRelease(opts);
-    CFRelease(max_n);
-    CFRelease(src);
-    if (!img) return false;
-    bool ok = bitmap_from_image(img, &r->pixels, &r->w, &r->h);
-    CGImageRelease(img);
-    return ok;
-}
-
-/* 渲染 PDF 的第 page_no 页（1 起）。总页数写进 r->pages */
-static bool render_pdf_page(const char *path, int page_no, afe_ql_req *r) {
-    CFURLRef url = url_of(path);
-    if (!url) return false;
-    CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
-    CFRelease(url);
-    if (!doc) return false;
-    int total = CGPDFDocumentGetNumberOfPages(doc);
-    r->pages = total > 0 ? total : 1;
-    if (page_no < 1) page_no = 1;
-    if (page_no > total) page_no = total;
-    CGPDFPageRef page = total > 0 ? CGPDFDocumentGetPage(doc, page_no) : NULL;
-    bool ok = false;
-    if (page) {
-        CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
-        if (CGRectIsEmpty(box)) box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
-        CGFloat wpt = box.size.width, hpt = box.size.height;
-        if (wpt > 0 && hpt > 0) {
-            int rot = CGPDFPageGetRotationAngle(page);     /* 0 / 90 / 180 / 270：这一页的内容转了几度 */
-            bool sideways = rot == 90 || rot == 270;
-            CGFloat out_w = sideways ? hpt : wpt, out_h = sideways ? wpt : hpt;
-            CGFloat scale = QL_PAGE_PIXELS / AFE_MAX(out_w, out_h);
-            if (scale > 6.0f) scale = 6.0f;                /* 很小的页面也不用放得太大 */
-            size_t pw = (size_t)ceilf((float)out_w * scale), ph = (size_t)ceilf((float)out_h * scale);
-            uint8_t *buf = calloc(1, pw * ph * 4);
-            CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef ctx = buf && rgb ? CGBitmapContextCreate(buf, pw, ph, 8, pw * 4, rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
-            if (rgb) CGColorSpaceRelease(rgb);
-            if (ctx) {
-                CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);         /* 纸是白的 */
-                CGContextFillRect(ctx, CGRectMake(0, 0, pw, ph));
-                CGContextSaveGState(ctx);
-                CGContextScaleCTM(ctx, scale, scale);
-                /* 位图上下文和 PDF 都是 y 朝上，不用翻转，只要把这一页的左下角挪到原点。
-                 * 转了 90 度、270 度的页面：输出的宽高已经对调，内容再绕着转回来 */
-                if (rot == 90)       { CGContextTranslateCTM(ctx, wpt, 0);      CGContextRotateCTM(ctx, M_PI_2);  }
-                else if (rot == 180) { CGContextTranslateCTM(ctx, wpt, hpt);    CGContextRotateCTM(ctx, M_PI);    }
-                else if (rot == 270) { CGContextTranslateCTM(ctx, 0, hpt);      CGContextRotateCTM(ctx, -M_PI_2); }
-                CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
-                CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-                CGContextDrawPDFPage(ctx, page);
-                CGContextRestoreGState(ctx);
-                CGContextRelease(ctx);
-                r->pixels = buf;
-                r->w = (int)pw;
-                r->h = (int)ph;
-                ok = true;
-            } else {
-                free(buf);
-            }
-        }
-    }
-    CGPDFDocumentRelease(doc);
-    r->page = page_no;
-    return ok;
-}
-
-/* UTF-16 的文本（Windows 上存的常见）：转成 UTF-8 */
-static uint8_t *utf16_to_utf8(uint8_t *b, size_t n, size_t *out_len) {
-    CFStringRef s = CFStringCreateWithBytes(NULL, b, (CFIndex)n, kCFStringEncodingUnicode, true);
-    if (!s) return NULL;
-    CFIndex cap = CFStringGetMaximumSizeForEncoding(CFStringGetLength(s), kCFStringEncodingUTF8) + 1;
-    char *u = cap > 0 && cap < (CFIndex)(2 * QL_TEXT_MAX) ? malloc((size_t)cap) : NULL;
-    uint8_t *out = NULL;
-    if (u && CFStringGetCString(s, u, cap, kCFStringEncodingUTF8)) {
-        *out_len = strlen(u);
-        out = (uint8_t *)u;
-    } else {
-        free(u);
-    }
-    CFRelease(s);
-    return out;
-}
-
-#endif /* __APPLE__ */
 
 /* ------------------------------------------------------------------ */
 /* 文本                                                                */
@@ -294,13 +143,11 @@ static bool load_text(afe_ql_req *r, const char *path) {
         memmove(buf, buf + 3, n - 3);
         n -= 3;
     }
-#if defined(__APPLE__)
     if (n >= 2 && ((buf[0] == 0xFF && buf[1] == 0xFE) || (buf[0] == 0xFE && buf[1] == 0xFF))) {
         size_t out_len = 0;
-        uint8_t *u = utf16_to_utf8(buf, n, &out_len);
+        uint8_t *u = afe_utf16_to_utf8(buf, n, 2 * QL_TEXT_MAX, &out_len);
         if (u) { free(buf); buf = u; n = out_len; }
     }
-#endif
     r->text = (char *)buf;
     r->text_size = n;
     if (!text_split(r)) {
@@ -324,11 +171,6 @@ static bool maybe_text(uint8_t kind, const char *ext) {
     }
 }
 
-#if !defined(__APPLE__)
-/* 别的平台没有 ImageIO 和 CoreGraphics：图片和 PDF 退回成信息卡 */
-static bool decode_image(const char *path, afe_ql_req *r) { (void)path; (void)r; return false; }
-static bool render_pdf_page(const char *path, int page, afe_ql_req *r) { (void)path; (void)page; (void)r; return false; }
-#endif
 
 /* ------------------------------------------------------------------ */
 /* 后台任务                                                            */
@@ -349,8 +191,8 @@ static void ql_work(afe_job *j) {
         if (n > 4 && !strcasecmp(name + n - 4, ".app")) return;    /* 应用程序包：只给信息 */
         /* 文件夹：把里面的项目读出来排好序。读不出来（没有权限、是替身但目标没了）就说失败 */
         r->type = AFE_QL_FAILED;
-        if (!afe_job_cancelled(j) && afe_dir_load(&r->dir, r->path, -1.0) == AFE_LOAD_OK) {
-            afe_dir_rebuild_view(&r->dir, AFE_SORT_NAME, false, "", true, NULL);
+        if (afe_dir_load_cancelable(&r->dir, r->path, -1.0, &j->cancel) == AFE_LOAD_OK &&
+            afe_dir_rebuild_cancelable(&r->dir, AFE_SORT_NAME, false, "", true, NULL, &j->cancel)) {
             r->type = AFE_QL_FOLDER;
         }
         if (r->type != AFE_QL_FOLDER) afe_dir_free(&r->dir);
@@ -364,14 +206,14 @@ static void ql_work(afe_job *j) {
     if (!strcasecmp(ext, "pdf")) {
         if (!afe_job_cancelled(j)) {
             pthread_mutex_lock(&g_gate);
-            ok = !afe_job_cancelled(j) && render_pdf_page(r->path, r->want_page > 0 ? r->want_page : 1, r);
+            ok = !afe_job_cancelled(j) && afe_render_pdf(r->path, r->want_page, QL_PAGE_PIXELS, AFE_MEDIA_PREVIEW, &r->bitmap);
             pthread_mutex_unlock(&g_gate);
         }
         r->type = ok ? AFE_QL_PDF : AFE_QL_FAILED;
     } else if (ext_in(ext, k_image_exts)) {
         if (!afe_job_cancelled(j)) {
             pthread_mutex_lock(&g_gate);
-            ok = !afe_job_cancelled(j) && decode_image(r->path, r);
+            ok = !afe_job_cancelled(j) && afe_decode_image(r->path, QL_MAX_PIXELS, AFE_MEDIA_PREVIEW, &r->bitmap);
             pthread_mutex_unlock(&g_gate);
         }
         r->type = ok ? AFE_QL_IMAGE : AFE_QL_INFO;     /* 扩展名是图片、内容读不出来：只给信息 */
@@ -721,14 +563,14 @@ void afe_quicklook_zoom(afe_app *a, float factor) {
  * 解倒了就会变成 0）。PDF：上面 5% 和下面 5% 里有没有红色（样本每页的顶上有一条红带），
  * 位 0 是上面有、位 1 是下面有。别的情形是 0 */
 static int probe(const afe_app *a, const afe_ql_req *r, bool pdf) {
-    if (!a->test.enabled || !r->pixels || r->w <= 0 || r->h <= 0) return 0;
-    if (!pdf) return r->pixels[1];
+    if (!a->test.enabled || !r->bitmap.pixels || r->bitmap.w <= 0 || r->bitmap.h <= 0) return 0;
+    if (!pdf) return r->bitmap.pixels[1];
     int top = 0, bottom = 0;
-    int band = r->h / 20;
+    int band = r->bitmap.h / 20;
     for (int y = 0; y < band && (!top || !bottom); y++) {
-        for (int x = 0; x < r->w; x++) {
-            const uint8_t *pt = r->pixels + ((size_t)y * r->w + x) * 4;
-            const uint8_t *pb = r->pixels + ((size_t)(r->h - 1 - y) * r->w + x) * 4;
+        for (int x = 0; x < r->bitmap.w; x++) {
+            const uint8_t *pt = r->bitmap.pixels + ((size_t)y * r->bitmap.w + x) * 4;
+            const uint8_t *pb = r->bitmap.pixels + ((size_t)(r->bitmap.h - 1 - y) * r->bitmap.w + x) * 4;
             if (pt[0] > 200 && pt[1] < 80 && pt[2] < 80) top = 1;
             if (pb[0] > 200 && pb[1] < 80 && pb[2] < 80) bottom = 1;
             if (top && bottom) break;
@@ -748,12 +590,12 @@ static void ql_done(afe_job *j) {
     bool stale = !q->open || r->gen != q->gen || strcmp(r->path, q->path) != 0;
     if (!stale && r->want_page > 0) {
         /* 翻页的结果 */
-        if (r->type == AFE_QL_PDF && r->page == q->want_page) {
-            cui_texture tex = r->pixels ? cui_image_create(a->ui, r->w, r->h, r->pixels) : 0;
+        if (r->type == AFE_QL_PDF && r->bitmap.page == q->want_page) {
+            cui_texture tex = r->bitmap.pixels ? cui_image_create(a->ui, r->bitmap.w, r->bitmap.h, r->bitmap.pixels) : 0;
             if (tex) {
                 /* 缩放不变，画面中心按比例挪到新的一页上 */
                 float fx = q->tex_w > 0 ? q->cx / q->tex_w : 0.5f, fy = q->tex_h > 0 ? q->cy / q->tex_h : 0.5f;
-                page_cache_put(a, r->page, tex, r->w, r->h);
+                page_cache_put(a, r->bitmap.page, tex, r->bitmap.w, r->bitmap.h);
                 for (int i = 0; i < AFE_QL_PAGES; i++)
                     if (q->pages[i].tex == tex) use_page(q, i);
                 if (q->zoom > 0) { q->cx = fx * q->tex_w; q->cy = fy * q->tex_h; }
@@ -765,23 +607,23 @@ static void ql_done(afe_job *j) {
         q->loading = false;
         switch (r->type) {
         case AFE_QL_IMAGE:
-            q->tex = cui_image_create(a->ui, r->w, r->h, r->pixels);
+            q->tex = cui_image_create(a->ui, r->bitmap.w, r->bitmap.h, r->bitmap.pixels);
             if (!q->tex) { q->mode = AFE_QL_FAILED; break; }
-            q->tex_w = r->w;
-            q->tex_h = r->h;
-            snprintf(q->extra, sizeof q->extra, "%d × %d", r->w, r->h);
+            q->tex_w = r->bitmap.w;
+            q->tex_h = r->bitmap.h;
+            snprintf(q->extra, sizeof q->extra, "%d × %d", r->bitmap.w, r->bitmap.h);
             q->mode = AFE_QL_IMAGE;
             break;
         case AFE_QL_PDF:
-            if (r->pixels) {
-                cui_texture tex = cui_image_create(a->ui, r->w, r->h, r->pixels);
+            if (r->bitmap.pixels) {
+                cui_texture tex = cui_image_create(a->ui, r->bitmap.w, r->bitmap.h, r->bitmap.pixels);
                 if (tex) {
-                    page_cache_put(a, r->page, tex, r->w, r->h);
+                    page_cache_put(a, r->bitmap.page, tex, r->bitmap.w, r->bitmap.h);
                     for (int i = 0; i < AFE_QL_PAGES; i++)
                         if (q->pages[i].tex == tex) use_page(q, i);
                 }
             }
-            q->pages_total = r->pages;
+            q->pages_total = r->bitmap.pages;
             q->mode = q->tex ? AFE_QL_PDF : AFE_QL_FAILED;
             snprintf(q->extra, sizeof q->extra, "共 %d 页", q->pages_total);
             break;

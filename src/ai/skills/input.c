@@ -1,0 +1,142 @@
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "input.h"
+#include <ctype.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define SKILL_CONTENT_MAX (256u << 10)   /* 发给模型的正文最多这么多字节 */
+#define SKILL_IMAGE_MAX  (8u << 20)      /* 发给模型的图片最多这么多字节（base64 之后约 1.33 倍）*/
+/* 把扩展名规范成小写、去掉开头可能有的点 */
+void afe_skill_norm_ext(char *out, size_t cap, const char *ext) {
+    while (*ext == '.') ext++;
+    size_t n = 0;
+    for (; *ext && n + 1 < cap; ext++) out[n++] = (char)tolower((unsigned char)*ext);
+    out[n] = 0;
+}
+
+/* 选中的那个文件的扩展名（小写、不带点；没有就是空串）*/
+void afe_skill_item_ext(char *out, size_t cap, const char *name) {
+    const char *dot = strrchr(name, '.');
+    if (!dot || dot == name) { out[0] = 0; return; }
+    afe_skill_norm_ext(out, cap, dot);
+}
+
+/* 读整个文件（有界）。返回 false 分两种：
+ *   *binary = true：看着像二进制（有 NUL，或换行回车制表之外的控制字符不止一个）——按设计
+ *                   只发元数据，不算错误（指南：未支持格式仅使用元数据并告知用户）；
+ *   *binary = false：真的读不了（打不开、不是常规文件、太大）——err 里写明原因，调用方终止。 */
+bool afe_skill_read_text(const char *path, char **out, size_t *out_n, bool *binary, char *err, size_t errcap) {
+    *out = NULL; *out_n = 0; *binary = false;
+    if (err && errcap) err[0] = 0;
+    int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); close(fd); return false; }
+    if (!S_ISREG(st.st_mode)) { snprintf(err, errcap, "它不是常规文件"); close(fd); return false; }
+    if (st.st_size > (off_t)SKILL_CONTENT_MAX) {
+        snprintf(err, errcap, "文件超过 %u KB，这一版转换不了", (unsigned)(SKILL_CONTENT_MAX >> 10));
+        close(fd); return false;
+    }
+    size_t cap = (size_t)st.st_size > 0 ? (size_t)st.st_size : 1;
+    char *buf = malloc(cap + 1);
+    if (!buf) { snprintf(err, errcap, "内存不够，读不了这个文件"); close(fd); return false; }
+    size_t n = 0;
+    for (;;) {
+        if (n >= cap) break;
+        ssize_t k = pread(fd, buf + n, cap - n, (off_t)n);
+        if (k <= 0) break;
+        n += (size_t)k;
+    }
+    close(fd);
+    if (n == 0) { free(buf); *binary = true; return false; }          /* 空文件：只有元数据可用 */
+    if (memchr(buf, 0, n)) { free(buf); *binary = true; return false; }
+    int ctrl = 0;
+    size_t check = n < 4096 ? n : 4096;               /* 和内容提取一个口径：看开头像不像文本 */
+    for (size_t i = 0; i < check; i++)
+        if ((unsigned char)buf[i] < 0x20 && buf[i] != '\n' && buf[i] != '\r' && buf[i] != '\t') ctrl++;
+    if (ctrl > 1) { free(buf); *binary = true; return false; }
+    buf[n] = 0;
+    *out = buf; *out_n = n;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* 图片这一路：整个文件编成 base64 附在请求里（input=image 的技能）       */
+/* ------------------------------------------------------------------ */
+
+/* 认得的图片扩展名和它们的 MIME（data URL 用）。扩展名已经是小写、不带点的 */
+const char *afe_skill_image_mime(const char *ext) {
+    if (!strcmp(ext, "png")) return "image/png";
+    if (!strcmp(ext, "jpg") || !strcmp(ext, "jpeg")) return "image/jpeg";
+    if (!strcmp(ext, "gif")) return "image/gif";
+    if (!strcmp(ext, "webp")) return "image/webp";
+    if (!strcmp(ext, "bmp")) return "image/bmp";
+    return NULL;
+}
+
+/* base64 编码（RFC 4648，带 padding）。malloc 出来，调用方放掉；分不出来返回 NULL */
+static char *skill_base64(const unsigned char *src, size_t n) {
+    static const char tab[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    char *out = malloc(((n + 2) / 3) * 4 + 1);
+    if (!out) return NULL;
+    size_t o = 0;
+    for (size_t i = 0; i < n; i += 3) {
+        bool one = i + 1 >= n, two = i + 2 >= n;         /* 收尾凑不齐三个字节：用 0 补、用 = 占 */
+        unsigned v = (unsigned)src[i] << 16;
+        if (!one) v |= (unsigned)src[i + 1] << 8;
+        if (!two) v |= (unsigned)src[i + 2];
+        out[o++] = tab[(v >> 18) & 63];
+        out[o++] = tab[(v >> 12) & 63];
+        out[o++] = one ? '=' : tab[(v >> 6) & 63];
+        out[o++] = two ? '=' : tab[v & 63];
+    }
+    out[o] = 0;
+    return out;
+}
+
+/* 读整个图片文件（有界），编成 base64，拼成 data URL。返回 false 时 err 里写明原因，
+ * 不发请求。和 skill_read_text 一个口径：大小、类型先核对，读一半断了也明说 */
+bool afe_skill_read_image(const char *path, const char *ext, char **out, char *err, size_t errcap) {
+    *out = NULL;
+    const char *mime = afe_skill_image_mime(ext);
+    if (!mime) { snprintf(err, errcap, "这个技能只认图片（png、jpg、gif、webp、bmp）"); return false; }
+    /* 先用非阻塞方式打开，再确认是普通文件，避免在检查前卡在管道上。 */
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); close(fd); return false; }
+    if (!S_ISREG(st.st_mode)) { snprintf(err, errcap, "它不是常规文件"); close(fd); return false; }
+    if (st.st_size == 0) { snprintf(err, errcap, "这个图片文件是空的"); close(fd); return false; }
+    if (st.st_size > (off_t)SKILL_IMAGE_MAX) {
+        snprintf(err, errcap, "图片超过 %u MB，这一版识别不了", (unsigned)(SKILL_IMAGE_MAX >> 20));
+        close(fd); return false;
+    }
+    size_t n = (size_t)st.st_size;
+    unsigned char *buf = malloc(n);
+    if (!buf) { snprintf(err, errcap, "内存不够，读不了这张图片"); close(fd); return false; }
+    size_t got = 0;
+    while (got < n) {
+        ssize_t k = pread(fd, buf + got, n - got, (off_t)got);
+        if (k <= 0) { snprintf(err, errcap, "图片读到一半断了，发不出去"); free(buf); close(fd); return false; }
+        got += (size_t)k;
+    }
+    close(fd);
+    char *b64 = skill_base64(buf, n);
+    free(buf);
+    if (!b64) { snprintf(err, errcap, "内存不够，图片编不了码"); return false; }
+    size_t cap = strlen("data:") + strlen(mime) + strlen(";base64,") + strlen(b64) + 1;
+    char *url = malloc(cap);
+    if (!url) { free(b64); snprintf(err, errcap, "内存不够，图片拼不出附件"); return false; }
+    snprintf(url, cap, "data:%s;base64,%s", mime, b64);   /* 少算一个字节都会把收尾的 = 截掉 */
+    free(b64);
+    *out = url;
+    return true;
+}

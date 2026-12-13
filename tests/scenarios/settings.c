@@ -1,0 +1,153 @@
+#include "internal.h"
+
+bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
+    const char *in = paths->in;
+    bool in_src = paths->in_src;
+    /* 设置与终端。都不会真的把终端打开：命令用的是 touch、true、sleep。
+     * 以下凡是启动命令的都只在自己的沙盒里跑（in_src）*/
+    if (!strcmp(what, "settings")) {        /* 设置对话框的样子（截图）*/
+        if (frame == 5) afe_settings_open(a);
+    } else if (!strncmp(what, "settab", 6)) {   /* 临时调试：settab<数字> 点第 k 项；settabs:3,1,6 依次点这几项 */
+        int seq[16], n = 0;
+        if (what[6] == 's' || what[6] == 'f') {
+            for (const char *p = what + 8; *p && n < 16; p++) {
+                if (*p >= '0' && *p <= '6') seq[n++] = *p - '0';
+            }
+        } else if (what[6] >= '0' && what[6] <= '6') {
+            seq[n++] = what[6] - '0';
+        }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 100 + (uint64_t)n * (what[6] == 'f' ? 3 : 40) + 60; }
+        for (int i = 0; i < n; i++)
+            selftest_click_rect(ui, a->test.set_tab[seq[i]], frame, 100 + (uint64_t)i * (what[6] == 'f' ? 3 : 40));
+    } else if (!strncmp(what, "settabr", 7) && what[7] >= '0' && what[7] <= '6') {   /* 临时调试：走真的 AppKit 事件队列点第 k 项 */
+        int k = what[7] - '0';
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 170; }
+        if (frame == 20) afe_native_test_show_transparent();
+        if (frame == 100 || frame == 103) {
+            cui_rect r = a->test.set_tab[k];
+            afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h * 0.5f, frame == 100, false);
+        }
+    } else if (!strcmp(what, "termscan")) {      /* 装了哪些终端 */
+        if (frame == 5) afe_terminal_scan(a);
+    } else if (!strcmp(what, "setpick")) {       /* 在设置框里点一个第三方终端的单选项。
+                                                 * 截图模式头几十帧跑得飞快，对话框那时还在淡入，
+                                                 * 所以等到第 100 帧再点，转储也要等点击之后 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_TERMINAL], frame, 60);
+        if (frame == 100) {
+            cui_rect r = a->test.row[2];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "setkey")) {         /* ⌘, 打开设置 */
+        if (frame == 5) cui_input_key(ui, CUI_KEY_COMMA, true, CUI_MOD_PRIMARY);
+        if (frame == 6) cui_input_key(ui, CUI_KEY_COMMA, false, CUI_MOD_PRIMARY);
+    } else if (!strcmp(what, "setterm")) {
+        if (frame == 5) afe_settings_set(a, "terminal", afe_terminals[1].command);
+    } else if (!strcmp(what, "setperf")) {
+        if (frame == 5) afe_set_show_perf(a, false);
+    } else if (!strcmp(what, "statusclick")) {     /* 点状态栏右下角的内存占用量：弹出「运行状态」 */
+        if (frame == 5) a->test.dump_after = 160;        /* 转储要等点击以后（小窗淡入完的那一帧再看截图）*/
+        if (frame == 100) {                         /* 照上一帧记下的矩形去点 */
+            cui_rect r = a->test.status_pill;
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "statusesc")) {       /* 选着一项，开着「运行状态」按 Esc：只收起小窗，选中的不取消 */
+        if (frame == 5) a->test.dump_after = 200;
+        selftest_click_item(ui, a, frame, 20, 1, false, 0);   /* 第二行是 a.txt（第一行是文件夹 sub）*/
+        if (frame == 60) a->status.open = true;
+        if (frame == 150) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+        if (frame == 151) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+    } else if (!strcmp(what, "selfres")) {      /* 「运行状态」小窗里的 CPU 占用：真的点开（同 statusclick），等读数量满一个整秒再打
+                                                 * （量的是小窗淡入完了以后那一个整秒，没量出来之前是「—」）。内存占用量可能在设置里关过，先打开 */
+        static double t0;                       /* 点开是哪一刻。按时间等，不看帧号：空闲的时候一帧多快看机器 */
+        if (frame == 5) { afe_set_show_perf(a, true); a->test.dump_after = 100000; }
+        if (frame == 100) {                     /* 照上一帧记下的矩形去点 */
+            cui_rect r = a->test.status_pill;
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (frame == 103) t0 = afe_now_ms();
+        if (frame > 103 && afe_now_ms() - t0 >= 1700.0) a->test.dump_after = (int)frame;   /* 小窗淡入半秒、再量一个整秒 */
+    } else if (!strcmp(what, "selfbusy")) {     /* 同上，但小窗是直接打开的，并且从第 6 帧起每帧故意空转 25 毫秒：CPU 的读数该明显上去 */
+        if (frame == 5) { afe_set_show_perf(a, true); a->test.dump_after = 75; a->status.open = true; }
+        if (frame >= 6) {
+            double t = afe_now_ms();
+            while (afe_now_ms() - t < 25.0) { }
+        }
+    } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_SIDEBAR], frame, 60);
+        if (frame == 100) {
+            cui_rect r = a->test.row[5];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "places")) {          /* 设置里关掉三项之后的侧栏（截图）*/
+        if (frame == 5) {
+            afe_set_place_hidden(a, 3, true);
+            afe_set_place_hidden(a, 6, true);
+            afe_set_place_hidden(a, 7, true);
+        }
+    } else if (!strcmp(what, "placesall")) {      /* 个人收藏全关掉：连「个人收藏」这个标题也不显示（截图）*/
+        if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
+    } else if (!strcmp(what, "setsessionclick")) {   /* 在设置框里点掉"启动时恢复上次的标签页"（同 setpick，要等淡入结束）*/
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
+        if (frame == 100) {
+            cui_rect r = a->test.row[4];
+            cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
+        }
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "termopen")) {      /* 给的是文件：在它所在的文件夹里执行 */
+        if (in_src && frame == 5) {
+            char file[AFE_PATH_MAX];
+            snprintf(file, sizeof file, "%s/sub/inner.txt", in);
+            afe_settings_set(a, "terminal", "/usr/bin/touch {path}/标记6.txt");
+            afe_terminal_open(a, file);
+        }
+    } else if (!strcmp(what, "termrun")) {       /* 各种写法的命令，{path} 都换得对 */
+        if (in_src && frame == 5) {
+            static char dir[AFE_PATH_MAX], file[AFE_PATH_MAX], cmd[AFE_SET_VALUE_MAX];
+            snprintf(dir, sizeof dir, "%s/it's $HOME \"q\" (x)", in);
+            afe_launch_command(a, "/usr/bin/touch {path}/标记1.txt", dir, "测试", NULL, false);
+            afe_launch_command(a, "/usr/bin/touch \"{path}/标记 2.txt\"", dir, "测试", NULL, false);
+            afe_launch_command(a, "'/usr/bin/touch' {path}/标记3.txt", dir, "测试", NULL, false);
+            afe_launch_command(a, "/usr/bin/touch {path}/it\\'s.txt", dir, "测试", NULL, false);
+            snprintf(cmd, sizeof cmd, "/usr/bin/touch -r %s/a.txt", in);   /* 没写 {path}：路径放最后 */
+            snprintf(file, sizeof file, "%s/b.txt", in);
+            afe_launch_command(a, cmd, file, "测试", NULL, false);
+        }
+    } else if (!strcmp(what, "termfail")) {      /* 命令跑起来了但没成功：把它自己的报错拿到提示条里 */
+        if (in_src && frame == 5) afe_launch_command(a, "/usr/bin/touch /afe-no-such-dir/x", in, "打开终端", NULL, false);
+    } else if (!strcmp(what, "termnoprogram")) {
+        if (in_src && frame == 5) afe_launch_command(a, "/afe/no/such/program {path}", in, "打开终端", NULL, false);
+    } else if (!strcmp(what, "termquote")) {     /* 引号没成对：根本不启动 */
+        if (in_src && frame == 5) afe_launch_command(a, "/usr/bin/touch \"abc", in, "打开终端", NULL, false);
+    } else if (!strcmp(what, "termsuccess")) {   /* 设置里的"试一下"：成功也说一声 */
+        if (in_src && frame == 5) afe_launch_command(a, "/usr/bin/true", in, "打开终端", NULL, true);
+    } else if (!strcmp(what, "termmissing")) {   /* 选中的终端已经不在了：挑一个这台机器上没装的 */
+        static bool done;
+        if (in_src && frame == 5) afe_terminal_scan(a);
+        if (in_src && frame > 5 && frame < 80 && !done && !a->terminal.scanning) {
+            for (int i = 0; i < afe_terminal_count; i++) {
+                if (a->terminal.found & (1u << i)) continue;
+                afe_settings_set(a, "terminal", afe_terminals[i].command);
+                afe_terminal_open(a, in);
+                break;
+            }
+            done = true;
+        }
+    } else if (!strcmp(what, "termopenfail")) { /* 自己改的命令里应用不存在：把 open 的话转给用户 */
+        if (in_src && frame == 5) {
+            afe_settings_set(a, "terminal", "open -b com.example.no-such-terminal {path}");
+            afe_terminal_open(a, in);
+        }
+    } else return false;
+    return true;
+}

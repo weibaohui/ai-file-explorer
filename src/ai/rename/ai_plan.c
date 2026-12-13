@@ -12,9 +12,9 @@
  *
  *   核对（afe_ai_plan_validate）：名字合不合法、扩展名是不是原来的、会不会和别的项目撞名
  *   （清单里的、盘上已有的）、文件还是不是分析时的那一个。有问题的那一条标出来，不让勾选。
- *   就算哪一条漏了，真正改名的那一步（ai_task.c）还是不覆盖任何已有的项目。
+ *   就算哪一条漏了，真正改名的那一步（execute.c）还是不覆盖任何已有的项目。
  */
-#include "ai_internal.h"
+#include "../ai_internal.h"
 
 #include <ctype.h>
 #include <fcntl.h>

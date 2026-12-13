@@ -1,7 +1,7 @@
 /*
  * ui_ai_panel.c —— 靠在窗口右边的 AI 面板
  *
- * 这里只管画。清单、方案、任务走到了哪一步都在 ai_task.c（只在界面线程上改），网络和改名都在后台线程上。
+ * 这里只管画。清单、方案、任务走到了哪一步都在 rename/task.c（只在界面线程上改），网络和改名都在后台线程上。
  * 面板按任务走到了哪一步画哪一屏：
  *   没有任务   怎么用、会发什么（模型可以现场换一个：模型选择器）；还没启用的话给一条去设置的路
  *   CREATED    先把「发给谁、发什么」说清楚，选命名策略，点「开始分析」
@@ -485,7 +485,7 @@ static void screen_skill_result(cui_ctx *ui, afe_app *a) {
             /* 还在到货的回答：没字是打字三点，出了第一个字就流式渲染（和收完的同一个气泡）*/
             if (ai->skill_job || res->follow) {
                 static char live[LIVE_SNAPSHOT_MAX];   /* static：一帧一份快照，不必每次进栈 */
-                size_t n = afe_ai_stream_snapshot(&ai->stream, live, sizeof live);
+                size_t n = afe_ai_stream_snapshot(ai->stream, live, sizeof live);
                 if (!n) cui_typing_indicator(ui, res->model[0] ? res->model : "模型");
                 else assistant_reply(ui, res->model[0] ? res->model : "模型", "aistream", live, true);
             } else {
@@ -556,7 +556,7 @@ static void screen_skill_live(cui_ctx *ui, afe_app *a) {
         if (ai->live_src[0]) cui_text(ui, ai->live_src, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
     }
     static char live[LIVE_SNAPSHOT_MAX];
-    size_t n = afe_ai_stream_snapshot(&ai->stream, live, sizeof live);
+    size_t n = afe_ai_stream_snapshot(ai->stream, live, sizeof live);
     if (!n) cui_typing_indicator(ui, c.model[0] ? c.model : "模型");
     else assistant_reply(ui, c.model[0] ? c.model : "模型", "ailive", live, true);
 }

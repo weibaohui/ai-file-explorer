@@ -47,6 +47,20 @@ target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
 set(AFE_SOURCES
   src/main.c
   tests/selftest.c
+  tests/scenarios/dump.c
+  tests/scenarios/input.c
+  tests/scenarios/files.c
+  tests/scenarios/settings.c
+  tests/scenarios/tabs.c
+  tests/scenarios/bookmarks.c
+  tests/scenarios/navigation.c
+  tests/scenarios/interaction.c
+  tests/scenarios/openwith.c
+  tests/scenarios/properties.c
+  tests/scenarios/watch.c
+  tests/scenarios/selection.c
+  tests/scenarios/media.c
+  tests/scenarios/appearance.c
   src/state.c
   src/input.c
   src/browser/selection.c
@@ -96,17 +110,23 @@ set(AFE_LIBS afe_fs cui Threads::Threads)
 
 if(AFE_ENABLE_AI)
   # AI 模块：src/ai/ 里是模型请求、方案校验、执行和日志；src/ai/ui/ui_ai_*.c 是界面。
-  # 网络用系统自带的 NSURLSession（src/ai/ai_http_mac.m，Objective-C），不多装 libcurl；
+  # 网络用系统自带的 NSURLSession（src/ai/client/ai_http_mac.m，Objective-C），不多装 libcurl；
   # JSON 用带进仓库的 yyjson。不带 AI 的构建里这些都不编，换成 ai_stub.c 里的空实现
   list(APPEND AFE_SOURCES
-    src/ai/ai_config.c
-    src/ai/ai_client.c
-    src/ai/ai_extract.c
-    src/ai/ai_plan.c
-    src/ai/ai_skill.c
-    src/ai/ai_task.c
-    src/ai/ai_journal.c
-    src/ai/ai_core.c
+    tests/scenarios/ai.c
+    src/ai/core/ai_config.c
+    src/ai/client/ai_client.c
+    src/ai/core/ai_extract.c
+    src/ai/rename/ai_plan.c
+    src/ai/skills/catalog.c
+    src/ai/skills/input.c
+    src/ai/skills/run.c
+    src/ai/conversation/result.c
+    src/ai/rename/analyze.c
+    src/ai/rename/execute.c
+    src/ai/rename/task.c
+    src/ai/rename/ai_journal.c
+    src/ai/core/ai_core.c
     src/ai/ui/ui_ai_menu.c
     src/ai/ui/ui_ai_panel.c
     src/ai/ui/ui_ai_settings.c
@@ -118,11 +138,11 @@ if(AFE_ENABLE_AI)
     list(APPEND AFE_LIBS "-framework CoreFoundation")
   endif()
   if(APPLE)
-    list(APPEND AFE_SOURCES src/ai/ai_http_mac.m)
-    set_source_files_properties(src/ai/ai_http_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    list(APPEND AFE_SOURCES src/ai/client/ai_http_mac.m)
+    set_source_files_properties(src/ai/client/ai_http_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   else()
     # 别的平台还没有网络实现：请求一律报「这个平台还不支持」
-    list(APPEND AFE_SOURCES src/ai/ai_http_none.c)
+    list(APPEND AFE_SOURCES src/ai/client/ai_http_none.c)
   endif()
   set(AFE_DEFS AFE_ENABLE_AI=1)          # 给 src 里自己的代码看：这一次构建带了 AI
   # 自测用的假模型服务：只听本机回环地址，按请求里的模型名决定怎么回答（见文件头的说明）
@@ -133,11 +153,11 @@ else()
 endif()
 
 if(APPLE)
-  list(APPEND AFE_SOURCES src/native_mac.m)
-  set_source_files_properties(src/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  list(APPEND AFE_SOURCES src/platform/native_mac.m src/platform/media_mac.c)
+  set_source_files_properties(src/platform/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
 else()
   # 剪贴板这类原生助手在别的平台上还没有实现：接口照常编进去，一调就返回失败（同 ai_http_none.c）
-  list(APPEND AFE_SOURCES src/native_none.c)
+  list(APPEND AFE_SOURCES src/platform/native_none.c src/platform/media_none.c)
 endif()
 
 add_executable(FileExplorer ${AFE_SOURCES})

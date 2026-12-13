@@ -146,7 +146,16 @@ static double now_ms(void) {
 }
 
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
+    return afe_dir_load_cancelable(d, path, budget_ms, NULL);
+}
+
+static bool cancelled(const volatile int *flag) {
+    return flag && __atomic_load_n(flag, __ATOMIC_RELAXED);
+}
+
+afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel) {
     afe_dir_free(d);
+    if (cancelled(cancel)) return AFE_LOAD_CANCELLED;
     if (!path || !*path) path = "/";
     /* 重新加载当前目录时 path 可以直接指向 d->path。 */
     if (path != d->path) snprintf(d->path, sizeof d->path, "%s", path);
@@ -165,7 +174,7 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
 
     struct dirent *de;
     long checked = 0;
-    while ((de = readdir(dp)) != NULL) {
+    while (!cancelled(cancel) && (de = readdir(dp)) != NULL) {
         const char *nm = de->d_name;
         if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) continue;
         if (d->count >= AFE_MAX_ENTRIES) { d->truncated = true; break; }
@@ -215,6 +224,10 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
         }
     }
     closedir(dp);
+    if (cancelled(cancel)) {
+        afe_dir_free(d);
+        return AFE_LOAD_CANCELLED;
+    }
 
     struct statvfs vfs;
     if (statvfs(d->path, &vfs) == 0) {
@@ -279,9 +292,10 @@ static bool entry_before(const afe_dir *d, int a, int b, afe_sort_key key, bool 
 
 /* 自底向上的归并排序（稳定）。不用 qsort 是因为它的比较函数拿不到上下文，
  * 而界面线程和后台线程可能同时在排两个目录，不能靠全局变量传参数 */
-static void sort_view(afe_dir *d, int n, afe_sort_key key, bool desc) {
+static bool sort_view(afe_dir *d, int n, afe_sort_key key, bool desc, const volatile int *cancel) {
     int *src = d->view, *dst = d->view_tmp;
     for (int width = 1; width < n; width *= 2) {
+        if (cancelled(cancel)) return false;
         for (int lo = 0; lo < n; lo += 2 * width) {
             int mid = lo + width < n ? lo + width : n, hi = lo + 2 * width < n ? lo + 2 * width : n;
             int i = lo, j = mid, k = lo;
@@ -292,6 +306,7 @@ static void sort_view(afe_dir *d, int n, afe_sort_key key, bool desc) {
         int *t = src; src = dst; dst = t;
     }
     if (src != d->view) memcpy(d->view, src, (size_t)n * sizeof *src);
+    return true;
 }
 
 static bool name_contains(const char *name, const char *needle) {
@@ -363,6 +378,13 @@ static void filter_dates(const afe_filter *f, int64_t *since, int64_t *before) {
 
 void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden,
                           const afe_filter *filter) {
+    afe_dir_rebuild_cancelable(d, key, desc, query, show_hidden, filter, NULL);
+}
+
+bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
+                                bool show_hidden, const afe_filter *filter, const volatile int *cancel) {
+    d->view_count = 0;
+    if (cancelled(cancel)) return false;
     if (d->view_cap < d->count + 1) {
         d->view_cap = d->count + 1;
         d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
@@ -384,6 +406,7 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
 
     int n = 0;
     for (int i = 0; i < d->count; i++) {
+        if (!(i & 255) && cancelled(cancel)) return false;
         const afe_entry *e = &d->items[i];
         const char *name = d->names + e->name_off;
         if (!show_hidden && e->is_hidden) continue;
@@ -393,8 +416,9 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
         if (e->mtime < since || e->mtime >= before) continue;
         d->view[n++] = i;
     }
-    if (n > 1) sort_view(d, n, key, desc);
+    if (n > 1 && !sort_view(d, n, key, desc, cancel)) return false;
     d->view_count = n;
+    return true;
 }
 
 int afe_view_row_of_item(const afe_dir *d, int item) {

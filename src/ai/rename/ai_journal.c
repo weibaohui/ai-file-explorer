@@ -10,7 +10,7 @@
  * 写不下来就不动任何文件。写法是先写临时文件、fsync、再改名顶替，不会留下半份。
  * 文件里只有名字，没有密钥、没有正文。最多留 50 份，多的从最旧的删起。
  */
-#include "ai_internal.h"
+#include "../ai_internal.h"
 
 #include <dirent.h>
 #include <errno.h>

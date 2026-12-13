@@ -1,8 +1,8 @@
 #ifndef AFE_NATIVE_H
 #define AFE_NATIVE_H
 
-#include "menu.h"
-#include "openwith.h"
+#include "../menu.h"
+#include "../openwith.h"
 #include <cui/cui_app.h>
 
 /* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
@@ -32,7 +32,7 @@ bool afe_native_open_disk_access(void);                       /* 打开系统隐
 /* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */
 void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path));
 
-/* 把一段文本放进系统剪贴板（技能的回答 output=clipboard 时用；ai_skill.c 在界面线程上调）。
+/* 把一段文本放进系统剪贴板（技能的回答 output=clipboard 时用；skills/run.c 在界面线程上调）。
  * 放进去了返回 true */
 bool afe_native_clipboard_set(const char *text);
 /* 推出一个挂载卷（NSWorkspace 的卸载+弹出，慢操作，放到后台线程上调）：成功返回 true，

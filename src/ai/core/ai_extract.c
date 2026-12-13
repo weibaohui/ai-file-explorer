@@ -6,9 +6,11 @@
  * 读了也没用，还要多花钱；隐藏文件（.env 这些）和名字看着就像密钥、证书的文件不读——
  * 里面常有秘密，模型起名字也用不着。读文件在后台线程上做，不跟着替身走到别处去。
  */
-#include "ai_internal.h"
+#include "text.h"
+#include "../../nav.h"
 
 #include <ctype.h>
+#include <stdio.h>
 #include <fcntl.h>
 #include <string.h>
 #include <sys/stat.h>

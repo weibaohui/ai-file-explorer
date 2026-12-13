@@ -11,7 +11,8 @@
  *   ai.models    记下的模型名单（逗号分隔，最多 8 个）：模型选择器从这里读，
  *                「换模型」不用每次把名字重新敲一遍
  */
-#include "ai_internal.h"
+#include "config.h"
+#include "../../settings.h"
 
 #include <ctype.h>
 #include <stdlib.h>

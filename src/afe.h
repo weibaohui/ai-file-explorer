@@ -50,6 +50,6 @@
 /* 跨模块装配入口。独立模块优先直接包含所需接口。 */
 #include "app.h"
 #include "ops.h"
-#include "native.h"
+#include "platform/native.h"
 
 #endif /* AFE_H */

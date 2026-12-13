@@ -51,6 +51,9 @@ int main(void) {
     main_thread = pthread_self();
     afe_job *slot = afe_job_run_async(&app, AFE_JOB_TRANSFER, work, done, NULL, "worker");
     CHECK(slot && app.jobs == slot && afe_jobs_waiting(&app));
+    CHECK(afe_jobs_next(&app, AFE_JOB_TRANSFER, NULL) == slot);
+    CHECK(!afe_jobs_next(&app, AFE_JOB_PREFLIGHT, NULL));
+    CHECK(!afe_jobs_next(&app, AFE_JOB_TRANSFER, slot));
     afe_job_detach(&slot);
     afe_job_detach(&slot);
     CHECK(!slot && app.jobs && !afe_jobs_waiting(&app));

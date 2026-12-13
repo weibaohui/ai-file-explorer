@@ -1,0 +1,88 @@
+#include "internal.h"
+
+bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
+    bool in_src = paths->in_src;
+    if (!strcmp(what, "residentclose")) {  /* 常驻：⌘W 关最后一张只是把窗口收起来，程序还在（转储打得出来就是还活着）*/
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 60) a->test.key[0] = afe_native_test_key("w", 1);
+        if (frame == 62) cui_input_key(ui, CUI_KEY_NONE, false, 0);
+    } else if (!strcmp(what, "residentset")) {    /* 设置里的「常驻系统状态栏」：勾选框画出来了（dbg_resident 有矩形）。
+                                                   * 切换走真的 afe_set_resident（和勾选框同一个入口）：存盘 + 当场换
+                                                   * 激活策略。设置框按时间淡入，先等它稳；点选框的坐标是滚动区
+                                                   * 内容系的，合成鼠标点击对不上面板，所以不走点击 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
+        if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
+    } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
+        if (frame == 5) a->test.dump_after = 120;
+        if (frame == 60) selftest_title_hits(a);
+    } else if (!strcmp(what, "titledialog")) {    /* 对话框开着：那一行哪儿都不拖 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 120; }
+        if (frame == 60) selftest_title_hits(a);
+    } else if (!strncmp(what, "marquee", 7)) {
+        /* 框选：在文件区域的空白处按下左键、拖出一个矩形，碰到的项目被选中。
+         * 鼠标的动作分帧：挪到起点、按下、挪到终点、隔一会儿松开。起点是内容下面的空白，
+         * 终点是某一行（图标视图是某个格子）的中间 */
+        afe_pane *mp = afe_active(a);
+        bool add = !strcmp(what, "marqueeadd"), esc = !strcmp(what, "marqueeesc");
+        bool grid = !strncmp(what, "marqueegrid", 11), scroll = !strncmp(what, "marqueescroll", 13);
+        bool hold = strstr(what, "hold") != NULL;                 /* 一直按着不松：截图里看那个矩形 */
+        if (frame == 5) {
+            a->test.dump_after = scroll ? 720 : 220;
+            if (grid) afe_set_view(a, AFE_VIEW_GRID);
+            if (add) afe_select_only(a, mp->dir.view[0]);          /* 原来选着第一行：加选以后它还得在 */
+            if (esc) afe_select_only(a, mp->dir.view[1]);          /* 取消框选以后还原成它 */
+            /* marqueescrollinstant：系统设了"减少动效"，滚动是一步到位的，自动滚动也得跟得上 */
+            if (!strcmp(what, "marqueescrollinstant")) cui_set_reduced_motion(ui, true);
+        }
+        if (add && (frame == 10 || frame == 142))                  /* 按着 ⌘ 框选 */
+            cui_input_key(ui, CUI_KEY_NONE, false, frame == 10 ? CUI_MOD_PRIMARY : 0);
+        cui_rect area = a->test.list, row0 = a->test.row_count > 0 ? a->test.row[0] : area;
+        cui_vec2 from = { area.x + area.w * 0.8f, area.y + area.h - 24.0f };
+        cui_vec2 to = { area.x + area.w * 0.5f, row0.y + 3 * AFE_ROW_H + AFE_ROW_H * 0.5f };
+        uint64_t up = 140;
+        if (grid) {                                                /* 终点：第一排的第三个格子 */
+            from = (cui_vec2){ area.x + area.w - 40.0f, area.y + 10.0f + AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f };
+            to = (cui_vec2){ area.x + 10.0f + 2 * (AFE_GRID_CELL_W + AFE_GRID_GAP) + AFE_GRID_CELL_W * 0.5f,
+                             area.y + 10.0f + AFE_GRID_CELL_H * 0.5f };
+        }
+        if (scroll) {                                              /* 大目录：从左边的留白按下去，拖到文件区域下面，列表自己往下滚 */
+            from = (cui_vec2){ area.x + 3.0f, area.y + area.h - 60.0f };
+            to = (cui_vec2){ area.x + 3.0f, area.y + area.h + 150.0f };
+            up = 700;
+        }
+        if (frame == 100) cui_input_mouse_move(ui, from.x, from.y);
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_move(ui, to.x, to.y);
+        if (esc && (frame == 130 || frame == 131)) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 130, 0);   /* 拖到一半按 Esc：取消 */
+        /* 滚出去十行了就松手（滚不了那么快的话到第 700 帧也松）*/
+        bool done = scroll && frame > 110 && frame < 700 && mp->vis_first >= 10;   /* 已经滚出去了 */
+        if (!hold && (frame == up || done)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (done) a->test.dump_after = (int)frame + 30;                /* 不用等到第 720 帧 */
+    } else if (!strncmp(what, "multi", 5) || !strcmp(what, "menurename")) {
+        /* 多选以后右键：菜单里的动作作用在全部选中项上。menurename 是对照组：只选一项时「重命名」点得出来 */
+        afe_pane *mp = afe_active(a);
+        bool del = !strcmp(what, "multidel"), single = !strcmp(what, "menurename");
+        bool open = !strcmp(what, "multiopen"), reveal = !strcmp(what, "multireveal");
+        int first = open ? 0 : 3;                 /* 从视图里的第几项开始选（前两行是 f1、f2 两个文件夹，第三行是 a.txt）*/
+        int item = open ? 0 : reveal ? 1 : del ? 3 : 2;      /* 点菜单里的第几项 */
+        if (in_src && frame == 5) {
+            a->test.dump_after = del || single ? 460 : 400;
+            afe_select_only(a, mp->dir.view[first]);
+            if (!single) afe_select_range(a, mp->dir.view[first + 1]);
+        }
+        if (in_src && del) {                      /* 删的那三项用框选选出来：最后三行 */
+            cui_rect area = a->test.list, row0 = a->test.row_count > 0 ? a->test.row[0] : area;
+            float y = row0.y + 8 * AFE_ROW_H + AFE_ROW_H * 0.5f;
+            if (frame == 100) cui_input_mouse_move(ui, area.x + area.w * 0.8f, area.y + area.h - 24.0f);
+            if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == 102) cui_input_mouse_move(ui, area.x + area.w * 0.5f, y);
+            if (frame == 140) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        }
+        /* 第 200 帧在选中的某一行上右键，第 300 帧点菜单里的那一项 */
+        cui_rect row = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){ 0, 0, 0, 0 };
+        row.y += (float)(del ? 9 : first) * AFE_ROW_H;
+        selftest_ctx_click(ui, a, frame, 200, row, item);
+        if (del) selftest_click_rect(ui, a->test.del_btn, frame, 420);   /* 确认框是第 302 帧出来的，等它淡入再点「删除」 */
+    } else return false;
+    return true;
+}

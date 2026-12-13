@@ -1,6 +1,6 @@
 /* 文件区视图分派、文件项交互与空白处菜单。 */
 #include "internal.h"
-#include "../native.h"
+#include "../platform/native.h"
 #include "../ai/ai.h"
 
 #include <errno.h>

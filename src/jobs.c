@@ -79,6 +79,12 @@ afe_job *afe_job_run_async(afe_app *a, afe_job_kind kind, afe_job_work work, afe
     return job_start(a, kind, work, done, user, title, false);
 }
 
+const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous) {
+    const afe_job *j = previous ? previous->app_next : a->jobs;
+    while (j && j->kind != kind) j = j->app_next;
+    return j;
+}
+
 bool afe_job_cancelled(const afe_job *j) { return j && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED) != 0; }
 void afe_job_cancel(afe_job *j)          { if (j) __atomic_store_n(&j->cancel, 1, __ATOMIC_RELAXED); }
 void afe_job_unwatch(afe_job *j)         { if (j) __atomic_store_n(&j->foreground, 1, __ATOMIC_RELAXED); }

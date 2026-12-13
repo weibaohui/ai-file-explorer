@@ -44,8 +44,8 @@ typedef struct afe_load_req {
 
 static void load_work(afe_job *j) {
     afe_load_req *r = j->user;
-    afe_dir_load(&r->dir, r->dir.path, -1.0);
-    if (!r->dir.err) afe_dir_rebuild_view(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter);
+    if (afe_dir_load_cancelable(&r->dir, r->dir.path, -1.0, &j->cancel) == AFE_LOAD_OK)
+        afe_dir_rebuild_cancelable(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter, &j->cancel);
 }
 
 static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
@@ -65,7 +65,12 @@ static void load_done(afe_job *j) {
     afe_load_req *r = j->user;
     afe_app *a = r->a;
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
-    if (p && p->loading && p->load_gen == r->gen) {
+    bool current = p && p->load_job == j && p->load_gen == r->gen;
+    if (current) {
+        p->load_job = NULL;
+        p->loading = false;
+    }
+    if (current && !afe_job_cancelled(j)) {
         afe_dir_free(&p->dir);
         p->dir = r->dir;
         memset(&r->dir, 0, sizeof r->dir);         /* 目录的所有权交给了页签 */
@@ -99,7 +104,7 @@ static void load_async(afe_app *a, afe_pane *p, afe_name_list *select) {
     afe_selection_reset(p);
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在读取 %s", afe_path_last(p->dir.path));
-    afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
+    p->load_job = afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
 }
 
 /* 读一个目录进页签。select 为 NULL 时清空选中项（去别的地方）；
@@ -111,6 +116,7 @@ static void pane_load(afe_app *a, afe_pane *p, const char *path, int index, afe_
         p->filter = (afe_filter){0};
         p->filter_revision++;
     }
+    afe_job_detach(&p->load_job);
     p->ctx_row = -1;
     p->scroll_to_cursor = false;
     p->load_gen++;
@@ -134,6 +140,8 @@ static void afe_pane_init(afe_pane *p, const char *path, int index) {
 }
 
 void afe_pane_free(afe_pane *p) {
+    afe_job_detach(&p->load_job);
+    p->loading = false;
     afe_dir_free(&p->dir);
     free(p->sel.flags);
     p->sel.flags = NULL;

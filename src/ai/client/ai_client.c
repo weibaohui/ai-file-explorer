@@ -7,11 +7,13 @@
  * 服务器不支持流式就退回整段 JSON 的老读法，两边一个口味。
  *
  * 这里只管「说」和「听」：
- *   - 说的内容（系统提示、文件清单）由 ai_task.c 拼好传进来；
+ *   - 说的内容（系统提示、文件清单）由 rename/analyze.c 拼好传进来；
  *   - 听回来的正文原样交给 ai_plan.c 去严格地读，这里不猜、不补救；
  *   - 出了错翻译成一句给用户看的话。服务端的原话里要是把密钥带回来了，先抹掉再说。
  */
-#include "ai_internal.h"
+#include "client.h"
+#include "ai_http.h"
+#include "../core/text.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -284,8 +286,7 @@ void afe_ai_stream_free(afe_ai_stream *st) {
     st->text = NULL;
     st->len = st->cap = 0;
     pthread_mutex_unlock(&st->mx);
-    /* 互斥量不销毁：退出时流式线程可能还没收尾，销毁了它往里写就是未定义行为。
-     * 互斥量跟着进程走，写进来的几笔内容没人读，随进程一起没了 */
+    pthread_mutex_destroy(&st->mx);
 }
 
 void afe_ai_stream_reset(afe_ai_stream *st) {

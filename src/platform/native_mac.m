@@ -19,7 +19,7 @@
  *
  *   收藏夹的管理窗口（ui_bookmarks.c）里「添加…」「更改…」：弹出系统的选择框挑一个文件夹。
  *
- *   技能的回答进剪贴板（ai_skill.c 的 output=clipboard）：NSPasteboard 写一段字符串，
+ *   技能的回答进剪贴板（skills/run.c 的 output=clipboard）：NSPasteboard 写一段字符串，
  *   非苹果平台走 native_none.c 的空实现（一调就报失败）。
  *
  *   快速预览（quicklook.c）：按空格弹系统自带的 QLPreviewPanel（访达按空格弹的那一个）。
@@ -35,7 +35,7 @@
  */
 #import <Cocoa/Cocoa.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
-#include "afe.h"
+#include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
 #include <string.h>
 
@@ -883,7 +883,7 @@ void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *pat
     }
 }
 
-/* 技能的回答进剪贴板（ai_skill.c 的 output=clipboard，界面线程上调）：往系统剪贴板放一段文本 */
+/* 技能的回答进剪贴板（skills/run.c 的 output=clipboard，界面线程上调）：往系统剪贴板放一段文本 */
 bool afe_native_clipboard_set(const char *text) {
     @autoreleasepool {
         if (!text) return false;
