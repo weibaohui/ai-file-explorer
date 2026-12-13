@@ -27,6 +27,7 @@ void afe_ai_release(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
     afe_job_detach(&ai->scan_job);
+    afe_ai_dupe_release(a);           /* 重复文件清理的后台任务与内存一并放掉 */
     afe_skill_release(a);             /* 技能的转换任务一并叫停 */
     afe_ai_result_release(a);         /* 面板上挂着的技能对话也放掉 */
     afe_ai_hist_clear(a);             /* 历史里的对话一起放掉 */
@@ -121,7 +122,7 @@ void afe_ai_dump(const afe_app *a) {
         set_str(key, ai->catalog.skills[i].out_mode == AFE_SKILL_OUT_CLIPBOARD ? "clipboard"
                     : ai->catalog.skills[i].out_mode == AFE_SKILL_OUT_PANEL ? "panel" : "sibling");
         snprintf(key, sizeof key, "ai.skillin%d", i);
-        set_str(key, ai->catalog.skills[i].in_image ? "image" : "text");
+        set_str(key, ai->catalog.skills[i].in_image ? "image" : ai->catalog.skills[i].dir_input ? "dirlisting" : "text");
         snprintf(key, sizeof key, "ai.skillutpl%d", i);
         size_t un = strlen(ai->catalog.skills[i].user_tpl);
         snprintf(val, sizeof val, un ? "%zu" : "-", un);
@@ -131,12 +132,20 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.menuready", ai->menu_drawn ? ai->ready : -1);   /* -1：还没画过这个菜单 */
     set_str("ai.menuhint", ai->menu_drawn ? ai->hint : "-");
     set_int("ai.busy", afe_ai_busy(a));
+    afe_ai_dupe_dump(ai->dupe);       /* 重复文件清理任务开着就多打一份它的转储 */
+    {                                 /* AI 筛选应用的结果（测试断言用）*/
+        afe_pane *fp = afe_active((afe_app *)a);
+        printf("SET ai.filterset=%d type=%d size=%d date=%d ext=%s busy=%d\n",
+               fp && afe_filter_active(&fp->filter) ? 1 : 0,
+               fp ? (int)fp->filter.type : 0, fp ? (int)fp->filter.size : 0, fp ? (int)fp->filter.date : 0,
+               fp && fp->filter.extension[0] ? fp->filter.extension : "-", afe_ai_filter_busy(a) ? 1 : 0);
+    }
 
     const afe_ai_task *t = ai->task;
     set_int("ai.task", t ? 1 : 0);
     if (!t) return;
-    printf("SET ai.state=%s n=%d ops=%d sel=%d rev=%d aprev=%d ok=%d failed=%d skipped=%d batch=%d/%d sendtext=%d strategy=%d\n",
-           afe_ai_state_name(t->state), t->n, t->op_n, afe_ai_task_selected(t), t->revision, t->approved_revision,
+    printf("SET ai.state=%s tkind=%d n=%d ops=%d sel=%d rev=%d aprev=%d ok=%d failed=%d skipped=%d batch=%d/%d sendtext=%d strategy=%d\n",
+           afe_ai_state_name(t->state), t->kind, t->n, t->op_n, afe_ai_task_selected(t), t->revision, t->approved_revision,
            t->ok, t->failed, t->skipped, t->batch, t->batches, t->send_text, t->strategy);
     printf("SET ai.msg=%s\n", t->message[0] ? t->message : ai->err[0] ? ai->err : "-");
     int undoable = 0;                                           /* 还改着名字的项数：大于 0 才有「撤销改名」可点 */
@@ -147,7 +156,8 @@ void afe_ai_dump(const afe_app *a) {
     for (int i = 0; i < t->op_n; i++) {
         const afe_ai_op *op = &t->ops[i];
         /* why：方案阶段核对出来的问题；err：动手以后这一项的结果说明（改成了、为什么没改）。都没有是 - */
-        printf("AIOP %d from=%s to=%s sel=%d conflict=%s status=%d err=%s why=%s\n", i, op->from, op->to,
+        printf("AIOP %d action=%s from=%s to=%s sel=%d conflict=%s status=%d err=%s why=%s\n", i,
+               afe_ai_op_action_name(op->action), op->from, op->to,
                op->selected ? 1 : 0, afe_ai_conflict_name(op->conflict), op->status,
                op->error[0] ? op->error : "-", op->why[0] ? op->why : "-");
     }

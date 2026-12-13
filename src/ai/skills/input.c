@@ -3,13 +3,16 @@
 #endif
 
 #include "input.h"
+#include "../../fs.h"
 #include <ctype.h>
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
 
 #define SKILL_CONTENT_MAX (256u << 10)   /* 发给模型的正文最多这么多字节 */
@@ -138,5 +141,91 @@ bool afe_skill_read_image(const char *path, const char *ext, char **out, char *e
     snprintf(url, cap, "data:%s;base64,%s", mime, b64);   /* 少算一个字节都会把收尾的 = 截掉 */
     free(b64);
     *out = url;
+    return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* 文件夹这一路：把一个文件夹列成清单文本（input=dirlisting 的技能）      */
+/* ------------------------------------------------------------------ */
+
+#define DIRLIST_MAX_ITEMS 500        /* 最多列这么多项，超出截断并注明 */
+#define DIRLIST_MAX_BYTES (16u << 10) /* 清单文本最多这么多字节 */
+
+typedef struct {
+    char name[256];
+    unsigned long long size;
+    long long mtime;
+    bool is_dir, is_link;
+} dirlist_item;
+
+static int dirlist_cmp(const void *a, const void *b) {
+    return strcmp(((const dirlist_item *)a)->name, ((const dirlist_item *)b)->name);
+}
+
+/* 把一个文件夹列成给模型看的清单：每行「名字\t种类\t大小\t修改时间」，按名字排序。
+ * 隐藏项不列；替身算一项（标成替身，不跟进它指向的地方）；文件夹不报大小。
+ * 有界：最多 DIRLIST_MAX_ITEMS 项、DIRLIST_MAX_BYTES 字节，截断时在结尾注明。
+ * 返回 false 时 err 里写明原因。文本 malloc 出来，调用方放掉 */
+bool afe_skill_read_dirlisting(const char *path, char **out, char *err, size_t errcap) {
+    *out = NULL;
+    if (err && errcap) err[0] = 0;
+    DIR *d = opendir(path);
+    if (!d) { snprintf(err, errcap, "打不开这个文件夹（%s）", strerror(errno)); return false; }
+    dirlist_item *items = malloc(sizeof(dirlist_item) * DIRLIST_MAX_ITEMS);
+    if (!items) { closedir(d); snprintf(err, errcap, "内存不够，列不了这个文件夹"); return false; }
+    int n = 0, total = 0;
+    struct dirent *de;
+    while ((de = readdir(d)) != NULL) {
+        if (de->d_name[0] == '.') continue;              /* 隐藏项不进清单 */
+        total++;
+        if (n >= DIRLIST_MAX_ITEMS) continue;            /* 超出上限：只计数，列出来的照样往下收 */
+        dirlist_item *it = &items[n];
+        size_t nl = strlen(de->d_name);
+        if (nl >= sizeof it->name) nl = sizeof it->name - 1;
+        memcpy(it->name, de->d_name, nl);
+        it->name[nl] = 0;
+        struct stat st;
+        /* 相对正在列的这个文件夹来查（裸文件名是相对进程的当前目录，不是它）；不跟进替身 */
+        if (fstatat(dirfd(d), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            it->is_link = it->is_dir = false; it->size = 0; it->mtime = 0;   /* 读不着：只报得出名字 */
+        } else {
+            it->is_link = S_ISLNK(st.st_mode);
+            it->is_dir = S_ISDIR(st.st_mode);
+            it->size = it->is_dir ? 0 : (unsigned long long)st.st_size;
+            it->mtime = (long long)st.st_mtime;
+        }
+        n++;
+    }
+    closedir(d);
+    qsort(items, (size_t)n, sizeof(dirlist_item), dirlist_cmp);
+
+    size_t cap = DIRLIST_MAX_BYTES;
+    char *buf = malloc(cap);
+    if (!buf) { free(items); snprintf(err, errcap, "内存不够，列不了这个文件夹"); return false; }
+    size_t o = 0;
+    int shown = 0;
+    for (int i = 0; i < n && o + 512 < cap; i++) {          /* 留着 512 字节：一行最多三百出头，连尾注一起够 */
+        const dirlist_item *it = &items[i];
+        char sz[24] = "—", when[32] = "—";
+        if (!it->is_dir && !it->is_link && it->size) afe_fmt_size(it->size, sz, sizeof sz);   /* 文件夹和替身不报大小 */
+        if (it->mtime > 0) {
+            time_t tt = (time_t)it->mtime;
+            struct tm tm;
+            localtime_r(&tt, &tm);
+            strftime(when, sizeof when, "%Y-%m-%d %H:%M", &tm);
+        }
+        const char *kind = it->is_link ? "替身" : afe_kind_label(afe_kind_of(it->name, it->is_dir));
+        int w = snprintf(buf + o, cap - o, "%s\t%s\t%s\t%s\n", it->name, kind, sz, when);
+        if (w < 0 || (size_t)w >= cap - o) break;           /* 这一行没有整个写上：到这儿为止，它算没列 */
+        o += (size_t)w;
+        shown++;
+    }
+    free(items);
+    char tail[128] = "";
+    if (shown < total) snprintf(tail, sizeof tail, "\n（还有 %d 项没有列进来）", total - shown);
+    else if (shown == 0) snprintf(tail, sizeof tail, "\n（这是个空文件夹）");
+    if (o + strlen(tail) + 1 > cap) o = cap - strlen(tail) - 1;   /* 上面留着地方，走不到这儿；兜个底 */
+    memcpy(buf + o, tail, strlen(tail) + 1);
+    *out = buf;
     return true;
 }

@@ -12,9 +12,15 @@ void afe_ai_release(afe_app *a) { a->ai = NULL; }
 void afe_ai_frame(cui_ctx *ui, afe_app *a) {}
 void afe_ai_toolbar(cui_ctx *ui, afe_app *a) {}
 void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {}
+void afe_ai_organize_begin(afe_app *a, afe_pane *p) {}
+void afe_ai_dupe_begin(afe_app *a, afe_pane *p) {}
+void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {}
+bool afe_ai_ready(const afe_app *a) { return false; }
 void afe_ai_settings(cui_ctx *ui, afe_app *a) {}
 void afe_ai_settings_open(afe_app *a) {}
 void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {}
 cui_rect afe_ai_button_rect(const afe_app *a) { cui_rect r = { 0, 0, 0, 0 }; return r; }
+cui_rect afe_ai_filter_button_rect(const afe_app *a) { cui_rect r = { 0, 0, 0, 0 }; return r; }
+bool afe_ai_filter_open(const afe_app *a) { return false; }
 bool afe_ai_busy(const afe_app *a) { return false; }
 void afe_ai_dump(const afe_app *a) {}

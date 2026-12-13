@@ -18,6 +18,7 @@ int afe_ai_test_delay_ms = 0;    /* 自测用，见 ai_internal.h */
 /* 批下来的一项：下标加上当时的那两个名字。后台只认这一份 */
 typedef struct afe_ai_item {
     int op;
+    int action;                  /* AFE_AI_A_* */
     int status;                  /* 撤销的时候：这一项改完以后的状态（只把「改好了」的改回去）*/
     char from[AFE_NAME_MAX], to[AFE_NAME_MAX], reason[AFE_AI_REASON_MAX];
     afe_ai_fp fp;  bool have_fp;
@@ -59,6 +60,7 @@ static bool journal_write(afe_ai_ex *x, const char *state) {
     for (int i = 0; i < n; i++) {
         rows[i].from = x->plan[i].from;
         rows[i].to = x->plan[i].to;
+        rows[i].action = x->plan[i].action;
         rows[i].reason = x->plan[i].reason;
         rows[i].fp = x->plan[i].fp;
         rows[i].have_fp = x->plan[i].have_fp;
@@ -79,7 +81,27 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         afe_ai_fp now;
         int c = 0;
         const char *why = "";
-        if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
+        if (it->action == AFE_AI_A_MKDIR) {
+            if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) == 0) {
+                c = AFE_AI_C_TAKEN;
+                why = "已经有同名的项目了";
+            }
+        } else if (it->action == AFE_AI_A_MOVE) {
+            if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
+                c = AFE_AI_C_GONE;
+                why = "分析之后不在了";
+            } else {
+                afe_ai_fp_of(&st, &now);
+                if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
+                    c = AFE_AI_C_GONE;
+                    why = "分析之后变过了";
+                } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
+                           !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
+                    c = AFE_AI_C_TAKEN;
+                    why = "目标里面已经有同名的项目了";
+                }
+            }
+        } else if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
             c = AFE_AI_C_GONE;
             why = "分析之后不在了";
         } else {
@@ -121,7 +143,40 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             for (int ms = 0; ms < afe_ai_test_delay_ms && !afe_job_cancelled(j); ms += 10) usleep(10000);
         }
         if (afe_job_cancelled(j)) { status = AFE_AI_S_SKIPPED; snprintf(e, sizeof e, "叫停了"); x->stopped = 1; }
-        else if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
+        else if (it->action == AFE_AI_A_MKDIR) {
+            /* mkdir 本来就不覆盖：已存在就失败，和别的一样不会盖掉盘上的东西 */
+            if (!afe_op_mkdir(x->root, it->to, e, sizeof e)) {
+                status = AFE_AI_S_FAILED;
+            } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st2.st_mode)) {
+                status = AFE_AI_S_FAILED;
+                snprintf(e, sizeof e, "建完以后核对不上");
+                x->recovery = 1;
+            }
+        } else if (it->action == AFE_AI_A_MOVE) {
+            if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
+                status = AFE_AI_S_SKIPPED;
+                snprintf(e, sizeof e, "不在了");
+            } else {
+                afe_ai_fp_of(&st, &now);
+                if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
+                    status = AFE_AI_S_SKIPPED;
+                    snprintf(e, sizeof e, "分析之后变过了");
+                } else {
+                    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX];
+                    afe_path_join(src, sizeof src, x->root, it->from);
+                    afe_path_join(dst, sizeof dst, x->root, it->to);
+                    /* 不覆盖的挪（ops.c 的规矩：目标已存在一律失败；同卷走 RENAME_EXCL）*/
+                    if (!afe_op_move(src, dst, NULL, e, sizeof e)) {
+                        status = AFE_AI_S_FAILED;
+                    } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) != 0 ||
+                               st2.st_ino != st.st_ino || st2.st_dev != st.st_dev) {
+                        status = AFE_AI_S_FAILED;
+                        snprintf(e, sizeof e, "挪完以后核对不上");
+                        x->recovery = 1;
+                    }
+                }
+            }
+        } else if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
             status = AFE_AI_S_SKIPPED;
             snprintf(e, sizeof e, "不在了");
         } else {
@@ -172,7 +227,38 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         int status = AFE_AI_S_UNDONE;
         if (it->status != AFE_AI_S_DONE) continue;     /* 当初就没改成的：不动它，操作记录里留着原来的结果 */
         if (afe_job_cancelled(j)) { res_set(x, i, -1, ""); x->stopped = 1; continue; }   /* 没轮到它：还是改过以后的样子 */
-        if (fstatat(dfd, it->to, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        if (it->action == AFE_AI_A_MKDIR) {
+            /* 建出来的文件夹往回收：rmdir 只收得走空文件夹——里面的东西还没挪回去时它收不走，
+             * 会标成没撤成（不硬删，不丢东西）*/
+            char p[AFE_PATH_MAX];
+            afe_path_join(p, sizeof p, x->root, it->to);
+            if (rmdir(p) != 0) {
+                status = AFE_AI_S_UNDO_FAILED;
+                snprintf(e, sizeof e, errno == ENOTEMPTY ? "文件夹不是空的，里面的东西先挪回去" : "收不掉（%s）",
+                         strerror(errno));
+            }
+        } else if (it->action == AFE_AI_A_MOVE) {
+            /* 挪出去的挪回来：对指纹（同卷挪动不改身份），原来的位置被占就停 */
+            if (fstatat(dfd, it->to, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+                status = AFE_AI_S_UNDO_FAILED;
+                snprintf(e, sizeof e, "不在了");
+            } else {
+                afe_ai_fp_of(&st, &now);
+                if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
+                    status = AFE_AI_S_UNDO_FAILED;
+                    snprintf(e, sizeof e, "挪完以后又变过了");
+                } else if (fstatat(dfd, it->from, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
+                           !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
+                    status = AFE_AI_S_UNDO_FAILED;
+                    snprintf(e, sizeof e, "原来的位置被占了");
+                } else {
+                    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX];
+                    afe_path_join(src, sizeof src, x->root, it->to);
+                    afe_path_join(dst, sizeof dst, x->root, it->from);
+                    if (!afe_op_move(src, dst, NULL, e, sizeof e)) status = AFE_AI_S_UNDO_FAILED;
+                }
+            }
+        } else if (fstatat(dfd, it->to, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             status = AFE_AI_S_UNDO_FAILED;
             snprintf(e, sizeof e, "不在了");
         } else {
@@ -225,7 +311,17 @@ static void refresh_pane(afe_app *a, const afe_ai_task *t) {
     memset(&list, 0, sizeof list);
     for (int i = 0; i < t->op_n; i++) {
         const afe_ai_op *op = &t->ops[i];
-        afe_names_add(&list, op->status == AFE_AI_S_DONE ? op->to : op->from);
+        const char *name = NULL;
+        if (op->status == AFE_AI_S_DONE) {
+            /* 改成以后的名字。挪走的（to 带着 /）不在这个文件夹里了；建出来的文件夹还在，选中它 */
+            if (op->action == AFE_AI_A_MOVE) continue;
+            name = op->to;
+        } else if (op->action == AFE_AI_A_MKDIR) {
+            continue;                                        /* 没建成的文件夹无从选中 */
+        } else {
+            name = op->from;
+        }
+        afe_names_add(&list, name);
     }
     if (list.count) {                                        /* 光标落在头一项上：cursor 是另一份，names 读完还要排序 */
         size_t n = strlen(list.names[0]) + 1;
@@ -265,7 +361,8 @@ static void ex_done(afe_job *j) {
             afe_ai_plan_validate(t, -1);
             t->revision++;
             t->state = AFE_AI_REVIEWING;
-            snprintf(t->message, sizeof t->message, "核对出 %d 项有问题，没有改名", bad);
+            snprintf(t->message, sizeof t->message, "核对出 %d 项有问题，没有%s", bad,
+                     t->kind == AFE_AI_TASK_ORGANIZE ? "整理" : "改名");
         } else {
             for (int i = 0; i < x->n; i++) {
                 afe_ai_op *op = &t->ops[x->plan[i].op];
@@ -292,8 +389,10 @@ static void ex_done(afe_job *j) {
                 snprintf(t->message, sizeof t->message, "一项都没有改成。%s", x->n && x->res[0].error[0] ? x->res[0].error : "");
             } else {
                 t->state = (x->failed || x->skipped) ? AFE_AI_PARTIAL : AFE_AI_DONE;
-                if (x->ok == x->n) snprintf(t->message, sizeof t->message, "改好了 %d 项", x->ok);
-                else snprintf(t->message, sizeof t->message, "改了 %d 项，%d 项没改%s", x->ok, x->n - x->ok, x->stopped ? "（叫停）" : "");
+                const char *verb = t->kind == AFE_AI_TASK_ORGANIZE ? "整理" : "改";
+                if (x->ok == x->n) snprintf(t->message, sizeof t->message, "%s好了 %d 项", verb, x->ok);
+                else snprintf(t->message, sizeof t->message, "%s了 %d 项，%d 项没改%s", verb, x->ok, x->n - x->ok,
+                              x->stopped ? "（叫停）" : "");
             }
         }
     }
@@ -350,6 +449,7 @@ void afe_ai_task_confirm(afe_app *a) {
         if (!op->selected || op->conflict) continue;
         afe_ai_item *it = &x->plan[x->n++];
         it->op = i;
+        it->action = op->action;
         snprintf(it->from, sizeof it->from, "%s", op->from);
         snprintf(it->to, sizeof it->to, "%s", op->to);
         snprintf(it->reason, sizeof it->reason, "%s", op->reason);
@@ -358,7 +458,8 @@ void afe_ai_task_confirm(afe_app *a) {
     }
     x->res_n = t->op_n;
     t->approved_revision = t->revision;
-    launch(a, x, "AI 正在改名", AFE_AI_REVIEWING, "起不了后台任务，稍后再试");
+    launch(a, x, t->kind == AFE_AI_TASK_ORGANIZE ? "AI 正在整理" : "AI 正在改名",
+           AFE_AI_REVIEWING, "起不了后台任务，稍后再试");
 }
 
 void afe_ai_task_undo(afe_app *a) {
@@ -387,6 +488,7 @@ void afe_ai_task_undo(afe_app *a) {
         if (op->status == AFE_AI_S_PENDING) continue;
         afe_ai_item *it = &x->plan[x->n++];                    /* 没改成的也带着：操作记录里要留着它们原来的结果 */
         it->op = i;
+        it->action = op->action;
         it->status = op->status;
         snprintf(it->from, sizeof it->from, "%s", op->from);
         snprintf(it->to, sizeof it->to, "%s", op->to);
@@ -395,5 +497,6 @@ void afe_ai_task_undo(afe_app *a) {
         it->have_fp = op->have_fp;
     }
     for (int i = 0; i < x->n; i++) x->res[i].status = -1;      /* -1：这一趟没碰它，结果保持原样 */
-    launch(a, x, "AI 正在撤销改名", -1, "起不了后台任务，撤销没有做，稍后再试");
+    launch(a, x, t->kind == AFE_AI_TASK_ORGANIZE ? "AI 正在撤销整理" : "AI 正在撤销改名", -1,
+           "起不了后台任务，撤销没有做，稍后再试");
 }

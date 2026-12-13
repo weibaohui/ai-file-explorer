@@ -67,30 +67,48 @@ int afe_ai_task_selected(const afe_ai_task *t) {
     return n;
 }
 
+void afe_ai_files_free(afe_ai_file *files, int n) {
+    if (!files) return;
+    for (int i = 0; i < n; i++) free(files[i].image);
+    free(files);
+}
+
 void afe_ai_task_free(afe_ai_task *t) {
     if (!t) return;
-    free(t->files);
+    afe_ai_files_free(t->files, t->n);
     free(t->ops);
     free(t);
 }
 
 void afe_ai_task_begin(afe_app *a, afe_pane *p) {
+    afe_ai_task_begin_kind(a, p, AFE_AI_TASK_RENAME);
+}
+
+void afe_ai_organize_begin(afe_app *a, afe_pane *p) {
+    afe_ai_task_begin_kind(a, p, AFE_AI_TASK_ORGANIZE);
+}
+
+void afe_ai_task_begin_kind(afe_app *a, afe_pane *p, int kind) {
     afe_ai *ai = a->ai;
     if (!ai || !p) return;
     if (ai->task && ai->task->state == AFE_AI_EXECUTING) {
-        afe_note(a, "正在改名字", CUI_TONE_WARNING);
+        afe_note(a, kind == AFE_AI_TASK_ORGANIZE ? "正在整理" : "正在改名字", CUI_TONE_WARNING);
         return;
     }
 
-    /* 选中的项目，按列表里的顺序。文件和文件夹都能改，替身不改 */
+    /* 选中的项目，按列表里的顺序。文件和文件夹都能改，替身不改。
+     * 整理任务不带「选中」的概念：整个文件夹里的东西都算（替身、隐藏的除外）*/
     afe_ai_file *files = calloc(AFE_AI_MAX_FILES, sizeof *files);
     if (!files) return;
     int n = 0, over = 0;
-    for (int r = 0; r < p->dir.view_count; r++) {
-        int i = p->dir.view[r];
-        if (i < 0 || i >= p->dir.count || !p->sel.flags || !p->sel.flags[i]) continue;
+    int total = kind == AFE_AI_TASK_ORGANIZE ? p->dir.count : p->dir.view_count;
+    for (int r = 0; r < total; r++) {
+        int i = kind == AFE_AI_TASK_ORGANIZE ? r : p->dir.view[r];
+        if (i < 0 || i >= p->dir.count) continue;
+        if (kind == AFE_AI_TASK_RENAME && (!p->sel.flags || !p->sel.flags[i])) continue;
         const afe_entry *e = &p->dir.items[i];
         if (e->is_link) continue;
+        if (kind == AFE_AI_TASK_ORGANIZE && e->is_hidden) continue;
         if (n == AFE_AI_MAX_FILES) { over++; continue; }
         afe_ai_file *f = &files[n];
         snprintf(f->id, sizeof f->id, "f%03d", n + 1);
@@ -102,7 +120,8 @@ void afe_ai_task_begin(afe_app *a, afe_pane *p) {
     }
     if (!n) {
         free(files);
-        afe_note(a, "没有能改名的项目（替身不改名）", CUI_TONE_WARNING);
+        afe_note(a, kind == AFE_AI_TASK_ORGANIZE ? "这个文件夹里没有可整理的项目（替身不算）"
+                                                  : "没有能改名的项目（替身不改名）", CUI_TONE_WARNING);
         return;
     }
     if (over) {
@@ -121,10 +140,12 @@ void afe_ai_task_begin(afe_app *a, afe_pane *p) {
     snprintf(t->root, sizeof t->root, "%s", p->dir.path);
     t->state = AFE_AI_CREATED;
     t->pane_uid = p->uid;
+    t->kind = kind;
     t->files = files;
     t->n = n;
     t->strategy = ai->opt_strategy < AFE_AI_STRAT_COUNT ? ai->opt_strategy : AFE_AI_STRAT_PLAIN;
     t->send_text = ai->opt_text;
+    t->send_images = ai->opt_images;
     if (!ai->opt_project[0]) snprintf(ai->opt_project, sizeof ai->opt_project, "%s", afe_path_last(t->root));
     snprintf(t->project, sizeof t->project, "%s", ai->opt_project);
 

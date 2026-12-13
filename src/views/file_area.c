@@ -137,6 +137,16 @@ void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p) {
             if (cui_menu_item(ui, "新建文件夹", .icon = CUI_ICON_FOLDER, .shortcut = K_S K_CMD "N")) afe_new_folder(a);
             if (cui_menu_item(ui, "新建文件", .icon = CUI_ICON_FILE, .shortcut = K_OPT K_CMD "N")) afe_new_file(a);
             cui_menu_separator(ui);
+            /* AI 整理说的是"这个文件夹"：和新建、粘贴一样落在空白处的菜单里 */
+            if (cui_menu_item(ui, "AI 整理此文件夹…", .icon = CUI_ICON_SPARKLES,
+                              .disabled = !afe_ai_ready(a) || afe_ai_busy(a)))
+                afe_ai_organize_begin(a, p);
+            if (!afe_ai_ready(a) || afe_ai_busy(a))
+                cui_tooltip(ui, afe_ai_ready(a) ? "AI 正在改文件，等它做完" : "在设置里启用 AI 功能以后可用");
+            /* 找重复是本地扫描，不用模型：AI 没启用也能用。执行中再点一下说一声（守卫在 begin 里）*/
+            if (cui_menu_item(ui, "查找重复文件…", .icon = CUI_ICON_COPY))
+                afe_ai_dupe_begin(a, p);
+            cui_menu_separator(ui);
             if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V",
                               .disabled = !a->transfers.clip.valid || a->transfers.clip.count == 0)) afe_paste(a);
             cui_menu_separator(ui);

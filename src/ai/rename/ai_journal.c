@@ -96,6 +96,7 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
     yyjson_mut_doc *md = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *jroot = yyjson_mut_obj(md), *ops = yyjson_mut_arr(md);
     yyjson_mut_doc_set_root(md, jroot);
+    yyjson_mut_obj_add_int(md, jroot, "v", 1);            /* 记录格式的版本：以后加字段好认 */
     yyjson_mut_obj_add_str(md, jroot, "id", id);
     yyjson_mut_obj_add_str(md, jroot, "root", root);
     yyjson_mut_obj_add_str(md, jroot, "state", state);
@@ -104,6 +105,7 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
         const afe_ai_row *r = &rows[i];
         yyjson_mut_val *o = yyjson_mut_obj(md);
         if (!o) break;
+        yyjson_mut_obj_add_str(md, o, "action", afe_ai_op_action_name(r->action));
         yyjson_mut_obj_add_str(md, o, "from", r->from);
         yyjson_mut_obj_add_str(md, o, "to", r->to);
         yyjson_mut_obj_add_str(md, o, "reason", r->reason ? r->reason : "");

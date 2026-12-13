@@ -259,6 +259,113 @@ out:
     return count;
 }
 
+/* 整理任务的方案：动作只有 mkdir（target_name）和 move（file_id + target_dir）。
+ * 严格程度和改名那份一样：一条不合格整份拒绝。mkdir 没有 file_id（它不挪东西），
+ * move 的 target_dir 必须是一个名字（带 / 的路径、绝对路径一律整份拒绝）*/
+int afe_ai_plan_parse_organize(const char *text, const afe_ai_file *files, int n, int base,
+                               afe_ai_sugg *out, int max, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    if (!text || !*text) return reject(err, errcap, "模型没有回答");
+    if (max <= 0) return reject(err, errcap, "内存不够，放不下模型的建议");
+
+    const char *p = text;
+    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+    if (!strncmp(p, "<think>", 7)) {
+        const char *end = strstr(p + 7, "</think>");
+        if (end) p = end + 8;
+    }
+    char *buf = NULL;
+    const char *fence = strstr(p, "```");
+    if (fence) {
+        const char *start = strchr(fence, '\n');
+        const char *end = start ? strstr(start, "```") : NULL;
+        if (start && end > start) {
+            size_t len = (size_t)(end - start - 1);
+            buf = malloc(len + 1);
+            if (buf) { memcpy(buf, start + 1, len); buf[len] = 0; }
+        }
+    }
+    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
+    const char *json = buf ? buf : p;
+    yyjson_doc *doc = yyjson_read(json, strlen(json), 0);
+    if (!doc && !buf) {
+        char *obj = first_object(p);
+        if (obj) {
+            doc = yyjson_read(obj, strlen(obj), 0);
+            free(obj);
+        }
+    }
+    if (!doc) {
+        free(buf);
+        return reject(err, errcap, "模型的回答不是一段完整的 JSON，这份方案不要了");
+    }
+
+    int count = -1;
+    yyjson_val *root = yyjson_doc_get_root(doc), *ops = yyjson_obj_get(root, "operations");
+    if (!yyjson_is_obj(root)) { reject(err, errcap, "模型的回答不是一个 JSON 对象"); goto out; }
+    if (!yyjson_is_arr(ops)) { reject(err, errcap, "模型的回答里没有 operations 这一项"); goto out; }
+    size_t total = yyjson_arr_size(ops);
+    if ((int)total > n * 2) { reject(err, errcap, "模型给的条数比文件还多"); goto out; }
+    if ((int)total > max) { reject(err, errcap, "模型的建议太多，放不下"); goto out; }
+
+    count = 0;
+    size_t idx, max_idx;
+    yyjson_val *v;
+    yyjson_arr_foreach(ops, idx, max_idx, v) {
+        if (!yyjson_is_obj(v)) { reject(err, errcap, "第 %lu 条不是一个对象", (unsigned long)(idx + 1)); count = -1; break; }
+        yyjson_val *act = yyjson_obj_get(v, "action");
+        yyjson_val *reason = yyjson_obj_get(v, "reason");
+        if (!yyjson_is_str(act)) { reject(err, errcap, "第 %lu 条里 action 不是字符串", (unsigned long)(idx + 1)); count = -1; break; }
+        const char *action = yyjson_get_str(act);
+        bool is_mkdir = !strcmp(action, "mkdir"), is_move = !strcmp(action, "move");
+        if (!is_mkdir && !is_move) { reject(err, errcap, "模型做了一个不认识的动作「%.32s」", action); count = -1; break; }
+        /* reason 每一条都可有可无，但得是字符串 */
+        if (reason && !yyjson_is_str(reason)) { reject(err, errcap, "第 %lu 条里 reason 不是字符串", (unsigned long)(idx + 1)); count = -1; break; }
+
+        if (is_mkdir) {
+            yyjson_val *tn = yyjson_obj_get(v, "target_name");
+            if (!yyjson_is_str(tn)) { reject(err, errcap, "第 %lu 条里 target_name 不是字符串", (unsigned long)(idx + 1)); count = -1; break; }
+            const char *nm = yyjson_get_str(tn);
+            if (strchr(nm, '/')) { reject(err, errcap, "mkdir 的目标带着路径「%.32s」", nm); count = -1; break; }
+            if (strlen(nm) >= AFE_NAME_MAX) { reject(err, errcap, "mkdir 的名字太长了"); count = -1; break; }
+            for (int k = 0; k < count; k++)                 /* 同一个文件夹建两次：整份不要 */
+                if (out[k].action == AFE_AI_A_MKDIR && !strcmp(out[k].to, nm)) {
+                    reject(err, errcap, "mkdir 里「%.32s」出现了两次", nm); count = -1; break;
+                }
+            if (count < 0) break;
+            out[count].file = -1;
+            out[count].action = AFE_AI_A_MKDIR;
+            snprintf(out[count].to, sizeof out[count].to, "%s", nm);
+        } else {
+            yyjson_val *idv = yyjson_obj_get(v, "file_id"), *td = yyjson_obj_get(v, "target_dir");
+            if (!yyjson_is_str(idv)) { reject(err, errcap, "第 %lu 条里 file_id 不是字符串", (unsigned long)(idx + 1)); count = -1; break; }
+            if (!yyjson_is_str(td)) { reject(err, errcap, "第 %lu 条里 target_dir 不是字符串", (unsigned long)(idx + 1)); count = -1; break; }
+            const char *id = yyjson_get_str(idv), *dir = yyjson_get_str(td);
+            if (strchr(dir, '/')) { reject(err, errcap, "move 的目标带着路径「%.32s」", dir); count = -1; break; }
+            if (strlen(dir) >= AFE_NAME_MAX) { reject(err, errcap, "move 的目标文件夹名字太长了"); count = -1; break; }
+            int file = -1;
+            for (int i = 0; i < n; i++)
+                if (!strcmp(files[i].id, id)) { file = i; break; }
+            if (file < 0) { reject(err, errcap, "模型用了一个不在清单里的编号「%.32s」", id); count = -1; break; }
+            for (int k = 0; k < count; k++)
+                if (out[k].action == AFE_AI_A_MOVE && out[k].file == base + file) {
+                    reject(err, errcap, "清单里的 %s 出现了两次", id); count = -1; break;
+                }
+            if (count < 0) break;
+            out[count].file = base + file;
+            out[count].action = AFE_AI_A_MOVE;
+            snprintf(out[count].target_dir, sizeof out[count].target_dir, "%s", dir);
+        }
+        snprintf(out[count].reason, sizeof out[count].reason, "%s", yyjson_is_str(reason) ? yyjson_get_str(reason) : "");
+        afe_ai_cut_utf8(out[count].reason, sizeof out[count].reason);
+        count++;
+    }
+out:
+    yyjson_doc_free(doc);
+    free(buf);
+    return count;
+}
+
 void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
     int n = t->op_n, fn = t->n;
     /* 键只比到结尾的空字符为止（strcmp）：键后面剩下的格子是内存里原来的字节，整块比会时对时错 */
@@ -274,14 +381,38 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
         char why[128];
         why[0] = 0;
         const char *fe = afe_name_ext(op->from), *te = afe_name_ext(op->to);
-        bool is_dir = op->file < fn && t->files[op->file].kind == AFE_KIND_FOLDER;
-        if (!afe_ai_name_ok(op->to, why, sizeof why)) c = AFE_AI_C_ILLEGAL;
-        else if (!strcmp(op->to, op->from)) { c = AFE_AI_C_SAME; snprintf(why, sizeof why, "名字不变"); }
-        else if (is_dir) { }                        /* 文件夹没有扩展名的说法，名字整个换 */
-        else if (fe && !te) { c = AFE_AI_C_EXT; snprintf(why, sizeof why, "少了扩展名 %s", fe); }
-        else if (fe && strcasecmp(fe, te)) { c = AFE_AI_C_EXT; snprintf(why, sizeof why, "扩展名变了（原来是 %s）", fe); }
-        else if (!fe && te) { c = AFE_AI_C_EXT; snprintf(why, sizeof why, "原来没有扩展名，新名字不要加"); }
-        else {
+        bool is_dir = op->file >= 0 && op->file < fn && t->files[op->file].kind == AFE_KIND_FOLDER;
+        if (op->action == AFE_AI_A_MKDIR) {
+            if (!afe_ai_name_ok(op->to, why, sizeof why)) c = AFE_AI_C_ILLEGAL;
+            else {                                       /* 和前面某条 mkdir 建的是同一个文件夹 */
+                for (int j = 0; j < i; j++)
+                    if (t->ops[j].action == AFE_AI_A_MKDIR && !strcmp(ok[j], ok[i])) {
+                        c = AFE_AI_C_DUP;
+                        snprintf(why, sizeof why, "第 %d 条已经要建这个文件夹了", j + 1);
+                        break;
+                    }
+            }
+        } else if (op->action == AFE_AI_A_MOVE) {
+            if (!afe_ai_name_ok(op->target_dir, why, sizeof why)) c = AFE_AI_C_ILLEGAL;
+            else if (is_dir && !strcmp(op->target_dir, op->from)) {
+                c = AFE_AI_C_ILLEGAL;
+                snprintf(why, sizeof why, "不能把文件夹移进它自己");
+            } else {                                     /* 目标文件夹自己也在被挪走：挪完它路径就断了 */
+                bool moved_dir = false;
+                for (int j = 0; j < n && !moved_dir; j++)
+                    moved_dir = j != i && t->ops[j].action == AFE_AI_A_MOVE && !strcmp(t->ops[j].from, op->target_dir);
+                if (moved_dir) {
+                    c = AFE_AI_C_ILLEGAL;
+                    snprintf(why, sizeof why, "目标文件夹自己也在被挪走");
+                }
+            }
+        } else if (!afe_ai_name_ok(op->to, why, sizeof why)) c = AFE_AI_C_ILLEGAL;
+        else if (op->action == AFE_AI_A_RENAME && !strcmp(op->to, op->from)) { c = AFE_AI_C_SAME; snprintf(why, sizeof why, "名字不变"); }
+        else if (op->action == AFE_AI_A_RENAME && is_dir) { }   /* 文件夹没有扩展名的说法，名字整个换 */
+        else if (op->action == AFE_AI_A_RENAME && fe && !te) { c = AFE_AI_C_EXT; snprintf(why, sizeof why, "少了扩展名 %s", fe); }
+        else if (op->action == AFE_AI_A_RENAME && fe && strcasecmp(fe, te)) { c = AFE_AI_C_EXT; snprintf(why, sizeof why, "扩展名变了（原来是 %s）", fe); }
+        else if (op->action == AFE_AI_A_RENAME && !fe && te) { c = AFE_AI_C_EXT; snprintf(why, sizeof why, "原来没有扩展名，新名字不要加"); }
+        else if (op->action == AFE_AI_A_RENAME) {
             /* 撞名只算在后面那一条头上：排在前面的留着它的名字（模型给的方案是这样，用户改出来的也是这样）*/
             for (int j = 0; j < i; j++) {
                 if (!strcmp(t->ops[j].to, t->ops[j].from) || strcmp(ok[j], ok[i])) continue;
@@ -304,7 +435,38 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
             struct stat st, st2;
             op->disk = 0;
             op->disk_why[0] = 0;
-            if (fstatat(dfd, op->from, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            if (op->action == AFE_AI_A_MKDIR) {
+                if (fstatat(dfd, op->to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+                    op->disk = AFE_AI_C_TAKEN;
+                    snprintf(op->disk_why, sizeof op->disk_why, "已经有同名的项目了");
+                }
+            } else if (op->action == AFE_AI_A_MOVE) {
+                if (fstatat(dfd, op->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
+                    op->disk = AFE_AI_C_GONE;
+                    snprintf(op->disk_why, sizeof op->disk_why, "分析之后不在了");
+                } else {
+                    afe_ai_fp now;
+                    afe_ai_fp_of(&st, &now);
+                    if (op->have_fp && !afe_ai_fp_same(&now, &op->fp)) {
+                        op->disk = AFE_AI_C_GONE;
+                        snprintf(op->disk_why, sizeof op->disk_why, "分析之后变过了");
+                    } else if (fstatat(dfd, op->target_dir, &st2, AT_SYMLINK_NOFOLLOW) != 0 ||
+                               !S_ISDIR(st2.st_mode)) {
+                        /* 目标文件夹现在不存在：要是方案里 mkdir 了它就还来得及，否则这条没处挪 */
+                        bool planned = false;
+                        for (int j = 0; j < n && !planned; j++)
+                            planned = t->ops[j].action == AFE_AI_A_MKDIR && !strcmp(t->ops[j].to, op->target_dir);
+                        if (!planned) {
+                            op->disk = AFE_AI_C_NOSUCH;
+                            snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹不存在，方案里也没有要建它");
+                        }
+                    } else if (fstatat(dfd, op->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
+                               !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
+                        op->disk = AFE_AI_C_TAKEN;
+                        snprintf(op->disk_why, sizeof op->disk_why, "目标里面已经有同名的项目了");
+                    }
+                }
+            } else if (fstatat(dfd, op->from, &st, AT_SYMLINK_NOFOLLOW) != 0) {
                 op->disk = AFE_AI_C_GONE;
                 snprintf(op->disk_why, sizeof op->disk_why, "分析之后不在了");
             } else if (!afe_ai_rename_stat_ok(&st)) {
@@ -341,6 +503,17 @@ const char *afe_ai_conflict_name(int c) {
     case AFE_AI_C_DUP: return "dup";
     case AFE_AI_C_EXT: return "ext";
     case AFE_AI_C_GONE: return "gone";
+    case AFE_AI_C_NOSUCH: return "nosuch";
+    default: return "?";
+    }
+}
+
+const char *afe_ai_op_action_name(int a) {
+    switch (a) {
+    case AFE_AI_A_RENAME: return "rename";
+    case AFE_AI_A_MKDIR: return "mkdir";
+    case AFE_AI_A_MOVE: return "move";
+    case AFE_AI_A_TRASH: return "trash";
     default: return "?";
     }
 }

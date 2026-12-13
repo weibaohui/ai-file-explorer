@@ -107,7 +107,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     static const char *const at2[] = { "confirm", "deselect", "edit", "editat", "reset", "swap", "taken", NULL };
     static const char *const at3[] = { "stop", "grab", "quit", NULL };
     static const char *const at4[] = { "orig", "undo", "undocall", NULL };
-    int need = !strcmp(st, "start") || !strcmp(st, "text") ? 0 : !strcmp(st, "go") ? 1 : -1;
+    int need = !strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") ? 0 : !strcmp(st, "go") ? 1 : -1;
     for (int i = 0; need < 0 && at2[i]; i++) need = !strcmp(st, at2[i]) ? 2 : need;
     for (int i = 0; need < 0 && at3[i]; i++) need = !strcmp(st, at3[i]) ? 3 : need;
     for (int i = 0; need < 0 && at4[i]; i++) need = !strcmp(st, at4[i]) ? 4 : need;
@@ -122,10 +122,10 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     uint64_t wait = 20;
     int done_items = 0;
     if (ai->job) afe_job_read(ai->job, NULL, NULL, &done_items, NULL, NULL);
-    if (!strcmp(st, "sel") || !strcmp(st, "begin") || !strcmp(st, "toggle") || !strcmp(st, "menu") || !strcmp(st, "menuset") ||
+    if (!strcmp(st, "sel") || !strcmp(st, "begin") || !strcmp(st, "obegin") || !strcmp(st, "toggle") || !strcmp(st, "menu") || !strcmp(st, "menuset") ||
         !strncmp(st, "selone:", 7) || !strncmp(st, "addfile:", 8))
         ready = frame >= 8;
-    else if (!strcmp(st, "start") || !strcmp(st, "text")) ready = state == AFE_AI_CREATED;
+    else if (!strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images")) ready = state == AFE_AI_CREATED;
     else if (!strcmp(st, "confirm")) ready = state == AFE_AI_REVIEWING && idle;
     else if (!strcmp(st, "undo")) ready = result && idle && ai->dbg_undo.h > 0;
     else if (!strcmp(st, "stop")) { ready = state == AFE_AI_EXECUTING && done_items >= 1; wait = 2; }
@@ -212,6 +212,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             }
         }
         else if (!strcmp(st, "begin")) afe_ai_task_begin(a, afe_active(a));
+        else if (!strcmp(st, "obegin")) afe_ai_organize_begin(a, afe_active(a));
         else if (!strcmp(st, "toggle")) afe_ai_panel_toggle(a);
         else if (!strcmp(st, "retrytask")) afe_ai_task_retry(a);
         else if (!strcmp(st, "undocall")) afe_ai_task_undo(a);
@@ -261,17 +262,19 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     else if (!strcmp(st, "deselect")) r = ai->dbg_chk;
     else if (!strcmp(st, "reset")) r = ai->dbg_reset;
     else if (!strcmp(st, "text")) r = ai->dbg_text;
+    else if (!strcmp(st, "images")) r = ai->dbg_images;
     else if (!strcmp(st, "done")) r = ai->dbg_done;
     else if (!strcmp(st, "on")) r = ai->dbg_switch;
     else if (!strcmp(st, "ping")) r = ai->dbg_test;
     else if (!strcmp(st, "btn")) r = ai->dbg_btn;
     if (!strcmp(st, "start") || !strcmp(st, "confirm") || !strcmp(st, "undo") || !strcmp(st, "stop") ||
         !strcmp(st, "cancel") || !strcmp(st, "deselect") || !strcmp(st, "reset") || !strcmp(st, "text") ||
+        !strcmp(st, "images") ||
         !strcmp(st, "done") || !strcmp(st, "on") || !strcmp(st, "ping") || !strcmp(st, "btn")) {
         if (frame == at && getenv("AFE_TRACE"))
             fprintf(stderr, "TRACE ai click %s rect=%.0f %.0f %.0f %.0f\n", st, r.x, r.y, r.w, r.h);
         /* 带说明的勾选框、开关：记下的矩形连说明文字一起，中心不在那个框上。点它左上角的那一块 */
-        if (!strcmp(st, "text") || !strcmp(st, "on")) r = (cui_rect){ r.x, r.y, AFE_MIN(r.w, 20.0f), AFE_MIN(r.h, 20.0f) };
+        if (!strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "on")) r = (cui_rect){ r.x, r.y, AFE_MIN(r.w, 20.0f), AFE_MIN(r.h, 20.0f) };
         selftest_click_rect(ui, r, frame, at);
     }
     if (frame >= at + 4) next = true;
@@ -316,6 +319,63 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         if (frame == 100) afe_select_by_name(a, "logo.png");
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->test.dump_after = frame + 40;
+    }
+    else if (!strcmp(what, "skilldir")) {         /* 文件夹技能（input=dirlisting）：选中子文件夹 sub，
+                                                   * {{dirlisting}} 换成目录清单（mock-echo 把收到的 user
+                                                   * 消息原样带回），没写 output：落成 sub 旁边的 sub.md */
+        if (frame == 5) a->test.dump_after = 1000000;
+        if (frame == 100) afe_select_by_name(a, "sub");
+        if (frame == 150) afe_skill_run(a, 0);
+        if (frame == 152) a->test.dump_after = frame + 40;
+    }
+    else if (!strncmp(what, "aidupe", 6)) {       /* 重复文件清理：扫描 → AI 建议（REVIEWING）→
+                                                   * toggle 步点第一个成员的勾选框（换保留份）→
+                                                   * confirm 步点「移到废纸篓」。结果出来打转储 */
+        static bool clicked1, clicked2, dumped;
+        static uint64_t ready_at;
+        if (frame == 5) {
+            a->test.dump_after = 1000000;
+            clicked1 = clicked2 = dumped = false;
+            ready_at = 0;
+        }
+        if (frame == 100) afe_ai_dupe_begin(a, afe_active(a));
+        afe_ai_dupe *d = a->ai ? a->ai->dupe : NULL;
+        if (d && d->state == AFE_DUPE_REVIEWING && !ready_at) ready_at = frame;
+        if (d && d->state == AFE_DUPE_REVIEWING && ready_at && !clicked1 && strstr(what, "toggle") && frame >= ready_at + 20) {
+            /* 点击是三帧的事（挪过去、按下、松开）：这几帧都得调到，做完才算点了。
+             * 勾选框的矩形连着右边的说明文字，中心不在框上：点它左上角的那一块 */
+            cui_rect r = a->ai->dbg_chk;
+            r = (cui_rect){ r.x, r.y, AFE_MIN(r.w, 20.0f), AFE_MIN(r.h, 20.0f) };
+            selftest_click_rect(ui, r, frame, ready_at + 20);   /* 换第一组的保留份 */
+            if (frame >= ready_at + 23) clicked1 = true;
+        }
+        if (d && d->state == AFE_DUPE_REVIEWING && ready_at && !clicked2 && strstr(what, "confirm") && frame >= ready_at + 40) {
+            selftest_click_rect(ui, a->ai->dbg_confirm, frame, ready_at + 40);
+            if (frame >= ready_at + 43) clicked2 = true;
+        }
+        if (!dumped && ((clicked1 || clicked2) || (d && d->state == AFE_DUPE_REVIEWING && frame >= ready_at + 60))) {
+            a->test.dump_after = frame + 40;
+            dumped = true;
+        }
+        cui_request_wakeup(ui, 0.01f);
+    }
+    else if (!strncmp(what, "aifilter", 8)) {     /* AI 筛选：点 ✦ 打开弹层 → 输入框打一句话 → 点「筛选」。
+                                                   * 模型回来条件就生效了（VIEW 里只剩符合的），结果打转储。
+                                                   * click_rect 每帧都要调（它自己看 frame 到没到点）*/
+        static bool dumped;
+        if (frame == 5) { a->test.dump_after = 1000000; dumped = false; }
+        selftest_click_rect(ui, a->ai->dbg_filter_btn, frame, 100);
+        if (frame == 140) selftest_click_rect(ui, a->ai->dbg_filter_input, frame, 140);
+        if (frame >= 140 && frame <= 150) selftest_click_rect(ui, a->ai->dbg_filter_input, frame, 140);
+        if (frame == 148) cui_input_key(ui, CUI_KEY_A, true, CUI_MOD_PRIMARY);
+        if (frame == 149) cui_input_key(ui, CUI_KEY_A, false, CUI_MOD_PRIMARY);
+        if (frame == 150) { cui_input_key(ui, CUI_KEY_NONE, false, 0); cui_input_text(ui, "找 pdf"); }
+        if (frame >= 170 && frame <= 176) selftest_click_rect(ui, a->ai->dbg_filter_go, frame, 170);
+        if (!dumped && a->ai && !a->ai->filter_job && frame > 180) {
+            a->test.dump_after = frame + 30;
+            dumped = true;
+        }
+        cui_request_wakeup(ui, 0.01f);
     }
     else if (!strncmp(what, "skillpanelhist", 14)) {  /* 对话历史：b.txt 上总结一场，再换 a.txt 总结
                                                        *（b.txt 那场收进历史，当前变成 a.txt 的）。
@@ -402,7 +462,7 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         }
     }
     else if (
-               !strncmp(what, "airename", 8) || !strncmp(what, "aiset", 5)) {
+               !strncmp(what, "airename", 8) || !strncmp(what, "aiorganize", 10) || !strncmp(what, "aiset", 5)) {
         rename_steps(ui, a, what, frame, in);
     } else if (!strcmp(what, "wakeai")) {
         /* 同 wakeprops，量的是 AI 面板：面板开着、没有任务在跑的那一秒里界面醒了几次。

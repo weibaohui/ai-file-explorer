@@ -22,6 +22,8 @@
 
 #define AFE_AI_MAX_FILES   200     /* 一个任务最多带这么多文件 */
 #define AFE_AI_BATCH        40     /* 一次请求带几个文件：分批发，请求和回答都不会太长 */
+#define AFE_AI_BATCH_IMG    10     /* 带图的批次小一点：每张图都是几千 KB 的 base64 */
+#define AFE_AI_IMG_BUDGET  (8u << 20)  /* 一个请求里图片总共最多这么多字节（base64 之后）*/
 #define AFE_AI_REASON_MAX   96     /* 一条建议的理由最多这么长（字节）*/
 #define AFE_AI_JOURNAL_MAX  50     /* 操作记录最多留这么多份，多的从最旧的删 */
 
@@ -43,15 +45,24 @@ typedef struct afe_ai_file {
     int64_t mtime;                 /* 秒 */
     afe_ai_fp fp;  bool have_fp;   /* 工作线程里 stat 来的 */
     char head[AFE_AI_HEAD_MAX + 4];/* 正文开头；没附就是空的 */
+    char *image;                   /* 图片的 data URL（看图改名：kind 是图片、读成了才有，malloc 的）*/
+    bool img_attached;  int img_seq;   /* 工作线程里的临时标记：这一批的请求里附没附、排第几张 */
 } afe_ai_file;
 
 /* 方案里的一条，核对的结果也在上面 */
-enum { AFE_AI_C_NONE = 0, AFE_AI_C_ILLEGAL, AFE_AI_C_SAME, AFE_AI_C_TAKEN, AFE_AI_C_DUP, AFE_AI_C_EXT, AFE_AI_C_GONE };
+enum { AFE_AI_C_NONE = 0, AFE_AI_C_ILLEGAL, AFE_AI_C_SAME, AFE_AI_C_TAKEN, AFE_AI_C_DUP, AFE_AI_C_EXT, AFE_AI_C_GONE, AFE_AI_C_NOSUCH };
 enum { AFE_AI_S_PENDING = 0, AFE_AI_S_DONE, AFE_AI_S_FAILED, AFE_AI_S_SKIPPED, AFE_AI_S_UNDONE, AFE_AI_S_UNDO_FAILED };
 
+/* 方案条目的动作。整理任务的 mkdir/move 也走这一套清单（rename 不用 target_dir）*/
+enum { AFE_AI_A_RENAME = 0, AFE_AI_A_MKDIR, AFE_AI_A_MOVE, AFE_AI_A_TRASH };
+/* 任务的种类：改名是选中项换名字；整理是整个文件夹归组（建目录 + 挪位置，不改名字）*/
+enum { AFE_AI_TASK_RENAME = 0, AFE_AI_TASK_ORGANIZE };
+
 typedef struct afe_ai_op {
-    int file;                      /* files 里的下标 */
+    int file;                      /* files 里的下标（mkdir 没有：-1）*/
+    int action;                    /* AFE_AI_A_* */
     char from[AFE_NAME_MAX], to[AFE_NAME_MAX];
+    char target_dir[AFE_NAME_MAX]; /* move：挪进去的那个文件夹（一层名字，不带 /）*/
     char orig_to[AFE_NAME_MAX];    /* 模型给的建议（原样留着，「重置」用它）*/
     char reason[AFE_AI_REASON_MAX];
     afe_ai_fp fp;  bool have_fp;
@@ -82,10 +93,11 @@ typedef struct afe_ai_task {
     uint64_t seq;                  /* 每建一个任务加一：后台回来时靠它认任务（放掉以后的内存会被重新分配，指针会对不上）*/
     char id[48];                   /* 操作记录的文件名用它 */
     char root[AFE_PATH_MAX];       /* 这些文件所在的文件夹 */
+    int kind;                      /* AFE_AI_TASK_*：改名 / 整理 */
     char system[8192];             /* 发给模型的 system 提示词：kind=rename 的技能把它写成 SKILL.md。
                                     * 空着用内置的那份契约（老入口、自测直接 begin 的场景）*/
     int state;
-    int strategy;  char project[64];  bool send_text;   /* 用户选的 */
+    int strategy;  char project[64];  bool send_text;  bool send_images;   /* 用户选的 */
     afe_ai_file *files;  int n;
     afe_ai_op *ops;  int op_n;
     int revision;                  /* 用户每改一笔方案加一：批下来的方案认这个号 */
@@ -100,7 +112,13 @@ typedef struct afe_ai_task {
 } afe_ai_task;
 
 /* 模型给的一条建议 */
-typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI_REASON_MAX]; } afe_ai_sugg;
+typedef struct afe_ai_sugg {
+    int file;                      /* files 里的下标（mkdir 没有：-1）*/
+    int action;                    /* AFE_AI_A_* */
+    char to[AFE_NAME_MAX];         /* rename：新名字；mkdir：要建的文件夹名 */
+    char target_dir[AFE_NAME_MAX]; /* move：挪进去的文件夹 */
+    char reason[AFE_AI_REASON_MAX];
+} afe_ai_sugg;
 
 /* 技能回答的去向（manifest 的 output）：缺省按 sibling 处理——落成源文件旁边的「原名.md」；
  * clipboard 是只复制进剪贴板，不落盘；panel 是挂进右边的 AI 面板（Markdown 渲染，能复制）。
@@ -163,6 +181,8 @@ typedef struct {
     int out_mode;                  /* manifest 的 output：AFE_SKILL_OUT_*，缺省（和别的值）落盘 */
     bool in_image;                 /* manifest 的 input："image" 是把选中的文件当图片发给模型
                                     * （base64 附在请求里）；没写（或别的值）走正文那一路 */
+    bool dir_input;                /* manifest 的 input："dirlisting" 是文件夹技能——只对选中的
+                                    * 单个文件夹显示，{{dirlisting}} 换成目录清单文本 */
     bool is_rename;                /* manifest 的 kind："rename" 是任务型技能——回答不走「一段话」，
                                     * 走重命名方案的全套（清单、面板逐条确认、操作记录、撤销）。
                                     * SKILL.md 是发给模型的 system 提示词；菜单项对「选中 ≥1」显示 */
@@ -175,6 +195,47 @@ typedef struct {
     int skill_n;                   /* 加载了几个 */
 } afe_skill_catalog;
 
+struct afe_ai;                      /* 不透明的类型在 app.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
+
+/* ------------------------------------------------------------------ */
+/* 重复文件清理（dupe.c）：本地扫描找完全重复，AI 建议保留哪份，勾选后进废纸篓 */
+/* ------------------------------------------------------------------ */
+#define AFE_DUPE_MAX_GROUPS 64     /* 最多报这么多组（超出部分连同成员数记在 partial 里）*/
+#define AFE_DUPE_MAX_MEMBERS 24    /* 一组最多列这么多份：真有几十份相同的也够看了 */
+enum { AFE_DUPE_SCANNING = 0, AFE_DUPE_ANALYZING, AFE_DUPE_REVIEWING, AFE_DUPE_EXECUTING,
+       AFE_DUPE_DONE, AFE_DUPE_PARTIAL, AFE_DUPE_FAILED, AFE_DUPE_CANCELLED };
+typedef struct afe_dupe_member {
+    char path[1024];               /* 相对 root 的路径（子文件夹里的就是 sub/a.txt 那种）*/
+    uint64_t size;
+    afe_ai_fp fp;  bool have_fp;
+    bool keep;                     /* 这组建议保留的一份（默认最旧的；AI 的建议算数）*/
+    bool selected;                 /* 勾上 = 移到废纸篓（保留的那份勾不了）*/
+    int status;                    /* AFE_AI_S_*（执行之后）*/
+    char error[128];
+} afe_dupe_member;
+typedef struct afe_dupe_group {
+    afe_dupe_member member[AFE_DUPE_MAX_MEMBERS];
+    int n;                         /* 这一组列出来的份数 */
+    uint64_t save_bytes;           /* 全勾上能省多少（可省 = 份数 - 1 份的大小总和，按列出来的算）*/
+} afe_dupe_group;
+typedef struct afe_ai_dupe {
+    uint64_t seq;
+    char id[48], root[AFE_PATH_MAX];
+    int state;
+    afe_dupe_group group[AFE_DUPE_MAX_GROUPS];
+    int group_n;
+    bool partial_scan;             /* 扫描被上限截断了：结果不完整，明说 */
+    bool ai_advised;               /* AI 的保留建议用上了 */
+    char message[256];
+    int ok, failed, skipped, selected;   /* 执行后的计数 */
+    int64_t start_ms;              /* 扫描开始（状态条数秒）*/
+    char journal[AFE_PATH_MAX];
+    uint64_t pane_uid;
+    /* 自测：上一帧的矩形（高 0 是没画出来）*/
+    cui_rect dbg_confirm, dbg_done, dbg_chk;
+    cui_id dbg_chk0;
+} afe_ai_dupe;
+
 struct afe_ai {                      /* 不透明的类型在 app.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
     afe_ai_result *result;         /* 面板上挂着的技能对话（output=panel；当前的一场）*/
@@ -186,13 +247,24 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     afe_ai_stream *stream;         /* 仅界面线程访问此指针，流缓冲区归当前请求所有 */
     char live_skill[64];           /* 正在跑的技能（面板的「生成中」一屏用它）*/
     char live_src[AFE_NAME_MAX];   /* 它处理的源文件名 */
+    afe_ai_dupe *dupe;             /* 重复文件清理任务（dupe.c）：开着时面板整个是它的；NULL 没有 */
+    afe_job *dupe_job, *advise_job, *dupe_ex_job;   /* 它的扫描、AI 建议、执行 */
+    /* AI 筛选（ui_ai_filter.c）：一句话 → 模型翻译成筛选条件 → 本地 afe_set_filter */
+    afe_job *filter_job;           /* 正在问模型的那个请求 */
+    uint64_t filter_seq;
+    char filter_q[256];            /* 弹层输入框里的话 */
+    char filter_msg[192];          /* 失败、叫停、没启用时的一句说明 */
+    char filter_summary[160];      /* 应用成功的条件人话（面板显示用）*/
+    bool filter_applied;           /* 上一次的条件应用上了 */
+    bool filter_open;              /* 它的弹层这一帧开着（afe_title_blank 要知道：开着时标题栏不拖窗口）*/
+    cui_rect dbg_filter_btn, dbg_filter_input, dbg_filter_go;   /* 自测要点的那几个 */
     float panel_w;                 /* 面板的宽度（拖左缘的把手改；0 是还没拖过）*/
     bool split_drag;               /* 正在拖面板的宽度 */
     bool split_hot;                /* 鼠标悬在把手上（上一帧）*/
     float split_w0, split_mx0;     /* 拖动开始时的宽度和鼠标位置 */
     afe_ai_task *task;             /* 现在这个任务；NULL 没有 */
     afe_job *job;                  /* 正在给它干活的后台任务 */
-    int opt_strategy;  char opt_project[64];  bool opt_text;   /* 开始分析那一屏里选的 */
+    int opt_strategy;  char opt_project[64];  bool opt_text;  bool opt_images;   /* 开始分析那一屏里选的 */
     int scroll;                    /* 预览列表滚到了哪 */
     char err[192];                 /* 点「确认」时拦下来的原因 */
     /* 级联菜单「AI 智能操作 ›」（同 afe_openwith 里的那一套）*/
@@ -219,6 +291,7 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     cui_rect dbg_composer;         /* 追问输入框（上一帧的矩形，自测要去点它）*/
     cui_rect dbg_model;            /* 模型选择器（面板、设置里都有）*/
     cui_rect dbg_text;              /* 「附带文本文件的开头」那个勾选框 */
+    cui_rect dbg_images;            /* 「附带图片内容」那个勾选框 */
     cui_rect dbg_chk, dbg_edit;    /* 方案里第一行的勾选框、新名字的输入框（上一帧的矩形）*/
     cui_id dbg_chk0;               /* 那个勾选框的编号（画完它以后才知道）*/
     cui_rect dbg_row;              /* 右键菜单里「AI 智能操作」那一项 */
@@ -239,6 +312,10 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
  * 同一个文件出现两次、条数超了）就整体不要，返回 -1，err 里说原因 */
 int  afe_ai_plan_parse(const char *text, const afe_ai_file *files, int n, int base,
                        afe_ai_sugg *out, int max, char *err, size_t errcap);
+/* 整理任务的方案：动作只有 mkdir（target_name 是要建的文件夹）和 move（file_id + target_dir）。
+ * 一条不合格整份拒绝，和改名那份一个立场 */
+int  afe_ai_plan_parse_organize(const char *text, const afe_ai_file *files, int n, int base,
+                                afe_ai_sugg *out, int max, char *err, size_t errcap);
 /* 名字能不能当文件名用：不能时 why 里说原因 */
 bool afe_ai_name_ok(const char *s, char *why, size_t cap);
 /* 文件的建议丢了扩展名、或者把扩展名写成了别的：换回原来的（文件夹没有扩展名的说法，原样保留）*/
@@ -251,6 +328,7 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd);
 void afe_ai_fp_of(const struct stat *st, afe_ai_fp *fp);
 bool afe_ai_fp_same(const afe_ai_fp *a, const afe_ai_fp *b);
 const char *afe_ai_state_name(int state);
+const char *afe_ai_op_action_name(int action);           /* rename / mkdir / move / trash（转储、操作记录用）*/
 const char *afe_ai_conflict_name(int c);
 
 /* 清单里能改名的项目在盘上该长什么样：普通文件或者文件夹（替身在建清单时就挡掉了，
@@ -267,6 +345,7 @@ static inline bool afe_ai_rename_stat_ok(const struct stat *st) {
  * 后台线程只拿自己那份拷贝来写（任务本身只在界面线程上碰），所以传进来的是一行一项的值 */
 typedef struct afe_ai_row {
     const char *from, *to, *reason;
+    int action;                    /* AFE_AI_A_*（写进操作记录的 action 字段）*/
     afe_ai_fp fp;  bool have_fp;
     int status;                    /* AFE_AI_S_* */
     const char *error;
@@ -307,9 +386,34 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
 bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
 
 /* ------------------------------------------------------------------ */
+/* dupe.c：重复文件清理                                                   */
+/* ------------------------------------------------------------------ */
+void afe_ai_dupe_begin(afe_app *a, afe_pane *p);  /* 空白处右键的「查找重复文件…」*/
+void afe_ai_dupe_cancel(afe_app *a);              /* 扫描、AI 建议、执行中的叫停 */
+void afe_ai_dupe_dismiss(afe_app *a);             /* 关掉（结果屏的「完成」）*/
+void afe_ai_dupe_toggle_keep(afe_app *a, int row);/* 展示行第 row 行：换这一组的保留份 */
+void afe_ai_dupe_confirm(afe_app *a);             /* 把勾上的移到废纸篓 */
+int  afe_ai_dupe_rows(const afe_ai_dupe *d);      /* 展示行数（组头 + 成员）*/
+bool afe_ai_dupe_is_header(const afe_ai_dupe *d, int row);  /* 这一展示行是不是组头 */
+int  afe_ai_dupe_row_group(const afe_ai_dupe *d, int row);  /* 展示行属于哪一组 */
+int  afe_ai_dupe_row_member(const afe_ai_dupe *d, int row); /* 展示行是组里的第几个成员（组头是 -1）*/
+void afe_ai_dupe_release(afe_app *a);             /* 退出收尾：后台任务叫停、内存放掉 */
+void afe_ai_dupe_dump(const afe_ai_dupe *d);      /* 自测的转储：SET ai.dupest… 和 DUPE 行 */
+float afe_ai_dupe_seconds(const afe_ai_dupe *d);  /* 扫描进行了几秒（状态条上数秒用）*/
+
+/* ------------------------------------------------------------------ */
+/* ui_ai_filter.c：AI 自然语言筛选                                       */
+/* ------------------------------------------------------------------ */
+void afe_ai_filter_ask(afe_app *a, const char *q);   /* 把输入框里那句话发去问模型 */
+bool afe_ai_filter_busy(const afe_app *a);           /* 正在问模型（弹层显示用）*/
+void afe_ai_filter_clear(afe_app *a);                /* 清除筛选（同漏斗的重置）*/
+
+/* ------------------------------------------------------------------ */
 /* rename/task.c：一个任务从头到尾                                         */
 /* ------------------------------------------------------------------ */
 void afe_ai_task_begin(afe_app *a, afe_pane *p);       /* 右键菜单里的「智能重命名…」*/
+void afe_ai_organize_begin(afe_app *a, afe_pane *p);   /* 空白处右键的「AI 整理此文件夹…」*/
+void afe_ai_task_begin_kind(afe_app *a, afe_pane *p, int kind);
 bool afe_ai_task_is_result(int state);
 void afe_ai_task_retry(afe_app *a);                    /* 分析失败回到选项，执行失败回到已有方案 */
 void afe_ai_task_start(afe_app *a);                    /* 「开始分析」：后台去问模型 */
@@ -324,6 +428,7 @@ void afe_ai_task_blur(afe_app *a, int i);             /* 第 i 项的输入框�
 void afe_ai_task_edited(afe_app *a, int i, const char *name);   /* 用户改了第 i 项的新名字 */
 void afe_ai_task_reset(afe_app *a);                    /* 「重置」：回到模型给的建议 */
 void afe_ai_task_free(afe_ai_task *t);
+void afe_ai_files_free(afe_ai_file *files, int n);     /* 清单里的图片（看图改名）连同数组一起放掉 */
 int  afe_ai_task_selected(const afe_ai_task *t);
 /* 分析 / 改名进行到了多少秒（agent 状态条用）；没在跑返回 0 */
 float afe_ai_task_an_seconds(const afe_ai_task *t);

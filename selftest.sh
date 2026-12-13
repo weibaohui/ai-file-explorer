@@ -1288,11 +1288,15 @@ check "$(echo "$lights" | awk 'NF == 4 && $1 >= 0 && $2 >= 0 && $3 > 0 && $4 > 0
 check "$(setting "$out" title)" "0 0 1280 48" "标题栏就是最上面那一行，48 点高（原来是系统的标题栏 28 + 工具栏 60）"
 check "$(printf '%s\n' "$lights" "$(setting "$out" ttools)" | awk 'NR == 1 { edge = $1 + $3 } NR == 2 && NF == 4 && $1 - edge >= 15 && $1 - edge <= 17 { print 1 }')" \
       "1" "工具栏排在红黄绿按钮右边 16 点处（允许 1 点取整误差）"
-check "$(setting "$out" thits)" "177" "原生按钮和工具栏控件不触发拖动，标题栏空白处仍能拖动"
+# 标题栏上哪些地方是空白（位掩码，见 selftest_title_hits）。带 AI 的构建里搜索框和漏斗之间多一个
+# 「AI 筛选」按钮：那个探针正好落在按钮上，是控件不是空白（少了 bit 4 的 16）；不带 AI 的构建里那儿还是空的
+TITLE_BLANK=161
+[ -x "$(dirname "$APP")/afe-mock-llm" ] || TITLE_BLANK=177
+check "$(setting "$out" thits)" "$TITLE_BLANK" "原生按钮和工具栏控件不触发拖动，标题栏空白处仍能拖动"
 out=$(run titledialog "$SRC" 160)                           # 设置框开着
 check "$(setting "$out" thits)" "0" "对话框开着的时候，这一行哪儿都不拖"
 out=$(AFE_TEST_SIZE=760x480 run titlehit "$SRC" 160 titlesmall)   # 小窗口
-check "$(setting "$out" thits) $(setting "$out" title)" "177 0 0 760 48" "小窗口里也一样：工具栏、文件名过滤框、漏斗和设置按钮在一行里"
+check "$(setting "$out" thits) $(setting "$out" title)" "$TITLE_BLANK 0 0 760 48" "小窗口里也一样：工具栏、文件名过滤框、AI 筛选、漏斗和设置按钮在一行里，设置按钮没被挤出右缘"
 
 echo "记住开着的标签页：下次启动恢复（设置里可以关掉）"
 make_src
@@ -1698,15 +1702,20 @@ else
     aiwhy() { echo "$1" | sed -n 's/.* why=//p'; }                  # 一条后面那句说明（在最后，里头有空格）
     aist()  { aif "$(ai "$1")" "$2"; }                              # aist "$out" state
     aimsg() { setting "$1" ai.msg; }
-    # 操作记录同磁盘对不对得上：done 的那几项新名字在、原名不在，别的状态原名在。打出「几项 done、几项对不上」
+    dupes() { echo "$1" | sed -n 's/^SET ai.dupest=/state=/p'; }    # 重复清理任务的状态和计数（转成 state= 开头好取）
+    dupef() { echo "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; }
+    dupest() { dupef "$(dupes "$1")" "$2"; }
+    dupeline() { echo "$1" | sed -n "s/^DUPE g=$2 i=$3 //p"; }      # 重复清理里第几组第几份的转储行
+    # 操作记录同磁盘对不对得上：done 的那几项新名字在、原名不在，别的状态原名在。打出「几项 done、几项对不上」。
+    # mkdir 那种没有「原名」的行（from 是空的）只数 done，不做存在性核对
     journaldisk() {
         { cat "$SANDBOX/ai-tasks/"*.json 2>/dev/null || true; } | tr -d '\n' |
             grep -o -e '"from": "[^"]*"' -e '"to": "[^"]*"' -e '"status": "[^"]*"' |
             awk -F'"' -v dir="$1" '{
                 key = $2; sub(/: $/, "", key); val = $4;
                 if (key == "from") f = val; else if (key == "to") t = val;
-                else if (val == "done") { d++; if (system("test -e \"" dir "/" t "\" && ! test -e \"" dir "/" f "\"")) bad++ }
-                else if (system("test -e \"" dir "/" f "\"")) bad++;
+                else if (val == "done") { d++; if (f != "" && system("test -e \"" dir "/" t "\" && ! test -e \"" dir "/" f "\"")) bad++ }
+                else if (f != "" && system("test -e \"" dir "/" f "\"")) bad++;
             } END { print d + 0, bad + 0 }'
     }
     journals() {   # 操作记录里各种状态各几项，按状态的字母顺序排（done:4 failed:1 ）
@@ -1732,7 +1741,7 @@ else
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)" "done 5 0" "方案确认以后 5 个文件都改了名字（假模型给的是加一个 AI- 前缀）"
     check "$(sorted "$AISRC")" "$AI_DONE" "文件夹里是改完以后的名字"
     check "$(selected "$out")" "* AI-a.txt * AI-b.txt * AI-data.csv * AI-notes.md * AI-README " "列表刷新了，选中的是这几项改完以后的名字（文件夹排在前面，没被选中）"
-    check "$(aiop "$out" 0)" "from=a.txt to=AI-a.txt sel=1 conflict=none status=1 err=- why=-" "方案里的头一条：a.txt 改成 AI-a.txt，勾着、没问题、改成了"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=AI-a.txt sel=1 conflict=none status=1 err=- why=-" "方案里的头一条：a.txt 改成 AI-a.txt，勾着、没问题、改成了"
     check "$(aist "$out" aprev) $(aist "$out" rev)" "0 0" "批下去的就是用户看过的那一版方案（一个字没改）"
     check "$(mockreq)" "1" "5 个文件一批就问完了：只发了一个请求"
     check "$(mockline 1 | sed 's/ len=[0-9]*//')" "model=mock-ok auth=yes files=5" "请求用的是设置里的模型，带着密钥，清单里是 5 个文件"
@@ -1747,9 +1756,139 @@ else
     check "$(stat -f '%Lp' "$SANDBOX/ai-tasks/"*.json) $(stat -f '%Lp' "$SANDBOX/ai-tasks")" "600 700" "操作记录只有本人读得到"
     aishot 'airename-sel+begin+start+confirm' 260 airename
 
+    echo "  看图改名：勾上「附带图片内容」，图片编成 data URL 附在请求里"
+    make_ai; printf 'P1\n2 2\n1 0 0 1 1 0 0 1\n' > "$AISRC/logo.png"
+    ai_settings mock-ok; mockclear
+    out=$(airun 'airename-sel+begin+images+start+confirm')
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)" "done 6 0" "勾了看图：6 个文件（含一张图片）都改了名字"
+    check "$(mockreq)" "1" "6 项带图也一批问完（带图的批次一项顶十项）"
+    check "$(grep -c '"type":"image_url"' "$MOCK/$((MOCKN + 1)).json")" "1" "请求里附了一张图片（OpenAI 兼容的数组写法）"
+    mockbody 1 | grep -Fq '"image_seq":1' && ok "清单里 image_seq 指出图片对应哪一项" || bad "清单里没有 image_seq"
+    mockbody 1 | grep -Fq 'data:image/png;base64,' && ok "图片整个编成 data URL 附在请求里" || bad "请求里没有 data URL"
+    check "$(mockline 1 | sed 's/ len=[0-9]*//')" "model=mock-ok auth=yes files=6" "请求的清单里是 6 个文件"
+
+    echo "  AI 整理：建文件夹、挪文件、操作记录带动作、撤销原样恢复"
+    make_ai_dir; ai_settings mock-organize; mockclear
+    out=$(airun 'aiorganize-obegin+start+confirm')
+    check "$(aist "$out" tkind) $(aist "$out" state) $(aist "$out" ok)" "1 done 3" "整理任务：建 1 个文件夹 + 挪 2 项，都成了"
+    check "$(aiop "$out" 0)" "action=mkdir from= to=文档 sel=1 conflict=none status=1 err=- why=-" "方案第一条是建文件夹（没有源、不用改）"
+    case "$(aiop "$out" 1)" in
+        "action=move from=a.txt to=文档/a.txt "*) ok "第二条把 a.txt 挪进文档（目标路径本地拼的，模型只给了一层名字）";;
+        *) bad "第二条不是 a.txt → 文档/a.txt（实际「$(aiop "$out" 1)」）";;
+    esac
+    check "$(sorted "$AISRC")" "README b.txt data.csv link proj.backup sub 文档 " "根目录里少了两项、多了「文档」，别的原样"
+    check "$(sorted "$AISRC/文档")" "a.txt notes.md " "挪进去的两项都在「文档」里，名字没变"
+    check "$(journals)" "done:3 " "操作记录里 3 项都是「改好了」"
+    jact=$(cat "$SANDBOX/ai-tasks/"*.json | grep -o '"action": "[a-z]*"' | sort | uniq -c | tr -s ' ' | cut -d' ' -f2- | tr '\n' '|')
+    check "$jact" '1 "action": "mkdir"|2 "action": "move"|' "操作记录里带着动作类型（1 个 mkdir、2 个 move）"
+    set -- $(journaldisk "$AISRC") 0 0               # 改成了几项、操作记录同磁盘对不上的有几项
+    [ "$1" -eq 3 ] && [ "$2" -eq 0 ] && ok "操作记录和磁盘对得上（挪过去的两项新位置都在）" || bad "操作记录和磁盘对不上（done=$1 bad=$2）"
+
+    make_ai_dir; ai_settings mock-organize; mockclear
+    out=$(airun 'aiorganize-obegin+start+confirm+undo')
+    check "$(sorted "$AISRC")" "$AI_DIR_FILES" "撤销以后原样恢复（挪走的回到原地，建出来的文件夹收掉了）"
+    check "$(aist "$out" state)|$(setting "$out" ai.undo)" "done|0" "撤销把 3 项都改了回去（撤销完没有可再撤的）"
+
+    echo "  整理的方案不老实：目标带着路径的整份拒绝，一个文件都不动"
+    make_ai_dir; ai_settings mock-organize-escape; mockclear
+    out=$(airun 'aiorganize-obegin+start')
+    check "$(aist "$out" state)" "failed" "move 的 target_dir 带着路径：整份方案被拒"
+    check "$(sorted "$AISRC")" "$AI_DIR_FILES" "被拒的方案一个文件都没动"
+    case "$(aimsg "$out")" in *"目标带着路径"*) ok "失败时说了原因（模型的目标带着路径）";; *) bad "失败没说原因（实际「$(aimsg "$out")」）";; esac
+
+    # 重复文件清理：本地扫描找到完全重复的（不花 token），AI 建议保留哪份，勾上的移到废纸篓。
+    # 夹具：a.txt 和 sub/a-copy.txt 内容一样、b.txt 和 c.txt 内容一样、d.txt 独一份
+    make_dupe() {
+        rm -rf "$AISRC" "$SANDBOX/ai-tasks"; mkdir -p "$AISRC/sub"
+        printf 'apple\n'  > "$AISRC/a.txt"
+        sleep 1
+        printf 'apple\n'  > "$AISRC/sub/a-copy.txt"
+        printf 'banana\n' > "$AISRC/b.txt"
+        printf 'banana\n' > "$AISRC/c.txt"
+        printf 'cherry\n' > "$AISRC/d.txt"
+        printf 'apple\n' > "$AISRC/.apple-hidden"       # 隐藏的重复：不扫它，也不动它
+    }
+    make_dupe; ai_settings mock-dupe-keep; mockclear
+    out=$(airun 'aidupe-confirm')
+    check "$(dupest "$out" state)|$(dupest "$out" groups)|$(dupest "$out" ok)" "done|2|2" "扫到 2 组重复，AI 建议以后清走了 2 份"
+    check "$(dupest "$out" advised)" "1" "AI 的保留建议用上了"
+    check "$(mockreq)" "1" "找重复本身不联网：只有 AI 建议这一个请求"
+    mockbody 1 | grep -Fq 'sub/a-copy.txt' && ok "AI 看到的分组摘要里有成员的相对路径" || bad "请求里没有分组摘要"
+    check "$(sorted "$AISRC")" ".apple-hidden b.txt d.txt sub " "根目录里 a.txt、c.txt 进了废纸篓，别的都在（隐藏的那份重复没被扫进来）"
+    check "$(dupeline "$out" 0 1 | sed 's/ path=.*//')" "keep=1 sel=0 status=0 err=-" "AI 点名的 sub/a-copy.txt 是第一组的保留份（转储里写着）"
+    check "$(cat "$SANDBOX/ai-tasks/"*.json | grep -c '"action": "trash"')" "2" "操作记录里 2 项都写着 action=trash"
+    set -- $(journaldisk "$AISRC") 0 0
+    [ "$1" -eq 2 ] && [ "$2" -eq 0 ] && ok "操作记录和磁盘对得上（清走的都不在了）" || bad "操作记录和磁盘对不上（done=$1 bad=$2）"
+
+    # 建议不合格（保了个组里没有的文件）：当它没说，用本地默认（每组保最旧的），照样能清
+    make_dupe; ai_settings mock-dupe-bad; mockclear
+    out=$(airun 'aidupe-confirm')
+    check "$(dupest "$out" advised)" "0" "不合格的建议没有生效"
+    check "$(dupest "$out" state) $(dupest "$out" ok)" "done 2" "本地默认照旧：清走了 2 份"
+    [ -f "$AISRC/a.txt" ] && ! [ -f "$AISRC/sub/a-copy.txt" ] && ok "默认保留的是最旧的 a.txt" || bad "默认保留份不对"
+
+    # AI 没启用也能找重复：扫描是本地的，建议直接跳过。用户在面板上点第一组的另一个成员：
+    # 保留份换成它，原来保着的进了废纸篓
+    make_dupe; ai_settings mock-dupe-keep; mockclear
+    printf 'ai.enabled = 0\n' >> "$SANDBOX/settings.conf"
+    out=$(airun 'aidupe-toggle+confirm')
+    check "$(dupest "$out" state)|$(dupest "$out" groups)" "done|2" "AI 没启用：扫描照常出结果"
+    check "$(mockreq)" "0" "AI 没启用：没有发过任何请求"
+    check "$(dupest "$out" ok)" "2" "确认以后照样清走了 2 份"
+    check "$(dupest "$out" advised)" "0" "AI 没启用：没有建议"
+    [ ! -f "$AISRC/a.txt" ] && [ -f "$AISRC/sub/a-copy.txt" ] && ok "点过勾的组保留的是用户点的 sub/a-copy.txt" || bad "换保留份没生效"
+
+    # 分组摘要装不下（路径长、组多）：整组整组地放，放不下的组不列、结尾注明还有几组；列出来的组听 AI 的，
+    # 没列出来的用本地默认。拼接的长度以前会越界，这一段盯着它。
+    # 夹具：40 组，每组两份内容相同、相对路径 230 多个字符的文件。两份的时间戳用 touch -r 设成完全一样
+    # （cp -r、解压缩出来的一批就是这样）：一样旧的，默认该留路径排在前面 的 a.txt，而且每次都留它
+    seg=$(printf 'd%.0s' $(seq 1 225))
+    rm -rf "$AISRC" "$SANDBOX/ai-tasks"
+    for g in $(seq -w 0 39); do
+        mkdir -p "$AISRC/g$g/$seg"
+        printf '%s\n' "$g" > "$AISRC/g$g/$seg/a.txt"
+        printf '%s\n' "$g" > "$AISRC/g$g/$seg/b.txt"
+        touch -r "$AISRC/g$g/$seg/a.txt" "$AISRC/g$g/$seg/b.txt"
+    done
+    ai_settings mock-dupe-last; mockclear
+    out=$(airun 'aidupe-long')
+    listed=$(mockbody 1 | grep -o '第 [0-9]* 组（' | wc -l | tr -d ' ')       # 摘要里列了几组
+    check "$(dupest "$out" state)|$(dupest "$out" groups)" "reviewing|40" "长路径的 40 组重复都扫出来了，建议也回来了"
+    check "$(dupest "$out" advised)" "1" "摘要再长，列出来的组照样有 AI 的建议"
+    check "$(echo "$out" | grep -c '^DUPE .* i=1 keep=1')" "$listed" "列出来的 $listed 组都保留了列在最后的那份（b.txt）"
+    check "$(echo "$out" | grep -c '^DUPE .* i=0 keep=1')" "$((40 - listed))" "没列出来的 $((40 - listed)) 组用本地默认：一样旧的留路径排在前面 的 a.txt"
+    check "$(echo "$out" | grep -c '^DUPE .* keep=1')" "40" "每组都留着一份（没有哪一组被清空）"
+    mockbody 1 | grep -Fq "还有 $((40 - listed)) 组没有列出来" && ok "摘要的结尾注明了还有几组没有列" || bad "摘要的结尾没有注明还有几组没有列"
+    reqbytes=$(wc -c < "$MOCK/$((MOCKN + 1)).json" | tr -d ' ')
+    if [ "$listed" -gt 0 ] && [ "$listed" -lt 40 ] && [ "$reqbytes" -le 20480 ]; then
+        ok "这个夹具碰到了摘要的上限：只列下 $listed 组，请求 ${reqbytes} 字节（摘要那一段没有越过 16KB）"
+    else
+        bad "夹具不对或者摘要越了界（列了 $listed 组，请求 ${reqbytes} 字节）"
+    fi
+
+    # AI 自然语言筛选：✦ 弹层里一句话 → 模型翻译成条件 → 本地 afe_set_filter 生效（纯只读）
+    viewrows() { echo "$1" | sed -n '/^VIEW /,$p' | sed '1d;/^JOB /,$d;/^SET /,$d' | tr '\n' ' '; }   # 转储里可见的行
+    make_ai; printf 'P1\n2 2\n0 0 0 0\n' > "$AISRC/空白.pdf"; ai_settings mock-filter; mockclear
+    out=$(airun 'aifilter')
+    check "$(setting "$out" ai.filterset | cut -d' ' -f1)" "1" "模型给的条件应用上了（列表在筛选）"
+    check "$(echo "$out" | sed -n 's/^SET ai.filterset=[^ ]* type=\([0-9]*\) size=[^ ]* date=[^ ]* ext=\([^ ]*\).*/\1 \2/p')" \
+          "9 pdf" "条件是「扩展名 pdf」（type 9 = EXTENSION）"
+    check "$(viewrows "$out")" "空白.pdf " "列表里只剩符合条件的那一份（别的都筛掉了）"
+    mockbody 1 | grep -Fq '找 pdf' && ok "模型收到的是用户输入的那句话" || bad "请求里没有用户的那句话"
+    check "$(mockreq)" "1" "筛选只发这一个请求"
+
+    # 模型答得不像话：原地说明，列表一个不动
+    make_ai; printf 'P1\n2 2\n0 0 0 0\n' > "$AISRC/空白.pdf"; ai_settings mock-filter-bad; mockclear
+    out=$(airun 'aifilter')
+    check "$(setting "$out" ai.filterset | cut -d' ' -f1)" "0" "认不得的条件：列表没有被改"
+    check "$(viewrows "$out")" "a.txt b.txt data.csv notes.md README 空白.pdf " "文件夹原样"
+
+
+
+
     echo "  只选一个文件也是这一套"
     rm -rf "$SANDBOX/ai-one"; mkdir -p "$SANDBOX/ai-one"; printf 'only\n' > "$SANDBOX/ai-one/a.txt"
-    AISRC=$SANDBOX/ai-one; mockclear
+    AISRC=$SANDBOX/ai-one; ai_settings mock-ok; mockclear        # 上一段（AI 筛选）换走了模型和技能夹具，这儿换回来
     out=$(airun 'airename-sel+begin+start+confirm')
     check "$(aist "$out" state) $(aist "$out" n) $(aist "$out" ok)|$(sorted "$AISRC")" "done 1 1|AI-a.txt " "只选一个文件：清单里 1 个，改了 1 个"
     check "$(mockline 1 | sed -n 's/.* files=//p')" "1" "请求的清单里只有它"
@@ -1761,7 +1900,7 @@ else
     check "$(aist "$out" state) $(aist "$out" n) $(aist "$out" ok) $(aist "$out" failed)" "done 7 7 0" "文件和文件夹一起选中：清单里 7 项（替身不算），7 项都改了"
     check "$(sorted "$AISRC")" "$AI_DIR_DONE" "文件夹里是改完以后的名字，替身没动"
     check "$(sorted "$AISRC/AI-sub")|$(sorted "$AISRC/AI-proj.backup")" "inner.txt |草稿.txt " "文件夹里面的东西原样跟着走"
-    check "$(aiop "$out" 1)" "from=sub to=AI-sub sel=1 conflict=none status=1 err=- why=-" "文件夹的那一条：没问题，改成了"
+    check "$(aiop "$out" 1)" "action=rename from=sub to=AI-sub sel=1 conflict=none status=1 err=- why=-" "文件夹的那一条：没问题，改成了"
     check "$(mockline 1 | sed 's/ len=[0-9]*//')" "model=mock-ok auth=yes files=7" "请求的清单里文件夹也带着"
     check "$(mockbody 1 | grep -o '"name":"[^"]*"' | head -2 | tr '\n' ' ')" '"name":"proj.backup" "name":"sub" ' "清单里文件夹排在前面（同列表里的顺序）"
     check "$(mockbody 1 | grep -o '"name":"proj.backup","kind":"文件夹"\|"name":"sub","kind":"文件夹"' | wc -l | tr -d ' ')" "2" "发给模型的清单里写着它们是文件夹"
@@ -1774,11 +1913,11 @@ else
     check "$(sorted "$AISRC/AI-sub")" "inner.txt " "里面的东西还在"
     make_ai_dir; ai_settings mock-foldsame
     out=$(airun 'airename-sel+begin+start+confirm')
-    check "$(aiop "$out" 0)|$(aiop "$out" 1)" "from=proj.backup to=proj.backup sel=0 conflict=same status=0 err=- why=名字不变|from=sub to=sub sel=0 conflict=same status=0 err=- why=名字不变" "模型觉得两个文件夹的名字不用改：同文件一样标成「名字不变」，不让勾"
+    check "$(aiop "$out" 0)|$(aiop "$out" 1)" "action=rename from=proj.backup to=proj.backup sel=0 conflict=same status=0 err=- why=名字不变|action=rename from=sub to=sub sel=0 conflict=same status=0 err=- why=名字不变" "模型觉得两个文件夹的名字不用改：同文件一样标成「名字不变」，不让勾"
     check "$(aist "$out" state) $(aist "$out" ok)|$(sorted "$AISRC")" "done 5|AI-README AI-a.txt AI-b.txt AI-data.csv AI-notes.md link proj.backup sub " "只改了 5 个文件，文件夹一个没动"
     make_ai_dir; ai_settings mock-foldext
     out=$(airun 'airename-sel+begin+start+confirm')
-    check "$(aiop "$out" 0)" "from=proj.backup to=AI-proj sel=1 conflict=none status=1 err=- why=-" "名字里带点的文件夹（proj.backup）：新名字把点后面的去掉了，不算「扩展名变了」"
+    check "$(aiop "$out" 0)" "action=rename from=proj.backup to=AI-proj sel=1 conflict=none status=1 err=- why=-" "名字里带点的文件夹（proj.backup）：新名字把点后面的去掉了，不算「扩展名变了」"
     check "$(aist "$out" state) $(aist "$out" ok)|$(sorted "$AISRC")" "done 7|AI-README AI-a.txt AI-b.txt AI-data.csv AI-notes.md AI-proj AI-sub link " "7 项都改了"
     make_ai_dir; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+addfile:sub/新文件.txt+confirm')
@@ -1895,6 +2034,33 @@ else
         out=$(airun skillimgfifo 400)
         check "$(note_of "$out")|$(mockreq)" "它不是常规文件|0" "图片扩展名的管道立即报错，没有请求模型"
     fi
+
+    # 新字段四：manifest 的 "input":"dirlisting"（文件夹技能）。选中子文件夹 sub，
+    # {{dirlisting}} 换成目录清单（mock-echo 原样带回），没写 output：落成 sub 旁边的 sub.md。
+    # 文件夹没有有意义的扩展名：不做 accept 过滤；模板里认不得的占位符照旧原样保留
+    make_ai_dir; ai_settings mock-echo; mockclear
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/dir-probe"
+    # sub 里再放两个替身（指到文件夹的、指到文件的）和一个隐藏文件：替身标成「替身」、不跟进、不报大小；隐藏项不列
+    ln -s ../proj.backup "$AISRC/sub/linkdir"; ln -s inner.txt "$AISRC/sub/linkfile"
+    printf 'secret\n' > "$AISRC/sub/.secret"
+    printf '{"name":"文件夹体检","input":"dirlisting","user":"看看文件夹 {{filename}}（{{size}}）：\\n{{dirlisting}}\\n占位 {{mystery}} 原样保留。"}\n' > "$SKILLS/dir-probe/manifest.json"
+    printf '给这个文件夹出一份体检报告。\n' > "$SKILLS/dir-probe/SKILL.md"
+    out=$(airun skilldir)
+    check "$(setting "$out" ai.skillin0)" "dirlisting" "转储里带上 input=dirlisting"
+    check "$(note_of "$out")" "已生成 sub.md" "文件夹技能的成果落在 sub 旁边的 sub.md"
+    if [ -f "$AISRC/sub.md" ]; then
+        grep -Fq "看看文件夹 sub（文件夹）：" "$AISRC/sub.md" && ok "{{filename}} 换成了文件夹名、{{size}} 说的是「文件夹」" || bad "文件夹技能的模板渲染不对"
+        grep -Fq "inner.txt" "$AISRC/sub.md" && ok "{{dirlisting}} 换成了目录清单（子文件夹里的 inner.txt 在列）" || bad "{{dirlisting}} 没换成目录清单"
+        if grep -Fq '{{dirlisting}}' "$AISRC/sub.md"; then bad "占位符本身漏出去了"; else ok "占位符本身没有漏出去"; fi
+        grep -Fq '{{mystery}}' "$AISRC/sub.md" && ok "认不得的占位符照旧原样保留" || bad "认不得的占位符被改掉了"
+        dirtab=$(printf '\t')
+        grep -Fq "linkdir${dirtab}替身${dirtab}—${dirtab}" "$AISRC/sub.md" && ok "指到文件夹的替身标成「替身」，没有当成文件夹跟进去" || bad "清单里指到文件夹的替身不对"
+        grep -Fq "linkfile${dirtab}替身${dirtab}—${dirtab}" "$AISRC/sub.md" && ok "替身不报大小" || bad "清单里的替身 linkfile 不对"
+        if grep -Fq ".secret${dirtab}" "$AISRC/sub.md"; then bad "隐藏文件列进了目录清单"; else ok "隐藏项不进目录清单"; fi
+    else
+        bad "没有生成 sub.md"
+    fi
+    mockbody 1 | grep -Fq "inner.txt" && ok "发给模型的请求里带着目录清单" || bad "请求里没有目录清单"
 
     # output=panel 的技能：回答不落盘不进剪贴板，挂进右边的 AI 面板（跟重命名任务同一个框，
     # Markdown 渲染），面板自己打开。面板里「复制」把回答原样放进剪贴板，「完成」清掉、面板收起
@@ -2018,7 +2184,7 @@ EOF
     check "$(aist "$out" state) $(aist "$out" ok)" "done 0" "撤销以后还改着名字的一项都没有"
     check "$(aimsg "$out")" "撤销了 5 项" "面板上说撤销了 5 项"
     check "$(sorted "$AISRC")" "$AI_FILES" "文件都改回了原来的名字"
-    check "$(aiop "$out" 4)" "from=README to=AI-README sel=1 conflict=none status=4 err=- why=-" "每一条都是「改回去了」"
+    check "$(aiop "$out" 4)" "action=rename from=README to=AI-README sel=1 conflict=none status=4 err=- why=-" "每一条都是「改回去了」"
     check "$(journals)" "undone:5 " "操作记录也改成了「已撤销」"
     aishot 'airename-sel+begin+start+confirm+undo' 330 airename-undo
 
@@ -2026,8 +2192,8 @@ EOF
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+confirm+orig+undo' 1800)
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)" "partial 0 1" "改完以后别人在文件夹里放了一个文件，正好叫头一项原来的名字：这一项撤销不成"
-    check "$(aiop "$out" 0)" "from=a.txt to=AI-a.txt sel=1 conflict=none status=5 err=原来的名字被占了 why=-" "没撤销成的那一项写着原因"
-    check "$(aiop "$out" 4)" "from=README to=AI-README sel=1 conflict=none status=4 err=- why=-" "别的照常改回去了"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=AI-a.txt sel=1 conflict=none status=5 err=原来的名字被占了 why=-" "没撤销成的那一项写着原因"
+    check "$(aiop "$out" 4)" "action=rename from=README to=AI-README sel=1 conflict=none status=4 err=- why=-" "别的照常改回去了"
     check "$(aimsg "$out")" "撤销了 4 项，1 项没改回去" "面板上说撤销了 4 项、1 项没改回去"
     check "$(sorted "$AISRC")|$(cat "$AISRC/a.txt")" "AI-a.txt README a.txt b.txt data.csv notes.md |别的程序刚建的文件" "占着原名的那个文件没有被盖掉，改过名的那个也还在"
     check "$(journals)" "undo_failed:1 undone:4 " "操作记录里也是这样"
@@ -2077,19 +2243,19 @@ EOF
     echo "  方案里的每一条：能去掉勾、能改新名字、能重置；改出问题的当场标出来，不让勾"
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+deselect+confirm')
-    check "$(aiop "$out" 0)" "from=a.txt to=AI-a.txt sel=0 conflict=none status=0 err=- why=-" "去掉勾的那一条没有改"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=AI-a.txt sel=0 conflict=none status=0 err=- why=-" "去掉勾的那一条没有改"
     check "$(aist "$out" state) $(aist "$out" ok)" "done 4" "其余 4 条改了"
     check "$(sorted "$AISRC")" "AI-README AI-b.txt AI-data.csv AI-notes.md a.txt " "a.txt 还是 a.txt"
     check "$(aist "$out" aprev) $(aist "$out" rev)" "1 1" "去掉一个勾，方案的版本号加了一：批下去的是用户最后看过的这一版"
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+edit+confirm')
-    check "$(aiop "$out" 0)" "from=a.txt to=手改的名字.txt sel=1 conflict=none status=1 err=- why=-" "在输入框里把新名字改成「手改的名字」：扩展名自己补上了，也改成了"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=手改的名字.txt sel=1 conflict=none status=1 err=- why=-" "在输入框里把新名字改成「手改的名字」：扩展名自己补上了，也改成了"
     rev=$(aist "$out" rev)
     [ "${rev:-0}" -ge 2 ] && [ "$(aist "$out" aprev)" = "$rev" ] && ok "手改和补扩展名都更新了方案，确认的是最终版本" || bad "输入框绕过了方案版本更新"
     check "$(sorted "$AISRC")" "AI-README AI-b.txt AI-data.csv AI-notes.md 手改的名字.txt " "文件夹里是改完以后的名字"
     make_ai; ai_settings mock-ok
     out=$(export AFE_AI_TEST_EDIT='0:别的名字.txt'; airun 'airename-sel+begin+start+editat+reset')
-    check "$(aiop "$out" 0)" "from=a.txt to=AI-a.txt sel=1 conflict=none status=0 err=- why=-" "「重置」回到模型给的建议"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=AI-a.txt sel=1 conflict=none status=0 err=- why=-" "「重置」回到模型给的建议"
     check "$(aist "$out" rev)" "2" "改一次、重置一次：方案的版本号加了两次"
     for e in '0:a/b.txt;illegal;名字里不能有 /' \
              '0:../逃出去.txt;illegal;名字里不能有 /' \
@@ -2132,7 +2298,7 @@ EOF
     check "$(ls -A "$SANDBOX" | grep -c '逃出去')$(ls -d /tmp/逃出去* 2>/dev/null | wc -l | tr -d ' ')" "00" "上一层文件夹、/tmp 里都没有多出东西"
     make_ai; ai_settings mock-dup
     out=$(airun 'airename-sel+begin+start+confirm')
-    check "$(aiop "$out" 1)" "from=b.txt to=重复的名字1.txt sel=0 conflict=dup status=0 err=- why=和第 1 项的新名字一样" "两条建议起了同一个名字：后一条标出来，不让勾"
+    check "$(aiop "$out" 1)" "action=rename from=b.txt to=重复的名字1.txt sel=0 conflict=dup status=0 err=- why=和第 1 项的新名字一样" "两条建议起了同一个名字：后一条标出来，不让勾"
     check "$(sorted "$AISRC")" "AI-README AI-data.csv AI-notes.md b.txt 重复的名字1.txt " "只改了前一条（后一个还是 b.txt）"
     make_ai; ai_settings mock-swap
     out=$(airun 'airename-sel+begin+start+confirm')
@@ -2141,14 +2307,14 @@ EOF
     check "$(sorted "$AISRC")" "AI-README AI-data.csv AI-notes.md a.txt b.txt " "换名字的两条没动，别的照改"
     make_ai; ai_settings mock-existing
     out=$(airun 'airename-sel+begin+start+confirm')
-    check "$(aiop "$out" 0)" "from=a.txt to=b.txt sel=0 conflict=taken status=0 err=- why=和清单里的「b.txt」重名" "想把 a.txt 改成 b.txt（已经有这个文件了）：标出来，不让勾"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=b.txt sel=0 conflict=taken status=0 err=- why=和清单里的「b.txt」重名" "想把 a.txt 改成 b.txt（已经有这个文件了）：标出来，不让勾"
     check "$(sorted "$AISRC")" "AI-README AI-b.txt AI-data.csv AI-notes.md a.txt " "a.txt、b.txt 都原封没动，其余 4 个改了"
     make_ai; ai_settings mock-noext
     out=$(airun 'airename-sel+begin+start+confirm')
-    check "$(aiop "$out" 0)" "from=a.txt to=AI-a.txt sel=1 conflict=none status=1 err=- why=-" "模型把扩展名丢了：程序自己补回原来的"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=AI-a.txt sel=1 conflict=none status=1 err=- why=-" "模型把扩展名丢了：程序自己补回原来的"
     make_ai; ai_settings mock-same
     out=$(airun 'airename-sel+begin+start+confirm')
-    check "$(aist "$out" state)|$(aiop "$out" 0)" "reviewing|from=a.txt to=a.txt sel=0 conflict=same status=0 err=- why=名字不变" "模型觉得名字不用改：这些条不勾，也不让勾"
+    check "$(aist "$out" state)|$(aiop "$out" 0)" "reviewing|action=rename from=a.txt to=a.txt sel=0 conflict=same status=0 err=- why=名字不变" "模型觉得名字不用改：这些条不勾，也不让勾"
     check "$(aist "$out" sel)|$(aist "$out" state)" "0|reviewing" "一条都没勾：「确认重命名」是灰的，点了也还停在方案，不动任何文件"
     check "$(sorted "$AISRC")" "$AI_FILES" "什么都没改"
     make_ai; ai_settings mock-empty
@@ -2202,7 +2368,7 @@ EOF
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+stop')
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" skipped)" "partial 1 4" "改名改到一半点「叫停」：改了 1 个，后面 4 个没动"
     check "$(sorted "$AISRC")" "AI-a.txt README b.txt data.csv notes.md " "只改了头一个"
-    check "$(aiop "$out" 1)" "from=b.txt to=AI-b.txt sel=1 conflict=none status=3 err=叫停了 why=-" "没轮到的那几条是「跳过」"
+    check "$(aiop "$out" 1)" "action=rename from=b.txt to=AI-b.txt sel=1 conflict=none status=3 err=叫停了 why=-" "没轮到的那几条是「跳过」"
     check "$(echo "$(aimsg "$out")" | grep -c '叫停')" "1" "面板上说叫停了"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+stop+undo')
@@ -2211,14 +2377,14 @@ EOF
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+grab' 1800)
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)" "partial 4 1" "核对完了、还没轮到第二项的时候，有人抢先占了它的目标名字：这一项没改成，别的照改"
-    check "$(aiop "$out" 1)" "from=b.txt to=AI-b.txt sel=1 conflict=none status=2 err=已经有同名的项目了 why=-" "没改成的那一项写着原因"
+    check "$(aiop "$out" 1)" "action=rename from=b.txt to=AI-b.txt sel=1 conflict=none status=2 err=已经有同名的项目了 why=-" "没改成的那一项写着原因"
     check "$(cat "$AISRC/AI-b.txt")|$(sorted "$AISRC")" "别人抢先占了这个名字|AI-README AI-a.txt AI-b.txt AI-data.csv AI-notes.md b.txt " "抢名字的那个文件没有被盖掉，b.txt 也还在"
     check "$(journals)" "done:4 failed:1 " "操作记录里一项没成、四项改好"
 
     echo "  分析完以后文件变了、名字被别人占了：动手以前再核对一遍，有问题的不改"
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+swap+confirm')
-    check "$(aiop "$out" 0)" "from=a.txt to=AI-a.txt sel=0 conflict=gone status=0 err=- why=分析之后变过了" "分析完以后 a.txt 被别的程序改了：核对出来，这一条不勾"
+    check "$(aiop "$out" 0)" "action=rename from=a.txt to=AI-a.txt sel=0 conflict=gone status=0 err=- why=分析之后变过了" "分析完以后 a.txt 被别的程序改了：核对出来，这一条不勾"
     check "$(aist "$out" state)|$(sorted "$AISRC")" "reviewing|$AI_FILES" "回到方案，一个都没改"
     check "$(echo "$(aimsg "$out")" | grep -c '没有改名')" "1" "面板上说这一趟什么都没改"
     make_ai; ai_settings mock-ok

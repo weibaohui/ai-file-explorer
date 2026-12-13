@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "../skills/input.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -27,6 +28,39 @@ static const char AI_SYSTEM[] =
     "\"reason\":\"不超过 20 个字的理由\"}]}\n"
     "没有任何建议时输出 {\"operations\":[]}。\n";
 
+/* 整理任务的那一份：动作是 mkdir（建分类文件夹）和 move（挪进去），名字不改 */
+static const char AI_SYSTEM_ORG[] =
+    "你是文件管理器里的整理助手。用户想把当前文件夹里的东西按用途或类型归组到子文件夹里。\n"
+    "输出 operations 数组，两种动作：\n"
+    "- 新建一个分类文件夹：{\"action\":\"mkdir\",\"target_name\":\"文件夹名\",\"reason\":\"理由\"}\n"
+    "- 把一项挪进某个文件夹：{\"action\":\"move\",\"file_id\":\"f001\",\"target_dir\":\"文件夹名\",\"reason\":\"理由\"}\n"
+    "必须遵守：\n"
+    "1. target_dir 必须是当前文件夹下的一个子文件夹的名字：可以是清单里已经有的文件夹，"
+    "也可以是你先用 mkdir 建的。不许写到别的地方去。\n"
+    "2. target_name 和 target_dir 都只是一个名字：不能带 / 或 \\\\，不能是 . 或 ..。\n"
+    "3. 每一项最多被挪一次。挪动不改名字：move 之后它还是原来的名字。\n"
+    "4. 拿不准归属的留在原地（不给它 move）。文件夹也可以被挪，但不要把文件夹挪进它自己。\n"
+    "5. reason 不超过 20 个字。\n"
+    "6. 只输出一个 JSON 对象，不要解释，不要用 Markdown。\n"
+    "没有需要整理的就输出 {\"operations\":[]}。\n";
+
+/* 看图改名的那一份：多了图片的说明（勾了「附带图片内容」用）*/
+static const char AI_SYSTEM_IMG[] =
+    "你是文件管理器里的重命名助手。用户选中了一些文件或文件夹，请你给每一项建议一个更清楚、规范的名字。\n"
+    "请求的清单后面附了一些图片：user 消息里 image_seq 指出每张图对应清单里的哪一项，看到图的项目请根据图片内容起名。\n"
+    "必须遵守：\n"
+    "1. 文件：只改主文件名，扩展名必须和原来完全一样；原来没有扩展名的，不要加。\n"
+    "   文件夹没有扩展名的说法，名字可以整个换，不要给它添点后缀。\n"
+    "2. 新名字里不能有 / \\ : * ? \" < > | 这些字符，不能是 . 或 ..，不要以点或空格开头或结尾，"
+    "最长 80 个字节（一个汉字算 3 个字节）。\n"
+    "3. 名字已经清楚规范的可以不改：把 target_name 写成原来的名字。\n"
+    "4. 只能用文件清单里给出的 file_id，一个文件最多出现一次。\n"
+    "5. 没附图片、又没给你正文的项目，不要假装读过它的内容。\n"
+    "6. 只输出一个 JSON 对象，不要解释，不要用 Markdown。格式：\n"
+    "{\"operations\":[{\"action\":\"rename\",\"file_id\":\"f001\",\"target_name\":\"新名字.扩展名\","
+    "\"reason\":\"不超过 20 个字的理由\"}]}\n"
+    "没有任何建议时输出 {\"operations\":[]}。\n";
+
 static const char *const strategy_text[AFE_AI_STRAT_COUNT] = {
     "项目名称 + 文档类型 + 版本号：每一项写成「<项目名称> <文档类型> v<版本号>.扩展名」，同一类文档用一致的叫法，版本号从 1 起",
     "日期 + 文档名称 + 版本号：用修改日期（YYYY-MM-DD）开头，后面接文档名称和版本号",
@@ -46,7 +80,8 @@ typedef struct afe_ai_an {
     afe_ai_cfg cfg;               /* 开始那一刻的配置（中途改设置不影响这一趟）*/
     char root[AFE_PATH_MAX];
     char system[8192];            /* 发给模型的 system：任务上写的（kind=rename 的技能），空着用内置契约 */
-    int strategy;  char project[64];  bool send_text;
+    int kind;                     /* AFE_AI_TASK_*：改名 / 整理 */
+    int strategy;  char project[64];  bool send_text;  bool send_images;
     afe_ai_file *files;  int n;   /* 清单的拷贝：身份、正文开头都在后台补上 */
     afe_ai_sugg *sugg;  int sugg_n;
     afe_ai_op *ops;  int op_n;    /* 建议变成了方案，后台里就连磁盘核对过 */
@@ -78,23 +113,48 @@ static char *build_user(const afe_ai_an *x, int from, int count, const char *fol
             yyjson_mut_obj_add_int(md, o, "size", (int64_t)f->size);
         yyjson_mut_obj_add_str(md, o, "modified", date);
         if (f->head[0]) yyjson_mut_obj_add_str(md, o, "text_head", f->head);
+        if (f->img_attached) yyjson_mut_obj_add_int(md, o, "image_seq", f->img_seq);
+        else if (x->send_images && f->kind == AFE_KIND_IMAGE)
+            yyjson_mut_obj_add_str(md, o, "image", "这张的图片没有附上（读不到或超出大小、数量预算）");
         yyjson_mut_arr_append(arr, o);
     }
     char *files_json = yyjson_mut_write(md, 0, NULL);
     yyjson_mut_doc_free(md);
     if (!files_json) return NULL;
 
+    if (x->kind == AFE_AI_TASK_ORGANIZE) {                /* 整理：没有命名策略那一套 */
+        size_t cap = strlen(files_json) + strlen(folder) + 320;
+        char *s = malloc(cap);
+        if (s)
+            snprintf(s, cap, "当前文件夹的名字：%s\n%s文件清单（JSON 数组，一共 %d 个）：\n%s\n请按系统提示里的格式输出。",
+                     folder, x->send_text ? "带 text_head 的是正文的开头，只读了最前面的一点。\n" : "",
+                     count, files_json);
+        free(files_json);
+        return s;
+    }
+
     char head[640];
     if (x->strategy == AFE_AI_STRAT_PROJECT)
         snprintf(head, sizeof head, "%s（项目名称：%s）", strategy_text[x->strategy], x->project[0] ? x->project : folder);
     else snprintf(head, sizeof head, "%s", strategy_text[x->strategy]);
-    size_t cap = strlen(files_json) + strlen(head) + strlen(folder) + 320;
+    size_t cap = strlen(files_json) + strlen(head) + strlen(folder) + 420;
     char *s = malloc(cap);
     if (s)
-        snprintf(s, cap, "命名策略：%s\n当前文件夹的名字：%s\n%s文件清单（JSON 数组，一共 %d 个）：\n%s\n请按系统提示里的格式输出。",
-                 head, folder, x->send_text ? "带 text_head 的是正文的开头，只读了最前面的一点。\n" : "", count, files_json);
+        snprintf(s, cap, "命名策略：%s\n当前文件夹的名字：%s\n%s%s文件清单（JSON 数组，一共 %d 个）：\n%s\n请按系统提示里的格式输出。",
+                 head, folder, x->send_text ? "带 text_head 的是正文的开头，只读了最前面的一点。\n" : "",
+                 x->send_images ? "清单后面跟着附带的图片：image_seq 指出每张对应哪一项。\n" : "",
+                 count, files_json);
     free(files_json);
     return s;
+}
+
+/* 整理方案的展示顺序：mkdir 在前，move 按目标文件夹归组 */
+static int org_op_cmp(const void *a, const void *b) {
+    const afe_ai_op *oa = a, *ob = b;
+    if (oa->action != ob->action) return oa->action == AFE_AI_A_MKDIR ? -1 : 1;
+    int c = strcmp(oa->target_dir, ob->target_dir);
+    if (c) return c;
+    return strcmp(oa->to, ob->to);
 }
 
 static void an_work(afe_job *j) {
@@ -125,23 +185,53 @@ static void an_work(afe_job *j) {
         f.head[0] = 0;
         if (x->send_text && f.kind != AFE_KIND_FOLDER && afe_ai_text_file(f.name, f.size))
             afe_ai_read_head(dfd, f.name, f.head, sizeof f.head);
+        /* 看图改名：图片的 data URL 在这里读（≤8MB/张）。读不成（太大、不是图片）就放着不管：
+         * 清单里会注明没有附上，不当成错误，别的文件照常分析。整理任务不看图 */
+        if (x->send_images && x->kind != AFE_AI_TASK_ORGANIZE && f.kind == AFE_KIND_IMAGE && !f.image) {
+            char p[AFE_PATH_MAX];
+            afe_path_join(p, sizeof p, x->root, f.name);
+            char ext[16];
+            afe_skill_item_ext(ext, sizeof ext, f.name);
+            afe_skill_read_image(p, ext, &f.image, NULL, 0);
+        }
         x->files[kept++] = f;
     }
     x->n = kept;
     if (!kept) { close(dfd); x->failed = 1; snprintf(x->error, sizeof x->error, "这些项目都不在了，没有可以分析的"); return; }
 
-    x->batches = (kept + AFE_AI_BATCH - 1) / AFE_AI_BATCH;
+    /* 带图的批次小一点：每张图都是几千 KB 的 base64，40 个一批请求大到没法发 */
+    int batch_n = x->send_images ? AFE_AI_BATCH_IMG : AFE_AI_BATCH;
+    x->batches = (kept + batch_n - 1) / batch_n;
     afe_job_set_total(j, 0, x->batches);
+    const char *sys = x->system[0] ? x->system : AI_SYSTEM;
     char folder[AFE_NAME_MAX];
     snprintf(folder, sizeof folder, "%s", afe_path_last(x->root));
     for (int b = 0; b < x->batches; b++) {
         if (afe_job_cancelled(j)) return;                  /* 叫停了：半份建议不要 */
         x->batch = b;
-        int from = b * AFE_AI_BATCH, count = AFE_MIN(AFE_AI_BATCH, kept - from);
+        int from = b * batch_n, count = AFE_MIN(batch_n, kept - from);
+        /* 这一批发哪几张图：一个请求里图片的总量有预算，放不下的只发元数据（清单里注明）。
+         * 预算按请求算：这一批放不下的，下一批还有机会 */
+        const char *imgs[AFE_AI_BATCH_IMG];
+        int img_n = 0;
+        long long img_bytes = 0;
+        for (int i = from; i < from + count; i++) {
+            afe_ai_file *f = &x->files[i];
+            f->img_attached = false;
+            if (x->send_images && f->image && img_bytes + (long long)strlen(f->image) <= (long long)AFE_AI_IMG_BUDGET) {
+                f->img_attached = true;
+                f->img_seq = img_n + 1;
+                img_bytes += (long long)strlen(f->image);
+                imgs[img_n++] = f->image;
+            }
+        }
         char *user = build_user(x, from, count, folder);
         char *text = NULL;
-        bool ok = user && afe_ai_chat(&x->cfg, x->system[0] ? x->system : AI_SYSTEM, user, AI_MAX_TOKENS,
-                                      &j->cancel, &text, x->error, sizeof x->error);
+        bool ok = user && (x->kind == AFE_AI_TASK_ORGANIZE
+            ? afe_ai_chat(&x->cfg, sys, user, AI_MAX_TOKENS, &j->cancel, &text, x->error, sizeof x->error)
+            : img_n
+            ? afe_ai_chat_images(&x->cfg, sys, user, imgs, img_n, AI_MAX_TOKENS, &j->cancel, &text, x->error, sizeof x->error)
+            : afe_ai_chat(&x->cfg, sys, user, AI_MAX_TOKENS, &j->cancel, &text, x->error, sizeof x->error));
         free(user);
         if (!ok) {
             if (afe_job_cancelled(j)) { close(dfd); return; }   /* 是用户叫停的：不算失败，收尾时按「已取消」算 */
@@ -150,8 +240,11 @@ static void an_work(afe_job *j) {
             close(dfd);
             return;
         }
-        int k = afe_ai_plan_parse(text, x->files + from, count, from, x->sugg + x->sugg_n,
-                                  AFE_AI_MAX_FILES - x->sugg_n, x->error, sizeof x->error);
+        int k = x->kind == AFE_AI_TASK_ORGANIZE
+            ? afe_ai_plan_parse_organize(text, x->files + from, count, from, x->sugg + x->sugg_n,
+                                         AFE_AI_MAX_FILES - x->sugg_n, x->error, sizeof x->error)
+            : afe_ai_plan_parse(text, x->files + from, count, from, x->sugg + x->sugg_n,
+                                AFE_AI_MAX_FILES - x->sugg_n, x->error, sizeof x->error);
         free(text);
         if (k < 0) { x->failed = 1; close(dfd); return; }
         x->sugg_n += k;
@@ -165,18 +258,43 @@ static void an_work(afe_job *j) {
     for (int k = 0; k < x->sugg_n; k++) {
         afe_ai_op *op = &x->ops[k];
         const afe_ai_sugg *s = &x->sugg[k];
+        snprintf(op->reason, sizeof op->reason, "%s", s->reason);
+        op->action = s->action;
+        if (s->action == AFE_AI_A_MKDIR) {                /* 不挪东西：没有源、没有指纹，只有要建的名字 */
+            op->file = -1;
+            snprintf(op->to, sizeof op->to, "%s", s->to);
+            snprintf(op->orig_to, sizeof op->orig_to, "%s", op->to);
+            continue;
+        }
         const afe_ai_file *f = &x->files[s->file];
         op->file = s->file;
         snprintf(op->from, sizeof op->from, "%s", f->name);
+        if (s->action == AFE_AI_A_MOVE) {                 /* 目标路径本地拼（模型只给一层文件夹名）*/
+            snprintf(op->target_dir, sizeof op->target_dir, "%s", s->target_dir);
+            /* 两个名字各自合规（各 ≤255 字节）正好放得下；放不下说明模型给的目标文件夹太长。
+             * 不悄悄截断：截出来的路径要么是另一个名字、要么是别的文件夹 */
+            if (snprintf(op->to, sizeof op->to, "%s/%s", s->target_dir, f->name) >= (int)sizeof op->to) {
+                x->failed = 1;
+                snprintf(x->error, sizeof x->error, "模型给的目标文件夹名字太长（「%.32s」），这份方案不要了", s->target_dir);
+                close(dfd);
+                return;
+            }
+            snprintf(op->orig_to, sizeof op->orig_to, "%s", op->to);
+            op->fp = f->fp;
+            op->have_fp = f->have_fp;
+            continue;
+        }
         snprintf(op->to, sizeof op->to, "%s", s->to);
         snprintf(op->orig_to, sizeof op->orig_to, "%s", s->to);
-        snprintf(op->reason, sizeof op->reason, "%s", s->reason);
         op->fp = f->fp;
         op->have_fp = f->have_fp;
         afe_ai_op_fix_ext(op, f->kind);
         snprintf(op->orig_to, sizeof op->orig_to, "%s", op->to);
     }
     x->op_n = x->sugg_n;
+    if (x->kind == AFE_AI_TASK_ORGANIZE) {                /* 预览按「先建文件夹、再挪进去」排，同一个目标的挨在一起 */
+        qsort(x->ops, (size_t)x->op_n, sizeof *x->ops, org_op_cmp);
+    }
     afe_ai_task tmp;
     memset(&tmp, 0, sizeof tmp);
     snprintf(tmp.root, sizeof tmp.root, "%s", x->root);
@@ -188,6 +306,8 @@ static void an_work(afe_job *j) {
 
 static void an_free(afe_ai_an *x) {
     if (!x) return;
+    if (x->files)                                       /* 清单还在自己手里：图片也一起放掉 */
+        for (int i = 0; i < x->n; i++) free(x->files[i].image);
     free(x->files);
     free(x->sugg);
     free(x->ops);
@@ -201,9 +321,9 @@ static void an_done(afe_job *j) {
     if (ai && ai->task && ai->task->seq == x->task_seq) {
         afe_ai_task *t = ai->task;
         if (ai->job == j) ai->job = NULL;
-        free(t->files);
+        afe_ai_files_free(t->files, t->n);                 /* 上一份清单（可能带着图）放掉 */
         free(t->ops);
-        t->files = x->files;  x->files = NULL;      /* 清单连同身份交还给任务 */
+        t->files = x->files;  x->files = NULL;      /* 清单连同身份、图片交还给任务 */
         t->n = x->n;
         t->ops = x->ops;      x->ops = NULL;
         t->op_n = x->op_n;
@@ -237,9 +357,10 @@ void afe_ai_task_start(afe_app *a) {
     if (!cfg.model[0]) { snprintf(ai->err, sizeof ai->err, "还没有填模型的名字"); return; }
     if (!afe_ai_url_check(cfg.url, NULL, 0, ai->err, sizeof ai->err)) return;
 
-    /* 面板上选的（策略、项目名称、带不带正文）以点这一下的时候为准 */
+    /* 面板上选的（策略、项目名称、带不带正文、带不带图）以点这一下的时候为准 */
     t->strategy = ai->opt_strategy < AFE_AI_STRAT_COUNT ? ai->opt_strategy : AFE_AI_STRAT_PLAIN;
     t->send_text = ai->opt_text;
+    t->send_images = ai->opt_images;
     snprintf(t->project, sizeof t->project, "%s", ai->opt_project);
 
     afe_ai_an *x = calloc(1, sizeof *x);
@@ -248,14 +369,21 @@ void afe_ai_task_start(afe_app *a) {
     x->task_seq = t->seq;
     x->cfg = cfg;
     snprintf(x->root, sizeof x->root, "%s", t->root);
-    snprintf(x->system, sizeof x->system, "%s", t->system[0] ? t->system : AI_SYSTEM);
+    x->kind = t->kind;
+    snprintf(x->system, sizeof x->system, "%s",
+             t->system[0] ? t->system
+             : t->kind == AFE_AI_TASK_ORGANIZE ? AI_SYSTEM_ORG
+             : t->send_images ? AI_SYSTEM_IMG : AI_SYSTEM);
     x->strategy = t->strategy;
     snprintf(x->project, sizeof x->project, "%s", t->project);
     x->send_text = t->send_text;
+    /* 整理不看图：它面对的是整个文件夹，图一张张发又贵又没必要 */
+    x->send_images = t->send_images && t->kind != AFE_AI_TASK_ORGANIZE;
     x->files = malloc((size_t)t->n * sizeof *x->files);
     x->sugg = calloc((size_t)t->n, sizeof *x->sugg);
     if (!x->files || !x->sugg) { an_free(x); snprintf(ai->err, sizeof ai->err, "内存不够"); return; }
     memcpy(x->files, t->files, (size_t)t->n * sizeof *x->files);
+    for (int i = 0; i < t->n; i++) t->files[i].image = NULL;   /* 图片的包袱移交给了拷贝：两份清单别抱着同一张图 */
     x->n = t->n;
 
     t->state = AFE_AI_ANALYZING;

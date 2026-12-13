@@ -88,7 +88,7 @@ static bool fail_say(char *err, size_t cap, const afe_ai_cfg *c, const char *say
 }
 
 static char *build_body(const afe_ai_cfg *c, const char *system, const char *user,
-                        const char *image, int max_tokens, bool stream) {
+                        const char *const *images, int n_images, int max_tokens, bool stream) {
     yyjson_mut_doc *md = yyjson_mut_doc_new(NULL);
     if (!md) return NULL;
     yyjson_mut_val *root = yyjson_mut_obj(md);
@@ -103,20 +103,24 @@ static char *build_body(const afe_ai_cfg *c, const char *system, const char *use
     }
     yyjson_mut_val *u = yyjson_mut_obj(md);
     yyjson_mut_obj_add_str(md, u, "role", "user");
-    if (image && *image) {
-        /* 带图的（技能的 input=image）：content 用数组那套——一段文字、一个图片，
-         * OpenAI 兼容接口的标准写法。图片是 data URL（data:image/png;base64,…），密钥不沾它 */
+    if (images && n_images > 0) {
+        /* 带图的（技能的 input=image、看图改名的一批）：content 用数组那套——一段文字、
+         * 一串图片，OpenAI 兼容接口的标准写法。图片是 data URL（data:image/png;base64,…），
+         * 密钥不沾它 */
         yyjson_mut_val *parts = yyjson_mut_arr(md);
         yyjson_mut_val *t = yyjson_mut_obj(md);
         yyjson_mut_obj_add_str(md, t, "type", "text");
         yyjson_mut_obj_add_str(md, t, "text", user);
         yyjson_mut_arr_append(parts, t);
-        yyjson_mut_val *img = yyjson_mut_obj(md);
-        yyjson_mut_obj_add_str(md, img, "type", "image_url");
-        yyjson_mut_val *iu = yyjson_mut_obj(md);
-        yyjson_mut_obj_add_str(md, iu, "url", image);
-        yyjson_mut_obj_add_val(md, img, "image_url", iu);
-        yyjson_mut_arr_append(parts, img);
+        for (int i = 0; i < n_images; i++) {
+            if (!images[i] || !*images[i]) continue;
+            yyjson_mut_val *img = yyjson_mut_obj(md);
+            yyjson_mut_obj_add_str(md, img, "type", "image_url");
+            yyjson_mut_val *iu = yyjson_mut_obj(md);
+            yyjson_mut_obj_add_str(md, iu, "url", images[i]);
+            yyjson_mut_obj_add_val(md, img, "image_url", iu);
+            yyjson_mut_arr_append(parts, img);
+        }
         yyjson_mut_obj_add_val(md, u, "content", parts);
     } else {
         yyjson_mut_obj_add_str(md, u, "content", user);
@@ -216,14 +220,15 @@ static bool parse_reply(const afe_ai_cfg *c, const char *body, size_t body_len, 
     return ok;
 }
 
-static bool chat(const afe_ai_cfg *c, const char *system, const char *user, const char *image,
+static bool chat(const afe_ai_cfg *c, const char *system, const char *user,
+                 const char *const *images, int n_images,
                  int max_tokens, bool need_text,
                  const volatile int *cancel, char **text, char *err, size_t errcap) {
     if (text) *text = NULL;
     if (err && errcap) err[0] = 0;
     if (!c->model[0]) return fail(err, errcap, c, "还没有填模型的名字（在设置里填）");
 
-    char *body = build_body(c, system, user, image, max_tokens, false);
+    char *body = build_body(c, system, user, images, n_images, max_tokens, false);
     if (!body) return fail(err, errcap, c, "内存不够，发不出请求");
     afe_http_res res;
     bool sent = send(c, body, cancel, &res, err, errcap);
@@ -256,17 +261,30 @@ static bool chat(const afe_ai_cfg *c, const char *system, const char *user, cons
 
 bool afe_ai_chat(const afe_ai_cfg *c, const char *system, const char *user, int max_tokens,
                  const volatile int *cancel, char **text, char *err, size_t errcap) {
-    return chat(c, system, user, NULL, max_tokens, true, cancel, text, err, errcap);
+    return chat(c, system, user, NULL, 0, max_tokens, true, cancel, text, err, errcap);
 }
 
 bool afe_ai_chat_image(const afe_ai_cfg *c, const char *system, const char *user, const char *image,
                        int max_tokens, const volatile int *cancel, char **text, char *err, size_t errcap) {
-    return chat(c, system, user, image && *image ? image : NULL, max_tokens, true, cancel, text, err, errcap);
+    return chat(c, system, user, image && *image ? &image : NULL, image && *image ? 1 : 0,
+                max_tokens, true, cancel, text, err, errcap);
+}
+
+bool afe_ai_chat_images(const afe_ai_cfg *c, const char *system, const char *user,
+                        const char *const *image_urls, int n_images,
+                        int max_tokens, const volatile int *cancel, char **text, char *err, size_t errcap) {
+    /* 没有一张能用的图就退回纯文本的请求 */
+    int n = 0;
+    if (image_urls)
+        for (int i = 0; i < n_images; i++)
+            if (image_urls[i] && *image_urls[i]) n++;
+    return chat(c, system, user, n ? image_urls : NULL, n ? n_images : 0,
+                max_tokens, true, cancel, text, err, errcap);
 }
 
 bool afe_ai_ping(const afe_ai_cfg *c, const volatile int *cancel, char *err, size_t errcap) {
     /* 服务器正常回话就算通：不要求它一定答出一句话（想得久的模型可能把这点额度都花在思考上）*/
-    return chat(c, NULL, "只回复两个字母：OK", NULL, 1024, false, cancel, NULL, err, errcap);
+    return chat(c, NULL, "只回复两个字母：OK", NULL, 0, 1024, false, cancel, NULL, err, errcap);
 }
 
 /* ------------------------------------------------------------------ */
@@ -455,7 +473,8 @@ bool afe_ai_chat_stream(const afe_ai_cfg *c, const char *system, const char *use
     if (!st || !c->model[0]) return fail(err, errcap, c, "还没有填模型的名字（在设置里填）");
     afe_ai_stream_reset(st);
 
-    char *body = build_body(c, system, user, image, max_tokens, true);
+    char *body = build_body(c, system, user, image && *image ? &image : NULL, image && *image ? 1 : 0,
+                            max_tokens, true);
     if (!body) return fail(err, errcap, c, "内存不够，发不出请求");
     sse_parser sp;
     memset(&sp, 0, sizeof sp);

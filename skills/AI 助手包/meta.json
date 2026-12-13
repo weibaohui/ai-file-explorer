@@ -1,0 +1,8 @@
+{
+    "id": "assistant-pack",
+    "name": "AI 助手包",
+    "description": "写提交信息、解释代码、翻译、文件夹体检、生成目录说明",
+    "version": "1.0.0",
+    "author": "ai-file-explorer",
+    "enabled": true
+}
