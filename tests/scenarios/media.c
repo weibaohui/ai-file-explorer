@@ -255,6 +255,19 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 8) afe_set_view(a, AFE_VIEW_PHOTOS);
         if (frame == 5) a->test.dump_after = 280;
         if (!strcmp(what, "photosize") && frame == 10) a->images.photo_size = 300.0f;
+    } else if (!strcmp(what, "openthumbimg") || !strcmp(what, "openphotoimg")) {
+        /* 双击带贴图的格子：解出贴图的格子画的是 canvas（交互控件），鼠标在图片上时
+         * 它成了鼠标底下的控件，格子（卡片）就收不到点击——四个视图的双击行为要一样，
+         * 这里盯着这个回归。查询过滤到 sample 开头的文件，sample.bmp 排在头一个 */
+        if (in_src && frame == 5) { selftest_make_media(in); a->test.dump_after = 280; }
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            afe_set_view(a, !strcmp(what, "openthumbimg") ? AFE_VIEW_THUMB : AFE_VIEW_PHOTOS);
+            afe_set_query(a, "sample");
+        }
+        cui_rect cell = !strcmp(what, "openthumbimg") ? a->test.thumb : a->test.photo;
+        selftest_click_rect(ui, cell, frame, 100);
+        selftest_click_rect(ui, cell, frame, 103);
     } else if (!strcmp(what, "voleject")) {
         /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
          * 侧栏的「位置」里就有它。点击前记下按钮数，和挂载测试卷时的卷数对照。

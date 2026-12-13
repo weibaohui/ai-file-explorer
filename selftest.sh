@@ -607,6 +607,12 @@ check "$(marks "$out")" "BM $SRC/sub " "从侧栏移除一个，另一个还在"
 check "$(grep -v '^#' "$SANDBOX/bookmarks.txt" | tr '\n' ' ')" "$SRC/sub " "移除也存了盘"
 out=$(run open "$SRC")                             # 双击第一行进入 sub
 check "$(selected "$out")" "deeper inner.txt " "按住拖动没有影响双击打开"
+out=$(run opengrid "$SRC" 200)                     # 图标视图里双击头一个格子
+check "$(selected "$out")" "deeper inner.txt " "图标视图双击也能打开"
+out=$(run openthumb "$SRC" 200)                    # 缩略图视图里双击头一个格子
+check "$(selected "$out")" "deeper inner.txt " "缩略图视图双击也能打开"
+out=$(run openphoto "$SRC" 200)                    # 照片视图里双击头一张
+check "$(selected "$out")" "deeper inner.txt " "照片视图双击也能打开"
 
 echo "设置：用哪个终端、存盘（自测用 touch 代替，不会真的打开终端）"
 make_src
@@ -1449,6 +1455,9 @@ sed -i '' '/^thumb_size *=/d' "$SANDBOX/settings.conf"
 out=$(run thumbzoom "$SRC" 600)
 check "$(setting "$out" thumbcell)" "216 240" "大小调到 200：格子跟着变成 216×240"
 check "$(setting "$out" view)" "2" "视图没变，还是缩略图"
+out=$(run openthumbimg "$SRC" 320)                 # 双击带贴图的格子（真的图片）
+check "$(setting "$out" launches)" "1" "缩略图视图：双击图片把它打开"
+check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "缩略图视图：双击打开的是点的那张图"
 
 echo "照片视图：⌘4 换过去，图片按原本的长宽比排成瀑布（尺寸后台扫头）；滑块调行高"
 make_src
@@ -1459,6 +1468,9 @@ photo=$(setting "$out" photo)
 check "$(setting "$out" photocell)" "144 180" "默认行高 180：每行等高，非图片格 144×180"
 out=$(run photosize "$SRC" 600)
 check "$(setting "$out" photocell)" "240 300" "行高调到 300：所有行等高变成 300，非图片格 240×300"
+out=$(run openphotoimg "$SRC" 320)                 # 照片视图里双击真的图片
+check "$(setting "$out" launches)" "1" "照片视图：双击图片把它打开"
+check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击打开的是点的那张图"
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。

@@ -22,6 +22,22 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 10) cui_input_mouse_move(ui, cx, cy);
         if (frame == 11 || frame == 13) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 12 || frame == 14) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+    } else if (!strcmp(what, "opengrid") || !strcmp(what, "openthumb") || !strcmp(what, "openphoto")) {
+        /* 双击头一个项目（sub）进文件夹：列表视图的「open」已经测过，这里测图标、缩略图、照片三个视图
+         * 的双击——四个视图都走 afe_click_item，行为应该一样 */
+        if (frame == 5) {
+            a->test.dump_after = 160;
+            afe_set_view(a, !strcmp(what, "opengrid") ? AFE_VIEW_GRID
+                            : !strcmp(what, "openthumb") ? AFE_VIEW_THUMB : AFE_VIEW_PHOTOS);
+        }
+        if (!strcmp(what, "opengrid")) {
+            selftest_click_item(ui, a, frame, 100, 0, true, 0);
+            selftest_click_item(ui, a, frame, 103, 0, true, 0);
+        } else {
+            cui_rect cell = !strcmp(what, "openthumb") ? a->test.thumb : a->test.photo;
+            selftest_click_rect(ui, cell, frame, 100);
+            selftest_click_rect(ui, cell, frame, 103);
+        }
     } else if (!strcmp(what, "grid")) {
         if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
     } else if (!strcmp(what, "hidden")) {
