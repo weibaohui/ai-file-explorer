@@ -5,10 +5,6 @@
  *   ~/.FileExplorer/settings.conf
  * 不认识的键原样留着：以后加的新设置、用户手动加的，存盘时都不会被冲掉。
  * 文件不在就全按默认值；存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
- *
- * 用户数据目录下的几个文件（书签、设置、上次的标签页）用的都是同一套读写，公共的部分放在这里：
- * afe_user_data_file 算出文件在哪，afe_user_data_begin / end 负责先写临时文件再改名，
- * afe_user_data_upgrade 管换过存放位置以后把旧位置的文件挪过来。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -16,114 +12,9 @@
 
 #include "app.h"
 
-#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/stat.h>
-#include <unistd.h>
-
-/* 这几个文件都放在个人文件夹下的 .FileExplorer 里（Finder 里要按 ⇧⌘. 才看得见）。
- * AFE_DATA_DIR_PREV 是上一版的位置（再往前是 AFE_DATA_DIR_OLD）：启动时挪过来，见 afe_user_data_upgrade */
-#define AFE_DATA_DIR      ".FileExplorer"
-#define AFE_DATA_DIR_PREV ".ai-file-explorer"
-#define AFE_DATA_DIR_OLD  "Library/Application Support/ai-file-explorer"
-
-void afe_user_data_file(const char *env, const char *name, char *out, size_t cap) {
-    const char *e = getenv(env);                /* 自测时指到沙盒里，别动真的 */
-    if (e && *e) { snprintf(out, cap, "%s", e); return; }
-    const char *home = getenv("HOME");
-    snprintf(out, cap, "%s/" AFE_DATA_DIR "/%s", home ? home : "", name);
-}
-
-/* 数据目录在哪儿（AI 的操作记录、技能文件夹都放在它下面） */
-void afe_user_data_dir(char *out, size_t cap) {
-    const char *home = getenv("HOME");
-    snprintf(out, cap, "%s/" AFE_DATA_DIR, home ? home : "");
-}
-
-/* 存放的位置换过两次：最早在 ~/Library/Application Support/ai-file-explorer/，后来在
- * ~/.ai-file-explorer/，现在在 ~/.FileExplorer/。启动的时候、读这几个文件之前调一次，把旧位置上的挪过来：
- *   上一版的位置是整个目录（里面除了三个配置文件还有 AI 的操作记录、技能）：新的位置还没有这个目录
- *   就整个目录改名搬过去，一个文件都不落；两边都有就退一步按文件挪，新位置上已有的不盖掉，挪完旧目录
- *   空了连目录一起删，里面还有用户自己的文件就原样留着；
- *   更早的位置上哪一个文件还在，就照老办法一个一个挪过来，已有的不盖；
- *   三个文件里哪一个被环境变量指到别处了（自测就是这么跑的），哪儿都不挪——动不到真的。
- * 挪不过去（没权限、不在同一个卷上）就留在原地，什么都不会丢 */
-void afe_user_data_upgrade(void) {
-    static const struct { const char *env, *name; } files[] = {
-        { "AFE_BOOKMARKS_FILE", "bookmarks.txt" },
-        { "AFE_SETTINGS_FILE",  "settings.conf" },
-        { "AFE_SESSION_FILE",   "session.txt" },
-    };
-    const char *home = getenv("HOME");
-    if (!home || !*home) return;
-    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        const char *e = getenv(files[i].env);
-        if (e && *e) return;
-    }
-    char dir[AFE_PATH_MAX], prev[AFE_PATH_MAX];
-    snprintf(dir, sizeof dir, "%s/" AFE_DATA_DIR, home);
-    snprintf(prev, sizeof prev, "%s/" AFE_DATA_DIR_PREV, home);
-    if (access(prev, F_OK) == 0) {
-        if (access(dir, F_OK) != 0) {
-            (void)rename(prev, dir);            /* 新的位置还没有：整个目录一次搬走 */
-        } else {
-            for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-                char from[AFE_PATH_MAX], to[AFE_PATH_MAX];
-                snprintf(from, sizeof from, "%s/%s", prev, files[i].name);
-                snprintf(to, sizeof to, "%s/%s", dir, files[i].name);
-                if (access(from, F_OK) == 0 && access(to, F_OK) != 0) (void)rename(from, to);
-            }
-            (void)rmdir(prev);                  /* 只有空目录删得掉；里面还有别的文件就原样留着 */
-        }
-    }
-    (void)mkdir(dir, 0755);                     /* 没有的话建出来（已经在了也没关系），下面按文件挪要用 */
-    for (size_t i = 0; i < sizeof files / sizeof files[0]; i++) {
-        char neu[AFE_PATH_MAX], old[AFE_PATH_MAX];
-        snprintf(neu, sizeof neu, "%s/%s", dir, files[i].name);
-        snprintf(old, sizeof old, "%s/" AFE_DATA_DIR_OLD "/%s", home, files[i].name);
-        if (access(old, F_OK) != 0 || access(neu, F_OK) == 0) continue;
-        (void)rename(old, neu);
-    }
-    char olddir[AFE_PATH_MAX];
-    snprintf(olddir, sizeof olddir, "%s/" AFE_DATA_DIR_OLD, home);
-    (void)rmdir(olddir);                        /* 只有空目录删得掉 */
-}
-
-FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap) {
-    char dir[AFE_PATH_MAX];
-    if (!afe_path_parent(file, dir, sizeof dir)) return NULL;
-    (void)mkdir(dir, 0755);                     /* 已经在了也没关系 */
-
-    /* 先写到旁边的临时文件，写完再改名顶替正式文件：写到一半出错也不会留下半份 */
-    snprintf(tmp, tmpcap, "%s.tmp", file);
-    return fopen(tmp, "w");
-}
-
-FILE *afe_user_data_begin_private(const char *file, char *tmp, size_t tmpcap) {
-    char dir[AFE_PATH_MAX];
-    if (!afe_path_parent(file, dir, sizeof dir)) return NULL;
-    (void)mkdir(dir, 0755);
-
-    /* 文件一建出来就是 600（open 的 mode 只对新建的文件生效，所以打开以后再补一道 chmod：
-     * 上次没写完留下的同名临时文件可能是别的权限）*/
-    snprintf(tmp, tmpcap, "%s.tmp", file);
-    int fd = open(tmp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
-    if (fd < 0) return NULL;
-    (void)fchmod(fd, 0600);
-    FILE *fp = fdopen(fd, "w");
-    if (!fp) close(fd);
-    return fp;
-}
-
-bool afe_user_data_end(FILE *fp, const char *file, const char *tmp) {
-    if (!fp) return false;
-    bool written = !ferror(fp);
-    if (fclose(fp) == 0 && written && rename(tmp, file) == 0) return true;
-    unlink(tmp);
-    return false;
-}
 
 /* ------------------------------------------------------------------ */
 /* 键值表                                                              */
@@ -148,7 +39,7 @@ static bool save(const afe_app *a) {
     /* 这个文件里可能放着 AI 的密钥，所以只给本人读写（权限 600）：新建出来就是 600，以前留下的文件
      * 在头一次存盘时跟着换成 600。不带 AI 的构建里也这样写——用带 AI 的版本存过密钥以后，
      * 换回去用不带 AI 的版本，不能把那个文件又写回人人可读 */
-    FILE *fp = afe_user_data_begin_private(file, tmp, sizeof tmp);
+    FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return false;
     fprintf(fp, "# FileExplorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
 #ifdef AFE_ENABLE_AI

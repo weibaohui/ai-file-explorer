@@ -5,8 +5,7 @@
  * 就刷新了列表；看不见的是「别的程序」的改动：在访达里解压、终端里 touch、
  * 别的编辑器存盘……以前只能手动 ⌘R。这里用系统的文件监听（FSEvents）盯着
  * 所有开着的页签的文件夹，一有变动就把那个页签记成「列表过期」，界面线程
- * 下一帧重扫一遍。FSEvents 是内核级的，空闲时零 CPU；解压几百个文件在 0.3
- * 秒的延迟窗里合并成一次回调，天然去抖，不用自己再攒。
+ * 按页签合并短时间内的多次回调，只有存在未处理的变动时才预约唤醒。
  *
  * 为什么中间要绕一下（读懂这一段就明白整个机制）：
  *   空闲时主循环阻塞在 NSApp「取下一个事件」里睡死了，事后改 CUI 的唤醒
@@ -22,6 +21,7 @@
  * 自己，丢了这一路就漏刷。子文件夹里面的变化报的是更深一层，天然不会误伤上级。
  */
 #include "app.h"
+#include "monotonic.h"
 #include "platform/native.h"
 
 #ifdef __APPLE__
@@ -46,7 +46,7 @@ static int g_disabled = -1;                           /* AFE_WATCH=0：整个功
  * 换算不了整条，就往上找还存在的祖先换算，再把余下的尾巴接回去——监听的目录被改名
  * 走、又改回来的那阵子正是这样：监听流还盯着原来的真实路径，恢复时的事件报的也是它，
  * 这里要是一退回原样路径，集合看着变了白白重建流不说，恢复事件就和记录对不上了 */
-static void real_path(const char *path, char *out, size_t cap) {
+void afe_watch_resolve(const char *path, char *out, size_t cap) {
     char buf[PATH_MAX];
     if (realpath(path, buf) && strlen(buf) < cap) { snprintf(out, cap, "%s", buf); return; }
     char walk[PATH_MAX];
@@ -73,19 +73,26 @@ static bool event_hits(const char *e, const char *w) {
     return strncmp(e, w, wn) == 0 && e[wn] == '/' && !strchr(e + wn + 1, '/');
 }
 
+static void mark_dirty(afe_pane *p, double now) {
+    if (!p->watch_dirty) p->watch_first = now;
+    p->watch_last = now;
+    p->watch_dirty = true;
+}
+
 static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
                      void *event_paths, const FSEventStreamEventFlags *flags,
                      const FSEventStreamEventId *ids) {
     (void)stream; (void)ids;
     afe_app *a = info;
     const char **paths = event_paths;    /* 没开 UseCFTypes：paths 是 C 字符串数组 */
+    double now = afe_now_ms();
     bool dirty = false;
     for (size_t k = 0; k < n; k++) {
         uint32_t f = flags[k];
         if (f & kFSEventStreamEventFlagHistoryDone) continue;   /* 开场报告，不是变化 */
         if (f & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) {
             /* 事件丢了来不及说哪里变了：所有页签都当过期，宁多刷不漏刷 */
-            for (int j = 0; j < a->browser.count; j++) a->browser.tabs[j].watch_dirty = true;
+            for (int j = 0; j < a->browser.count; j++) mark_dirty(&a->browser.tabs[j], now);
             dirty = true;
             continue;
         }
@@ -96,7 +103,7 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
              * 又出现（RootChanged）报的也是监听目录自己，少了这一路就漏刷 */
             if (!event_hits(paths[k], g_real[j]) && strcmp(paths[k], g_real[j]) != 0) continue;
             afe_pane *p = afe_pane_by_uid(a, g_uid[j]);
-            if (p) { p->watch_dirty = true; dirty = true; }
+            if (p && !strcmp(p->watch_path, g_real[j])) { mark_dirty(p, now); dirty = true; }
         }
     }
     if (dirty) afe_native_wake();    /* 投个合成事件把「取下一个事件」的等待打断：下一帧马上就来 */
@@ -124,9 +131,9 @@ void afe_watch_update(afe_app *a) {
     g_tab_n = 0;
     int n = 0;
     for (int i = 0; i < a->browser.count && g_tab_n < AFE_MAX_TABS; i++) {
-        const char *path = a->browser.tabs[i].dir.path;
+        const char *path = a->browser.tabs[i].watch_path;
         if (path[0] != '/') continue;
-        real_path(path, g_real[g_tab_n], sizeof g_real[0]);
+        snprintf(g_real[g_tab_n], sizeof g_real[0], "%s", path);
         g_uid[g_tab_n] = a->browser.tabs[i].uid;
         g_tab_n++;
         bool seen = false;
@@ -168,9 +175,14 @@ void afe_watch_tick(afe_app *a) {
     for (int i = 0; i < a->browser.count; i++) {
         afe_pane *p = &a->browser.tabs[i];
         if (!p->watch_dirty || p->loading) continue;
+        /* 最后一次变化后等 150ms，持续写入时至多等 1 秒。 */
+        double now = afe_now_ms();
+        double wait = p->watch_last + 150 - now;
+        if (wait > p->watch_first + 1000 - now) wait = p->watch_first + 1000 - now;
+        if (wait > 0) { cui_request_wakeup(a->ui, (float)(wait / 1000)); continue; }
         p->watch_dirty = false;
         g_reloads++;
-        afe_pane_reload(a, p, i, NULL);
+        afe_pane_reload(a, p, NULL);
     }
 }
 
@@ -185,6 +197,7 @@ long afe_watch_reload_count(void) { return g_reloads; }
 
 #else   /* 非 macOS：没有 FSEvents，整块功能空着 */
 
+void afe_watch_resolve(const char *path, char *out, size_t cap) { (void)path; (void)cap; *out = 0; }
 void afe_watch_update(afe_app *a) { (void)a; }
 void afe_watch_tick(afe_app *a)   { (void)a; }
 void afe_watch_release(afe_app *a) { (void)a; }

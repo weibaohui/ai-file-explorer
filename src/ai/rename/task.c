@@ -49,7 +49,7 @@ void afe_rename_worker_finished(void) {
 /* 起一个后台任务，记上「又多了一个在跑的」。起不来就把记上的那个减回去 */
 afe_job *afe_rename_run(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
     __atomic_add_fetch(&g_workers, 1, __ATOMIC_RELAXED);
-    afe_job *j = afe_job_run_async(a, AFE_JOB_AI, work, done, user, title);
+    afe_job *j = afe_job_run(a, AFE_JOB_AI, work, done, user, title);
     if (!j) afe_rename_worker_finished();
     return j;
 }

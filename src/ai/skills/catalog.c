@@ -6,7 +6,7 @@
  *   SKILL.md        任务说明，发给模型当 system
  * 两样都在、名字和说明都不空，才加载成一个菜单项；缺一样、JSON 读不了都跳过。
  * 技能只是提示词和菜单文案：它执行不了任何代码，也扩大不了宿主的权限（指南 M4 的红线）。
- * 级联菜单每次打开都重新扫一遍 skills 文件夹——放进去新技能，菜单立刻就有，不用重启。
+ * 启动时预热，菜单按需异步刷新。工作线程只构造私有快照。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -14,6 +14,7 @@
 
 #include "../ai_internal.h"
 #include "input.h"
+#include "../../monotonic.h"
 
 #include <ctype.h>
 #include <strings.h>      /* strcasecmp */
@@ -127,7 +128,7 @@ static bool state_set_enabled(afe_app *a, const char *id, bool is_pack, bool def
     return afe_settings_set_persistent(a, key, out);
 }
 
-static bool load_single_skill(const afe_app *app, afe_ai *ai, const char *sub, const char *slug, int pack_idx) {
+static bool load_single_skill(afe_skill_catalog *ai, const char *sub, const char *slug, int pack_idx) {
     if (ai->skill_n >= SKILL_MAX) return false;
     afe_ai_skill *sk = &ai->skills[ai->skill_n];
     memset(sk, 0, sizeof *sk);
@@ -195,16 +196,11 @@ static bool load_single_skill(const afe_app *app, afe_ai *ai, const char *sub, c
     afe_ai_cut_utf8(sk->prompt, sizeof sk->prompt);
     if (!sk->prompt[0]) return false;                 /* 没有任务说明的技能不成菜单 */
 
-    if (pack_idx >= 0) {
-        sk->enabled = ai->packs[pack_idx].enabled && sk->default_enabled;
-    } else {
-        sk->enabled = state_is_enabled(app, sk->slug, false, sk->default_enabled);
-    }
     ai->skill_n++;
     return true;
 }
 
-static void load_skill_folder(const afe_app *app, afe_ai *ai, const char *sub, const char *slug) {
+static void load_skill_folder(afe_skill_catalog *ai, const char *sub, const char *slug) {
     char meta_path[AFE_PATH_MAX + 24], skills_sub[AFE_PATH_MAX + 24];
     snprintf(meta_path, sizeof meta_path, "%s/meta.json", sub);
     snprintf(skills_sub, sizeof skills_sub, "%s/skills", sub);
@@ -212,7 +208,7 @@ static void load_skill_folder(const afe_app *app, afe_ai *ai, const char *sub, c
     bool has_meta = stat(meta_path, &st_meta) == 0 && S_ISREG(st_meta.st_mode);
     bool has_skills = stat(skills_sub, &st_skills) == 0 && S_ISDIR(st_skills.st_mode);
     if (!has_meta) {
-        if (load_single_skill(app, ai, sub, slug, -1)) return;
+        if (load_single_skill(ai, sub, slug, -1)) return;
         if (!has_skills) return;
     }
     if (ai->pack_n >= PACK_MAX) return;
@@ -285,7 +281,7 @@ static void load_skill_folder(const afe_app *app, afe_ai *ai, const char *sub, c
         return;
     }
     pk->valid = true;
-    pk->enabled = state_is_enabled(app, pk->id, true, pk->default_enabled);
+
 
     DIR *sdp = opendir(skills_sub);
     if (!sdp) {
@@ -300,74 +296,130 @@ static void load_skill_folder(const afe_app *app, afe_ai *ai, const char *sub, c
         if ((size_t)snprintf(ssub, sizeof ssub, "%s/%s", skills_sub, sde->d_name) >= sizeof ssub) continue;
         struct stat sst;
         if (stat(ssub, &sst) != 0 || !S_ISDIR(sst.st_mode)) continue;
-        if (load_single_skill(app, ai, ssub, sde->d_name, pack_idx)) pk->skill_count++;
+        if (load_single_skill(ai, ssub, sde->d_name, pack_idx)) pk->skill_count++;
     }
     closedir(sdp);
 }
 
-void afe_skills_rescan(afe_app *a) {
-    afe_ai *ai = a->ai;
-    if (!ai) return;
-    ai->pack_n = 0;
-    ai->skill_n = 0;
+typedef struct {
+    afe_app *a;
+    afe_skill_catalog snapshot;
+    int error;
+} scan_req;
+
+static void scan_work(afe_job *j) {
+    scan_req *r = j->user;
+    afe_skill_catalog *ai = &r->snapshot;
     char dir[AFE_PATH_MAX];
     if (!afe_skills_dir_path(dir, sizeof dir)) return;
     DIR *dp = opendir(dir);
-    if (!dp) return;
+    if (!dp) { if (errno != ENOENT) r->error = errno; return; }
     struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
+    while (!afe_job_cancelled(j) && (de = readdir(dp)) != NULL) {
         if (de->d_name[0] == '.') continue;
         char sub[AFE_PATH_MAX];
         if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, de->d_name) >= sizeof sub) continue;
         struct stat st;
         if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        load_skill_folder(a, ai, sub, de->d_name);
+        load_skill_folder(ai, sub, de->d_name);
     }
     closedir(dp);
 }
 
-int afe_skills_count(const afe_app *a) { return a->ai ? a->ai->skill_n : 0; }
+static void scan_done(afe_job *j) {
+    scan_req *r = j->user;
+    afe_ai *ai = r->a->ai;
+    if (!ai || ai->scan_job != j) { free(r); return; }
+    ai->scan_job = NULL;
+    bool notify = ai->scan_notify;
+    ai->scan_notify = false;
+    if (r->error || afe_job_cancelled(j)) {
+        if (notify) afe_note(r->a, "无法扫描技能目录", CUI_TONE_WARNING);
+        free(r);
+        return;
+    }
+    /* 扫描期间设置可能变化，按发布时的开关计算。 */
+    afe_skill_catalog *c = &r->snapshot;
+    for (int i = 0; i < c->pack_n; i++) {
+        afe_ai_pack *p = &c->packs[i];
+        p->enabled = p->valid && state_is_enabled(r->a, p->id, true, p->default_enabled);
+    }
+    int standalone = 0;
+    for (int i = 0; i < c->skill_n; i++) {
+        afe_ai_skill *s = &c->skills[i];
+        if (s->pack_idx < 0) {
+            standalone++;
+            s->enabled = state_is_enabled(r->a, s->slug, false, s->default_enabled);
+        } else s->enabled = c->packs[s->pack_idx].enabled && s->default_enabled;
+    }
+    ai->catalog = *c;
+    ai->scan_after = afe_now_ms() + 5000;
+    if (notify) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "已识别 %d 个技能包，%d 个独立技能", c->pack_n, standalone);
+        afe_note(r->a, msg, CUI_TONE_SUCCESS);
+    }
+    free(r);
+}
+
+void afe_skills_refresh(afe_app *a, bool manual) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    if (ai->scan_job) { ai->scan_notify |= manual; return; }
+    if (!manual && afe_now_ms() < ai->scan_after) return;
+    scan_req *r = calloc(1, sizeof *r);
+    if (r) {
+        r->a = a;
+        ai->scan_job = afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, r, "扫描技能");
+    }
+    if (!ai->scan_job) {
+        free(r);
+        if (manual) afe_note(a, "无法启动技能扫描", CUI_TONE_WARNING);
+    } else ai->scan_notify = manual;
+}
+
+int afe_skills_count(const afe_app *a) { return a->ai ? a->ai->catalog.skill_n : 0; }
 
 bool afe_skills_enabled(const afe_app *a, int i) {
-    return a->ai && i >= 0 && i < a->ai->skill_n && a->ai->skills[i].enabled;
+    return a->ai && i >= 0 && i < a->ai->catalog.skill_n && a->ai->catalog.skills[i].enabled;
 }
 
 int afe_skills_enabled_count(const afe_app *a) {
     if (!a->ai) return 0;
     int n = 0;
-    for (int i = 0; i < a->ai->skill_n; i++)
-        if (a->ai->skills[i].enabled) n++;
+    for (int i = 0; i < a->ai->catalog.skill_n; i++)
+        if (a->ai->catalog.skills[i].enabled) n++;
     return n;
 }
 
 bool afe_pack_set_enabled(afe_app *a, int pack_idx, bool on) {
     afe_ai *ai = a->ai;
-    if (!ai || pack_idx < 0 || pack_idx >= ai->pack_n) return false;
-    afe_ai_pack *pk = &ai->packs[pack_idx];
+    if (!ai || pack_idx < 0 || pack_idx >= ai->catalog.pack_n) return false;
+    afe_ai_pack *pk = &ai->catalog.packs[pack_idx];
     if (!pk->valid || !state_set_enabled(a, pk->id, true, pk->default_enabled, on)) return false;
     pk->enabled = on;
-    for (int i = 0; i < ai->skill_n; i++) {
-        if (ai->skills[i].pack_idx == pack_idx)
-            ai->skills[i].enabled = on && ai->skills[i].default_enabled;
+    for (int i = 0; i < ai->catalog.skill_n; i++) {
+        if (ai->catalog.skills[i].pack_idx == pack_idx)
+            ai->catalog.skills[i].enabled = on && ai->catalog.skills[i].default_enabled;
     }
     return true;
 }
 
 bool afe_standalone_skill_set_enabled(afe_app *a, int skill_idx, bool on) {
     afe_ai *ai = a->ai;
-    if (!ai || skill_idx < 0 || skill_idx >= ai->skill_n) return false;
-    afe_ai_skill *sk = &ai->skills[skill_idx];
+    if (!ai || skill_idx < 0 || skill_idx >= ai->catalog.skill_n) return false;
+    afe_ai_skill *sk = &ai->catalog.skills[skill_idx];
     if (sk->pack_idx >= 0 || !state_set_enabled(a, sk->slug, false, sk->default_enabled, on)) return false;
     sk->enabled = on;
     return true;
 }
 
 const char *afe_skills_name(const afe_app *a, int i) {
-    return (a->ai && i >= 0 && i < a->ai->skill_n) ? a->ai->skills[i].name : "";
+    return (a->ai && i >= 0 && i < a->ai->catalog.skill_n) ? a->ai->catalog.skills[i].name : "";
 }
 
 bool afe_skills_top(const afe_app *a, int i) {
-    return a->ai && i >= 0 && i < a->ai->skill_n && a->ai->skills[i].top;
+    return a->ai && i >= 0 && i < a->ai->catalog.skill_n && a->ai->catalog.skills[i].top;
 }
 
 bool afe_skills_accept_name(const afe_app *a, int i, const char *name) {
@@ -377,8 +429,8 @@ bool afe_skills_accept_name(const afe_app *a, int i, const char *name) {
 }
 
 bool afe_skills_accepts(const afe_app *a, int i, const char *ext) {
-    if (!a->ai || i < 0 || i >= a->ai->skill_n) return false;
-    const afe_ai_skill *sk = &a->ai->skills[i];
+    if (!a->ai || i < 0 || i >= a->ai->catalog.skill_n) return false;
+    const afe_ai_skill *sk = &a->ai->catalog.skills[i];
     for (int k = 0; k < sk->accept_n; k++)
         if (!strcmp(sk->accept[k], "*") || !strcasecmp(sk->accept[k], ext)) return true;
     return sk->accept_n == 0;                         /* 没写 accept 就当任意文件都能用 */

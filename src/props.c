@@ -270,7 +270,7 @@ void afe_props_show(afe_app *a, const char *path) {
     if (!r) { ps->state = AFE_PROPS_FAILED; ps->info.err = ENOMEM; return; }
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "读取「%s」的属性", afe_path_last(ps->path));
-    ps->info_job = afe_job_run_async(a, AFE_JOB_PROPS, info_work, info_done, r, title);   /* 起不了线程也不在界面线程上读 */
+    ps->info_job = afe_job_run(a, AFE_JOB_PROPS, info_work, info_done, r, title);   /* 起不了线程也不在界面线程上读 */
     if (!ps->info_job) { free(r); ps->state = AFE_PROPS_FAILED; ps->info.err = EAGAIN; return; }
     ps->info_job->wake_ms = INFO_WAKE_MS;
 }
@@ -316,7 +316,7 @@ void afe_props_size_start(afe_app *a) {
     a->test.props_scan_peak_ms = a->status.frame_ms_max_steady;
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "统计「%s」的大小", afe_path_last(ps->path));
-    ps->size_job = afe_job_run_async(a, AFE_JOB_PROPS, size_work, size_done, r, title);   /* 起不了线程就明说，不当场跑 */
+    ps->size_job = afe_job_run(a, AFE_JOB_PROPS, size_work, size_done, r, title);   /* 起不了线程就明说，不当场跑 */
     if (!ps->size_job) {
         free(r);
         ps->size_state = AFE_SIZE_NONE;

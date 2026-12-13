@@ -52,7 +52,7 @@ static void store(afe_app *a, const char *key, const char *value, const char *de
 void afe_ai_settings_open(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
-    afe_skills_rescan(a);                         /* 打开设置时扫一遍：技能的数量是最新的 */
+    afe_skills_refresh(a, false);
     afe_ai_cfg c;
     afe_ai_cfg_load(a, &c);
     snprintf(ai->s_url, sizeof ai->s_url, "%s", c.url);
@@ -151,7 +151,7 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
                     x->cfg = now;
                     snprintf(x->msg, sizeof x->msg, "正在连…");
                     ai->ping_msg[0] = 0;
-                    afe_job *j = afe_job_run_async(a, AFE_JOB_AI, ping_work, ping_done, x, "AI 测试连接");
+                    afe_job *j = afe_job_run(a, AFE_JOB_AI, ping_work, ping_done, x, "AI 测试连接");
                     if (j) {
                         j->wake_ms = 120;
                         ai->ping = j;

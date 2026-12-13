@@ -26,16 +26,14 @@ struct afe_job {
     volatile int done_items, total_items;
     int wake_ms;                  /* 界面隔多久看它一次进度（毫秒），只有界面线程碰；0 是默认的 16 */
     char title[96];               /* 进度条上的名字 */
-    afe_job *next;                /* 完成队列，jobs.c 内部用 */
+    double queued_at;
+    afe_job *next;                /* 等待或完成队列，jobs.c 内部用 */
     afe_job *app_next;            /* a->jobs 链表，只有界面线程碰 */
 };
 
-/* 起一个线程跑 work；跑完后由最近一次 afe_jobs_poll 在界面线程上调用 done。
- * 起不了线程时改为当场跑完（宁可不流畅也不能不做）*/
+bool afe_diagnostics(void);
+/* 入队失败返回 NULL，user 仍归调用方。成功后 work 在后台执行，done 在界面线程收尾。 */
 afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title);
-/* 同上，但起不了线程时返回 NULL、什么都不做（user 还是调用方的）：给「可以不做的事」用，
- * 比如统计文件夹大小——把它放到界面线程上跑会把界面卡住 */
-afe_job *afe_job_run_async(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title);
 /* 界面线程按类型遍历任务。首次传 NULL，之后传上次返回的任务，期间不可 poll。 */
 const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous);
 bool afe_job_cancelled(const afe_job *j);

@@ -204,7 +204,7 @@ static void transfer_done(afe_job *j) {
         for (int i = 0; i < t->count; i++) if (t->final_names[i]) afe_names_add(&sel, t->final_names[i]);
         sel.last_row = 0;
         if (sel.count) sel.cursor = xstrdup(sel.names[0]);
-        afe_pane_reload(a, dst, afe_pane_index(a, dst), sel.count ? &sel : NULL);
+        afe_pane_reload(a, dst, sel.count ? &sel : NULL);
     }
     /* 是移动的话，源文件夹也变了 */
     afe_pane *src = afe_pane_by_uid(a, t->src_uid);
@@ -229,7 +229,7 @@ static void transfer_done(afe_job *j) {
 static void transfer_launch(afe_app *a, afe_transfer *t) {
     char title[96];
     snprintf(title, sizeof title, "正在%s %d 项", t->move ? "移动" : "拷贝", t->count);
-    afe_job *job = afe_job_run_async(a, AFE_JOB_TRANSFER, transfer_work, transfer_done, t, title);
+    afe_job *job = afe_job_run(a, AFE_JOB_TRANSFER, transfer_work, transfer_done, t, title);
     if (!job) {
         transfer_free(t);
         afe_note(a, "无法启动传输，请稍后重试", CUI_TONE_DANGER);
@@ -259,6 +259,7 @@ const afe_conflicts *afe_paste_conflicts(const afe_app *a) {
 }
 
 void afe_paste(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (!clip_can_paste(a)) {
         afe_note(a, "没有可粘贴的项目（先按 " K_CMD "C 拷贝或 " K_CMD "X 剪切）", CUI_TONE_WARNING);
@@ -278,7 +279,7 @@ void afe_paste(afe_app *a) {
     }
     afe_transfer *t = transfer_alloc(a, a->transfers.clip.dir, p, a->transfers.clip.cut, a->transfers.clip.count);
     for (int i = 0; i < t->count; i++) t->names[i] = xstrdup(a->transfers.clip.names[i]);
-    afe_job *job = afe_job_run_async(a, AFE_JOB_PREFLIGHT, check_work, check_done, t, "正在检查同名项目");
+    afe_job *job = afe_job_run(a, AFE_JOB_PREFLIGHT, check_work, check_done, t, "正在检查同名项目");
     if (!job) {
         transfer_free(t);
         afe_note(a, "无法检查同名项目，请稍后重试", CUI_TONE_DANGER);
@@ -298,6 +299,7 @@ void afe_paste_resolve(afe_app *a, afe_conflict_policy policy) {
 }
 
 void afe_duplicate(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
     afe_name_list l;

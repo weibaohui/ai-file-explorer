@@ -1,5 +1,5 @@
 /*
- * jobs.c —— 后台任务：一个任务一个线程，完成后回到界面线程收尾
+ * jobs.c —— 后台任务：按类别限流，队列内先进先出，完成后回到界面线程收尾
  *
  * 文件管理器里所有"可能很慢"的事（读大目录、拷贝、移动、删除）都放到这里跑，
  * 界面线程永远只做常数时间的工作。任务自己带进度和取消标志；界面线程每帧调
@@ -12,6 +12,7 @@
  * 而 done 永远在界面线程上被调用。
  */
 #include "app.h"
+#include "monotonic.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -24,59 +25,96 @@
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static afe_job *g_done;         /* 跑完了、等界面线程收尾的任务 */
 
+/* 每类按需创建常驻线程，空闲时睡眠。慢传输和模型请求不能占满导航线程。 */
+typedef struct {
+    pthread_cond_t ready;
+    int limit, workers, busy, pending;
+    afe_job *head, *tail;
+} job_queue;
+
+static job_queue disk = { .ready = PTHREAD_COND_INITIALIZER, .limit = 4 };
+static job_queue navigation = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
+static job_queue models = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
+
+static pthread_once_t diag_once = PTHREAD_ONCE_INIT;
+static bool diagnostics;
+
+static void init_diagnostics(void) {
+    const char *v = getenv("AFE_DIAGNOSTICS");
+    diagnostics = v && !strcmp(v, "1");
+}
+
+bool afe_diagnostics(void) {
+    pthread_once(&diag_once, init_diagnostics);
+    return diagnostics;
+}
+
 static void *thread_main(void *arg) {
-    afe_job *j = arg;
-    j->work(j);
-    /* 结果先写完再加锁入队：界面线程取任务时也在这个锁上，所以一定看得到完整的结果 */
+    job_queue *q = arg;
     pthread_mutex_lock(&g_lock);
-    j->next = g_done;
-    g_done = j;
-    pthread_mutex_unlock(&g_lock);
+    for (;;) {
+        while (!q->head) pthread_cond_wait(&q->ready, &g_lock);
+        afe_job *j = q->head;
+        q->head = j->next;
+        if (!q->head) q->tail = NULL;
+        q->pending--;
+        q->busy++;
+        pthread_mutex_unlock(&g_lock);
+
+        /* 即使排队时被取消也交给 work，部分任务需要配对释放工作线程计数。 */
+        double start = afe_diagnostics() ? afe_now_ms() : 0;
+        j->work(j);
+        if (start) {
+            double end = afe_now_ms();
+            fprintf(stderr, "afe job=%d queue_ms=%.1f work_ms=%.1f cancelled=%d%s\n",
+                    j->kind, start - j->queued_at, end - start, afe_job_cancelled(j),
+                    end - j->queued_at >= 200 ? " slow" : "");
+        }
+
+        pthread_mutex_lock(&g_lock);
+        q->busy--;
+        j->next = g_done;
+        g_done = j;
+    }
     return NULL;
 }
 
-static afe_job *job_start(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title,
-                         bool allow_inline) {
+afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
     afe_job *j = calloc(1, sizeof *j);
-    if (!j) { fprintf(stderr, "afe: out of memory\n"); abort(); }
+    if (!j) return NULL;
     j->kind = kind;
     j->work = work;
     j->done = done;
     j->user = user;
+    j->queued_at = afe_diagnostics() ? afe_now_ms() : 0;
     snprintf(j->title, sizeof j->title, "%s", title ? title : "");
 
-    /* 先挂进 a->jobs 再起线程：线程可能抢在返回前就跑完，届时 poll 要能在链上找到它 */
-    j->app_next = a->jobs;
-    a->jobs = j;
-
-    pthread_attr_t attr;
-    pthread_attr_init(&attr);
-    pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
-    pthread_attr_setstacksize(&attr, WORKER_STACK);
-    pthread_t tid;
-    int rc = pthread_create(&tid, &attr, thread_main, j);
-    pthread_attr_destroy(&attr);
-    if (rc != 0) {
-        if (!allow_inline) {
-            /* 调用方说了不当场跑：从运行链上摘下来，把这个没跑过的任务放掉（user 还是调用方的）*/
-            for (afe_job **pp = &a->jobs; *pp; pp = &(*pp)->app_next)
-                if (*pp == j) { *pp = j->app_next; break; }
+    job_queue *q = kind == AFE_JOB_LOAD ? &navigation : kind == AFE_JOB_AI ? &models : &disk;
+    pthread_mutex_lock(&g_lock);
+    if (q->workers < q->limit && q->busy + q->pending >= q->workers) {
+        pthread_attr_t attr;
+        pthread_attr_init(&attr);
+        pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);
+        pthread_attr_setstacksize(&attr, WORKER_STACK);
+        pthread_t tid;
+        int rc = pthread_create(&tid, &attr, thread_main, q);
+        pthread_attr_destroy(&attr);
+        if (!rc) q->workers++;
+        else if (!q->workers) {
+            pthread_mutex_unlock(&g_lock);
             free(j);
             return NULL;
         }
-        /* 起不了线程（额度用完）：就在原地跑完，宁可不流畅也不能不做 */
-        fprintf(stderr, "afe: 起不了后台线程（%s），改在当前线程执行\n", strerror(rc));
-        thread_main(j);    /* 同样入队，等 poll 再交给 done */
     }
+    j->app_next = a->jobs;
+    a->jobs = j;
+    if (q->tail) q->tail->next = j;
+    else q->head = j;
+    q->tail = j;
+    q->pending++;
+    pthread_cond_signal(&q->ready);
+    pthread_mutex_unlock(&g_lock);
     return j;
-}
-
-afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
-    return job_start(a, kind, work, done, user, title, true);
-}
-
-afe_job *afe_job_run_async(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
-    return job_start(a, kind, work, done, user, title, false);
 }
 
 const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous) {
@@ -148,8 +186,6 @@ void afe_jobs_poll(cui_ctx *ui, afe_app *a) {
         free(j);
     }
 
-    /* 还有要盯着的任务才申请唤醒。启动类任务里子进程过了等待时间还没退出的，工作线程
-     * 会一直陪它到结束（可能很久），界面不用守着，空闲时照样睡眠 */
     double wake = next_wake(a);
     if (wake >= 0.0) cui_request_wakeup(ui, (float)wake);
 }

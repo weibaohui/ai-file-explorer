@@ -68,8 +68,6 @@ static void drag_begin(afe_app *a) {
 static bool sidebar_drop_one(afe_app *a, const char *path, int stats[3]) {
     char norm[AFE_PATH_MAX];
     afe_path_normalize(path, norm, sizeof norm);
-    /* 指向文件夹的替身也算文件夹（stat 会跟着替身走），点进去是一样的 */
-    if (!afe_op_is_dir(norm)) { stats[2]++; return false; }
     if (afe_sidebar_has(a, norm)) { stats[1]++; return false; }
     if (!afe_bookmarks_add(a, norm)) return false;      /* 满了 */
     stats[0]++;
@@ -91,25 +89,68 @@ static void sidebar_drop_done(afe_app *a, const int stats[3], bool changed) {
     afe_note(a, msg, tone);
 }
 
-void afe_sidebar_drop_paths(afe_app *a, const char *const *paths, int count) {
-    int stats[3] = {0, 0, 0};
-    bool changed = false;
-    for (int i = 0; i < count && paths && paths[i]; i++)
-        changed |= sidebar_drop_one(a, paths[i], stats);
-    sidebar_drop_done(a, stats, changed);
+/* 拖放结束时接管名字列表，访达传入的路径在当前帧内复制。 */
+typedef struct {
+    afe_app *a;
+    afe_name_list paths, folders;
+    char base[AFE_PATH_MAX];
+    uint64_t after_uid;
+    bool sidebar;
+    int skipped;
+} drop_req;
+
+static void drop_work(afe_job *j) {
+    drop_req *r = j->user;
+    for (int i = 0; i < r->paths.count && !afe_job_cancelled(j); i++) {
+        char full[AFE_PATH_MAX];
+        const char *name = r->paths.names[i];
+        if (r->base[0]) afe_path_join(full, sizeof full, r->base, name);
+        else afe_path_normalize(name, full, sizeof full);
+        if (!afe_op_is_dir(full)) { r->skipped++; continue; }
+        afe_names_add(&r->folders, full);
+        if (!r->sidebar && r->folders.count >= AFE_MAX_TABS) break;
+    }
 }
 
-/* 拖着的都是当前文件夹里的项目。其中是文件夹的各开一个新标签页：开在 after_tab 的右边，
- * after_tab < 0 就开在最后。标签页最多 8 个，所以最多看前 8 个文件夹 */
-static void tabs_drop_dragged(afe_app *a, int after_tab) {
-    char full[AFE_MAX_TABS][AFE_PATH_MAX];
-    const char *paths[AFE_MAX_TABS];
-    int n = 0;
-    for (int i = 0; i < a->drag.names.count && n < AFE_MAX_TABS; i++) {
-        afe_path_join(full[n], sizeof full[n], a->drag.src_dir, a->drag.names.names[i]);
-        if (afe_op_is_dir(full[n])) { paths[n] = full[n]; n++; }
+static void drop_free(drop_req *r) {
+    afe_names_free(&r->paths);
+    afe_names_free(&r->folders);
+    free(r);
+}
+
+static void drop_done(afe_job *j) {
+    drop_req *r = j->user;
+    if (!afe_job_cancelled(j)) {
+        if (r->sidebar) {
+            int stats[3] = {0, 0, r->skipped};
+            for (int i = 0; i < r->folders.count; i++)
+                sidebar_drop_one(r->a, r->folders.names[i], stats);
+            sidebar_drop_done(r->a, stats, stats[0] > 0);
+        } else {
+            afe_pane *p = afe_pane_by_uid(r->a, r->after_uid);
+            afe_tabs_drop(r->a, &r->folders, r->skipped, p ? afe_pane_index(r->a, p) : -1);
+        }
     }
-    afe_tabs_drop(a, paths, n, after_tab);
+    drop_free(r);
+}
+
+static void submit_drop(afe_app *a, bool sidebar, int hit, const char **paths, int n) {
+    drop_req *r = calloc(1, sizeof *r);
+    if (r) {
+        r->a = a;
+        r->sidebar = sidebar;
+        if (hit >= 0 && hit < a->browser.count) r->after_uid = a->browser.tabs[hit].uid;
+        if (paths) {
+            for (int i = 0; i < n; i++) afe_names_add(&r->paths, paths[i]);
+        } else {
+            snprintf(r->base, sizeof r->base, "%s", a->drag.src_dir);
+            r->paths = a->drag.names;
+            a->drag.names = (afe_name_list){0};
+        }
+        if (afe_job_run(a, AFE_JOB_LOAD, drop_work, drop_done, r, "正在检查拖入的文件夹")) return;
+        drop_free(r);
+    }
+    afe_note(a, "无法检查拖入的文件夹", CUI_TONE_DANGER);
 }
 
 void afe_drag_frame(cui_ctx *ui, afe_app *a) {
@@ -127,8 +168,8 @@ void afe_drag_frame(cui_ctx *ui, afe_app *a) {
             if (path) paths[n++] = path;
         }
         int hit = n ? afe_tab_strip_at(a, m) : AFE_TAB_STRIP_NONE;
-        if (n && in_rect(sidebar, m)) afe_sidebar_drop_paths(a, paths, n);
-        else if (hit != AFE_TAB_STRIP_NONE) afe_tabs_drop(a, paths, n, hit >= 0 ? hit : -1);
+        if (n && in_rect(sidebar, m)) submit_drop(a, true, -1, paths, n);
+        else if (hit != AFE_TAB_STRIP_NONE) submit_drop(a, false, hit, paths, n);
         return;
     }
 
@@ -146,19 +187,8 @@ void afe_drag_frame(cui_ctx *ui, afe_app *a) {
     if (cui_mouse_down(ui, CUI_MOUSE_LEFT)) return;
 
     /* 松手：鼠标在哪个落点上就放哪儿，否则什么也不做 */
-    if (a->drag.over_sidebar) {
-        char full[AFE_PATH_MAX];
-        int stats[3] = {0, 0, 0};
-        bool changed = false;
-        for (int i = 0; i < a->drag.names.count; i++) {
-            afe_path_join(full, sizeof full, a->drag.src_dir, a->drag.names.names[i]);
-            changed |= sidebar_drop_one(a, full, stats);
-        }
-        sidebar_drop_done(a, stats, changed);
-    } else if (a->drag.over_tabs) {
-        int hit = afe_tab_strip_at(a, m);
-        tabs_drop_dragged(a, hit >= 0 ? hit : -1);
-    }
+    if (a->drag.over_sidebar || a->drag.over_tabs)
+        submit_drop(a, a->drag.over_sidebar, afe_tab_strip_at(a, m), NULL, 0);
     drag_end(a);
 }
 

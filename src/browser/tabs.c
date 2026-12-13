@@ -3,7 +3,6 @@
 #endif
 
 #include "internal.h"
-#include "../ops.h"
 #include <sys/stat.h>
 
 afe_pane *afe_active(afe_app *a) { return &a->browser.tabs[a->browser.active]; }
@@ -34,7 +33,7 @@ void afe_open_start_tab(afe_app *a, const char *path) {
     int at = a->browser.count;
     a->browser.count++;
     a->browser.active = at;
-    afe_pane_create(a, &a->browser.tabs[at], path, NULL, false);
+    afe_pane_create(a, &a->browser.tabs[at], path, NULL, false, true);
     a->browser.session_dirty = true;
 }
 
@@ -60,7 +59,7 @@ static int tab_insert(afe_app *a, const char *path, int at, afe_name_list *selec
     a->browser.count++;
     if (a->browser.active >= at) a->browser.active++;
     a->browser.active = at;
-    afe_pane_create(a, &a->browser.tabs[at], path, select, show_hidden);
+    afe_pane_create(a, &a->browser.tabs[at], path, select, show_hidden, false);
     afe_tabs_retitle(a);
     a->browser.session_dirty = true;
     return at;
@@ -182,12 +181,11 @@ void afe_switch_tab(afe_app *a, int index) {
     a->browser.active = index;
 }
 
-void afe_tabs_drop(afe_app *a, const char *const *paths, int count, int after_tab) {
+void afe_tabs_drop(afe_app *a, const afe_name_list *folders, int skipped, int after_tab) {
     int at = after_tab >= 0 && after_tab < a->browser.count ? after_tab + 1 : a->browser.count;
-    int opened = 0, skipped = 0;
-    for (int i = 0; i < count && paths && paths[i]; i++) {
-        if (!afe_op_is_dir(paths[i])) { skipped++; continue; }
-        if (afe_tab_insert(a, paths[i], at) < 0) break;
+    int opened = 0;
+    for (int i = 0; i < folders->count; i++) {
+        if (afe_tab_insert(a, folders->names[i], at) < 0) break;
         at++;
         opened++;
     }

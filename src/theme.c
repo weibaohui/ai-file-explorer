@@ -156,7 +156,7 @@ void afe_theme_palette_load(afe_app *a) {
 static bool save_palette(const afe_app *a, int changed_preset, bool changed_dark, const char *value) {
     char path[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     afe_user_data_file("AFE_PALETTE_FILE", "theme-colors.conf", path, sizeof path);
-    FILE *fp = afe_user_data_begin_private(path, tmp, sizeof tmp);
+    FILE *fp = afe_user_data_begin(path, tmp, sizeof tmp);
     if (!fp) return false;
     fprintf(fp, "# FileExplorer 自定义配色，每个颜色角色占六位 RGB，------ 表示沿用预设\n");
     for (int preset = 0; preset < AFE_THEME_PRESET_COUNT; preset++) {

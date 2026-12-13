@@ -86,9 +86,6 @@ void afe_drag_frame(cui_ctx *ui, afe_app *a);
 void afe_drag_overlay(cui_ctx *ui, afe_app *a);
 bool afe_dragging(const afe_app *a);
 void afe_drag_cancel(afe_app *a);
-/* 把一组路径里是文件夹的加进侧栏，并提示哪些没加上（拖放的两个来源共用）*/
-void afe_sidebar_drop_paths(afe_app *a, const char *const *paths, int count);
-
 /* 输入是否空闲：没有对话框、没有右键菜单——手动命中测试只在这时有效 */
 bool afe_input_free(cui_ctx *ui, afe_app *a);
 bool afe_any_dialog(const afe_app *a);   /* 有没有对话框开着 */

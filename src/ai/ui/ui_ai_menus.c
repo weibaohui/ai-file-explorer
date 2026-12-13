@@ -32,10 +32,10 @@ static void build_pack_menu_summary(const afe_ai *ai, int pack_idx, char *out, s
     out[0] = '\0';
     size_t pos = 0;
     int shown = 0;
-    for (int i = 0; i < ai->skill_n; i++) {
-        if (ai->skills[i].pack_idx != pack_idx) continue;
+    for (int i = 0; i < ai->catalog.skill_n; i++) {
+        if (ai->catalog.skills[i].pack_idx != pack_idx) continue;
         const char *prefix = shown == 0 ? "包含菜单：" : "、";
-        int n = snprintf(out + pos, cap - pos, "%s%s", prefix, ai->skills[i].name);
+        int n = snprintf(out + pos, cap - pos, "%s%s", prefix, ai->catalog.skills[i].name);
         if (n < 0 || (size_t)n >= cap - pos) break;
         pos += (size_t)n;
         shown++;
@@ -63,21 +63,15 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
             afe_reveal_path(a, dir);
         }
         if (cui_button(ui, "重新扫描", .icon = CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM)) {
-            afe_skills_rescan(a);
-            int standalone = 0;
-            for (int i = 0; i < ai->skill_n; i++)
-                if (ai->skills[i].pack_idx < 0) standalone++;
-            char msg[128];
-            snprintf(msg, sizeof msg, "已识别 %d 个技能包，%d 个独立技能", ai->pack_n, standalone);
-            afe_note(a, msg, CUI_TONE_SUCCESS);
+            afe_skills_refresh(a, true);
         }
     }
 
     int standalone_n = 0;
-    for (int i = 0; i < ai->skill_n; i++)
-        if (ai->skills[i].pack_idx < 0) standalone_n++;
+    for (int i = 0; i < ai->catalog.skill_n; i++)
+        if (ai->catalog.skills[i].pack_idx < 0) standalone_n++;
 
-    if (ai->pack_n == 0 && standalone_n == 0) {
+    if (ai->catalog.pack_n == 0 && standalone_n == 0) {
         cui_box(ui, .width = CUI_FILL, .pad = 12, .gap = 4, .radius = 6,
                 .bg = cui_color_of(ui, CUI_COLOR_SURFACE),
                 .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE) {
@@ -89,10 +83,10 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
         return;
     }
 
-    if (ai->pack_n > 0) {
+    if (ai->catalog.pack_n > 0) {
         cui_box(ui, .height = CUI_PX(4));
-        for (int i = 0; i < ai->pack_n; i++) {
-            afe_ai_pack *pk = &ai->packs[i];
+        for (int i = 0; i < ai->catalog.pack_n; i++) {
+            afe_ai_pack *pk = &ai->catalog.packs[i];
             cui_push_id_int(ui, i);
             cui_box(ui, .width = CUI_FILL, .pad = 10, .gap = 4, .radius = 6,
                     .bg = cui_color_of(ui, CUI_COLOR_SURFACE),
@@ -138,9 +132,9 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
     if (standalone_n > 0) {
         cui_box(ui, .height = CUI_PX(6));
         cui_text(ui, "独立技能（直接放在扩展目录下的单技能）", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-        for (int i = 0; i < ai->skill_n; i++) {
-            if (ai->skills[i].pack_idx >= 0) continue;
-            afe_ai_skill *sk = &ai->skills[i];
+        for (int i = 0; i < ai->catalog.skill_n; i++) {
+            if (ai->catalog.skills[i].pack_idx >= 0) continue;
+            afe_ai_skill *sk = &ai->catalog.skills[i];
             cui_push_id_int(ui, 1000 + i);
             cui_box(ui, .width = CUI_FILL, .pad = 8, .radius = 6,
                     .bg = cui_color_of(ui, CUI_COLOR_SURFACE),

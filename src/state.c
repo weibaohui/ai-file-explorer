@@ -4,6 +4,7 @@
 #endif
 
 #include "afe.h"
+#include "monotonic.h"
 #include "ai/ai.h"
 
 #include <stdio.h>
@@ -16,8 +17,6 @@ void afe_app_init(afe_app *a, const char *start_path) {
     memset(a, 0, sizeof *a);
     char start[AFE_PATH_MAX];
     afe_path_normalize(start_path && *start_path ? start_path : getenv("HOME"), start, sizeof start);
-    struct stat st;
-    if (stat(start, &st) != 0 || !S_ISDIR(st.st_mode)) snprintf(start, sizeof start, "/");
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
@@ -46,6 +45,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 }
 
 void afe_app_free(afe_app *a) {
+    afe_job_detach(&a->dialogs.goto_job);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
     afe_session_flush(a);            /* 退出之前把开着的标签页记下来 */
     for (int i = 0; i < a->browser.count; i++) afe_pane_free(&a->browser.tabs[i]);
@@ -120,18 +120,25 @@ void afe_volume_eject(afe_app *a, const char *path) {
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在推出 %s", r->label);
     a->sidebar.volume_eject_job = afe_job_run(a, AFE_JOB_LOAD, eject_work, eject_done, r, title);
+    if (!a->sidebar.volume_eject_job) { free(r); afe_note(a, "无法启动推出任务", CUI_TONE_DANGER); return; }
     a->sidebar.volume_ejecting = true;
 }
 
 void afe_open_item(afe_app *a, int item) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (item < 0 || item >= p->dir.count) return;
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
-    afe_open_path(a, full);
+    if (p->dir.items[item].is_dir) { afe_go(a, full, true); return; }
+    char ext[40];
+    const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
+    const char *path = full;
+    afe_open_with(a, rule, &path, 1);
 }
 
 void afe_open_selected(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) return;
     if (p->sel.count == 1) { afe_open_item(a, p->sel.cursor); return; }
@@ -172,7 +179,7 @@ void afe_open_selected(afe_app *a) {
         afe_open_with(a, apps[i], list, n);
     }
     for (int k = 0; k < nd; k++) {
-        if (k == 0) afe_open_path(a, dirs[k]);
+        if (k == 0) afe_go(a, dirs[k], true);
         else if (afe_tab_insert(a, dirs[k], a->browser.active + k) < 0) break;
     }
     if (skipped) {
@@ -182,51 +189,53 @@ void afe_open_selected(afe_app *a) {
     }
 }
 
-void afe_open_path(afe_app *a, const char *path) {
-    struct stat st;
-    if (stat(path, &st) == 0 && S_ISDIR(st.st_mode)) { afe_go(a, path, true); return; }
-    /* 文件：这种扩展名设过打开方式（设置里 open.<扩展名>）就用那个应用，没设过交给系统默认的 */
-    char ext[40];
-    const char *rule = afe_open_ext(afe_path_last(path), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
-    afe_open_with(a, rule, &path, 1);
-}
-
 /* ------------------------------------------------------------------ */
 /* 文件操作入口                                                        */
 /* ------------------------------------------------------------------ */
 
 void afe_new_folder(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     snprintf(a->dialogs.text, sizeof a->dialogs.text, "未命名文件夹");
     a->dialogs.new_folder = true;
 }
 
 void afe_new_file(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     snprintf(a->dialogs.text, sizeof a->dialogs.text, "未命名.txt");
     a->dialogs.new_file = true;
 }
 
 void afe_goto_open(afe_app *a) {
+    afe_job_detach(&a->dialogs.goto_job);
     a->dialogs.goto_text[0] = 0;
     a->dialogs.goto_err[0] = 0;
     a->dialogs.goto_open = true;
 }
 
-/* 「前往文件夹」里回车：先看这个路径在不在，有问题就写在对话框里、不关 */
-void afe_goto_submit(afe_app *a) {
+typedef struct {
+    afe_app *a;
     char path[AFE_PATH_MAX];
-    a->dialogs.goto_err[0] = 0;
-    if (!afe_path_resolve(afe_active(a)->dir.path, a->dialogs.goto_text, path, sizeof path)) {
-        snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "请输入一个路径");
-        return;
-    }
+    int error;
+    mode_t mode;
+} goto_req;
+
+static void goto_work(afe_job *j) {
+    goto_req *r = j->user;
     struct stat st;
-    if (stat(path, &st) != 0) {
-        if (errno == ENOENT || errno == ENOTDIR) snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "找不到这个路径：%s", path);
-        else snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "打不开这个路径（%s）：%s", strerror(errno), path);
+    if (afe_job_cancelled(j)) return;
+    if (stat(r->path, &st)) r->error = errno;
+    else r->mode = st.st_mode;
+}
+
+static void goto_apply(afe_app *a, const goto_req *r) {
+    const char *path = r->path;
+    if (r->error) {
+        if (r->error == ENOENT || r->error == ENOTDIR) snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "找不到这个路径：%s", path);
+        else snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "打不开这个路径（%s）：%s", strerror(r->error), path);
         return;
     }
-    bool dir = S_ISDIR(st.st_mode);
-    if (!dir && !S_ISREG(st.st_mode)) {
+    bool dir = S_ISDIR(r->mode);
+    if (!dir && !S_ISREG(r->mode)) {
         snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "它不是文件夹，也不是文件：%s", path);
         return;
     }
@@ -245,7 +254,37 @@ void afe_goto_submit(afe_app *a) {
     afe_defer_tab_open(a, parent, afe_path_last(path));
 }
 
+static void goto_done(afe_job *j) {
+    goto_req *r = j->user;
+    afe_app *a = r->a;
+    if (a->dialogs.goto_job == j) {
+        a->dialogs.goto_job = NULL;
+        if (a->dialogs.goto_open && !afe_job_cancelled(j)) goto_apply(a, r);
+    }
+    free(r);
+}
+
+void afe_goto_submit(afe_app *a) {
+    afe_job_detach(&a->dialogs.goto_job);
+    a->dialogs.goto_err[0] = 0;
+    goto_req *r = calloc(1, sizeof *r);
+    if (r && !afe_path_resolve(afe_active(a)->dir.path, a->dialogs.goto_text, r->path, sizeof r->path)) {
+        snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "请输入一个路径");
+        free(r);
+        return;
+    }
+    if (r) {
+        r->a = a;
+        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_LOAD, goto_work, goto_done, r, "正在检查路径");
+    }
+    if (!a->dialogs.goto_job) {
+        free(r);
+        snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "无法启动路径检查");
+    }
+}
+
 void afe_rename(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count != 1 || p->sel.cursor < 0) {
         afe_note(a, "先选中一个项目再重命名", CUI_TONE_WARNING);
@@ -257,6 +296,7 @@ void afe_rename(afe_app *a) {
 }
 
 void afe_trash(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
     a->dialogs.trash = true;
@@ -433,6 +473,7 @@ void afe_note(afe_app *a, const char *msg, cui_tone tone) {
 /* ------------------------------------------------------------------ */
 
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
+    const double start = afe_diagnostics() ? afe_now_ms() : 0;
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
@@ -470,4 +511,8 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     afe_quicklook_frame(ui, a);                    /* 快速预览的面板（ui_quicklook.c）*/
     afe_ui_note(ui, a);
     afe_session_flush(a);                        /* 这一帧里开着的标签页变了的话，现在存盘 */
+    if (start) {
+        double elapsed = afe_now_ms() - start;
+        if (elapsed >= 50) fprintf(stderr, "afe slow ui_ms=%.1f\n", elapsed);
+    }
 }

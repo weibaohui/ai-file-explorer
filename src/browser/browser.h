@@ -31,19 +31,20 @@ void afe_pane_leave_volume(afe_app *a, int index);
 void afe_pane_create_async(afe_app *a, afe_pane *p, const char *path);
 void afe_pane_free(afe_pane *p);
 
+/* 读目录时界面只显示占位内容，禁止对旧快照执行文件操作。 */
+bool afe_directory_ready(afe_app *a);
 void afe_go(afe_app *a, const char *path, bool push_history);
 void afe_back(afe_app *a);
 void afe_forward(afe_app *a);
 void afe_up(afe_app *a);
 void afe_reload(afe_app *a);
 void afe_open_item(afe_app *a, int item);
-void afe_open_path(afe_app *a, const char *path);
 void afe_open_selected(afe_app *a);      /* 「打开」：只选了一项就打开它，选了几项就都打开 */
 void afe_defer_open_selected(afe_app *a); /* 同上，留到下一帧开头（在菜单里选的）*/
 
 /* 刷新一个页签。select 为 NULL 时尽量保住原来的选中项；不为 NULL 时读完后改选这些名字
  * （函数接管数组，调用后别再用）*/
-void afe_pane_reload(afe_app *a, afe_pane *p, int index, afe_name_list *select);
+void afe_pane_reload(afe_app *a, afe_pane *p, afe_name_list *select);
 void afe_reload_select(afe_app *a, const char *name);       /* 刷新当前页签并选中这个名字 */
 void afe_pane_reload_uid(afe_app *a, uint64_t uid);         /* 后台任务做完后同步现场 */
 /* 同一路径可打开多次，返回标签栏里第一个匹配项。 */
@@ -96,7 +97,7 @@ void afe_set_tab_locked(afe_app *a, int index, bool locked);
 void afe_set_tab_color(afe_app *a, int index, int color);   /* 0..AFE_TAB_COLORS */
 /* 把一组文件夹各开成一个新标签页（拖到标签栏上的落下处）。after_tab >= 0：开在它右边，
  * -1：开在最后。不是文件夹的跳过，开满了就停，最后提示一声 */
-void afe_tabs_drop(afe_app *a, const char *const *paths, int count, int after_tab);
+void afe_tabs_drop(afe_app *a, const afe_name_list *folders, int skipped, int after_tab);
 /* 只重建视图索引（排序/过滤/隐藏项变了但目录没变时用） */
 void afe_refresh_view(afe_app *a);
 
@@ -104,6 +105,7 @@ void afe_tab_open(afe_app *a, const char *path, const char *select_name);   /* s
 
 /* 文件夹的自动刷新（watch.c）：盯住每个页签的目录，别的程序增删改了里面的东西就重扫。
  * update 每帧调：页签集合变了重建监听流；tick 每帧调：监听报过变动的页签重扫一遍 */
+void afe_watch_resolve(const char *path, char *out, size_t cap);
 void afe_watch_update(afe_app *a);
 void afe_watch_tick(afe_app *a);
 void afe_watch_release(afe_app *a);                      /* 退出时停掉监听（afe_app_free）*/

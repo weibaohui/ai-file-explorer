@@ -180,6 +180,7 @@ static bool maybe_text(uint8_t kind, const char *ext) {
 static void ql_done(afe_job *j);
 
 static void ql_work(afe_job *j) {
+    if (afe_job_cancelled(j)) return;
     afe_ql_req *r = j->user;
     r->type = AFE_QL_INFO;
     struct stat st;
@@ -314,6 +315,7 @@ static void ql_show(afe_app *a, const afe_pane *p, int item) {
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在预览 %s", name);
     q->job = afe_job_run(a, AFE_JOB_QUICKLOOK, ql_work, ql_done, r, title);
+    if (!q->job) { req_free(r); q->loading = false; q->mode = AFE_QL_FAILED; }
 }
 
 void afe_quicklook_toggle(afe_app *a) {
@@ -481,7 +483,7 @@ void afe_quicklook_trash(afe_app *a) {
         }
         keep.last_row = row;
     }
-    afe_pane_reload(a, p, a->browser.active, &keep);
+    afe_pane_reload(a, p, &keep);
     q->resync = true;
     ql_resync(a);
 }
@@ -546,6 +548,7 @@ void afe_quicklook_page(afe_app *a, int page) {
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在渲染 %s 第 %d 页", q->name, page);
     q->job = afe_job_run(a, AFE_JOB_QUICKLOOK, ql_work, ql_done, r, title);
+    if (!q->job) { req_free(r); q->page_loading = false; return; }
     q->want_page = page;
     q->page_loading = true;
 }

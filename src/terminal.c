@@ -24,6 +24,7 @@
 
 #include <errno.h>
 #include <poll.h>
+#include <dispatch/dispatch.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -103,7 +104,7 @@ void afe_terminal_scan(afe_app *a) {
     if (!s) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     s->a = a;
     a->terminal.scanning = true;
-    afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, s, "检测终端");
+    if (!afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, s, "检测终端")) { a->terminal.scanning = false; free(s); }
 }
 
 /* ------------------------------------------------------------------ */
@@ -193,6 +194,7 @@ typedef struct afe_launch {
     int spawn_err;                 /* posix_spawnp 的错误码，0 表示启动起来了 */
     int missing;                   /* status 为 -4 时：afe_terminals 里的序号 */
     char output[512];              /* 它写到输出上的头一段 */
+    bool terminal;
     char *args[62];                /* afe_launch_argv 给的参数表（每个都是拷贝，launch_done 里放掉）；args[0] 为 NULL 时走上面的 command */
 } afe_launch;
 
@@ -200,6 +202,30 @@ static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
+}
+
+/* 长驻程序改由系统事件收尾，避免 waitpid 长期占用有限的工作线程。 */
+static void reap_later(pid_t pid, int fd) {
+    dispatch_queue_t queue = dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0);
+    dispatch_source_t child = dispatch_source_create(DISPATCH_SOURCE_TYPE_PROC, pid, DISPATCH_PROC_EXIT, queue);
+    dispatch_source_set_event_handler(child, ^{
+        while (waitpid(pid, NULL, 0) < 0 && errno == EINTR) {}
+        dispatch_source_cancel(child);
+        dispatch_release(child);
+    });
+    dispatch_resume(child);
+    if (fd < 0) return;
+    dispatch_source_t pipe_source = dispatch_source_create(DISPATCH_SOURCE_TYPE_READ, fd, 0, queue);
+    dispatch_source_set_event_handler(pipe_source, ^{
+        char buf[4096];
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n == 0 || (n < 0 && errno != EINTR && errno != EAGAIN)) {
+            dispatch_source_cancel(pipe_source);
+            dispatch_release(pipe_source);
+        }
+    });
+    dispatch_source_set_cancel_handler(pipe_source, ^{ close(fd); });
+    dispatch_resume(pipe_source);
 }
 
 static void launch_work(afe_job *j) {
@@ -210,7 +236,10 @@ static void launch_work(afe_job *j) {
     if (l->args[0]) {
         for (argc = 0; l->args[argc]; argc++) argv[argc] = l->args[argc];
     } else {
-        argc = split_command(l->command, l->path, argv, 64, buf, sizeof buf);
+        char parent[AFE_PATH_MAX];
+        const char *path = l->path;
+        if (l->terminal && !afe_op_is_dir(path) && afe_path_parent(path, parent, sizeof parent)) path = parent;
+        argc = split_command(l->command, path, argv, 64, buf, sizeof buf);
     }
     if (argc <= 0) { l->status = -2; return; }
     snprintf(l->prog, sizeof l->prog, "%s", argv[0]);
@@ -244,12 +273,12 @@ static void launch_work(afe_job *j) {
 
     /* 等它退出。管道要一直读到完为止：读到一半不读了，写得多的程序会卡在写上 */
     size_t n = 0;
-    bool eof = false, foreground = false;
+    bool eof = false;
     double deadline = now_ms() + LAUNCH_WAIT_MS;
     for (;;) {
         if (piped && !eof) {
             struct pollfd pf = { fds[0], POLLIN, 0 };
-            if (poll(&pf, 1, foreground ? -1 : 20) > 0) {
+            if (poll(&pf, 1, 20) > 0) {
                 char scratch[4096];             /* output 装满以后读到这儿丢掉 */
                 char *dst = n < sizeof l->output - 1 ? l->output + n : scratch;
                 size_t room = dst == scratch ? sizeof scratch : sizeof l->output - 1 - n;
@@ -257,19 +286,18 @@ static void launch_work(afe_job *j) {
                 if (r <= 0) eof = true;
                 else if (dst != scratch) n += (size_t)r;
             }
-        } else if (!foreground) {
+        } else {
             usleep(20 * 1000);
         }
-        if (!foreground && now_ms() > deadline) {
-            /* 还没退出：它是在前台跑的程序，结果不用等了，告诉界面别再守着 */
-            foreground = true;
+        if (now_ms() > deadline) {
             afe_job_unwatch(j);
+            reap_later(pid, piped ? fds[0] : -1);
+            return;
         }
         int st = 0;
-        pid_t r = waitpid(pid, &st, foreground && (!piped || eof) ? 0 : WNOHANG);
+        pid_t r = waitpid(pid, &st, WNOHANG);
         if (r == pid) {
-            /* 等过头的，退出码说明不了成功没有，按成功算 */
-            l->status = foreground ? 0 : (WIFEXITED(st) ? WEXITSTATUS(st) : -1);
+            l->status = WIFEXITED(st) ? WEXITSTATUS(st) : -1;
             break;
         }
         if (r < 0 && errno != EINTR) { l->status = -1; break; }
@@ -298,6 +326,11 @@ static void first_line(char *out, size_t cap, const char *s) {
     out[n] = 0;
 }
 
+static void launch_free(afe_launch *l) {
+    for (int i = 0; i < 62 && l->args[i]; i++) free(l->args[i]);
+    free(l);
+}
+
 static void launch_done(afe_job *j) {
     afe_launch *l = j->user;
     afe_app *a = l->a;
@@ -323,11 +356,17 @@ static void launch_done(afe_job *j) {
             afe_note(a, msg, CUI_TONE_DANGER);
         }
     }
-    for (int i = 0; i < 62 && l->args[i]; i++) free(l->args[i]);
-    free(l);
+    launch_free(l);
 }
 
-void afe_launch_command(afe_app *a, const char *command, const char *path,
+static void launch_submit(afe_app *a, afe_launch *l) {
+    if (!afe_job_run(a, AFE_JOB_LAUNCH, launch_work, launch_done, l, l->what)) {
+        afe_note(a, "无法启动后台命令", CUI_TONE_DANGER);
+        launch_free(l);
+    }
+}
+
+static void launch_command(afe_app *a, const char *command, const char *path, bool terminal,
                         const char *what, const char *hint, bool success_msg) {
     if (!command || !path || !afe_command_check(command, NULL, 0)) {
         afe_note(a, "命令是空的，或者引号没有成对", CUI_TONE_DANGER);
@@ -340,12 +379,18 @@ void afe_launch_command(afe_app *a, const char *command, const char *path,
     afe_launch *l = calloc(1, sizeof *l);
     if (!l) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     l->a = a;
+    l->terminal = terminal;
     snprintf(l->command, sizeof l->command, "%s", command);
     snprintf(l->path, sizeof l->path, "%s", path);
     l->what = what ? what : "启动程序";
     l->hint = hint;
     l->success_msg = success_msg;
-    afe_job_run(a, AFE_JOB_LAUNCH, launch_work, launch_done, l, l->what);
+    launch_submit(a, l);
+}
+
+void afe_launch_command(afe_app *a, const char *command, const char *path,
+                        const char *what, const char *hint, bool success_msg) {
+    launch_command(a, command, path, false, what, hint, success_msg);
 }
 
 void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *what,
@@ -383,15 +428,11 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
         free(l);
         return;
     }
-    afe_job_run(a, AFE_JOB_LAUNCH, launch_work, launch_done, l, l->what);
+    launch_submit(a, l);
 }
 
 void afe_terminal_open(afe_app *a, const char *path) {
     if (!path) return;
-    /* 给的是文件就在它所在的文件夹里开 */
-    char dir[AFE_PATH_MAX];
-    if (afe_op_is_dir(path)) snprintf(dir, sizeof dir, "%s", path);
-    else if (!afe_path_parent(path, dir, sizeof dir)) return;
-    afe_launch_command(a, afe_terminal_command(a), dir, "打开终端",
+    launch_command(a, afe_terminal_command(a), path, true, "打开终端",
                        "。这个终端打不开的话，按 " K_CMD ", 打开设置换一个", false);
 }

@@ -3,10 +3,9 @@
 #endif
 
 #include "internal.h"
-#include <sys/stat.h>
 
 /* ------------------------------------------------------------------ */
-/* 读目录：小目录当场读完，大目录转后台线程                            */
+/* 读目录：读取和排序全部放在后台线程                            */
 /* ------------------------------------------------------------------ */
 
 void afe_pane_refresh_title(afe_pane *p, int index) {
@@ -31,9 +30,16 @@ static void load_notes(afe_app *a, const afe_pane *p) {
     }
 }
 
+typedef enum {
+    LOAD_CURRENT, LOAD_START, LOAD_NAVIGATE, LOAD_HISTORY, LOAD_ROOT
+} load_mode;
+
 typedef struct afe_load_req {
     afe_app *a;
     uint64_t pane_uid, gen;        /* 结果属于哪个页签的哪一次读取 */
+    char watch_path[AFE_PATH_MAX];
+    load_mode mode;
+    int history_pos;
     afe_dir dir;                   /* 工作线程填好的目录 */
     afe_sort_key sort;  bool desc; /* 发起时的视图参数：等的时候用户可能改了排序或过滤 */
     char query[128];  bool show_hidden;
@@ -44,13 +50,14 @@ typedef struct afe_load_req {
 
 static void load_work(afe_job *j) {
     afe_load_req *r = j->user;
+    if (!afe_job_cancelled(j)) afe_watch_resolve(r->dir.path, r->watch_path, sizeof r->watch_path);
     if (afe_dir_load_cancelable(&r->dir, r->dir.path, -1.0, &j->cancel) == AFE_LOAD_OK)
         afe_dir_rebuild_cancelable(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter, &j->cancel);
 }
 
 static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
 
-/* 不论同步或后台读取，都要完成相同的状态切换。新目录可能已取代尚未返回的旧请求。 */
+/* 新目录可能已取代尚未返回的旧请求。 */
 static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *select, bool rebuild) {
     p->loading = false;
     afe_selection_reset(p);
@@ -61,6 +68,9 @@ static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *selec
     load_notes(a, p);
 }
 
+static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+                       load_mode mode);
+
 static void load_done(afe_job *j) {
     afe_load_req *r = j->user;
     afe_app *a = r->a;
@@ -70,7 +80,29 @@ static void load_done(afe_job *j) {
         p->load_job = NULL;
         p->loading = false;
     }
-    if (current && !afe_job_cancelled(j)) {
+    if (current && !afe_job_cancelled(j) && r->mode == LOAD_START && r->dir.err && strcmp(r->dir.path, "/")) {
+        load_async(a, p, "/", NULL, LOAD_ROOT);
+    } else if (current && !afe_job_cancelled(j) && r->dir.err && p->dir.loaded &&
+               (r->mode == LOAD_NAVIGATE || r->mode == LOAD_HISTORY)) {
+        char msg[AFE_PATH_MAX + 64];
+        snprintf(msg, sizeof msg, "无法打开 %s：%s", r->dir.path, strerror(r->dir.err));
+        afe_note(a, msg, CUI_TONE_WARNING);
+    } else if (current && !afe_job_cancelled(j)) {
+        bool moved = strcmp(p->dir.path, r->dir.path) != 0;
+        if (moved) {
+            p->view = afe_folder_view_get(a, r->dir.path);
+            p->filter = (afe_filter){0};
+            p->filter_revision++;
+            p->watch_dirty = false;
+            a->browser.session_dirty = true;
+        }
+        if (r->mode == LOAD_ROOT) {
+            p->hist_n = 0;
+            p->hist_pos = -1;
+        }
+        if (r->mode == LOAD_HISTORY) p->hist_pos = r->history_pos;
+        if (r->mode == LOAD_NAVIGATE || r->mode == LOAD_ROOT) afe_hist_push(p, r->dir.path);
+        snprintf(p->watch_path, sizeof p->watch_path, "%s", r->watch_path);
         afe_dir_free(&p->dir);
         p->dir = r->dir;
         memset(&r->dir, 0, sizeof r->dir);         /* 目录的所有权交给了页签 */
@@ -84,51 +116,46 @@ static void load_done(afe_job *j) {
     free(r);
 }
 
-/* 同步读取超了预算：页签先清空，目录交给后台线程从头读，读完再回来装上 */
-static void load_async(afe_app *a, afe_pane *p, afe_name_list *select) {
+/* 保留旧目录到结果提交，失败时用户仍可操作原目录。 */
+static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+                       load_mode mode) {
+    afe_job_detach(&p->load_job);
+    p->load_gen++;
+    afe_thumb_queue_clear(a);
     afe_load_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
     r->a = a;
     r->pane_uid = p->uid;
     r->gen = p->load_gen;
-    snprintf(r->dir.path, sizeof r->dir.path, "%s", p->dir.path);
+    snprintf(r->dir.path, sizeof r->dir.path, "%s", path);
+    r->mode = mode;
+    r->history_pos = p->hist_pos;
     r->sort = p->sort;
     r->desc = p->sort_desc;
     r->show_hidden = p->show_hidden;
-    r->filter = p->filter;
-    r->filter_revision = p->filter_revision;
+    bool moved = strcmp(path, p->dir.path) != 0;
+    if (!moved) r->filter = p->filter;
+    r->filter_revision = p->filter_revision + moved;
     snprintf(r->query, sizeof r->query, "%s", p->query);
     if (select) r->select = *select;              /* 名单的内存从这里起归读取流程所有 */
 
-    p->loading = true;
-    afe_selection_reset(p);
-    char title[AFE_NAME_MAX + 32];
-    snprintf(title, sizeof title, "正在读取 %s", afe_path_last(p->dir.path));
-    p->load_job = afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
-}
-
-/* 读一个目录进页签。select 为 NULL 时清空选中项（去别的地方）；
- * 不为 NULL 时读完按名字恢复或改选（留在原地刷新），内存由本函数接管 */
-static void pane_load(afe_app *a, afe_pane *p, const char *path, int index, afe_name_list *select) {
-    bool moved = strcmp(p->dir.path, path) != 0;  /* 换了文件夹：开着的标签页要重新存盘 */
-    if (moved) {
-        p->view = afe_folder_view_get(a, path);
-        p->filter = (afe_filter){0};
-        p->filter_revision++;
-    }
-    afe_job_detach(&p->load_job);
     p->ctx_row = -1;
     p->scroll_to_cursor = false;
-    p->load_gen++;
-    afe_thumb_queue_clear(a);                     /* 换了文件夹：排着还没解的缩略图不要了 */
-    afe_load_status st = afe_dir_load(&p->dir, path, AFE_SYNC_BUDGET_MS);
-    if (st == AFE_LOAD_SLOW) load_async(a, p, select);
-    else finish_load(a, p, index, select, true);
-    a->browser.session_dirty |= moved;
+    p->loading = true;
+    char title[AFE_NAME_MAX + 32];
+    snprintf(title, sizeof title, "正在读取 %s", afe_path_last(path));
+    p->load_job = afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
+    if (!p->load_job) {
+        p->loading = false;
+        afe_names_free(&r->select);
+        free(r);
+        afe_note(a, "无法启动目录读取任务", CUI_TONE_DANGER);
+    }
 }
 
 static void afe_pane_init(afe_pane *p, const char *path, int index) {
     memset(p, 0, sizeof *p);
+    p->hist_pos = -1;
     p->sort = AFE_SORT_NAME;
     p->view = AFE_VIEW_LIST;
     p->ctx_row = -1;
@@ -154,7 +181,7 @@ void afe_pane_free(afe_pane *p) {
 
 /* 照片视图的尺寸数组按条目数分配（读目录后调；里面的值从 0 起，后台扫出来再填） */
 static void photo_dims_alloc(afe_pane *p) {
-    if (p->photo_dims_n == p->dir.count) return;
+    /* 即使项目数没变，排序和文件身份也可能已经变化。 */
     free(p->photo_w);
     free(p->photo_h);
     p->photo_w = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_w) : NULL;
@@ -163,56 +190,57 @@ static void photo_dims_alloc(afe_pane *p) {
 }
 
 /* 新建一个页签：发一个稳定身份，读入目录，压入历史。select：读完要选中的名字（可以为 NULL） */
-void afe_pane_create(afe_app *a, afe_pane *p, const char *path, afe_name_list *select, bool show_hidden) {
+void afe_pane_create(afe_app *a, afe_pane *p, const char *path, afe_name_list *select, bool show_hidden, bool fallback) {
     int index = afe_pane_index(a, p);
     afe_pane_init(p, path, index);
     p->view = afe_folder_view_get(a, path);
     p->uid = ++a->browser.next_uid;
     p->show_hidden = show_hidden;
-    pane_load(a, p, p->dir.path, index, select);
+    load_async(a, p, p->dir.path, select, fallback ? LOAD_START : LOAD_CURRENT);
     afe_hist_push(p, p->dir.path);
 }
 
 void afe_pane_create_async(afe_app *a, afe_pane *p, const char *path) {
-    afe_pane_init(p, path, afe_pane_index(a, p));
-    p->view = afe_folder_view_get(a, path);
-    p->uid = ++a->browser.next_uid;
-    p->load_gen++;
-    load_async(a, p, NULL);                     /* 页签先写着"正在读取" */
-    afe_hist_push(p, p->dir.path);
+    afe_pane_create(a, p, path, NULL, false, false);
 }
 
 /* ------------------------------------------------------------------ */
 /* 导航                                                                */
 /* ------------------------------------------------------------------ */
 
+bool afe_directory_ready(afe_app *a) {
+    if (!afe_active(a)->loading) return true;
+    afe_note(a, "正在读取文件夹，请稍后再操作", CUI_TONE_WARNING);
+    return false;
+}
+
 void afe_go(afe_app *a, const char *path, bool push_history) {
     afe_pane *p = afe_active(a);
     char norm[AFE_PATH_MAX];
     afe_path_normalize(path, norm, sizeof norm);
-    struct stat st;
-    if (stat(norm, &st) != 0 || !S_ISDIR(st.st_mode)) {
-        char msg[AFE_PATH_MAX + 64];
-        snprintf(msg, sizeof msg, "不是文件夹：%s", norm);
-        afe_note(a, msg, CUI_TONE_WARNING);
-        return;
-    }
     /* 锁定的标签页不离开自己的文件夹：要去的地方在它右边新开一个标签页 */
     if (p->locked && strcmp(norm, p->dir.path) != 0) { afe_tab_insert(a, norm, a->browser.active + 1); return; }
-    pane_load(a, p, norm, a->browser.active, NULL);
-    if (push_history) afe_hist_push(p, p->dir.path);
+    load_async(a, p, norm, NULL, push_history ? LOAD_NAVIGATE : LOAD_HISTORY);
 }
 
 void afe_back(afe_app *a) {
     afe_pane *p = afe_active(a);
     char path[AFE_PATH_MAX];
-    if (afe_hist_back(p, path, sizeof path)) afe_go(a, path, false);
+    int pos = p->hist_pos;
+    if (afe_hist_back(p, path, sizeof path)) {
+        afe_go(a, path, false);
+        p->hist_pos = pos;  /* 目标读取成功后再提交历史位置 */
+    }
 }
 
 void afe_forward(afe_app *a) {
     afe_pane *p = afe_active(a);
     char path[AFE_PATH_MAX];
-    if (afe_hist_forward(p, path, sizeof path)) afe_go(a, path, false);
+    int pos = p->hist_pos;
+    if (afe_hist_forward(p, path, sizeof path)) {
+        afe_go(a, path, false);
+        p->hist_pos = pos;  /* 目标读取成功后再提交历史位置 */
+    }
 }
 
 void afe_up(afe_app *a) {
@@ -221,13 +249,23 @@ void afe_up(afe_app *a) {
     if (afe_path_parent(p->dir.path, parent, sizeof parent)) afe_go(a, parent, true);
 }
 
-void afe_pane_reload(afe_app *a, afe_pane *p, int index, afe_name_list *select) {
+void afe_pane_reload(afe_app *a, afe_pane *p, afe_name_list *select) {
+    /* 旧目录的文件操作刚完成时，不能让刷新覆盖用户刚发起的导航。 */
+    if (p->load_job) {
+        const afe_load_req *pending = p->load_job->user;
+        if (strcmp(pending->dir.path, p->dir.path)) {
+            afe_names_free(select);
+            p->watch_dirty = true;
+            p->watch_first = p->watch_last = 0;
+            return;
+        }
+    }
     afe_name_list keep;
     if (!select) { afe_selection_capture(&keep, p); select = &keep; }
-    pane_load(a, p, p->dir.path, index, select);
+    load_async(a, p, p->dir.path, select, LOAD_CURRENT);
 }
 
-void afe_reload(afe_app *a) { afe_pane_reload(a, afe_active(a), a->browser.active, NULL); }
+void afe_reload(afe_app *a) { afe_pane_reload(a, afe_active(a), NULL); }
 
 void afe_reload_select(afe_app *a, const char *name) {
     afe_name_list l;
@@ -235,12 +273,12 @@ void afe_reload_select(afe_app *a, const char *name) {
     afe_names_add(&l, name);
     l.last_row = 0;
     if (l.count) l.cursor = xstrdup(l.names[0]);
-    afe_pane_reload(a, afe_active(a), a->browser.active, &l);
+    afe_pane_reload(a, afe_active(a), &l);
 }
 
 void afe_pane_reload_uid(afe_app *a, uint64_t uid) {
     afe_pane *p = afe_pane_by_uid(a, uid);
-    if (p) afe_pane_reload(a, p, afe_pane_index(a, p), NULL);
+    if (p) afe_pane_reload(a, p, NULL);
 }
 
 /* ------------------------------------------------------------------ */
@@ -304,5 +342,5 @@ void afe_refresh_view(afe_app *a) {
 
 /* 卷已经被推出，锁定页签也必须离开，且不新增历史记录。 */
 void afe_pane_leave_volume(afe_app *a, int index) {
-    pane_load(a, &a->browser.tabs[index], "/", index, NULL);
+    load_async(a, &a->browser.tabs[index], "/", NULL, LOAD_ROOT);
 }

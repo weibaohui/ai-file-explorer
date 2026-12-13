@@ -115,6 +115,7 @@ static char *skill_render_user(const char *tpl, const char *filename, const char
 }
 
 static void skill_work(afe_job *j) {
+    if (afe_job_cancelled(j)) return;
     afe_skill_req *r = j->user;
     char *content = NULL;
     size_t content_n = 0;
@@ -300,12 +301,11 @@ void afe_skill_release(afe_app *a) {
 void afe_skill_run(afe_app *a, int i) {
     afe_ai *ai = a->ai;
     if (!ai) return;
-    afe_skills_rescan(a);                         /* 直接入口（自测）也先扫一遍，和菜单看到的一致 */
-    if (i < 0 || i >= ai->skill_n) { afe_note(a, "没有这个技能", CUI_TONE_WARNING); return; }
+    if (i < 0 || i >= ai->catalog.skill_n) { afe_note(a, "没有这个技能", CUI_TONE_WARNING); return; }
 
     /* kind=rename 的任务型技能：不建转换任务，走重命名方案的全套。SKILL.md 是发给模型的
      * system 提示词，技能的 prompt 数组就有 8 KB，正好整个放下 */
-    if (ai->skills[i].is_rename) {
+    if (ai->catalog.skills[i].is_rename) {
         if (afe_ai_busy(a)) { afe_note(a, "AI 正在改名字", CUI_TONE_WARNING); return; }
         if (!afe_ai_ready(a)) { afe_note(a, "还没有启用 AI", CUI_TONE_WARNING); return; }
         afe_pane *p = afe_active(a);
@@ -317,7 +317,7 @@ void afe_skill_run(afe_app *a, int i) {
         }
         if (!any) { afe_note(a, "没有能改名的项目（替身不改名）", CUI_TONE_WARNING); return; }
         afe_ai_task_begin(a, p);                  /* 清单建好了、面板打开了：把 system 换成 SKILL.md */
-        if (ai->task) snprintf(ai->task->system, sizeof ai->task->system, "%s", ai->skills[i].prompt);
+        if (ai->task) snprintf(ai->task->system, sizeof ai->task->system, "%s", ai->catalog.skills[i].prompt);
         return;
     }
 
@@ -340,20 +340,20 @@ void afe_skill_run(afe_app *a, int i) {
     afe_skill_item_ext(ext, sizeof ext, afe_entry_name(&p->dir, sel));
     if (!afe_skills_accepts(a, i, ext)) { afe_note(a, "这个技能不适用于这类文件", CUI_TONE_WARNING); return; }
     /* input=image 的技能还得是真图片：accept 写漏了在这儿兜底，别把正文那一路糊弄过去 */
-    if (ai->skills[i].in_image && !afe_skill_image_mime(ext)) {
+    if (ai->catalog.skills[i].in_image && !afe_skill_image_mime(ext)) {
         afe_note(a, "这个技能只认图片（png、jpg、gif、webp、bmp）", CUI_TONE_WARNING); return;
     }
-    if (ai->skills[i].in_image && !afe_ai_vision(a)) {   /* 设置里关了图片识别（直接入口也拦）*/
+    if (ai->catalog.skills[i].in_image && !afe_ai_vision(a)) {   /* 设置里关了图片识别（直接入口也拦）*/
         afe_note(a, "设置里没有开图片识别", CUI_TONE_WARNING); return;
     }
 
     afe_skill_req *r = calloc(1, sizeof *r);
     if (!r) return;
     r->a = a;
-    snprintf(r->skill, sizeof r->skill, "%s", ai->skills[i].name);
-    snprintf(ai->live_skill, sizeof ai->live_skill, "%s", ai->skills[i].name);
+    snprintf(r->skill, sizeof r->skill, "%s", ai->catalog.skills[i].name);
+    snprintf(ai->live_skill, sizeof ai->live_skill, "%s", ai->catalog.skills[i].name);
     snprintf(ai->live_src, sizeof ai->live_src, "%s", afe_entry_name(&p->dir, sel));
-    snprintf(r->skill_slug, sizeof r->skill_slug, "%s", ai->skills[i].slug);
+    snprintf(r->skill_slug, sizeof r->skill_slug, "%s", ai->catalog.skills[i].slug);
     r->skill_idx = i;
     afe_ai_cfg_load(a, &r->cfg);                      /* 点下去那一刻的配置 */
     afe_path_join(r->src, sizeof r->src, p->dir.path, afe_entry_name(&p->dir, sel));
@@ -363,16 +363,16 @@ void afe_skill_run(afe_app *a, int i) {
     size_t stem_len = dot && dot != r->name ? (size_t)(dot - r->name) : strlen(r->name);
     if (stem_len >= sizeof r->stem) stem_len = sizeof r->stem - 1;
     memcpy(r->stem, r->name, stem_len); r->stem[stem_len] = 0;
-    snprintf(r->prompt, sizeof r->prompt, "%s", ai->skills[i].prompt);
-    snprintf(r->user_tpl, sizeof r->user_tpl, "%s", ai->skills[i].user_tpl);
-    r->out_mode = ai->skills[i].out_mode;
-    r->in_image = ai->skills[i].in_image;
+    snprintf(r->prompt, sizeof r->prompt, "%s", ai->catalog.skills[i].prompt);
+    snprintf(r->user_tpl, sizeof r->user_tpl, "%s", ai->catalog.skills[i].user_tpl);
+    r->out_mode = ai->catalog.skills[i].out_mode;
+    r->in_image = ai->catalog.skills[i].in_image;
     r->stream_out = r->out_mode == AFE_SKILL_OUT_PANEL;   /* 面板那一路走流式：回答一段一段到，面板上看得见 */
 
     char title[AFE_NAME_MAX + 32];
-    snprintf(title, sizeof title, "%s：%s", ai->skills[i].name, r->name);
+    snprintf(title, sizeof title, "%s：%s", ai->catalog.skills[i].name, r->name);
     if (r->stream_out) afe_ai_stream_init(&r->stream);
-    afe_job *job = afe_job_run_async(a, AFE_JOB_AI, skill_work, skill_done, r, title);
+    afe_job *job = afe_job_run(a, AFE_JOB_AI, skill_work, skill_done, r, title);
     if (!job) {
         if (r->stream_out) afe_ai_stream_free(&r->stream);
         free(r);

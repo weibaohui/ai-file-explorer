@@ -14,10 +14,12 @@
 static afe_app app;
 static pthread_t main_thread;
 static bool fail_start;
-static int completions, wakes;
+static int completions, wakes, created;
 
 int afe_test_create(pthread_t *thread, const pthread_attr_t *attr, void *(*work)(void *), void *arg) {
-    return fail_start ? EAGAIN : pthread_create(thread, attr, work, arg);
+    if (fail_start) return EAGAIN;
+    created++;
+    return pthread_create(thread, attr, work, arg);
 }
 
 /* 记录调度请求，不需要启动窗口或事件循环。 */
@@ -28,7 +30,7 @@ void cui_request_wakeup(cui_ctx *ui, float seconds) {
 
 static void work(afe_job *j) {
     CHECK(j->kind == AFE_JOB_TRANSFER);
-    CHECK(!!pthread_equal(main_thread, pthread_self()) == fail_start);
+    CHECK(!pthread_equal(main_thread, pthread_self()));
     afe_job_set_total(j, 64, 2);
     afe_job_add(j, 32, 1);
 }
@@ -47,9 +49,38 @@ static void done(afe_job *j) {
     if (completions == 2) afe_job_run(&app, AFE_JOB_TRANSFER, work, done, NULL, "follow-up");
 }
 
+static int gate, drained, navigated;
+static void hold(afe_job *j) {
+    CHECK(!pthread_equal(main_thread, pthread_self()));
+    while (!__atomic_load_n(&gate, __ATOMIC_ACQUIRE))
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+}
+
+static void count_done(afe_job *j) {
+    CHECK(pthread_equal(main_thread, pthread_self()));
+    if (j->kind == AFE_JOB_LOAD) navigated++;
+    else drained++;
+}
+
+static void navigate(afe_job *j) {
+    CHECK(!pthread_equal(main_thread, pthread_self()));
+}
+
+static void poll_until(int *counter, int target) {
+    for (int i = 0; i < 5000 && *counter < target; i++) {
+        afe_jobs_poll(NULL, &app);
+        if (*counter < target) nanosleep(&(struct timespec){0, 1000000}, NULL);
+    }
+    CHECK(*counter == target);
+}
+
 int main(void) {
     main_thread = pthread_self();
-    afe_job *slot = afe_job_run_async(&app, AFE_JOB_TRANSFER, work, done, NULL, "worker");
+    fail_start = true;
+    CHECK(!afe_job_run(&app, AFE_JOB_TRANSFER, work, done, NULL, "no worker"));
+    CHECK(!app.jobs && !afe_jobs_waiting(&app));
+    fail_start = false;
+    afe_job *slot = afe_job_run(&app, AFE_JOB_TRANSFER, work, done, NULL, "worker");
     CHECK(slot && app.jobs == slot && afe_jobs_waiting(&app));
     CHECK(afe_jobs_next(&app, AFE_JOB_TRANSFER, NULL) == slot);
     CHECK(!afe_jobs_next(&app, AFE_JOB_PREFLIGHT, NULL));
@@ -57,22 +88,28 @@ int main(void) {
     afe_job_detach(&slot);
     afe_job_detach(&slot);
     CHECK(!slot && app.jobs && !afe_jobs_waiting(&app));
-    for (int i = 0; i < 5000 && app.jobs; i++) {
-        afe_jobs_poll(NULL, &app);
-        if (app.jobs) nanosleep(&(struct timespec){0, 1000000}, NULL);
-    }
-    CHECK(!app.jobs && completions == 1 && wakes == 0);
+    poll_until(&completions, 1);
+    CHECK(!app.jobs && wakes == 0);
+    CHECK(afe_job_run(&app, AFE_JOB_TRANSFER, work, done, NULL, "second"));
+    poll_until(&completions, 2);
+    CHECK(app.jobs && wakes > 0);
+    poll_until(&completions, 3);
+    CHECK(!app.jobs);
 
+    /* 一个工作线程被占用且扩容失败时，第二项仍能排队。 */
+    CHECK(afe_job_run(&app, AFE_JOB_TRANSFER, hold, count_done, NULL, "hold"));
     fail_start = true;
-    CHECK(!afe_job_run_async(&app, AFE_JOB_TRANSFER, work, done, NULL, "async only"));
-    CHECK(!app.jobs && !afe_jobs_waiting(&app));
-    CHECK(afe_job_run(&app, AFE_JOB_TRANSFER, work, done, NULL, "fallback"));
-    CHECK(completions == 1 && app.jobs);
-    afe_jobs_poll(NULL, &app);
-    CHECK(completions == 2 && app.jobs && wakes == 1);
-    afe_jobs_poll(NULL, &app);
-    afe_jobs_poll(NULL, &app);
-    CHECK(completions == 3 && !app.jobs && wakes == 1);
+    CHECK(afe_job_run(&app, AFE_JOB_TRANSFER, hold, count_done, NULL, "queued"));
+    fail_start = false;
+    for (int i = 2; i < 64; i++)
+        CHECK(afe_job_run(&app, AFE_JOB_TRANSFER, hold, count_done, NULL, "burst"));
+    CHECK(created == 4);
+    CHECK(afe_job_run(&app, AFE_JOB_LOAD, navigate, count_done, NULL, "navigation"));
+    poll_until(&navigated, 1);
+    CHECK(drained == 0 && created == 5);
+    __atomic_store_n(&gate, 1, __ATOMIC_RELEASE);
+    poll_until(&drained, 64);
+    CHECK(!app.jobs);
     puts("jobs: OK");
     return 0;
 }

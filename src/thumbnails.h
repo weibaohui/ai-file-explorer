@@ -17,6 +17,7 @@
 #define AFE_THUMB_MAX     256.0f    /* 最大多大 */
 #define AFE_THUMB_DEFAULT 112.0f
 #define AFE_THUMB_PIXELS  512       /* 解码时最长边缩到这么多（256pt 的格子 × 2 倍屏正好） */
+#define AFE_THUMB_BUDGET (96u << 20)  /* RGBA 像素预算 */
 #define AFE_THUMB_KEEP    400       /* 缓存里最多留多少张，放不下的把最久没用的放掉 */
 typedef struct afe_thumb {
     char path[AFE_PATH_MAX];
@@ -30,6 +31,8 @@ typedef struct afe_thumb {
 typedef struct {
     afe_thumb thumbs[AFE_THUMB_KEEP]; /* 缩略图缓存：按路径+修改时间对上号就用，不重新解码 */
     int count;
+    size_t bytes;
+    uint64_t hits, misses, evictions;
     char queue[24][AFE_PATH_MAX];   /* 等着解码的路径：可见的格子每帧来要，没有就排队 */
     int queued;
     afe_job *thumb_job;               /* 正在解码的那一个，NULL 没有（一次只解一张，翻照片才不抢） */

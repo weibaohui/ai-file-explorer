@@ -5,7 +5,7 @@
  * 照片就是几十张），全放到后台：界面线程只做两件便宜事——缓存里查、查不到就排队；后台一次只解
  * 一张（和快速预览一个道理：连着滚过一大屏照片时，排到后面的轮到它发现自己已经不在队列里了，
  * 白解的就不会堆起来）。解码好的贴图在界面线程上上传进缓存，按路径+修改时间+大小对号：
- * 文件改过就当没有，重新排。缓存放不下（超过 AFE_THUMB_KEEP 张）把最久没画上界面的放掉。
+ * 文件改过就当没有，重新排。超过像素预算或数量上限时把最久没画上界面的放掉。
  *
  * 解码用系统自带的 ImageIO（跟快速预览同一套）：解码时就把最长边缩到 AFE_THUMB_PIXELS，
  * 五千万像素的照片也占不了多少内存。PDF 用 CoreGraphics 画第一页。这两个只在 macOS 上有，
@@ -84,19 +84,30 @@ static afe_thumb *thumb_lookup(afe_app *a, const char *path, const afe_entry *e)
     return NULL;
 }
 
-static void thumb_put(afe_app *a, const afe_thumb_req *r, cui_texture tex, int w, int h) {
-    afe_thumb *t = NULL;
-    for (int i = 0; i < a->images.count; i++) {          /* 同一路径的旧贴图（文件改过之前的）顶掉 */
-        if (!strcmp(a->images.thumbs[i].path, r->path)) { t = &a->images.thumbs[i]; break; }
+static void thumb_remove(afe_app *a, int i) {
+    afe_thumb *t = &a->images.thumbs[i];
+    if (t->tex) {
+        cui_image_destroy(a->ui, t->tex);
+        a->images.bytes -= (size_t)t->w * t->h * 4;
     }
-    if (!t && a->images.count < AFE_THUMB_KEEP) t = &a->images.thumbs[a->images.count++];
-    if (!t) {                                       /* 满了：把最久没用的放掉 */
+    *t = a->images.thumbs[--a->images.count];
+}
+
+static void thumb_put(afe_app *a, const afe_thumb_req *r, cui_texture tex, int w, int h) {
+    for (int i = 0; i < a->images.count; i++) {
+        if (!strcmp(a->images.thumbs[i].path, r->path)) { thumb_remove(a, i); break; }
+    }
+    size_t bytes = (size_t)w * h * 4;
+    if (bytes > AFE_THUMB_BUDGET) { cui_image_destroy(a->ui, tex); return; }
+    while (a->images.count >= AFE_THUMB_KEEP || a->images.bytes + bytes > AFE_THUMB_BUDGET) {
         int old = 0;
         for (int i = 1; i < a->images.count; i++)
             if (a->images.thumbs[i].used < a->images.thumbs[old].used) old = i;
-        t = &a->images.thumbs[old];
-        if (t->tex) cui_image_destroy(a->ui, t->tex);
+        thumb_remove(a, old);
+        a->images.evictions++;
     }
+    afe_thumb *t = &a->images.thumbs[a->images.count++];
+    a->images.bytes += bytes;
     snprintf(t->path, sizeof t->path, "%s", r->path);
     t->mtime = r->mtime;
     t->size = r->size;
@@ -114,8 +125,9 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
     afe_thumb *t = thumb_lookup(a, path, e);
     if (t) {
         double now = cui_time(a->ui);
-        t->used = now;
         if (t->tex) {
+            t->used = now;
+            a->images.hits++;
             if (w) *w = t->w;
             if (h) *h = t->h;
             return t->tex;
@@ -123,6 +135,7 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
         /* 解失败过的：5 秒内不再试（文件改过会换一条缓存，不受影响） */
         if (now - t->used < 5.0) return 0;
     }
+    a->images.misses++;
     /* 缓存里没有：排进解码队列（去重；队列满就顶掉最老的，反正要的格子下一帧还会再来要） */
     for (int i = 0; i < a->images.queued; i++)
         if (!strcmp(a->images.queue[i], path)) return 0;
@@ -220,6 +233,10 @@ void afe_dim_tick(afe_app *a) {
     char title[64];
     snprintf(title, sizeof title, "正在读取图片尺寸（%d 张）", unknown);
     a->images.dim_job = afe_job_run(a, AFE_JOB_QUICKLOOK, dim_work, dim_done, r, title);
+    if (!a->images.dim_job) {
+        free(r->path); free(r->mtime); free(r->size); free(r->w); free(r->h); free(r);
+        return;
+    }
     cui_request_wakeup(a->ui, WAKE_STEP);       /* 扫描期间界面照常出帧，扫完自动重排 */
 }
 
@@ -252,17 +269,10 @@ void afe_thumb_tick(afe_app *a) {
             }
             if (r->kind != AFE_KIND_IMAGE && r->kind != AFE_KIND_PDF) r->kind = AFE_KIND_IMAGE;
             a->images.thumb_job = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
+            if (!a->images.thumb_job) { free(r); return; }
             /* 链条的每一环都自己续上唤醒：解码完收结果、发下一张，界面不用人点也会一直动 */
             cui_request_wakeup(a->ui, WAKE_STEP);
         }
-    }
-    while (a->images.count > AFE_THUMB_KEEP) {              /* 超了：把最久没用的放掉（一次放一张，摊平开销） */
-        int old = 0;
-        for (int i = 1; i < a->images.count; i++)
-            if (a->images.thumbs[i].used < a->images.thumbs[old].used) old = i;
-        if (a->images.thumbs[old].tex) cui_image_destroy(a->ui, a->images.thumbs[old].tex);
-        memmove(&a->images.thumbs[old], &a->images.thumbs[old + 1], (size_t)(a->images.count - old - 1) * sizeof(afe_thumb));
-        a->images.count--;
     }
 }
 
@@ -284,9 +294,11 @@ static void thumb_done(afe_job *j) {
 }
 
 void afe_thumbs_release(afe_app *a) {
-    for (int i = 0; i < a->images.count; i++)
-        if (a->images.thumbs[i].tex) cui_image_destroy(a->ui, a->images.thumbs[i].tex);
-    a->images.count = 0;
+    uint64_t total = a->images.hits + a->images.misses;
+    if (afe_diagnostics() && total)
+        fprintf(stderr, "afe thumbs hit=%.1f%% bytes=%zu evictions=%llu\n",
+                100.0 * a->images.hits / total, a->images.bytes, (unsigned long long)a->images.evictions);
+    while (a->images.count) thumb_remove(a, a->images.count - 1);
     a->images.queued = 0;
     a->images.thumb_job = NULL;
 }

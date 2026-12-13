@@ -28,11 +28,9 @@ void afe_user_data_dir(char *out, size_t cap);
  * ~/.ai-file-explorer/，现在在 ~/.FileExplorer/）。启动的时候、读这几个文件之前调一次：
  * 旧位置上的挪到新的位置，新的位置上已经有了的不动 */
 void afe_user_data_upgrade(void);
-/* 写文件的两个半截：begin 建好目录、打开旁边的临时文件；end 关掉它并改名顶替正式文件
+/* 写文件的两个半截：begin 建好目录、打开同目录下权限 0600 的独立临时文件；end 关掉它并改名顶替正式文件
  * （写到一半出错不会留下半份） */
 FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap);
-/* 同上，但文件一建出来就只有本人能读写（权限 600）：给里面会放密钥的文件用（设置文件）*/
-FILE *afe_user_data_begin_private(const char *file, char *tmp, size_t tmpcap);
 bool  afe_user_data_end(FILE *fp, const char *file, const char *tmp);
 
 void afe_settings_load(afe_app *a);                        /* 启动时从文件读进来 */

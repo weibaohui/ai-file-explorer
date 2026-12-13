@@ -209,7 +209,7 @@ static void follow_start(afe_app *a, const char *q, char *image /* malloc 的 da
     if (!x->user) { free(x->image); free(x); afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
 
     afe_ai_stream_init(&x->stream);
-    afe_job *job = afe_job_run_async(a, AFE_JOB_AI, follow_work, follow_done, x, "AI 正在回答");
+    afe_job *job = afe_job_run(a, AFE_JOB_AI, follow_work, follow_done, x, "AI 正在回答");
     if (!job) { afe_ai_stream_free(&x->stream); free(x->user); free(x->image); free(x); afe_note(a, "系统这会儿起不了新的线程，问题没发出去", CUI_TONE_WARNING); return; }
     job->wake_ms = 60;
     res->follow = job;

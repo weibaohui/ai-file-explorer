@@ -232,7 +232,7 @@ static void refresh_pane(afe_app *a, const afe_ai_task *t) {
         list.cursor = malloc(n);
         if (list.cursor) memcpy(list.cursor, list.names[0], n);
     }
-    afe_pane_reload(a, p, afe_pane_index(a, p), &list);
+    afe_pane_reload(a, p, &list);
 }
 
 static void recount(afe_ai_task *t) {

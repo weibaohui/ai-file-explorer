@@ -81,6 +81,7 @@ set(AFE_SOURCES
   src/jobs.c
   src/bookmarks.c
   src/settings.c
+  src/user_data.c
   src/theme.c
   src/terminal.c
   src/openwith.c

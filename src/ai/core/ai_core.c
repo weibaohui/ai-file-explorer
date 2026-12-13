@@ -20,11 +20,13 @@ void afe_ai_init(afe_app *a) {
     if (!ai) return;                 /* 建不出来就当这次没带 AI：菜单里的入口是灰的，别的照常 */
     ai->opt_strategy = AFE_AI_STRAT_PLAIN;
     a->ai = ai;
+    afe_skills_refresh(a, false);
 }
 
 void afe_ai_release(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
+    afe_job_detach(&ai->scan_job);
     afe_skill_release(a);             /* 技能的转换任务一并叫停 */
     afe_ai_result_release(a);         /* 面板上挂着的技能对话也放掉 */
     afe_ai_hist_clear(a);             /* 历史里的对话一起放掉 */
@@ -107,21 +109,21 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.ping", ai->ping ? 1 : ai->ping_ok ? 2 : 3);   /* 1 在测，2 上一次测通了，3 上一次没测通 */
     set_str("ai.pingmsg", ai->ping_msg);
     set_int("ai.menurow", ai->dbg_row.h > 0);
-    set_int("ai.packs", ai->pack_n);                  /* 技能包数量 */
-    set_int("ai.skills", ai->skill_n);                /* 声明式技能加载了几个（skills 文件夹）*/
+    set_int("ai.packs", ai->catalog.pack_n);                  /* 技能包数量 */
+    set_int("ai.skills", ai->catalog.skill_n);                /* 声明式技能加载了几个（skills 文件夹）*/
     set_int("ai.skills_enabled", afe_skills_enabled_count(a));
     set_int("ai.submenu", ai->open && ai->dbg_item2.w > 0);
     set_int("ai.menuskills", ai->dbg_skill_n);
     /* 每个技能的去向（manifest 的 output）；user 模板太长，只报长度，不把内容打出来 */
-    for (int i = 0; i < ai->skill_n; i++) {
+    for (int i = 0; i < ai->catalog.skill_n; i++) {
         char key[24], val[32];
         snprintf(key, sizeof key, "ai.skillout%d", i);
-        set_str(key, ai->skills[i].out_mode == AFE_SKILL_OUT_CLIPBOARD ? "clipboard"
-                    : ai->skills[i].out_mode == AFE_SKILL_OUT_PANEL ? "panel" : "sibling");
+        set_str(key, ai->catalog.skills[i].out_mode == AFE_SKILL_OUT_CLIPBOARD ? "clipboard"
+                    : ai->catalog.skills[i].out_mode == AFE_SKILL_OUT_PANEL ? "panel" : "sibling");
         snprintf(key, sizeof key, "ai.skillin%d", i);
-        set_str(key, ai->skills[i].in_image ? "image" : "text");
+        set_str(key, ai->catalog.skills[i].in_image ? "image" : "text");
         snprintf(key, sizeof key, "ai.skillutpl%d", i);
-        size_t un = strlen(ai->skills[i].user_tpl);
+        size_t un = strlen(ai->catalog.skills[i].user_tpl);
         snprintf(val, sizeof val, un ? "%zu" : "-", un);
         set_str(key, val);
     }

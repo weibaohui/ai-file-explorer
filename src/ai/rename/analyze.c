@@ -98,6 +98,7 @@ static char *build_user(const afe_ai_an *x, int from, int count, const char *fol
 }
 
 static void an_work(afe_job *j) {
+    if (afe_job_cancelled(j)) return;
     afe_ai_an *x = j->user;
     x->t0 = afe_rename_now_ms();
     int dfd = open(x->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);

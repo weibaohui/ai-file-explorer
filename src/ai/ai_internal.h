@@ -168,6 +168,13 @@ typedef struct {
                                     * SKILL.md 是发给模型的 system 提示词；菜单项对「选中 ≥1」显示 */
 } afe_ai_skill;
 
+typedef struct {
+    afe_ai_pack packs[16];         /* 识别到的技能包，最多 16 个 */
+    int pack_n;
+    afe_ai_skill skills[32];       /* 加载好的技能，最多 32 个 */
+    int skill_n;                   /* 加载了几个 */
+} afe_skill_catalog;
+
 struct afe_ai {                      /* 不透明的类型在 app.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
     afe_ai_result *result;         /* 面板上挂着的技能对话（output=panel；当前的一场）*/
@@ -201,14 +208,10 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */
     cui_rect dbg_sec;              /* 自测：那一栏上一帧的矩形 */
     afe_job *ping;  bool ping_ok;  char ping_msg[192];   /* 「测试连接」 */
-    /* 声明式技能（skills/catalog.c）：支持技能包（meta.json + skills/）与散装单技能（manifest.json + SKILL.md），
-     * 级联菜单打开或设置里点重新扫描时扫描，放进去新技能包菜单立刻就有 */
-    afe_ai_pack packs[16];         /* 识别到的技能包，最多 16 个 */
-    int pack_n;
-    afe_ai_skill skills[32];       /* 加载好的技能，最多 32 个 */
-    int skill_n;                   /* 加载了几个 */
-    afe_job *skill_job;            /* 正在后台转换的那个（一次一个）*/
-    bool skills_scanned;           /* 这一次级联打开已经扫过 skills 文件夹（关掉就清，下次再扫）*/
+    afe_skill_catalog catalog;
+    afe_job *scan_job, *skill_job;
+    double scan_after;
+    bool scan_notify;
     /* 自测：上一帧各块的矩形（高为 0 是这一帧没画出来）*/
     cui_rect dbg_btn;              /* 标题栏里的 AI 按钮 */
     cui_rect dbg_start, dbg_confirm, dbg_undo, dbg_reset, dbg_cancel, dbg_done;   /* 面板里的几个按钮 */
@@ -272,7 +275,7 @@ typedef struct afe_ai_row {
 /* skills/catalog.c：声明式技能（manifest.json + SKILL.md → 右键菜单项）       */
 /* ------------------------------------------------------------------ */
 
-void afe_skills_rescan(afe_app *a);               /* 重新扫 skills 文件夹（级联菜单每次打开都扫）*/
+void afe_skills_refresh(afe_app *a, bool manual);
 bool afe_skills_dir_path(char *out, size_t cap);  /* 扩展目录路径（~/.FileExplorer/skills 或 AFE_SKILLS_DIR）*/
 int afe_skills_count(const afe_app *a);
 int afe_skills_enabled_count(const afe_app *a);

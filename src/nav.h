@@ -7,9 +7,6 @@
 #define AFE_TAB_COLORS      8      /* 标签页颜色可选几种（调色板在 ui_tabs.c）*/
 #define AFE_HIST_MAX       64
 
-/* 目录读取在界面线程上最多占用这么久（毫秒）；超过就丢掉已读的，转给后台线程 */
-#define AFE_SYNC_BUDGET_MS 8.0
-
 typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS, AFE_VIEW_COUNT } afe_view_mode;
 
 typedef struct afe_sel {
@@ -49,6 +46,8 @@ typedef struct afe_pane {
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     afe_job *load_job;               /* 仅由界面线程持有，换目录或关页签时取消 */
     bool loading;                    /* 后台线程正在读这个目录 */
+    char watch_path[AFE_PATH_MAX];    /* 读目录时解析，避免每帧 realpath */
+    double watch_first, watch_last;
     bool watch_dirty;                /* 文件监听报过变动（watch.c），下一帧该重扫一遍 */
     bool locked;                     /* 锁定：这个标签页不离开自己的文件夹，要去的别处另开标签页 */
     uint8_t color;                   /* 标签页颜色，0 是没有，1..AFE_TAB_COLORS 是调色板里的序号 */

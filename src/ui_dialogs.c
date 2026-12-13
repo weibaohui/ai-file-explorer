@@ -70,7 +70,7 @@ static void dialog_goto(cui_ctx *ui, afe_app *a) {
         int flags = cui_input(ui, "gotopath", a->dialogs.goto_text, sizeof a->dialogs.goto_text,
                               .placeholder = "/tmp、~/.ssh、../ …", .autofocus = true, .clearable = true,
                               .error = a->dialogs.goto_err[0] ? a->dialogs.goto_err : NULL, .hint = hint);
-        if (flags & CUI_CHANGED) a->dialogs.goto_err[0] = 0;    /* 一改输入，上一次的报错就收起来 */
+        if (flags & CUI_CHANGED) { afe_job_detach(&a->dialogs.goto_job); a->dialogs.goto_err[0] = 0; }    /* 一改输入，上一次的报错就收起来 */
         cui_dialog_footer(ui) {
             if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) a->dialogs.goto_open = false;
             if (cui_button(ui, "打开", .variant = CUI_BUTTON_PRIMARY) || (flags & CUI_SUBMITTED)) afe_goto_submit(a);
@@ -205,7 +205,7 @@ static void dialog_about(cui_ctx *ui, afe_app *a) {
             cui_column(ui, .width = CUI_FILL, .gap = 4, .pad_left = 12) {
                 cui_text(ui, "· 目录只在进入或刷新时读一次，不在帧循环里读盘", .size = 12,
                          .color = CUI_COLOR_TEXT_SECONDARY);
-                cui_text(ui, "· 小目录当场读完，大目录和网络盘交给后台线程，界面不卡", .size = 12,
+                cui_text(ui, "· 目录读取和排序在后台完成，支持快速切换文件夹", .size = 12,
                          .color = CUI_COLOR_TEXT_SECONDARY);
                 cui_text(ui, "· 拷贝、移动、删除都在后台跑，带进度、可取消", .size = 12,
                          .color = CUI_COLOR_TEXT_SECONDARY);

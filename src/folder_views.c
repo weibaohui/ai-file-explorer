@@ -91,16 +91,11 @@ afe_view_mode afe_folder_view_get(const afe_app *a, const char *path) {
 
 static void write_views(const char *file, const afe_folder_view *head) {
     char tmp[AFE_PATH_MAX + 8];
-    FILE *fp = afe_user_data_begin_private(file, tmp, sizeof tmp);
+    FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return;
     for (const afe_folder_view *v = head; v; v = v->next)
         fprintf(fp, "%c%s%c", '0' + v->view, v->path, '\0');
-    if (ferror(fp)) {
-        fclose(fp);
-        remove(tmp);
-    } else {
-        afe_user_data_end(fp, file, tmp);
-    }
+    afe_user_data_end(fp, file, tmp);
 }
 
 void afe_folder_view_save(afe_app *a, const char *path, afe_view_mode view) {

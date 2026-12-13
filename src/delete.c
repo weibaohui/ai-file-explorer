@@ -48,7 +48,7 @@ static void delete_done(afe_job *j) {
     afe_delete_req *r = j->user;
     afe_app *a = r->a;
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
-    if (p) afe_pane_reload(a, p, afe_pane_index(a, p), &r->select);
+    if (p) afe_pane_reload(a, p, &r->select);
     else afe_names_free(&r->select);
     if (r->ql) a->ql.resync = true;   /* 快速预览还开着：面板接着预览挨着的那一项（下一帧 ql_resync 去换）*/
 
@@ -64,7 +64,15 @@ static void delete_done(afe_job *j) {
     free(r);
 }
 
+static void submit_delete(afe_app *a, afe_delete_req *r, const char *title) {
+    if (afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title)) return;
+    r->failed = r->count;
+    snprintf(r->error, sizeof r->error, "无法启动删除任务");
+    delete_done(&(afe_job){ .user = r });
+}
+
 void afe_delete(afe_app *a) {
+    if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
     a->dialogs.delete = true;
@@ -92,7 +100,7 @@ void afe_delete_confirm(afe_app *a) {
     if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     char title[96];
     snprintf(title, sizeof title, "正在删除 %d 项", n);
-    afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title);
+    submit_delete(a, r, title);
 }
 
 /* ------------------------------------------------------------------ */
@@ -143,5 +151,5 @@ void afe_quicklook_delete_confirm(afe_app *a) {
 
     /* 被删的项目可能还在剪贴板里 */
     if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
-    afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, "正在删除 1 项");
+    submit_delete(a, r, "正在删除 1 项");
 }

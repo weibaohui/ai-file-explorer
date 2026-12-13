@@ -91,7 +91,7 @@ bool selftest_appearance(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         }
         if (in_src && frame > 2) {
             double t = (afe_now_ms() - t0) / 1000.0;
-            bool given_up = a->jobs && __atomic_load_n(&a->jobs->foreground, __ATOMIC_RELAXED);
+            bool given_up = !afe_jobs_waiting(a);   /* 长驻子进程已交给系统事件回收 */
             if (getenv("AFE_TRACE")) fprintf(stderr, "TRACE t=%.3f frame=%llu phase=%d jobs=%d given_up=%d redraw=%d\n", t, (unsigned long long)frame, phase, a->jobs != NULL, given_up, cui_needs_redraw(ui));
             if (phase == 0 && t >= 1.0) {
                 f1 = (int)frame; phase = 1;

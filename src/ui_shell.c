@@ -129,6 +129,7 @@ void afe_ui_path_bar(cui_ctx *ui, afe_app *a) {
 static void status_jobs(cui_ctx *ui, afe_app *a) {
     int shown = 0;
     for (afe_job *j = a->jobs; j; j = j->app_next) {
+        if (j->kind == AFE_JOB_LOAD && afe_job_cancelled(j)) continue;
         if (j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK || j->kind == AFE_JOB_PROPS) continue;   /* 启动终端、读预览、读属性这类一闪而过的事，不用画 */
         if (j->kind == AFE_JOB_AI) continue;                   /* AI 的进度画在它自己的面板里 */
         if (j->kind == AFE_JOB_LOAD) {

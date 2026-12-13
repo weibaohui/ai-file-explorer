@@ -40,6 +40,8 @@ jobs:
 
     steps:
       - uses: actions/checkout@v5
+      - name: Check module boundaries
+        run: python3 tests/check_architecture.py
 
       # 界面库 CUI 不在这个仓库里，按本地构建的同样布局（-DCUI_DIR）拉一份。
       # 钉在 commit 上保证构建可复现；要跟进 CUI 的新改动就更新这个 SHA

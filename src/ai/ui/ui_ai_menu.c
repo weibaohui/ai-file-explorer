@@ -76,23 +76,17 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     ai->dbg_row = row;
     ai->dbg_item = ai->dbg_item2 = (cui_rect){ 0, 0, 0, 0 };
 
-    /* 级联菜单本身：弹出层的开和关都跟着 ai->open。打开的那一帧扫一遍 skills 文件夹
-     * （整个弹出层只扫这一次，关掉清掉标志，下次打开再扫），放进去新技能菜单立刻就有 */
     if (ai->open && !cui_popover_is_open(ui, "aimenu")) {
         cui_popover_open(ui, "aimenu");
-        afe_skills_rescan(a);
-        ai->skills_scanned = true;
+        afe_skills_refresh(a, false);
     }
-    if (!ai->open && cui_popover_is_open(ui, "aimenu")) { cui_popover_close(ui, "aimenu"); ai->skills_scanned = false; }
+    if (!ai->open && cui_popover_is_open(ui, "aimenu")) cui_popover_close(ui, "aimenu");
     /* 刚打开和正在收起的那几帧弹出层是有的、还没画满：照常把内容画出来，淡入淡出才连得上 */
     if (!cui_popover_is_open(ui, "aimenu") ||
         !cui_popover_begin(ui, "aimenu", &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 }))
         return;
 
-    /* 声明式技能：skills 文件夹里每个技能一个菜单项（manifest 的 name/accept/position）。
-     * 级联刚打开时重扫一遍 skills 文件夹：放进去新技能，菜单立刻就有。只对选中的单个文件
-     * 显示（按扩展名适用）；AI 没就绪时跟「智能重命名」一样灰着 */
-    afe_skills_rescan(a);
+    /* 这一帧只读已发布的技能快照。 */
     bool one_file = p->sel.count == 1 && !p->dir.items[item].is_dir && !p->dir.items[item].is_link;
     const char *iname = afe_entry_name(&p->dir, item);
     bool seen = false;                            /* 这一帧画没画过「智能重命名」这一项（转储 ai.menuitem）*/
@@ -104,7 +98,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
             if (!afe_skills_enabled(a, i)) continue;
             if (afe_skills_top(a, i) != (pass == 0)) continue;
             cui_rect r = { 0, 0, 0, 0 };
-            if (ai->skills[i].is_rename) {
+            if (ai->catalog.skills[i].is_rename) {
                 /* 任务型的（智能重命名）：对「选中 ≥1」显示（替身不算），不按扩展名过滤 */
                 if (files == 0) continue;
                 char rlabel[72];
@@ -117,7 +111,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
                 /* 一段话的技能：只对选中的单个文件显示（按扩展名适用）。设置里关了图片
                  * 识别（ai.vision）的话，input=image 的技能整个不出现 */
                 if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
-                if (ai->skills[i].in_image && !afe_ai_vision(a)) continue;
+                if (ai->catalog.skills[i].in_image && !afe_ai_vision(a)) continue;
                 bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
                 r = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
                 if (sk_pick) { ai->open = false; afe_skill_run(a, i); }
