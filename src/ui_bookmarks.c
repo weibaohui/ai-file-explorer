@@ -52,7 +52,6 @@ static void check_done(afe_job *j) {
     }
     free(c->paths);
     free(c);
-    free(j);
 }
 
 static void check_start(afe_app *a) {
@@ -68,8 +67,11 @@ static void check_start(afe_app *a) {
     c->paths = calloc(c->n ? (size_t)c->n : 1, AFE_PATH_MAX);
     if (!c->paths) { free(c); return; }
     for (int i = 0; i < c->n; i++) snprintf(c->paths[i], AFE_PATH_MAX, "%s", a->bookmarks.items[i].path);
-    m->check = afe_job_run_async(a, check_work, check_done, c, "收藏夹");
-    if (m->check) m->check->kind = AFE_JOB_LAUNCH;    /* 一闪就完，状态栏不画 */
+    m->check = afe_job_run_async(a, AFE_JOB_LAUNCH, check_work, check_done, c, "收藏夹");
+    if (!m->check) {
+        free(c->paths);
+        free(c);
+    }
 }
 
 /* 清单里多了一项、换了一个路径：新来的那几项还不知道在不在，得再看 */

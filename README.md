@@ -158,6 +158,15 @@ TZ=Asia/Shanghai ./build/fs-test
 TZ=America/New_York ./build/fs-test
 ```
 
+后台任务由 `jobs.c` 创建，在界面线程执行完成回调后统一释放。回调负责转交或释放任务参数。取消后仍需展示结果时使用 `afe_job_cancel`，关闭面板并放弃结果时使用 `afe_job_detach`，回调仍需检查结果是否过期。
+
+执行过 `./build.sh` 后，可单独验证取消、线程创建失败和回调中提交新任务的行为。测试会模拟两次线程创建失败。
+
+```sh
+cmake --build build --target afe-jobs-test
+./build/afe-jobs-test
+```
+
 运行应用自测前先执行 `./build.sh`。例如，用 `AFE_ONLY=modclick,blankempty,folderfilter ./selftest.sh` 检查多选、空目录菜单和筛选。完整自测命令如下。
 
 ```sh

@@ -107,7 +107,7 @@ static void screen_hint(cui_ctx *ui, afe_app *a) {
         }
     } else {
         cui_text(ui, "还没有启用", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-        if (cui_button(ui, "去设置", .icon = CUI_ICON_SETTINGS)) a->pending.kind = AFE_PEND_AI_SETTINGS;
+        if (cui_button(ui, "去设置", .icon = CUI_ICON_SETTINGS)) afe_defer_ai_settings(a);
     }
 }
 

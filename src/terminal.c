@@ -95,7 +95,6 @@ static void scan_done(afe_job *j) {
     s->a->terminal.found = s->found;
     s->a->terminal.scanning = false;
     free(s);
-    free(j);
 }
 
 void afe_terminal_scan(afe_app *a) {
@@ -104,8 +103,7 @@ void afe_terminal_scan(afe_app *a) {
     if (!s) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     s->a = a;
     a->terminal.scanning = true;
-    afe_job *job = afe_job_run(a, scan_work, scan_done, s, "检测终端");
-    if (job) job->kind = AFE_JOB_LAUNCH;        /* 状态栏不画 */
+    afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, s, "检测终端");
 }
 
 /* ------------------------------------------------------------------ */
@@ -265,7 +263,7 @@ static void launch_work(afe_job *j) {
         if (!foreground && now_ms() > deadline) {
             /* 还没退出：它是在前台跑的程序，结果不用等了，告诉界面别再守着 */
             foreground = true;
-            __atomic_store_n(&j->foreground, 1, __ATOMIC_RELAXED);
+            afe_job_unwatch(j);
         }
         int st = 0;
         pid_t r = waitpid(pid, &st, foreground && (!piped || eof) ? 0 : WNOHANG);
@@ -327,7 +325,6 @@ static void launch_done(afe_job *j) {
     }
     for (int i = 0; i < 62 && l->args[i]; i++) free(l->args[i]);
     free(l);
-    free(j);
 }
 
 void afe_launch_command(afe_app *a, const char *command, const char *path,
@@ -348,8 +345,7 @@ void afe_launch_command(afe_app *a, const char *command, const char *path,
     l->what = what ? what : "启动程序";
     l->hint = hint;
     l->success_msg = success_msg;
-    afe_job *job = afe_job_run(a, launch_work, launch_done, l, l->what);
-    if (job) job->kind = AFE_JOB_LAUNCH;         /* 状态栏不画：一两百毫秒的事 */
+    afe_job_run(a, AFE_JOB_LAUNCH, launch_work, launch_done, l, l->what);
 }
 
 void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *what,
@@ -387,8 +383,7 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
         free(l);
         return;
     }
-    afe_job *job = afe_job_run(a, launch_work, launch_done, l, l->what);
-    if (job) job->kind = AFE_JOB_LAUNCH;         /* 状态栏不画：一两百毫秒的事 */
+    afe_job_run(a, AFE_JOB_LAUNCH, launch_work, launch_done, l, l->what);
 }
 
 void afe_terminal_open(afe_app *a, const char *path) {

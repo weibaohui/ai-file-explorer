@@ -61,7 +61,7 @@ enum {
     AFE_PEND_TAB_GO,               /* pending.item：标签页的下标，pending.path：要去的文件夹 */
     AFE_PEND_TAB_OPEN,             /* 新开一个标签页：pending.path 是文件夹，pending.name 是到了以后要选中的那一项（空的不选）*/
     AFE_PEND_OPENWITH_SETTINGS,    /* 打开设置框，让「打开方式」那一栏的扩展名先填好：pending.name 是扩展名（空的不填）*/
-    AFE_PEND_AI_SETTINGS,          /* 打开设置框，滚到「AI」那一栏（右键菜单里的「AI 设置…」）*/
+    AFE_PEND_AI_SETTINGS,          /* 打开设置框，切到「AI」那一栏（右键菜单里的「AI 设置…」）*/
     AFE_PEND_BMGR,                 /* 打开「收藏夹」管理窗口：pending.item 是先选中的那一个，-1 不选 */
 };
 
@@ -98,6 +98,7 @@ bool afe_menu_open(cui_ctx *ui, const afe_app *a);   /* 有右键菜单正显示
 void afe_defer_open_item(afe_app *a, int item);
 void afe_defer_go(afe_app *a, const char *path);
 void afe_defer_sort(afe_app *a, afe_sort_key key);
+void afe_defer_ai_settings(afe_app *a);
 void afe_defer_reload(afe_app *a);
 /* 侧栏正在挨个画收藏：移除要留到下一帧开头，别在遍历中途改数组 */
 void afe_defer_remove_bookmark(afe_app *a, int index);

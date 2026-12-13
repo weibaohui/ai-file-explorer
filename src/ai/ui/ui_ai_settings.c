@@ -8,9 +8,6 @@
  *
  * 密钥第一版明文存在设置文件里（那个文件只有本人读得到），输入框默认画成点，这里直说放在哪儿。
  * 「测试连接」发一次最短的对话，在后台做：连没连上、密钥对不对、有没有这个模型，一句话说清楚。
- * 这一栏排在设置框的最后，所以从右键菜单的「AI 设置…」进来时，要把它滚进可见范围
- * （afe_ai_settings_reveal：按上一帧的布局，把最底下那一行滚进视野，上面几行就都在了；
- * 设置框的滚动区和 CUI 给对话框内容套的那层都要叫到，哪层在滚就哪层滚）。
  */
 #include "../ai_internal.h"
 
@@ -44,7 +41,6 @@ static void ping_done(afe_job *j) {
         snprintf(a->ai->ping_msg, sizeof a->ai->ping_msg, "%s", x->msg);
     }
     free(x);
-    free(j);
 }
 
 /* 存一项。同默认值一样的就不存（省得占设置表的格子）；表满了由提示条说 */
@@ -71,15 +67,6 @@ void afe_ai_settings_open(afe_app *a) {
     if (ctx > 0) snprintf(ai->s_ctx, sizeof ai->s_ctx, "%ld", ctx);
     else ai->s_ctx[0] = 0;
     ai->s_filled = true;
-}
-
-/* 「AI 设置…」这条近路：打开设置框，跳到 AI 那一栏，滚到 AI 那一段 */
-void afe_ai_settings_scroll_to(afe_app *a) {
-    a->settings.tab = AFE_SET_TAB_AI;
-}
-
-void afe_ai_settings_reveal(cui_ctx *ui, afe_app *a) {
-    (void)ui; (void)a;
 }
 
 void afe_ai_settings(cui_ctx *ui, afe_app *a) {
@@ -164,9 +151,8 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
                     x->cfg = now;
                     snprintf(x->msg, sizeof x->msg, "正在连…");
                     ai->ping_msg[0] = 0;
-                    afe_job *j = afe_job_run_async(a, ping_work, ping_done, x, "AI 测试连接");
+                    afe_job *j = afe_job_run_async(a, AFE_JOB_AI, ping_work, ping_done, x, "AI 测试连接");
                     if (j) {
-                        j->kind = AFE_JOB_AI;
                         j->wake_ms = 120;
                         ai->ping = j;
                     } else free(x);

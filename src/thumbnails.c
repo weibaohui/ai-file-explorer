@@ -329,7 +329,6 @@ static void dim_done(afe_job *j) {
     free(r->w);
     free(r->h);
     free(r);
-    free(j);
 }
 
 /* 每帧调一次：页签里还有不知道尺寸的图片（photo_w == 0）就交给后台扫一遍。
@@ -370,8 +369,7 @@ void afe_dim_tick(afe_app *a) {
     }
     char title[64];
     snprintf(title, sizeof title, "正在读取图片尺寸（%d 张）", unknown);
-    a->images.dim_job = afe_job_run(a, dim_work, dim_done, r, title);
-    a->images.dim_job->kind = AFE_JOB_QUICKLOOK;
+    a->images.dim_job = afe_job_run(a, AFE_JOB_QUICKLOOK, dim_work, dim_done, r, title);
     cui_request_wakeup(a->ui, WAKE_STEP);       /* 扫描期间界面照常出帧，扫完自动重排 */
 }
 
@@ -403,8 +401,7 @@ void afe_thumb_tick(afe_app *a) {
                 }
             }
             if (r->kind != AFE_KIND_IMAGE && r->kind != AFE_KIND_PDF) r->kind = AFE_KIND_IMAGE;
-            a->images.thumb_job = afe_job_run(a, thumb_work, thumb_done, r, "正在生成缩略图");
-            a->images.thumb_job->kind = AFE_JOB_QUICKLOOK;    /* 同类：状态栏上按读取提示画，不画进度条 */
+            a->images.thumb_job = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
             /* 链条的每一环都自己续上唤醒：解码完收结果、发下一张，界面不用人点也会一直动 */
             cui_request_wakeup(a->ui, WAKE_STEP);
         }
@@ -434,7 +431,6 @@ static void thumb_done(afe_job *j) {
     /* 队列里还有排着的：约一次唤醒接着解码——不然界面睡下去，没人点就再也不动了 */
     if (a->images.queued > 0) cui_request_wakeup(a->ui, WAKE_STEP);
     free(r);
-    free(j);
 }
 
 void afe_thumbs_release(afe_app *a) {

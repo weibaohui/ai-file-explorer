@@ -38,6 +38,12 @@ target_compile_options(afe_fs PRIVATE -Wall -Wextra)
 add_executable(afe-fs-test EXCLUDE_FROM_ALL tests/fs_test.c)
 target_link_libraries(afe-fs-test PRIVATE afe_fs)
 
+# 任务生命周期测试用假的唤醒函数，线程创建失败只在该目标注入。
+add_executable(afe-jobs-test EXCLUDE_FROM_ALL tests/jobs_test.c src/jobs.c)
+target_compile_definitions(afe-jobs-test PRIVATE pthread_create=afe_test_create)
+target_include_directories(afe-jobs-test PRIVATE "${CUI_DIR}/include")
+target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
+
 set(AFE_SOURCES
   src/main.c
   tests/selftest.c

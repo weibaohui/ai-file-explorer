@@ -11,7 +11,7 @@
  * 线程分工：工作函数只碰磁盘和 j 上的几个计数；界面状态只在 done 里改，
  * 而 done 永远在界面线程上被调用。
  */
-#include "afe.h"
+#include "app.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -35,10 +35,11 @@ static void *thread_main(void *arg) {
     return NULL;
 }
 
-static afe_job *job_start(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title,
+static afe_job *job_start(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title,
                          bool allow_inline) {
     afe_job *j = calloc(1, sizeof *j);
     if (!j) { fprintf(stderr, "afe: out of memory\n"); abort(); }
+    j->kind = kind;
     j->work = work;
     j->done = done;
     j->user = user;
@@ -65,26 +66,30 @@ static afe_job *job_start(afe_app *a, afe_job_work work, afe_job_done done, void
         }
         /* 起不了线程（额度用完）：就在原地跑完，宁可不流畅也不能不做 */
         fprintf(stderr, "afe: 起不了后台线程（%s），改在当前线程执行\n", strerror(rc));
-        j->work(j);
-        pthread_mutex_lock(&g_lock);
-        j->next = g_done;
-        g_done = j;
-        pthread_mutex_unlock(&g_lock);
+        thread_main(j);    /* 同样入队，等 poll 再交给 done */
     }
     return j;
 }
 
-afe_job *afe_job_run(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
-    return job_start(a, work, done, user, title, true);
+afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
+    return job_start(a, kind, work, done, user, title, true);
 }
 
-afe_job *afe_job_run_async(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
-    return job_start(a, work, done, user, title, false);
+afe_job *afe_job_run_async(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
+    return job_start(a, kind, work, done, user, title, false);
 }
 
 bool afe_job_cancelled(const afe_job *j) { return j && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED) != 0; }
 void afe_job_cancel(afe_job *j)          { if (j) __atomic_store_n(&j->cancel, 1, __ATOMIC_RELAXED); }
 void afe_job_unwatch(afe_job *j)         { if (j) __atomic_store_n(&j->foreground, 1, __ATOMIC_RELAXED); }
+
+void afe_job_detach(afe_job **slot) {
+    afe_job *j = *slot;
+    if (!j) return;
+    *slot = NULL;
+    afe_job_cancel(j);
+    afe_job_unwatch(j);
+}
 
 void afe_job_add(afe_job *j, uint64_t bytes, int items) {
     if (!j) return;
@@ -133,7 +138,8 @@ void afe_jobs_poll(cui_ctx *ui, afe_app *a) {
         for (afe_job **pp = &a->jobs; *pp; pp = &(*pp)->app_next) {
             if (*pp == j) { *pp = j->app_next; break; }
         }
-        j->done(j);                /* done 负责释放 user 和 j */
+        j->done(j);
+        free(j);
     }
 
     /* 还有要盯着的任务才申请唤醒。启动类任务里子进程过了等待时间还没退出的，工作线程

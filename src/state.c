@@ -102,7 +102,6 @@ static void eject_done(afe_job *j) {
     }
     afe_places_rebuild(a);                              /* 侧栏的「位置」重读一遍：卷走了就不列了 */
     free(r);
-    free(j);
 }
 
 void afe_volume_eject(afe_app *a, const char *path) {
@@ -120,7 +119,7 @@ void afe_volume_eject(afe_app *a, const char *path) {
     if (!r->label[0]) snprintf(r->label, sizeof r->label, "%s", afe_path_last(path));
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在推出 %s", r->label);
-    a->sidebar.volume_eject_job = afe_job_run(a, eject_work, eject_done, r, title);
+    a->sidebar.volume_eject_job = afe_job_run(a, AFE_JOB_LOAD, eject_work, eject_done, r, title);
     a->sidebar.volume_ejecting = true;
 }
 
@@ -394,10 +393,13 @@ void afe_set_anim(afe_app *a, bool on) {
     cui_set_reduced_motion(a->ui, !on);   /* 当场切换：CUI 的弹簧、渐变、过渡全部一步到位 */
 }
 
-void afe_settings_open(afe_app *a) {
+void afe_settings_open(afe_app *a) { afe_settings_open_tab(a, AFE_SET_TAB_GENERAL); }
+
+void afe_settings_open_tab(afe_app *a, afe_settings_tab tab) {
     /* 命令框里放当前生效的那一行：它就是设置里的值，没设过就是默认值 */
     snprintf(a->settings.cmd, sizeof a->settings.cmd, "%s", afe_terminal_command(a));
-    a->settings.tab = AFE_SET_TAB_GENERAL;
+    if (!a->ai && (tab == AFE_SET_TAB_AI || tab == AFE_SET_TAB_AI_MENUS)) tab = AFE_SET_TAB_GENERAL;
+    a->settings.tab = tab;
     a->settings.scroll_tab = -1;
     a->dialogs.settings = true;
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */

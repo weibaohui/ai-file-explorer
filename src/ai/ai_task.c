@@ -255,7 +255,6 @@ static void an_done(afe_job *j) {
         }
     }
     an_free(x);
-    free(j);
 }
 
 /* ------------------------------------------------------------------ */
@@ -472,7 +471,7 @@ static void ex_work_counted(afe_job *j) { ex_work(j); __atomic_sub_fetch(&g_work
 /* 起一个后台任务，记上「又多了一个在跑的」。起不来就把记上的那个减回去 */
 static afe_job *run_counted(afe_app *a, afe_job_work work, afe_job_done done, void *user, const char *title) {
     __atomic_add_fetch(&g_workers, 1, __ATOMIC_RELAXED);
-    afe_job *j = afe_job_run_async(a, work, done, user, title);
+    afe_job *j = afe_job_run_async(a, AFE_JOB_AI, work, done, user, title);
     if (!j) __atomic_sub_fetch(&g_workers, 1, __ATOMIC_RELAXED);
     return j;
 }
@@ -562,7 +561,6 @@ static void ex_done(afe_job *j) {
         }
     }
     ex_free(x);
-    free(j);
 }
 
 /* 起一个后台任务去改（改或者撤销）。成功时任务已经是 EXECUTING，ai->job 是那个后台任务。
@@ -583,7 +581,6 @@ static bool launch(afe_app *a, afe_ai_ex *x, const char *title, int back, const 
         ex_free(x);
         return false;
     }
-    j->kind = AFE_JOB_AI;
     j->wake_ms = 100;
     ai->job = j;
     return true;
@@ -643,7 +640,7 @@ void afe_ai_task_begin(afe_app *a, afe_pane *p) {
     }
 
     /* 上一个任务不要了。它那个后台任务还在跑的话叫停：回来的时候对不上号，自己收掉 */
-    if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }
+    afe_job_detach(&ai->job);
     afe_ai_task *t = calloc(1, sizeof *t);
     if (!t) { free(files); return; }
     afe_ai_task_free(ai->task);
@@ -729,7 +726,6 @@ void afe_ai_task_start(afe_app *a) {
         snprintf(ai->err, sizeof ai->err, "起不了后台任务，稍后再试");
         return;
     }
-    j->kind = AFE_JOB_AI;
     j->wake_ms = 120;
     ai->job = j;
 }
@@ -818,7 +814,7 @@ void afe_ai_task_dismiss(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
     if (ai->task && ai->task->state == AFE_AI_EXECUTING) return;    /* 正在改文件的时候不能走 */
-    if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }
+    afe_job_detach(&ai->job);
     afe_ai_task_free(ai->task);
     ai->task = NULL;
     ai->err[0] = 0;

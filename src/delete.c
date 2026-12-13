@@ -62,7 +62,6 @@ static void delete_done(afe_job *j) {
     for (int i = 0; i < r->count; i++) free(r->paths[i]);
     free(r->paths);
     free(r);
-    free(j);
 }
 
 void afe_delete(afe_app *a) {
@@ -93,8 +92,7 @@ void afe_delete_confirm(afe_app *a) {
     if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     char title[96];
     snprintf(title, sizeof title, "正在删除 %d 项", n);
-    afe_job *job = afe_job_run(a, delete_work, delete_done, r, title);
-    job->kind = AFE_JOB_DELETE;
+    afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title);
 }
 
 /* ------------------------------------------------------------------ */
@@ -145,6 +143,5 @@ void afe_quicklook_delete_confirm(afe_app *a) {
 
     /* 被删的项目可能还在剪贴板里 */
     if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
-    afe_job *job = afe_job_run(a, delete_work, delete_done, r, "正在删除 1 项");
-    job->kind = AFE_JOB_DELETE;
+    afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, "正在删除 1 项");
 }

@@ -202,7 +202,6 @@ static void list_done(afe_job *j) {
     }
     free(r->apps);
     free(r);
-    free(j);
 }
 
 static void list_start(afe_app *a, afe_ow_list *l, const char *dir, const char *name) {
@@ -212,8 +211,7 @@ static void list_start(afe_app *a, afe_ow_list *l, const char *dir, const char *
     snprintf(r->key, sizeof r->key, "%s", l->key);
     afe_path_join(r->path, sizeof r->path, dir, name);
     l->loading = true;
-    afe_job *j = afe_job_run(a, list_work, list_done, r, "打开方式");
-    if (j) j->kind = AFE_JOB_LAUNCH;               /* 状态栏不画：一闪而过 */
+    afe_job_run(a, AFE_JOB_LAUNCH, list_work, list_done, r, "打开方式");
 }
 
 const afe_ow_list *afe_openwith_list(afe_app *a, const char *dir, const char *name, bool is_dir) {
@@ -262,7 +260,6 @@ static void scan_done(afe_job *j) {
     s->a->ow.installed_loading = false;
     s->a->ow.installed_stamp = now_s();
     free(s);
-    free(j);
 }
 
 const afe_ow_app *afe_openwith_installed(afe_app *a, int *count) {
@@ -272,8 +269,7 @@ const afe_ow_app *afe_openwith_installed(afe_app *a, int *count) {
         memset(s, 0, sizeof *s);
         s->a = a;
         a->ow.installed_loading = true;
-        afe_job *j = afe_job_run(a, scan_work, scan_done, s, "打开方式");
-        if (j) j->kind = AFE_JOB_LAUNCH;
+        afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, s, "打开方式");
     }
     if (count) *count = a->ow.installed_count;
     return a->ow.installed;

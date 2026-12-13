@@ -46,6 +46,8 @@ void afe_defer_open_selected(afe_app *a); /* 同上，留到下一帧开头（�
 void afe_pane_reload(afe_app *a, afe_pane *p, int index, afe_name_list *select);
 void afe_reload_select(afe_app *a, const char *name);       /* 刷新当前页签并选中这个名字 */
 void afe_pane_reload_uid(afe_app *a, uint64_t uid);         /* 后台任务做完后同步现场 */
+/* 同一路径可打开多次，返回标签栏里第一个匹配项。 */
+afe_pane *afe_pane_by_path(afe_app *a, const char *path);
 afe_pane *afe_pane_by_uid(afe_app *a, uint64_t uid);
 int  afe_pane_index(const afe_app *a, const afe_pane *p);
 

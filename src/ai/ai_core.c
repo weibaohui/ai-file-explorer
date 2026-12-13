@@ -31,8 +31,8 @@ void afe_ai_release(afe_app *a) {
     afe_ai_hist_clear(a);             /* 历史里的对话一起放掉 */
     /* 还在跑的叫停。进程都要退出了，它们的收尾不会再跑：请求、任务连同它们各一份的拷贝就不放了。
      * 改名改到一半的那一个：等它把手上的这一项做完、操作记录跟上再走（最多等两秒） */
-    if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }
-    if (ai->ping) { afe_job_cancel(ai->ping); afe_job_unwatch(ai->ping); ai->ping = NULL; }
+    afe_job_detach(&ai->job);
+    afe_job_detach(&ai->ping);
     afe_ai_workers_wait(2000);
     afe_ai_task_free(ai->task);
     afe_ai_stream_free(&ai->stream);   /* 等还在写的收了手再放流缓冲 */

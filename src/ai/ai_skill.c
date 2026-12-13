@@ -778,9 +778,8 @@ static void skill_done(afe_job *j) {
         afe_note(a, msg, CUI_TONE_SUCCESS);
         /* 生成的 .md 落在源文件的那个文件夹里：哪个页签开着它就刷新哪个（按页签身份找回，
          * 同 jobs.c 后台任务做完同步现场的既有机制），新文件马上出现在列表里 */
-        for (int i = 0; i < a->browser.count; i++) {
-            if (!strncmp(a->browser.tabs[i].dir.path, r->dir, AFE_PATH_MAX)) { afe_pane_reload_uid(a, a->browser.tabs[i].uid); break; }
-        }
+        afe_pane *src = afe_pane_by_path(a, r->dir);
+        if (src) afe_pane_reload_uid(a, src->uid);
     } else {
         afe_note(a, r->err, CUI_TONE_DANGER);
     }
@@ -788,15 +787,12 @@ static void skill_done(afe_job *j) {
     free(r->user_msg);
     free(r->image);
     free(r);
-    free(j);
 }
 
 void afe_skill_release(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai || !ai->skill_job) return;
-    afe_job_cancel(ai->skill_job);
-    afe_job_unwatch(ai->skill_job);                   /* 同 props：收尾那一下不再叫醒空闲循环 */
-    ai->skill_job = NULL;
+    afe_job_detach(&ai->skill_job);
 }
 
 /* ------------------------------------------------------------------ */
@@ -951,7 +947,6 @@ static void follow_done(afe_job *j) {
     free(x->user);
     free(x->image);
     free(x);
-    free(j);
 }
 
 /* 拼追问的 user 消息：最初的请求原文 + 到目前为止的对话，末尾是新的问题。
@@ -996,9 +991,8 @@ static void follow_start(afe_app *a, const char *q, char *image /* malloc 的 da
     x->image = image;                                 /* 有就带上（图片技能的重新生成）*/
     if (!x->user) { free(x->image); free(x); afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
 
-    afe_job *job = afe_job_run_async(a, follow_work, follow_done, x, "AI 正在回答");
+    afe_job *job = afe_job_run_async(a, AFE_JOB_AI, follow_work, follow_done, x, "AI 正在回答");
     if (!job) { free(x->user); free(x->image); free(x); afe_note(a, "系统这会儿起不了新的线程，问题没发出去", CUI_TONE_WARNING); return; }
-    job->kind = AFE_JOB_AI;
     job->wake_ms = 60;
     res->follow = job;
 }
@@ -1119,9 +1113,8 @@ void afe_skill_run(afe_app *a, int i) {
 
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "%s：%s", ai->skills[i].name, r->name);
-    afe_job *job = afe_job_run_async(a, skill_work, skill_done, r, title);
+    afe_job *job = afe_job_run_async(a, AFE_JOB_AI, skill_work, skill_done, r, title);
     if (!job) { free(r); afe_note(a, "系统这会儿起不了新的线程，转换没发出去", CUI_TONE_WARNING); return; }
-    job->kind = AFE_JOB_AI;
     ai->skill_job = job;
     if (r->stream_out) {
         /* 面板马上打开，对话当场建好：请求气泡先挂出来（像真实对话一样，先有你的话，

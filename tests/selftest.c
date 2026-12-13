@@ -492,7 +492,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
            a->test.props_scan_peak_ms, a->props.dbg_stop_ms);
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
-    printf("SET dbg_eject_n=%d\n", a->test.eject_n);       /* 侧栏里有几个「推出」按钮（本地磁盘不算） */
+    printf("SET dbg_eject_n=%d\n", a->test.eject_before_click);
     printf("SET reveal=%d\n", a->test.argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
@@ -521,7 +521,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
  *   selone:<名字>  只选中叫这个名字的那一项（别的都去掉）
  *   begin      直接建任务（同右键菜单里选了「智能重命名…」）
  *   menu       走真的路：右键第一行 → 鼠标停到「AI 智能操作」上 → 点级联菜单里的「智能重命名…」
- *   menuset    同上，点的是级联菜单里的「AI 设置…」（设置框打开，滚到 AI 那一栏）
+ *   menuset    同上，点的是级联菜单里的「AI 设置…」（设置框打开，切到 AI 那一栏）
  *   start      点「开始分析」
  *   confirm    等方案出来以后点「确认重命名」
  *   undo       等做完以后点「撤销改名」
@@ -544,7 +544,7 @@ static void dump_view(afe_app *a, uint64_t frame) {
  *   btn        点标题栏里那个 AI 按钮
  *   undocall   做完以后直接调一次「撤销」（撤销过一次了，按钮已经收起来了：函数自己该拦住）
  *   done       点「完成」
- * aiset-… 是设置框里的几步（场景一开始先打开设置框，滚到 AI 那一栏； airename-…+menuset 以后也能接这几步）：
+ * aiset-… 是设置框里的几步（场景一开始先打开设置框，切到 AI 那一栏； airename-…+menuset 以后也能接这几步）：
  *   on             点「启用 AI 功能」
  *   url:<地址>     把接口地址换成这个（点进输入框、全选、打字）
  *   ping           点「测试连接」，等它回来
@@ -581,12 +581,11 @@ static void selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
         }
         a->test.dump_after = 1000000;                  /* 什么时候打由这里定（转储另外还要等没有要盯的后台任务）*/
         afe_ai_test_delay_ms = atoi(getenv("AFE_TEST_AI_EXEC_DELAY") ? getenv("AFE_TEST_AI_EXEC_DELAY") : "0");
-        if (settings) {                             /* 同右键菜单里的「AI 设置…」：打开设置框，滚到 AI 那一栏 */
-            afe_settings_open(a);
-            afe_ai_settings_scroll_to(a);
+        if (settings) {                             /* 同右键菜单里的「AI 设置…」：打开设置框，切到 AI 那一栏 */
+            afe_settings_open_tab(a, AFE_SET_TAB_AI);
         }
     }
-    /* 设置框是淡入的，AI 那一栏还要滚一下：按时间等它稳下来（帧来得快慢不等，不能按帧数等）再动设置框里的东西 */
+    /* 设置框是淡入的：按时间等它稳下来（帧来得快慢不等，不能按帧数等）再动设置框里的东西 */
     if (a->dialogs.settings) { if (!t_dialog) t_dialog = afe_now_ms(); } else t_dialog = 0;
     bool settled = a->dialogs.settings && afe_now_ms() - t_dialog >= 1000.0;
     /* 只在沙盒里动文件：当前文件夹得是调用方给的那个，或者它里面的文件夹（go 这一步会切到子文件夹去）*/
@@ -1802,8 +1801,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 if (!strcmp(what, "owmulti")) afe_open_selected(a);
             }
             if (set) {
-                afe_settings_open(a);
-                a->settings.tab = AFE_SET_TAB_OPENWITH;
+                afe_settings_open_tab(a, AFE_SET_TAB_OPENWITH);
                 a->test.dump_after = 640;
                 if (!strcmp(what, "owsetremove") || !strcmp(what, "owsetedit"))
                     afe_open_rule_set(a, "md", "/System/Applications/TextEdit.app");
@@ -2427,13 +2425,14 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (!strcmp(what, "photosize") && frame == 10) a->images.photo_size = 300.0f;
     } else if (!strcmp(what, "voleject")) {
         /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
-         * 侧栏的「位置」里就有它。⏏ 悬停才出现：先把鼠标挪到按钮上，再按一下。
+         * 侧栏的「位置」里就有它。点击前记下按钮数，和挂载测试卷时的卷数对照。
          * 推出放到后台做（卸载+弹出），完事位置列表重读、提示条报卷名；转储等后台任务收尾再打 */
         if (frame == 5) {
             a->test.eject_find = getenv("AFE_EJECT_VOL");
             a->test.dump_after = 220;
         }
         if (frame == 100) {
+            a->test.eject_before_click = a->test.eject_n;
             cui_rect r = a->test.eject;
             if (r.w > 0) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
@@ -2444,8 +2443,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         bool reset = !strcmp(what, "palettereset");
         if (frame == 5) {
             if (choose || edit || reset) {
-                afe_settings_open(a);
-                a->settings.tab = AFE_SET_TAB_APPEARANCE;
+                afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
             }
             if (!strcmp(what, "palettedark")) afe_theme_set(a, AFE_THEME_DARK);
             if (!strcmp(what, "palettelight")) afe_theme_set(a, AFE_THEME_LIGHT);

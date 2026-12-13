@@ -77,7 +77,6 @@ static void load_done(afe_job *j) {
     afe_dir_free(&r->dir);
     afe_names_free(&r->select);
     free(r);
-    free(j);
 }
 
 /* 同步读取超了预算：页签先清空，目录交给后台线程从头读，读完再回来装上 */
@@ -100,8 +99,7 @@ static void load_async(afe_app *a, afe_pane *p, afe_name_list *select) {
     afe_selection_reset(p);
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在读取 %s", afe_path_last(p->dir.path));
-    afe_job *job = afe_job_run(a, load_work, load_done, r, title);
-    job->kind = AFE_JOB_LOAD;
+    afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
 }
 
 /* 读一个目录进页签。select 为 NULL 时清空选中项（去别的地方）；

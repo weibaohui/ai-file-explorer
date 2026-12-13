@@ -4,7 +4,6 @@
 #endif
 
 #include "app.h"
-#include "ai/ai.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -62,6 +61,7 @@ void afe_defer_sort(afe_app *a, afe_sort_key key) {
     a->pending.key = key;
 }
 
+void afe_defer_ai_settings(afe_app *a) { a->pending.kind = AFE_PEND_AI_SETTINGS; }
 void afe_defer_reload(afe_app *a) { a->pending.kind = AFE_PEND_RELOAD; }
 void afe_defer_open_selected(afe_app *a) { a->pending.kind = AFE_PEND_OPEN_SELECTED; }
 
@@ -108,15 +108,13 @@ static void drain_pending(afe_app *a) {
         break;
     case AFE_PEND_TAB_OPEN:  afe_tab_open(a, a->pending.path, a->pending.name); break;
     case AFE_PEND_OPENWITH_SETTINGS:                 /* 右键菜单的「其他应用…」：打开设置框，切到「打开方式」，扩展名先填好 */
-        afe_settings_open(a);
-        a->settings.tab = AFE_SET_TAB_OPENWITH;
+        afe_settings_open_tab(a, AFE_SET_TAB_OPENWITH);
         snprintf(a->ow.ext, sizeof a->ow.ext, "%s", a->pending.name);
         a->ow.sel = -1;
         a->ow.last_count = -1;
         break;
-    case AFE_PEND_AI_SETTINGS:                      /* 右键菜单里的「AI 设置…」：打开设置框，滚到 AI 那一栏 */
-        afe_settings_open(a);
-        afe_ai_settings_scroll_to(a);
+    case AFE_PEND_AI_SETTINGS:                      /* 右键菜单里的「AI 设置…」：打开设置框，切到 AI 那一栏 */
+        afe_settings_open_tab(a, AFE_SET_TAB_AI);
         break;
     case AFE_PEND_BMGR:                             /* 侧栏、级联菜单里的「管理收藏夹…」：打开管理窗口，先选中那一项 */
         afe_bmgr_open(a, a->pending.item);

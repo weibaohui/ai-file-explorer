@@ -14,8 +14,6 @@ void afe_ai_toolbar(cui_ctx *ui, afe_app *a) {}
 void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {}
 void afe_ai_settings(cui_ctx *ui, afe_app *a) {}
 void afe_ai_settings_open(afe_app *a) {}
-void afe_ai_settings_scroll_to(afe_app *a) {}
-void afe_ai_settings_reveal(cui_ctx *ui, afe_app *a) {}
 void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {}
 cui_rect afe_ai_button_rect(const afe_app *a) { cui_rect r = { 0, 0, 0, 0 }; return r; }
 bool afe_ai_busy(const afe_app *a) { return false; }

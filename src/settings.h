@@ -49,7 +49,7 @@ void afe_set_anim(afe_app *a, bool on);          /* 改了就存盘，并当场�
 void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
 /* 设置框左边的竖向标签。打开设置框时回到「通用」；从「打开方式 › 其他应用…」
  * 「AI 设置…」进来时会切到对应那一栏 */
-enum {
+typedef enum {
     AFE_SET_TAB_GENERAL = 0,          /* 通用：常驻、动画、状态栏、标签页 */
     AFE_SET_TAB_APPEARANCE,           /* 外观 */
     AFE_SET_TAB_TERMINAL,             /* 在终端中打开 */
@@ -57,7 +57,8 @@ enum {
     AFE_SET_TAB_SIDEBAR,              /* 侧栏的个人收藏 */
     AFE_SET_TAB_AI,                   /* AI 接口（不带 AI 的构建没有这一栏）*/
     AFE_SET_TAB_AI_MENUS              /* AI 菜单：技能包（不带 AI 的构建没有这一栏）*/
-};
+} afe_settings_tab;
+void afe_settings_open_tab(afe_app *a, afe_settings_tab tab);
 
 /* 照片视图的目标行高（设置里的 photo_size，96–400，默认 180）；滑块停下来以后存盘 */
 float afe_settings_photo_size(const afe_app *a);

@@ -13,12 +13,18 @@ afe_pane *afe_pane_by_uid(afe_app *a, uint64_t uid) {
     return NULL;
 }
 
+afe_pane *afe_pane_by_path(afe_app *a, const char *path) {
+    for (int i = 0; i < a->browser.count; i++)
+        if (!strcmp(a->browser.tabs[i].dir.path, path)) return &a->browser.tabs[i];
+    return NULL;
+}
+
 int afe_pane_index(const afe_app *a, const afe_pane *p) { return (int)(p - a->browser.tabs); }
 
 /* 启动时要打开的那个文件夹：已经开着（上次的标签页里有它）就切过去，不然开在最后 */
 void afe_open_start_tab(afe_app *a, const char *path) {
-    for (int i = 0; i < a->browser.count; i++)
-        if (!strcmp(a->browser.tabs[i].dir.path, path)) { a->browser.active = i; return; }
+    afe_pane *existing = afe_pane_by_path(a, path);
+    if (existing) { a->browser.active = afe_pane_index(a, existing); return; }
     if (a->browser.count >= AFE_MAX_TABS) {
         char msg[96];
         snprintf(msg, sizeof msg, "标签页已满（最多 %d 个），没地方再打开 %s", AFE_MAX_TABS, afe_path_last(path));

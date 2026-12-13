@@ -471,8 +471,7 @@ static void ql_show(afe_app *a, const afe_pane *p, int item) {
     r->kind = e->kind;
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在预览 %s", name);
-    q->job = afe_job_run(a, ql_work, ql_done, r, title);
-    q->job->kind = AFE_JOB_QUICKLOOK;
+    q->job = afe_job_run(a, AFE_JOB_QUICKLOOK, ql_work, ql_done, r, title);
 }
 
 void afe_quicklook_toggle(afe_app *a) {
@@ -704,8 +703,7 @@ void afe_quicklook_page(afe_app *a, int page) {
     r->want_page = page;
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在渲染 %s 第 %d 页", q->name, page);
-    q->job = afe_job_run(a, ql_work, ql_done, r, title);
-    q->job->kind = AFE_JOB_QUICKLOOK;
+    q->job = afe_job_run(a, AFE_JOB_QUICKLOOK, ql_work, ql_done, r, title);
     q->want_page = page;
     q->page_loading = true;
 }
@@ -819,7 +817,6 @@ static void ql_done(afe_job *j) {
         }
     }
     req_free(r);
-    free(j);
 }
 
 void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {

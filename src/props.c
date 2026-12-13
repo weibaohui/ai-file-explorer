@@ -225,7 +225,6 @@ static void info_done(afe_job *j) {
         ps->state = r->info.err ? AFE_PROPS_FAILED : AFE_PROPS_READY;
     }
     free(r);
-    free(j);
 }
 
 static void size_done(afe_job *j) {
@@ -251,7 +250,6 @@ static void size_done(afe_job *j) {
         ps->size_state = AFE_SIZE_DONE;
     }
     free(r);
-    free(j);
 }
 
 void afe_props_show(afe_app *a, const char *path) {
@@ -272,21 +270,18 @@ void afe_props_show(afe_app *a, const char *path) {
     if (!r) { ps->state = AFE_PROPS_FAILED; ps->info.err = ENOMEM; return; }
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "读取「%s」的属性", afe_path_last(ps->path));
-    ps->info_job = afe_job_run_async(a, info_work, info_done, r, title);   /* 起不了线程也不在界面线程上读 */
+    ps->info_job = afe_job_run_async(a, AFE_JOB_PROPS, info_work, info_done, r, title);   /* 起不了线程也不在界面线程上读 */
     if (!ps->info_job) { free(r); ps->state = AFE_PROPS_FAILED; ps->info.err = EAGAIN; return; }
-    ps->info_job->kind = AFE_JOB_PROPS;
     ps->info_job->wake_ms = INFO_WAKE_MS;
 }
 
 void afe_props_close(afe_app *a) {
     afe_props *ps = &a->props;
     /* 叫停以后界面不再等它们：收尾那一下不占用空闲时的事件循环 */
-    if (ps->info_job) { afe_job_cancel(ps->info_job); afe_job_unwatch(ps->info_job); ps->info_job = NULL; }
+    afe_job_detach(&ps->info_job);
     if (ps->size_job) {
         a->test.props_cancel_ms = now_ms();
-        afe_job_cancel(ps->size_job);
-        afe_job_unwatch(ps->size_job);
-        ps->size_job = NULL;
+        afe_job_detach(&ps->size_job);
         ps->size_state = AFE_SIZE_NONE;
     }
     ps->gen++;                                        /* 已经在路上回来的结果是过期的 */
@@ -321,7 +316,7 @@ void afe_props_size_start(afe_app *a) {
     a->test.props_scan_peak_ms = a->status.frame_ms_max_steady;
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "统计「%s」的大小", afe_path_last(ps->path));
-    ps->size_job = afe_job_run_async(a, size_work, size_done, r, title);   /* 起不了线程就明说，不当场跑 */
+    ps->size_job = afe_job_run_async(a, AFE_JOB_PROPS, size_work, size_done, r, title);   /* 起不了线程就明说，不当场跑 */
     if (!ps->size_job) {
         free(r);
         ps->size_state = AFE_SIZE_NONE;
@@ -329,7 +324,6 @@ void afe_props_size_start(afe_app *a) {
         afe_note(a, "系统这会儿起不了新的线程，没法统计大小。过一会儿再试", CUI_TONE_WARNING);
         return;
     }
-    ps->size_job->kind = AFE_JOB_PROPS;
     ps->size_job->wake_ms = SIZE_WAKE_MS;
 }
 

@@ -85,9 +85,8 @@ static afe_transfer *transfer_alloc(afe_app *a, const char *src_dir, const afe_p
     t->final_names = xmalloc((size_t)count * sizeof *t->final_names);
     memset(t->final_names, 0, (size_t)count * sizeof *t->final_names);
     t->dst_uid = dst->uid;
-    if (!strcmp(dst->dir.path, src_dir)) t->src_uid = dst->uid;
-    else for (int i = 0; i < a->browser.count && !t->src_uid; i++)
-        if (!strcmp(a->browser.tabs[i].dir.path, src_dir)) t->src_uid = a->browser.tabs[i].uid;
+    const afe_pane *src = !strcmp(dst->dir.path, src_dir) ? dst : afe_pane_by_path(a, src_dir);
+    if (src) t->src_uid = src->uid;
     return t;
 }
 
@@ -224,20 +223,18 @@ static void transfer_done(afe_job *j) {
     afe_note(a, msg, t->failed ? CUI_TONE_DANGER : afe_job_cancelled(j) ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
 
     transfer_free(t);
-    free(j);
 }
 
 
 static void transfer_launch(afe_app *a, afe_transfer *t) {
     char title[96];
     snprintf(title, sizeof title, "正在%s %d 项", t->move ? "移动" : "拷贝", t->count);
-    afe_job *job = afe_job_run_async(a, transfer_work, transfer_done, t, title);
+    afe_job *job = afe_job_run_async(a, AFE_JOB_TRANSFER, transfer_work, transfer_done, t, title);
     if (!job) {
         transfer_free(t);
         afe_note(a, "无法启动传输，请稍后重试", CUI_TONE_DANGER);
         return;
     }
-    job->kind = AFE_JOB_TRANSFER;
     if (t->move && t->clip_revision == a->transfers.clip_revision) afe_clip_clear(a);
 }
 
@@ -255,7 +252,6 @@ static void check_done(afe_job *j) {
     } else {
         transfer_launch(a, t);
     }
-    free(j);
 }
 
 const afe_conflicts *afe_paste_conflicts(const afe_app *a) {
@@ -281,13 +277,12 @@ void afe_paste(afe_app *a) {
     }
     afe_transfer *t = transfer_alloc(a, a->transfers.clip.dir, p, a->transfers.clip.cut, a->transfers.clip.count);
     for (int i = 0; i < t->count; i++) t->names[i] = xstrdup(a->transfers.clip.names[i]);
-    afe_job *job = afe_job_run_async(a, check_work, check_done, t, "正在检查同名项目");
+    afe_job *job = afe_job_run_async(a, AFE_JOB_TRANSFER, check_work, check_done, t, "正在检查同名项目");
     if (!job) {
         transfer_free(t);
         afe_note(a, "无法检查同名项目，请稍后重试", CUI_TONE_DANGER);
         return;
     }
-    job->kind = AFE_JOB_TRANSFER;
 }
 
 void afe_paste_resolve(afe_app *a, afe_conflict_policy policy) {
