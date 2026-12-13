@@ -39,13 +39,15 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
         .width = CUI_PX(cw), .height = CUI_PX(ch),
         .pad = 8, .gap = 6, .align = CUI_ALIGN_CENTER,
     });
+    cui_canvas_result img = {0};
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         int tw = 0, th = 0;
         cui_texture tex = afe_thumb_find(a, e, path, &tw, &th);
         if (tex) {
             afe_thumb_pic pic = { tex, tw, th, dim, 6.0f };
-            cui_canvas(ui, "img", CUI_PX(a->images.thumb_size), CUI_PX(a->images.thumb_size), afe_draw_thumb_pic, &pic, sizeof pic);
+            img = cui_canvas(ui, "img", CUI_PX(a->images.thumb_size), CUI_PX(a->images.thumb_size), afe_draw_thumb_pic, &pic, sizeof pic);
+            if (a->test.enabled && a->test.thumb_img.w == 0) a->test.thumb_img = img.rect;   /* 解出贴图的头一个格子：记下画布矩形（自测等它就绪）*/
         } else {
             /* 还在解码（或者解不出来）：先画种类图标顶着，解好了下一帧自己换上来 */
             cui_color tint = afe_entry_color(ui, e);
@@ -69,7 +71,9 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
 
     if (a->test.enabled && a->test.thumb.w == 0) a->test.thumb = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
-    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked);
+    /* 解出贴图的格子，图片那块画的是 canvas：它也是交互控件，压在卡片上面，点在图片上的
+     * 那一下是它收的，卡片收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
+    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked || img.clicked);
     /* 鼠标停在上面时的提示：名字（格子里放不下长的名字），再加上种类和权限——格子小，权限只在这儿显示。
      * 文字只在真停在上面时才拼：每帧给几十个格子各拼一遍是白费 */
     if (hovered) {
@@ -89,6 +93,7 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的格子就是对的 */
     a->test.exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
     a->test.thumb = (cui_rect){0};               /* 头一个格子的矩形也从零开始记 */
+    a->test.thumb_img = (cui_rect){0};           /* 头一个解出贴图的画布矩形一样（w 为 0 是这一帧还没就绪）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float cw = thumb_cell_w(a), ch = thumb_cell_h(a);

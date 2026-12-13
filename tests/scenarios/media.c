@@ -255,6 +255,26 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 8) afe_set_view(a, AFE_VIEW_PHOTOS);
         if (frame == 5) a->test.dump_after = 280;
         if (!strcmp(what, "photosize") && frame == 10) a->images.photo_size = 300.0f;
+    } else if (!strcmp(what, "openthumbimg") || !strcmp(what, "openphotoimg")) {
+        /* 双击带贴图的格子：解出贴图的格子画的是 canvas（交互控件），鼠标在图片上时
+         * 它成了鼠标底下的控件，格子（卡片）就收不到点击——四个视图的双击行为要一样，
+         * 这里盯着这个回归。查询过滤到 sample 开头的文件，sample.bmp 排在头一个 */
+        if (in_src && frame == 5) { selftest_make_media(in); a->test.dump_after = 280; }
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            afe_set_view(a, !strcmp(what, "openthumbimg") ? AFE_VIEW_THUMB : AFE_VIEW_PHOTOS);
+            afe_set_query(a, "sample");
+        }
+        /* 贴图解出来才点：没解出来时格子里画的是图标，双击走的还是卡片路径，就测不到画布收点击。
+         * 点在图片画布上（比格子中心准）。等到哪一帧记下来，从那帧起连点两下；等要有上限——
+         * 到 260 帧还没就绪就不点了，launches 和 dbg_imgready 的断言都会失败 */
+        cui_rect img = !strcmp(what, "openthumbimg") ? a->test.thumb_img : a->test.photo_img;
+        if (img.w > 0 && frame < 260 && a->test.img_click_at == 0) a->test.img_click_at = (int)frame;
+        if (a->test.img_click_at > 0) {
+            uint64_t at = (uint64_t)a->test.img_click_at;
+            selftest_click_rect(ui, img, frame, at);
+            selftest_click_rect(ui, img, frame, at + 3);
+        }
     } else if (!strcmp(what, "voleject")) {
         /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
          * 侧栏的「位置」里就有它。点击前记下按钮数，和挂载测试卷时的卷数对照。

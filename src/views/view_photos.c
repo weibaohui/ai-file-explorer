@@ -77,10 +77,12 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
         .align = CUI_ALIGN_CENTER,
     });
     int tw = 0, th = 0;
+    cui_canvas_result img = {0};
     cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;
     if (tex) {
         afe_thumb_pic pic = { tex, tw, th, dim, 10.0f };   /* 格子就是按图的比排的：贴图铺满格子 */
-        cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
+        img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
+        if (a->test.enabled && a->test.photo_img.w == 0) a->test.photo_img = img.rect;   /* 解出贴图的第一张：记下画布矩形（自测等它就绪）*/
     } else {
         cui_color tint = afe_entry_color(ui, e);
         if (dim) tint = cui_alpha(tint, 0.45f);
@@ -90,7 +92,9 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 
     if (a->test.enabled && a->test.photo.w == 0) a->test.photo = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
-    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked);
+    /* 解出贴图的格子，整块都是 canvas（交互控件，压在卡片上面）：点在照片上的那一下是它收的，
+     * 卡片收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
+    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked || img.clicked);
     if (hovered) {
         char tip[AFE_NAME_MAX + 64];
         snprintf(tip, sizeof tip, "%s · %s", name, afe_kind_label((afe_kind)e->kind));
@@ -104,6 +108,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_dim_tick(a);                            /* 尺寸没扫到的交给后台；扫到了下一帧自己重排 */
     a->test.photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
+    a->test.photo_img = (cui_rect){0};           /* 头一张解出贴图的画布矩形一样（w 为 0 是这一帧还没就绪）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float target = a->images.photo_size;
