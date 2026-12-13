@@ -572,6 +572,7 @@ static bool launch(afe_app *a, afe_ai_ex *x, const char *title, int back, const 
     afe_ai_task *t = ai->task;
     int was = t->state;
     t->state = AFE_AI_EXECUTING;
+    t->ex_start_ms = now_ms();               /* agent 状态条数秒用 */
     t->message[0] = 0;
     ai->err[0] = 0;
     afe_job *j = run_counted(a, ex_work_counted, ex_done, x, title);
@@ -699,6 +700,7 @@ void afe_ai_task_start(afe_app *a) {
 
     t->state = AFE_AI_ANALYZING;
     t->batch = 0;
+    t->an_start_ms = now_ms();               /* agent 状态条数秒用 */
     t->message[0] = 0;
     afe_job *j = run_counted(a, an_work_counted, an_done, x, "AI 正在分析文件名");
     if (!j) {
@@ -859,4 +861,16 @@ void afe_ai_task_reset(afe_app *a) {
     for (int i = 0; i < t->op_n; i++) t->ops[i].selected = t->ops[i].conflict == AFE_AI_C_NONE && t->ops[i].status != AFE_AI_S_DONE;
     t->revision++;
     a->ai->err[0] = 0;
+}
+
+float afe_ai_task_an_seconds(const afe_ai_task *t) {
+    if (!t || t->state != AFE_AI_ANALYZING || !t->an_start_ms) return 0;
+    long long ms = now_ms() - t->an_start_ms;
+    return ms > 0 ? (float)ms / 1000.0f : 0;
+}
+
+float afe_ai_task_ex_seconds(const afe_ai_task *t) {
+    if (!t || t->state != AFE_AI_EXECUTING || !t->ex_start_ms) return 0;
+    long long ms = now_ms() - t->ex_start_ms;
+    return ms > 0 ? (float)ms / 1000.0f : 0;
 }

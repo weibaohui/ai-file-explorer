@@ -114,8 +114,10 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
                 if (!seen) { ai->dbg_item = r; seen = true; }
                 if (rp) { ai->open = false; afe_skill_run(a, i); }
             } else {
-                /* 一段话的技能：只对选中的单个文件显示（按扩展名适用）*/
+                /* 一段话的技能：只对选中的单个文件显示（按扩展名适用）。设置里关了图片
+                 * 识别（ai.vision）的话，input=image 的技能整个不出现 */
                 if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
+                if (ai->skills[i].in_image && !afe_ai_vision(a)) continue;
                 bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
                 r = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
                 if (sk_pick) { ai->open = false; afe_skill_run(a, i); }

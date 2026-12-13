@@ -19,6 +19,7 @@ void afe_ai_init(afe_app *a) {
     afe_ai *ai = calloc(1, sizeof *ai);
     if (!ai) return;                 /* 建不出来就当这次没带 AI：菜单里的入口是灰的，别的照常 */
     ai->opt_strategy = AFE_AI_STRAT_PLAIN;
+    afe_ai_stream_init(&ai->stream);
     a->ai = ai;
 }
 
@@ -26,13 +27,15 @@ void afe_ai_release(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
     afe_skill_release(a);             /* 技能的转换任务一并叫停 */
-    afe_ai_result_release(a);         /* 面板上挂着的技能结果也放掉 */
+    afe_ai_result_release(a);         /* 面板上挂着的技能对话也放掉 */
+    afe_ai_hist_clear(a);             /* 历史里的对话一起放掉 */
     /* 还在跑的叫停。进程都要退出了，它们的收尾不会再跑：请求、任务连同它们各一份的拷贝就不放了。
      * 改名改到一半的那一个：等它把手上的这一项做完、操作记录跟上再走（最多等两秒） */
     if (ai->job) { afe_job_cancel(ai->job); afe_job_unwatch(ai->job); ai->job = NULL; }
     if (ai->ping) { afe_job_cancel(ai->ping); afe_job_unwatch(ai->ping); ai->ping = NULL; }
     afe_ai_workers_wait(2000);
     afe_ai_task_free(ai->task);
+    afe_ai_stream_free(&ai->stream);   /* 等还在写的收了手再放流缓冲 */
     free(ai);
     a->ai = NULL;
 }
@@ -60,6 +63,11 @@ bool afe_ai_busy(const afe_app *a) {
     return ai && ai->task && ai->task->state == AFE_AI_EXECUTING;
 }
 
+bool afe_ai_streaming(const afe_app *a) {
+    const afe_ai *ai = a->ai;
+    return ai && (ai->skill_job != NULL || (ai->result && ai->result->follow));
+}
+
 static void set_str(const char *key, const char *value) { printf("SET %s=%s\n", key, value); }
 static void set_int(const char *key, long value) { printf("SET %s=%ld\n", key, value); }
 
@@ -74,10 +82,19 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.enabled", c.enabled);
     set_str("ai.url", c.url);
     set_str("ai.model", c.model);
+    {   char models[8][64];                        /* 名单里有几个模型（模型选择器读的那份）*/
+        set_int("ai.models", afe_ai_models_load(a, models, 8));
+    }
     set_str("ai.host", url_ok ? host : "!");
     set_int("ai.keylen", c.key[0] ? (long)strlen(c.key) : 0);
     set_int("ai.panel", ai->panel);
-    set_int("ai.result", ai->result ? 1 : 0);         /* 面板上挂着技能结果（output=panel 的回答）*/
+    set_int("ai.result", ai->result ? 1 : 0);         /* 面板上挂着技能对话（output=panel 的回答）*/
+    set_int("ai.turns", ai->result ? ai->result->turn_n : 0);   /* 对话走到第几轮（请求 + 回答各算一轮）*/
+    set_int("ai.tok", ai->result && ai->result->turn_n && !ai->result->turns[ai->result->turn_n - 1].mine
+                      ? (int)ai->result->turns[ai->result->turn_n - 1].tokens : 0);   /* 最后一条回答的 token 消耗 */
+    set_str("ai.src", ai->result ? ai->result->src : "-");      /* 当前对话是哪个文件的 */
+    set_int("ai.hist", ai->hist_n);                   /* 历史里收着几场对话（最近用过的在前）*/
+    set_int("ai.streaming", afe_ai_streaming(a) ? 1 : 0);       /* 有流式回答正在到货 */
     set_int("ai.ping", ai->ping ? 1 : ai->ping_ok ? 2 : 3);   /* 1 在测，2 上一次测通了，3 上一次没测通 */
     set_str("ai.pingmsg", ai->ping_msg);
     set_int("ai.menurow", ai->dbg_row.h > 0);

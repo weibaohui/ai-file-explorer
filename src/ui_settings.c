@@ -254,7 +254,9 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
 
     int next_tab = a->set_tab;
     cui_dialog(ui, "设置", &a->dlg_settings, .width = 660) {
-        cui_row(ui, .width = CUI_FILL, .height = CUI_PX(350), .gap = 12) {
+        /* 500：AI 那一栏（接口 + 参数 + 测试连接）比 350 高出一大截，挤不下的部分
+         * 在窗口上根本看不见、也点不到 */
+        cui_row(ui, .width = CUI_FILL, .height = CUI_PX(500), .gap = 12) {
             /* 左侧竖向 Tabs 导航栏 */
             cui_column(ui, .width = CUI_PX(144), .height = CUI_FILL, .gap = 2) {
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_GENERAL,    "通用",     CUI_ICON_SLIDERS_HORIZONTAL);

@@ -36,4 +36,12 @@ bool afe_http_post(const char *url, const char *auth, const char *body, int time
                    const volatile int *cancel, size_t max_body, afe_http_res *out);
 void afe_http_res_free(afe_http_res *r);
 
+/* 同 afe_http_post，但回答一边到一边交给 on_data（在会话自己的队列上回调，
+ * 别在它里面做慢事；ud 原样传回）。回答结束时 res->body 还是完整的原文——
+ * 流式的错误（前几个字节里就报 4xx）、以及服务器不支持流式回整段 JSON 的场合，
+ * 调用方照样拿得到全文。on_data 为 NULL 等价于 afe_http_post */
+bool afe_http_post_ex(const char *url, const char *auth, const char *body, int timeout_s,
+                      const volatile int *cancel, size_t max_body, afe_http_res *out,
+                      void (*on_data)(void *ud, const char *bytes, size_t n), void *ud);
+
 #endif /* AFE_AI_HTTP_H */
