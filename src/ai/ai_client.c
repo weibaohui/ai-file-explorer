@@ -284,7 +284,8 @@ void afe_ai_stream_free(afe_ai_stream *st) {
     st->text = NULL;
     st->len = st->cap = 0;
     pthread_mutex_unlock(&st->mx);
-    pthread_mutex_destroy(&st->mx);
+    /* 互斥量不销毁：退出时流式线程可能还没收尾，销毁了它往里写就是未定义行为。
+     * 互斥量跟着进程走，写进来的几笔内容没人读，随进程一起没了 */
 }
 
 void afe_ai_stream_reset(afe_ai_stream *st) {
@@ -388,6 +389,17 @@ static void sse_line(sse_parser *p, char *s) {
             p->failed = true;
             snprintf(p->errmsg, sizeof p->errmsg, "模型不肯回答：%s", yyjson_get_str(refusal));
         }
+        yyjson_val *finish = ch ? yyjson_obj_get(ch, "finish_reason") : NULL;
+        if (!p->failed && yyjson_is_str(finish)) {   /* length/filter：话没说完 / 被拦了，跟整段 JSON 一个口径 */
+            const char *fr = yyjson_get_str(finish);
+            if (!strcmp(fr, "length")) {
+                p->failed = true;
+                snprintf(p->errmsg, sizeof p->errmsg, "模型的话没说完（输出被截断了）：少选几个文件再试");
+            } else if (!strcmp(fr, "content_filter")) {
+                p->failed = true;
+                snprintf(p->errmsg, sizeof p->errmsg, "模型服务把这次回答拦下了（内容过滤）");
+            }
+        }
         yyjson_val *usage = yyjson_obj_get(root, "usage");   /* 最后一个事件带着 token 用量（有的话）*/
         if (yyjson_is_obj(usage)) {
             pthread_mutex_lock(&p->st->mx);
@@ -408,7 +420,10 @@ static void sse_feed(void *ud, const char *bytes, size_t n) {
     while (at < n) {
         const char *nl = memchr(bytes + at, '\n', n - at);
         size_t take = nl ? (size_t)(nl - (bytes + at)) + 1 : n - at;
-        if (p->line_len + take > 65536) {                 /* 单行太长：整行丢掉（正常回答到不了这个长度）*/
+        if (p->line_len + take > 65536) {                 /* 单行太长：整行丢掉，并按失败算——
+                                                           * 静默丢弃会让不完整的回答被当成成功 */
+            p->failed = true;
+            snprintf(p->errmsg, sizeof p->errmsg, "服务器的一段数据太长，回答收不完整");
             p->line_len = 0;
             if (!nl) break;
             at += take;

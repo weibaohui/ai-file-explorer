@@ -104,11 +104,14 @@ bool afe_ai_model_remember(afe_app *a, const char *name) {
     int n = models_split(afe_settings_get(a, AI_MODELS_KEY), old, AI_MODELS_MAX);
     for (int k = 0; k < n; k++)
         if (!strcmp(old[k], name)) return true;              /* 已经在名单里 */
-    char csv[1024] = "";
-    if (n > AI_MODELS_MAX - 1) n = AI_MODELS_MAX - 1;        /* 给新的让一个位置：旧的从尾巴上挤出去 */
-    snprintf(csv, sizeof csv, "%s", name);                   /* 新的记在最前面 */
-    for (int k = 0; k < n; k++)
-        snprintf(csv + strlen(csv), sizeof csv - strlen(csv), "%s%s", k == 0 ? "" : ",", old[k]);
+    /* 设置的值一行最多 255 字节（AFE_SET_VALUE_MAX）：新的记在最前面，旧的按容量
+     * 能装几个装几个，装不下的挤掉——一个截断的残名会变成一个不存在的模型 */
+    char csv[256];
+    snprintf(csv, sizeof csv, "%s", name);
+    for (int k = 0; k < n; k++) {
+        if (strlen(csv) + 1 + strlen(old[k]) >= sizeof csv) break;
+        snprintf(csv + strlen(csv), sizeof csv - strlen(csv), ",%s", old[k]);
+    }
     return afe_settings_set_persistent(a, AI_MODELS_KEY, csv);
 }
 

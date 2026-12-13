@@ -192,8 +192,9 @@ typedef struct afe_ai_sugg { int file; char to[AFE_NAME_MAX]; char reason[AFE_AI
 enum { AFE_SKILL_OUT_SIBLING = 0, AFE_SKILL_OUT_CLIPBOARD = 1, AFE_SKILL_OUT_PANEL = 2 };
 
 /* 面板对话里的一轮：mine 是用户说的话（右对齐），否则是模型的回答（Markdown 渲染）。
- * text 是 malloc 的；tokens 是这条回答的 completion token 数（服务器的 usage，没报是 0）*/
-typedef struct afe_ai_turn { bool mine; char *text; long tokens; } afe_ai_turn;
+ * text 和 model（这条回答实际用的模型，追问可能换模型）是 malloc 的；
+ * tokens 是这条回答的 completion token 数（服务器的 usage，没报是 0）*/
+typedef struct afe_ai_turn { bool mine; char *text; char *model; long tokens; } afe_ai_turn;
 
 /* 面板上挂着的技能对话（output=panel 的技能）。当前一场 + 最近几场的历史（都在内存，
  * 退出就没，见 afe_ai 里的 hist）。turn 0 是这次请求（技能名 + 文件），后面是模型的
@@ -211,6 +212,7 @@ typedef struct afe_ai_result {
     afe_ai_turn *turns;  int turn_n, turn_cap;
     int vote;                      /* 回复操作条上的赞踩：1 / -1 / 0 */
     long ctx_used;                 /* 最近一次请求的总 token（≈当前上下文占用，上下文长度的表用）*/
+    bool in_image;                 /* 首答带图（input=image）：重新生成第一轮时要重新读图附上 */
     char draft[2048];              /* 追问输入框里的草稿 */
     afe_job *follow;               /* 正在跑的追问 */
 } afe_ai_result;
@@ -277,7 +279,7 @@ struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声
     char hint[128];               /* 那时它下面的一行说明 */
     /* 设置框里正在编辑的几项；s_filled：打开设置框时已经抄过一次 */
     char s_url[256], s_model[64], s_key[AFE_AI_KEY_MAX];
-    char s_temp[16], s_hist[8], s_follow[8], s_ctx[16];   /* 温度、历史场数、追问轮数、上下文长度 */
+    char s_temp[16], s_max[8], s_hist[8], s_follow[8], s_ctx[16];   /* 温度、回复上限、历史场数、追问轮数、上下文长度 */
     bool s_filled;
     bool reveal;                   /* 设置框画出来以后要把 AI 那一栏滚进可见范围 */
     cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */

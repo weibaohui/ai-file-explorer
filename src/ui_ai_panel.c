@@ -27,7 +27,8 @@
 
 #define PLAN_ROW_H   148.0f    /* 方案里一行的高度：勾选框、新名字的输入框、新旧对比的 diff、一行说明 */
 #define RESULT_ROW_H 54.0f     /* 结果里一行的高度 */
-#define LIVE_SNAPSHOT_MAX 16384   /* 流式回答一帧最多渲染这么多（放不下的下一帧补上）*/
+#define LIVE_SNAPSHOT_MAX 65536   /* 流式回答一帧最多渲染这么多：更长的回答流式期间显示开头这段，
+                                   * 收完显示全文（cui_markdown 是整块重画，没有增量的画法）*/
 
 static bool is_result(int state) {
     return state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
@@ -64,10 +65,13 @@ void afe_ai_model_picker(cui_ctx *ui, afe_app *a, const char *id, bool ghost) {
     }
     if (cui_model_picker(ui, id, models, n, &sel, .placement = CUI_PLACE_BOTTOM_START, .ghost = ghost)) {
         char line[96];
-        afe_ai_model_use(a, names[sel]);              /* 记进名单、存成当前模型 */
-        if (ai->s_filled) snprintf(ai->s_model, sizeof ai->s_model, "%s", names[sel]);
-        snprintf(line, sizeof line, "换成了 %s", names[sel]);
-        afe_note(a, line, CUI_TONE_SUCCESS);
+        if (!afe_ai_model_use(a, names[sel])) {       /* 设置存满了：界面别动，实话实说 */
+            afe_note(a, "没换成（设置没存上）", CUI_TONE_DANGER);
+        } else {
+            if (ai->s_filled) snprintf(ai->s_model, sizeof ai->s_model, "%s", names[sel]);
+            snprintf(line, sizeof line, "换成了 %s", names[sel]);
+            afe_note(a, line, CUI_TONE_SUCCESS);
+        }
     }
     ai->dbg_model = cui_get_rect(ui, cui_make_id(ui, id));
 }
@@ -410,11 +414,12 @@ static void screen_empty(cui_ctx *ui, afe_app *a) {
 /* 技能的对话（output=panel）：聊天 + 流式 + 追问                         */
 /* ------------------------------------------------------------------ */
 
-/* 最后一条模型回答的全文（回复操作条的 copy_text 用）*/
-static const char *last_answer(const afe_ai_result *res) {
+/* 最后一条模型回答的那一轮（copy_text 和 token 消耗都从它读；追问失败时最后一轮
+ * 是用户的问题，不能拿它的 token 数充数）。没有回答返回 NULL */
+static const afe_ai_turn *last_answer_turn(const afe_ai_result *res) {
     for (int i = res->turn_n - 1; i >= 0; i--)
-        if (!res->turns[i].mine) return res->turns[i].text;
-    return "";
+        if (!res->turns[i].mine) return &res->turns[i];
+    return NULL;
 }
 
 /* 模型的回答：头像 + 署名 + 气泡，一个画法两处用（收完的回答和正在流式的这一条）。
@@ -480,7 +485,9 @@ static void screen_skill_result(cui_ctx *ui, afe_app *a) {
                 else {
                     char mid[24];
                     snprintf(mid, sizeof mid, "aians%d", i);
-                    assistant_reply(ui, res->model[0] ? res->model : "AI", mid, turn->text, false);
+                    /* 署名用这条回答自己的模型（追问可能换过模型），没有再落到对话的模型名 */
+                    assistant_reply(ui, turn->model ? turn->model : res->model[0] ? res->model : "AI",
+                                    mid, turn->text, false);
                 }
             }
             /* 还在到货的回答：没字是打字三点，出了第一个字就流式渲染（和收完的同一个气泡）*/
@@ -491,21 +498,20 @@ static void screen_skill_result(cui_ctx *ui, afe_app *a) {
                 else assistant_reply(ui, res->model[0] ? res->model : "模型", "aistream", live, true);
             } else {
                 /* 回复操作条：复制（按钮自己变勾）、重新生成、赞踩，行尾是这条回答的 token 消耗。
-                 * 还没有回答（失败后只剩问题的对话）就不画——复制空的话没有意义，「重新生成」再问一遍 */
-                const char *la = last_answer(res);
-                if (la[0]) {
+                 * 还没有回答（首答失败，对话只剩问题）就不画操作条——但留着「重新生成」这一条路 */
+                const afe_ai_turn *la = last_answer_turn(res);
+                if (la) {
                     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-                        int act = cui_response_actions(ui, "aiacts", .copy_text = la, .vote = &res->vote, .no_share = true);
+                        int act = cui_response_actions(ui, "aiacts", .copy_text = la->text, .vote = &res->vote, .no_share = true);
                         if (act & CUI_RESPONSE_COPY) afe_note(a, "已复制到剪贴板", CUI_TONE_SUCCESS);
                         if (act & CUI_RESPONSE_REGENERATE) afe_ai_result_regenerate(a);
-                        if (res->ctx_used > 0) {
+                        if (la->tokens > 0 && res->ctx_used > 0) {
                             char tok[64];
                             long limit = afe_ai_context_limit(a);
                             if (limit > 0)
-                                snprintf(tok, sizeof tok, "%ld tok · 上下文 %ld / %ld", res->turns[res->turn_n - 1].tokens,
-                                         res->ctx_used, limit);
+                                snprintf(tok, sizeof tok, "%ld tok · 上下文 %ld / %ld", la->tokens, res->ctx_used, limit);
                             else
-                                snprintf(tok, sizeof tok, "%ld tok", res->turns[res->turn_n - 1].tokens);
+                                snprintf(tok, sizeof tok, "%ld tok", la->tokens);
                             cui_spacer(ui);
                             cui_text(ui, tok, .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
                         }
@@ -516,6 +522,10 @@ static void screen_skill_result(cui_ctx *ui, afe_app *a) {
                     ai->dbg_copy = cui_get_rect(ui, cui_make_id(ui, "#copy-button"));
                     cui_pop_id(ui);
                     cui_pop_id(ui);
+                } else {
+                    /* 首答失败（超时、叫停）：对话只剩问题。给一条「重新生成」的路，不用重跑技能 */
+                    if (cui_button(ui, "重新生成", .icon = CUI_ICON_REFRESH_CW, .full_width = true))
+                        afe_ai_result_regenerate(a);
                 }
             }
         }

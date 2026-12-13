@@ -614,7 +614,7 @@ static char *skill_render_user(const char *tpl, const char *filename, const char
 
 static void skill_done(afe_job *j);
 static void skill_work(afe_job *j);
-static bool result_push(afe_ai_result *res, bool mine, char *text);   /* 往对话里挂一轮（下面定义）*/
+static bool result_push(afe_ai_result *res, bool mine, char *text, const char *model);   /* 往对话里挂一轮（下面定义）*/
 static void result_archive(afe_app *a, afe_ai_result *res);           /* 收进历史（下面定义）*/
 
 static void skill_work(afe_job *j) {
@@ -678,7 +678,7 @@ static void skill_work(afe_job *j) {
         r->ok = r->in_image
             ? afe_ai_chat_stream(&r->cfg, r->prompt, user, r->image, r->cfg.max_tokens, &j->cancel, &r->a->ai->stream, r->err, sizeof r->err)
             : afe_ai_chat_stream(&r->cfg, r->prompt, user, NULL, r->cfg.max_tokens, &j->cancel, &r->a->ai->stream, r->err, sizeof r->err);
-        if (r->ok) r->user_msg = user, user = NULL;    /* user 消息交给对话留着（追问要用），这里不再放 */
+        r->user_msg = user, user = NULL;               /* user 消息交给对话留着（追问要用），失败收尾也要留 */
     } else {
         r->ok = r->in_image
             ? afe_ai_chat_image(&r->cfg, r->prompt, user, r->image, r->cfg.max_tokens, &j->cancel, &md, r->err, sizeof r->err)
@@ -748,9 +748,12 @@ static void skill_done(afe_job *j) {
             snprintf(r->err, sizeof r->err, "模型的回答是空的");
         }
         if (r->conv) {
+            if (!r->conv->user0) {                        /* user 消息成功失败都要留：失败后的追问也带着文件上下文 */
+                r->conv->user0 = r->user_msg;
+                r->user_msg = NULL;
+            }
             if (r->ok) {
-                if (!r->conv->user0) { r->conv->user0 = r->user_msg; r->user_msg = NULL; }
-                result_push(r->conv, false, answer);      /* answer 的所有权交给对话 */
+                result_push(r->conv, false, answer, r->cfg.model);   /* answer 的所有权交给对话 */
                 answer = NULL;
                 long ptok = 0, ctok = 0;
                 afe_ai_stream_usage(&ai->stream, &ptok, &ctok);
@@ -800,8 +803,9 @@ void afe_skill_release(afe_app *a) {
 /* 面板上的对话（output=panel）：追问、重新生成、放掉                     */
 /* ------------------------------------------------------------------ */
 
-/* 把一轮挂进对话（text 的所有权交给对话）。放不下返回 false，text 由调用方处理 */
-static bool result_push(afe_ai_result *res, bool mine, char *text) {
+/* 把一轮挂进对话（text 的所有权交给对话；model 是这条回答实际用的模型，malloc 存进
+ * 轮次里——追问可能换了模型，老回答的署名不该跟着改）。放不下返回 false，text 由调用方处理 */
+static bool result_push(afe_ai_result *res, bool mine, char *text, const char *model) {
     if (!text) return false;
     if (res->turn_n == res->turn_cap) {
         int cap = res->turn_cap ? res->turn_cap * 2 : 8;
@@ -812,6 +816,8 @@ static bool result_push(afe_ai_result *res, bool mine, char *text) {
     }
     res->turns[res->turn_n].mine = mine;
     res->turns[res->turn_n].text = text;
+    res->turns[res->turn_n].model = model && *model ? strdup(model) : NULL;
+    res->turns[res->turn_n].tokens = 0;
     res->turn_n++;
     return true;
 }
@@ -819,7 +825,7 @@ static bool result_push(afe_ai_result *res, bool mine, char *text) {
 /* 把一场对话整个放掉（turns、最初的请求原文这些）*/
 static void result_free(afe_ai_result *res) {
     if (!res) return;
-    for (int i = 0; i < res->turn_n; i++) free(res->turns[i].text);
+    for (int i = 0; i < res->turn_n; i++) { free(res->turns[i].text); free(res->turns[i].model); }
     free(res->turns);
     free(res->user0);
     if (res->follow) afe_job_cancel(res->follow);    /* 还在跑的追问：收尾发现对话没了，自己把话咽回去 */
@@ -839,9 +845,9 @@ void afe_ai_result_release(afe_app *a) {
 static void result_archive(afe_app *a, afe_ai_result *res) {
     afe_ai *ai = a->ai;
     if (!ai || !res) return;
+    if (ai->result == res) ai->result = NULL;         /* 先解除当前引用：max=0 时下面直接放掉它 */
     int max = afe_ai_history_max(a);
     if (max == 0) { result_free(res); return; }
-    ai->result = NULL;
     for (int i = 0; i < ai->hist_n; i++) {           /* 同一文件的旧场让位 */
         if (!strcmp(ai->hist[i]->src_path, res->src_path)) {
             result_free(ai->hist[i]);
@@ -873,10 +879,12 @@ const afe_ai_result *afe_ai_history_at(const afe_app *a, int i) {
     return (a->ai && i >= 0 && i < a->ai->hist_n) ? a->ai->hist[i] : NULL;
 }
 
-/* 切到历史里的第 i 场：它成为当前场，原当前场进历史 */
+/* 切到历史里的第 i 场：它成为当前场，原当前场进历史。
+ * 有回答正在生成（首答或追问）时不动：切走会让生成中的任务找不到对话 */
 bool afe_ai_history_pick(afe_app *a, int i) {
     afe_ai *ai = a->ai;
-    if (!ai || i < 0 || i >= ai->hist_n) return false;
+    if (!ai || ai->skill_job || (ai->result && ai->result->follow)) return false;
+    if (i < 0 || i >= ai->hist_n) return false;
     afe_ai_result *res = ai->hist[i];
     memmove(ai->hist + i, ai->hist + i + 1, (size_t)(ai->hist_n - i - 1) * sizeof *ai->hist);
     ai->hist_n--;
@@ -894,12 +902,14 @@ void afe_ai_hist_clear(afe_app *a) {
     ai->hist_n = 0;
 }
 
-/* 追问的后台任务：system 还是技能的 SKILL.md，user 是拼好的「之前的对话 + 新问题」 */
+/* 追问的后台任务：system 还是技能的 SKILL.md，user 是拼好的「之前的对话 + 新问题」。
+ * image 非空（重新生成图片对话的第一轮）就照原样带上 */
 typedef struct afe_follow_req {
     afe_app *a;
     afe_ai_cfg cfg;
     char system[8192];
     char *user;                    /* 拼好的 user 消息（malloc）*/
+    char *image;                   /* 图片的 data URL（重新生成图片对话的第一轮才有）*/
     bool ok;
     char err[192];
 } afe_follow_req;
@@ -908,7 +918,7 @@ static void follow_work(afe_job *j) {
     afe_follow_req *x = j->user;
     afe_ai *ai = x->a ? x->a->ai : NULL;
     if (!ai) return;
-    x->ok = afe_ai_chat_stream(&x->cfg, x->system, x->user, NULL, x->cfg.max_tokens, &j->cancel,
+    x->ok = afe_ai_chat_stream(&x->cfg, x->system, x->user, x->image, x->cfg.max_tokens, &j->cancel,
                                &x->a->ai->stream, x->err, sizeof x->err);
 }
 
@@ -923,7 +933,7 @@ static void follow_done(afe_job *j) {
             if (x->ok) {
                 char *answer = afe_ai_stream_take(&ai->stream);
                 if (answer && answer[0]) {
-                    result_push(res, false, answer);
+                    result_push(res, false, answer, x->cfg.model);
                     long ptok = 0, ctok = 0;
                     afe_ai_stream_usage(&ai->stream, &ptok, &ctok);
                     res->turns[res->turn_n - 1].tokens = ctok;   /* 这条回答的 token 消耗 */
@@ -939,6 +949,7 @@ static void follow_done(afe_job *j) {
         }
     }
     free(x->user);
+    free(x->image);
     free(x);
     free(j);
 }
@@ -965,39 +976,46 @@ static char *follow_build_user(const afe_ai_result *res, const char *q, int turn
     return out;
 }
 
-static void follow_start(afe_app *a, const char *q) {
+/* follow_req 需要一张图时（重新生成图片对话的第一轮）在这里读好带过去 */
+static void follow_start(afe_app *a, const char *q, char *image /* malloc 的 data URL，所有权跟进来 */) {
     afe_ai *ai = a->ai;
     afe_ai_result *res = ai->result;
-    if (!res || res->follow || !q || !*q) return;
-    if (!afe_ai_ready(a)) { afe_note(a, "还没有启用 AI", CUI_TONE_WARNING); return; }
-    if (ai->skill_job) { afe_note(a, "上一次转换还在跑", CUI_TONE_WARNING); return; }
+    if (!res || res->follow || !q || !*q) {
+        free(image);
+        return;
+    }
+    if (!afe_ai_ready(a)) { afe_note(a, "还没有启用 AI", CUI_TONE_WARNING); free(image); return; }
+    if (ai->skill_job) { afe_note(a, "上一次转换还在跑", CUI_TONE_WARNING); free(image); return; }
 
     afe_follow_req *x = calloc(1, sizeof *x);
-    if (!x) { afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
+    if (!x) { afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); free(image); return; }
     x->a = a;
     afe_ai_cfg_load(a, &x->cfg);
     snprintf(x->system, sizeof x->system, "%s", res->system);
     x->user = follow_build_user(res, q, afe_ai_follow_turns(a));
-    if (!x->user) { free(x); afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
+    x->image = image;                                 /* 有就带上（图片技能的重新生成）*/
+    if (!x->user) { free(x->image); free(x); afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
 
     afe_job *job = afe_job_run_async(a, follow_work, follow_done, x, "AI 正在回答");
-    if (!job) { free(x->user); free(x); afe_note(a, "系统这会儿起不了新的线程，问题没发出去", CUI_TONE_WARNING); return; }
+    if (!job) { free(x->user); free(x->image); free(x); afe_note(a, "系统这会儿起不了新的线程，问题没发出去", CUI_TONE_WARNING); return; }
     job->kind = AFE_JOB_AI;
     job->wake_ms = 60;
     res->follow = job;
 }
 
+/* 面板对话的追问：把问题挂成一轮（mine），后台接着原来的对话问模型，回答流式回来 */
 void afe_ai_result_follow(afe_app *a, const char *q) {
     afe_ai *ai = a->ai;
     afe_ai_result *res = ai ? ai->result : NULL;
     if (!res || res->follow) return;
     if (!q || !*q) return;
-    if (!result_push(res, true, strdup(q))) { afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
-    follow_start(a, q);
+    if (!result_push(res, true, strdup(q), NULL)) { afe_note(a, "内存不够，问题没发出去", CUI_TONE_WARNING); return; }
+    follow_start(a, q, NULL);
 }
 
 /* 重新生成最后一条回答：把最后一轮回答扔掉，按它前面的那个问题重新问一遍。
- * 还没追问过（对话就是请求 + 回答）：按最初的请求原样重发 */
+ * 还没追问过（对话就是请求 + 回答）：按最初的请求原样重发——图片对话把图片
+ * 重新读出来附上（图片在首答发完就放了，重发得重读） */
 void afe_ai_result_regenerate(afe_app *a) {
     afe_ai *ai = a->ai;
     afe_ai_result *res = ai ? ai->result : NULL;
@@ -1008,11 +1026,23 @@ void afe_ai_result_regenerate(afe_app *a) {
     if (last_mine < 0) return;
     if (last_mine + 1 < res->turn_n && !res->turns[last_mine + 1].mine) {
         free(res->turns[last_mine + 1].text);         /* 旧的那条回答不要了 */
+        free(res->turns[last_mine + 1].model);
         memmove(res->turns + last_mine + 1, res->turns + last_mine + 2,
                 (size_t)(res->turn_n - last_mine - 2) * sizeof *res->turns);
         res->turn_n--;
     }
-    follow_start(a, res->turns[last_mine].text);
+    /* 重发的是第一轮请求、而且这一场是图片对话：把源文件重新读成 data URL 附上。
+     * 读不成（文件没了、坏了）就不带图问——至少话还在 */
+    char *image = NULL;
+    if (res->in_image && last_mine == 0) {
+        char ext[16] = "";
+        const char *dot = strrchr(res->src_path, '.');
+        if (dot && dot != res->src_path) norm_ext(ext, sizeof ext, dot + 1);
+        char err[192];
+        if (!skill_read_image(res->src_path, ext, &image, err, sizeof err))
+            afe_note(a, err, CUI_TONE_WARNING);       /* 图没了：还是把话发出去，模型能靠历史接上 */
+    }
+    follow_start(a, res->turns[last_mine].text, image);
 }
 
 void afe_skill_run(afe_app *a, int i) {
@@ -1104,10 +1134,11 @@ void afe_skill_run(afe_app *a, int i) {
             snprintf(res->src_path, sizeof res->src_path, "%s", r->src);
             snprintf(res->model, sizeof res->model, "%s", r->cfg.model);
             res->skill_idx = r->skill_idx;
+            res->in_image = r->in_image;               /* 重新生成第一轮时要重新读图 */
             snprintf(res->skill_slug, sizeof res->skill_slug, "%s", r->skill_slug);
             snprintf(res->system, sizeof res->system, "%s", r->prompt);
             snprintf(req, sizeof req, "%s：%s", r->skill, r->name);
-            result_push(res, true, strdup(req));
+            result_push(res, true, strdup(req), NULL);
             /* 同一文件重跑：替换重开；换了文件：原来那场收进历史（能切回来） */
             afe_ai_result *old = ai->result;
             if (old && !strcmp(old->src_path, r->src)) afe_ai_result_release(a);

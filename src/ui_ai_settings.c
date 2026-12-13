@@ -66,6 +66,7 @@ void afe_ai_settings_open(afe_app *a) {
     snprintf(ai->s_temp, sizeof ai->s_temp, "%s", t && *t ? t : "");
     snprintf(ai->s_hist, sizeof ai->s_hist, "%d", afe_ai_history_max(a));
     snprintf(ai->s_follow, sizeof ai->s_follow, "%d", afe_ai_follow_turns(a));
+    snprintf(ai->s_max, sizeof ai->s_max, "%d", afe_ai_max_tokens(a));
     long ctx = afe_ai_context_limit(a);
     if (ctx > 0) snprintf(ai->s_ctx, sizeof ai->s_ctx, "%ld", ctx);
     else ai->s_ctx[0] = 0;
@@ -119,14 +120,20 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
     }
 
     /* 温度：空着是不传（模型用自己的默认值）；0 是有效的（最确定的一档）。
-     * 参数排两行、上下文和图片开关并进密钥前后，别把「测试连接」挤出设置框 */
+     * 参数两行放五个，别把「测试连接」挤出设置框 */
     cui_row(ui, .width = CUI_FILL, .gap = 10) {
-        (void)cui_input(ui, "aitemp", ai->s_temp, sizeof ai->s_temp, .label = "温度（空 = 模型默认）", .placeholder = "模型默认");
-        (void)cui_input(ui, "aictx", ai->s_ctx, sizeof ai->s_ctx, .label = "上下文长度（token）", .placeholder = "不显示占用");
+        f = cui_input(ui, "aitemp", ai->s_temp, sizeof ai->s_temp, .label = "温度（空 = 模型默认）", .placeholder = "模型默认");
+        if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.temperature", ai->s_temp, "");
+        f = cui_input(ui, "aimax", ai->s_max, sizeof ai->s_max, .label = "回复上限（token）", .placeholder = "8192");
+        if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.max_tokens", ai->s_max, "");
     }
     cui_row(ui, .width = CUI_FILL, .gap = 10) {
-        (void)cui_input(ui, "aihist", ai->s_hist, sizeof ai->s_hist, .label = "历史留几场", .placeholder = "4");
-        (void)cui_input(ui, "aifollow", ai->s_follow, sizeof ai->s_follow, .label = "追问带几轮", .placeholder = "8");
+        f = cui_input(ui, "aictx", ai->s_ctx, sizeof ai->s_ctx, .label = "上下文长度（token）", .placeholder = "不显示占用");
+        if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.context", ai->s_ctx, "");
+        f = cui_input(ui, "aihist", ai->s_hist, sizeof ai->s_hist, .label = "历史留几场", .placeholder = "4");
+        if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.history", ai->s_hist, "4");
+        f = cui_input(ui, "aifollow", ai->s_follow, sizeof ai->s_follow, .label = "追问带几轮", .placeholder = "8");
+        if (f & (CUI_CHANGED | CUI_SUBMITTED)) store(a, "ai.follow_turns", ai->s_follow, "8");
     }
     /* 密钥 */
     bool key_long = strlen(ai->s_key) >= AFE_SET_VALUE_MAX - 1;
