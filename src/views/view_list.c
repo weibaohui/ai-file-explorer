@@ -11,7 +11,7 @@
  * 表头没有交互控件，用上一帧矩形手动命中（只在没有弹层时生效）。
  * 窗口窄了放不下五列：从最不要紧的那一列起收起来（见 list_cols），名称和权限两列留着。
  * 整个区域包在 afe_ui_file_area_begin / afe_ui_file_area_end 里：底下垫着空白处右键的落点，
- * 收尾时画那儿的右键菜单（ui_dialogs.c）。
+ * 收尾时画那儿的右键菜单（file_area.c）。
  * 框选（在空白处按下左键拖动）在 marquee.c：每帧开头 afe_marquee_frame 先更新选择（这一帧画出来
  * 的行就是对的），结尾 afe_file_area_mouse 接住鼠标按下。
  */
@@ -19,7 +19,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -128,21 +128,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
 
         bool clicked = cui_button(ui, "", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
                                   .full_width = true);
-        bool hovered = cui_last_hovered(ui);
-        bool rclick = hovered && cui_mouse_clicked(ui, CUI_MOUSE_RIGHT);
-
-        if (clicked) {
-            p->row_clicked = true;
-            afe_click_item(ui, a, p, item);      /* ⌘ / ⌃ 点加选，⇧ 点连选，连点两下打开（state.c）*/
-        }
-        if (rclick) {
-            p->ctx_row = view_row;
-            if (!selected) afe_select_only(a, item);
-        }
-        /* 按下这一帧记一下：之后挪开够远就是拖动，可以拖到侧栏上（见 drag.c）*/
-        if (hovered && !clicked && cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && !afe_any_dialog(a))
-            afe_drag_press(ui, a, item);
-        if (p->ctx_row == view_row) afe_ui_item_menu(ui, a, p, item, true);
+        afe_ui_item_input(ui, a, p, view_row, clicked);
 
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
@@ -201,43 +187,7 @@ void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p) {
     list_header(ui, a, p, cols);
     cui_separator(ui);
 
-    /* 打不开、正在读、空文件夹：整块都是空白，右键照样有菜单（新建文件夹用得最多的就是空文件夹）*/
-    if (p->dir.err) {
-        afe_ui_file_area_begin(ui, a);
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                   .justify = CUI_JUSTIFY_CENTER) {
-            if (afe_ui_directory_error(ui, a, p->dir.err)) afe_reload(a);
-        }
-        afe_ui_file_area_end(ui, a, p);
-        return;
-    }
-    if (p->loading) {
-        /* 后台线程正在读：只放一句静态提示，不转圈（转圈就要一直出帧）*/
-        afe_ui_file_area_begin(ui, a);
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                   .justify = CUI_JUSTIFY_CENTER) {
-            cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
-                            .description = "项目很多，或者是网络磁盘；读完会自动出现");
-        }
-        afe_ui_file_area_end(ui, a, p);
-        return;
-    }
-    if (p->dir.view_count == 0) {
-        afe_ui_file_area_begin(ui, a);
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                   .justify = CUI_JUSTIFY_CENTER) {
-            if (p->query[0] || afe_filter_active(&p->filter))
-                cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
-                                .description = "调整筛选条件或清空文件名过滤");
-            else if (p->show_hidden)
-                cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
-            else
-                cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER,
-                                .description = "隐藏文件没有显示");
-        }
-        afe_ui_file_area_end(ui, a, p);
-        return;
-    }
+    if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     /* 让键盘光标留在可见范围内（用上一帧的可见区间推算） */
     if (p->scroll_to_cursor && p->sel.cursor >= 0 && p->vis_last > p->vis_first) {

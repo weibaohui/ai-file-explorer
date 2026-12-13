@@ -64,6 +64,13 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build build --parallel
 
+      - name: Test directory sorting and filters
+        if: matrix.name == 'macos-universal'
+        run: |
+          cmake --build build --target afe-fs-test
+          TZ=Asia/Shanghai ./build/afe-fs-test
+          TZ=America/New_York ./build/afe-fs-test
+
       # 字体缺失时 pack.sh 会自己下载；打包出来的 .app 里带上字体和图标。
       # PKG_REF 由上面的步骤写进 $GITHUB_ENV，pack.sh 直接读环境变量
       - name: Package .app

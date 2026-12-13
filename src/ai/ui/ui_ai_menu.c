@@ -10,7 +10,7 @@
  *
  * AI 没启用、没填密钥、选中里没有能改名的项：这一项灰着就够了，不另写解释。
  */
-#include "ai/ai_internal.h"
+#include "../ai_internal.h"
 
 #include <stdio.h>
 #include <string.h>

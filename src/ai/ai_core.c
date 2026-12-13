@@ -40,6 +40,17 @@ void afe_ai_release(afe_app *a) {
     a->ai = NULL;
 }
 
+void afe_ai_panel_toggle(afe_app *a) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    if (!ai->panel) { ai->panel = true; return; }
+    if (afe_ai_busy(a)) { afe_note(a, "正在改名字", CUI_TONE_WARNING); return; }
+    /* 做完的任务留着：下次打开面板还能看到结果、还能撤销。没做完的（还没改过盘上的东西）不要了。
+     * 挂着的技能对话也留着（正在生成的追问一起留着：收尾自己会处理） */
+    if (!ai->task || !afe_ai_task_is_result(ai->task->state)) afe_ai_task_dismiss(a);
+    ai->panel = false;
+}
+
 void afe_ai_frame(cui_ctx *ui, afe_app *a) {
     if (a->ai && a->ai->panel) afe_ai_panel(ui, a);
 }

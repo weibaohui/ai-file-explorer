@@ -1,0 +1,94 @@
+/* 目录快照和视图索引。只依赖 C 和 POSIX，可单独编译。 */
+#ifndef AFE_FS_H
+#define AFE_FS_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <sys/types.h>
+
+#define AFE_PATH_MAX     4096
+#define AFE_MAX_ENTRIES 200000
+
+typedef enum {
+    AFE_KIND_FOLDER = 0, AFE_KIND_APP, AFE_KIND_IMAGE, AFE_KIND_AUDIO, AFE_KIND_VIDEO,
+    AFE_KIND_ARCHIVE, AFE_KIND_CODE, AFE_KIND_DOC, AFE_KIND_PDF, AFE_KIND_SHEET,
+    AFE_KIND_SLIDE, AFE_KIND_FONT, AFE_KIND_LINK, AFE_KIND_FILE, AFE_KIND_COUNT
+} afe_kind;
+
+typedef struct afe_entry {
+    uint32_t name_off, name_len;   /* 名字在 dir->names 里的位置 */
+    uint64_t size;
+    int64_t  mtime;                /* 秒，UTC */
+    uint8_t  kind;
+    uint16_t mode;                 /* 权限位和类型（st_mode 的低 16 位）。替身记的是它指向的东西的；
+                                      0 是读不到（指向的东西已经不在了）*/
+    bool is_dir, is_link, is_hidden, is_exec;   /* is_exec：可执行文件，见 afe_dir_load 里的说明 */
+} afe_entry;
+
+typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_COUNT } afe_sort_key;
+
+/* 筛选条件取交集，与文件名过滤一起作用于当前目录的视图索引。 */
+typedef enum {
+    AFE_TYPE_ANY, AFE_TYPE_FOLDER, AFE_TYPE_FILE, AFE_TYPE_DOCUMENT,
+    AFE_TYPE_IMAGE, AFE_TYPE_AUDIO, AFE_TYPE_VIDEO, AFE_TYPE_ARCHIVE,
+    AFE_TYPE_INSTALLER, AFE_TYPE_EXTENSION
+} afe_filter_type;
+
+typedef enum {
+    AFE_SIZE_ANY, AFE_SIZE_UNDER_1MB, AFE_SIZE_1_TO_10MB, AFE_SIZE_10_TO_100MB,
+    AFE_SIZE_100MB_TO_1GB, AFE_SIZE_1GB_UP, AFE_SIZE_CUSTOM
+} afe_filter_size;
+
+typedef enum {
+    AFE_DATE_ANY, AFE_DATE_TODAY, AFE_DATE_YESTERDAY, AFE_DATE_WEEK,
+    AFE_DATE_MONTH, AFE_DATE_YEAR, AFE_DATE_CUSTOM
+} afe_filter_date;
+
+typedef struct { int year, month, day; } afe_date;  /* 月份 1..12，零值表示未选择 */
+
+typedef struct {
+    afe_filter_type type;
+    afe_filter_size size;
+    afe_filter_date date;
+    char extension[32];
+    uint64_t min_bytes, max_bytes;    /* 自定义大小的闭区间 */
+    afe_date start, end;              /* 自定义日期，首尾当天均包含 */
+} afe_filter;
+
+typedef struct afe_dir {
+    char path[AFE_PATH_MAX];
+    afe_entry *items;  int count, cap;
+    char *names;       size_t names_len, names_cap;
+    int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
+    int *view_tmp;                                    /* 归并排序用的暂存区 */
+    int n_dirs, n_files;
+    int err;                                          /* 读取失败时的 errno */
+    bool loaded;
+    bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
+    double load_ms;                                   /* 读盘耗时 */
+    uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
+} afe_dir;
+
+void afe_dir_free(afe_dir *d);
+typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1 } afe_load_status;
+/* 读入目录全部条目（含隐藏项）；隐藏项的过滤在 rebuild_view 里做。
+ * budget_ms >= 0 时在调用线程上最多花这么久：超时就丢掉已读的，把 *d 清空到只剩 path，
+ * 返回 AFE_LOAD_SLOW，由调用方转给后台线程；budget_ms < 0 表示不限时。
+ * 可以在任意线程上调用：排序不用全局状态，两个线程各排各的目录互不影响 */
+afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
+void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden, const afe_filter *filter);
+const char *afe_entry_name(const afe_dir *d, int i);
+afe_kind afe_kind_of(const char *name, bool is_dir);   /* 按扩展名认种类（fs.c 列表行用的同一个）*/
+const char *afe_kind_label(afe_kind k);
+bool afe_filter_active(const afe_filter *filter);
+/* 权限写成 chmod 的写法：755、644；带 setuid / setgid / sticky 的是四位，4755。
+ * mode 是 0（读不到）写 "—" */
+void afe_fmt_mode(uint16_t mode, char *out, size_t cap);
+/* 权限写成 ls -l 那一串：drwxr-xr-x。setuid、setgid、sticky 写成 s / S / t / T。out 至少 12 个字节 */
+void afe_mode_string(mode_t mode, char out[12]);
+void afe_fmt_size(uint64_t bytes, char *out, size_t cap);
+void afe_fmt_time(int64_t t, char *out, size_t cap);
+int  afe_view_row_of_item(const afe_dir *d, int item);
+
+#endif

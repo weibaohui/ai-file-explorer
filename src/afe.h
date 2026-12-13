@@ -3,6 +3,8 @@
  *
  * 分层：
  *   fs.c      目录读取 / 排序 / 过滤 / 文本格式化（只碰 POSIX，不碰 UI）
+ *   places.c  侧栏位置、挂载卷与个人收藏显示偏好
+ *   views/    文件区域、菜单和四种视图的布局与交互
  *   nav.c     路径工具与历史栈
  *   ops.c     文件操作（新建、重命名、废纸篓、拷贝、移动、删除、打开）
  *   jobs.c    后台任务：一个任务一个线程，完成后回到界面线程收尾
@@ -16,7 +18,11 @@
  *             也接专访达拖进来的文件
  *   quicklook.c 快速预览：在后台解码图片、渲染 PDF、读文本和文件夹，结果交回界面线程
  *   props.c   文件夹的「属性」：基本信息和大小都在后台线程上读，面板一关统计立刻停
- *   state.c   应用与页签状态、动作、快捷键、根布局
+ *   state.c   应用生命周期、动作入口与根布局
+ *   browser/  页签、目录加载和选择恢复
+ *   input.c   输入门控、延迟动作、快捷键
+ *   transfer.c 文件剪贴板、同名预检和传输
+ *   delete.c  永久删除
  *   ui_*.c    各块界面（每帧调用，即时模式）
  *   main.c    入口、字体、主循环、性能统计、自测注入
  *
@@ -49,12 +55,12 @@
 #include <stdint.h>
 #include <sys/types.h>
 
-#define AFE_PATH_MAX     4096
+#include "fs.h"
+
 #define AFE_NAME_MAX      512
 #define AFE_MAX_TABS        8
 #define AFE_TAB_COLORS      8      /* 标签页颜色可选几种（调色板在 ui_tabs.c）*/
 #define AFE_HIST_MAX       64
-#define AFE_MAX_ENTRIES 200000
 
 /* 目录读取在界面线程上最多占用这么久（毫秒）；超过就丢掉已读的，转给后台线程 */
 #define AFE_SYNC_BUDGET_MS 8.0
@@ -89,54 +95,7 @@
 #define K_CTRL "Ctrl "
 #endif
 
-/* ------------------------------------------------------------------ */
-/* 文件条目                                                            */
-/* ------------------------------------------------------------------ */
-
-typedef enum {
-    AFE_KIND_FOLDER = 0, AFE_KIND_APP, AFE_KIND_IMAGE, AFE_KIND_AUDIO, AFE_KIND_VIDEO,
-    AFE_KIND_ARCHIVE, AFE_KIND_CODE, AFE_KIND_DOC, AFE_KIND_PDF, AFE_KIND_SHEET,
-    AFE_KIND_SLIDE, AFE_KIND_FONT, AFE_KIND_LINK, AFE_KIND_FILE, AFE_KIND_COUNT
-} afe_kind;
-
-typedef struct afe_entry {
-    uint32_t name_off, name_len;   /* 名字在 dir->names 里的位置 */
-    uint64_t size;
-    int64_t  mtime;                /* 秒，UTC */
-    uint8_t  kind;
-    uint16_t mode;                 /* 权限位和类型（st_mode 的低 16 位）。替身记的是它指向的东西的；
-                                      0 是读不到（指向的东西已经不在了）*/
-    bool is_dir, is_link, is_hidden, is_exec;   /* is_exec：可执行文件，见 afe_dir_load 里的说明 */
-} afe_entry;
-
-typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_COUNT } afe_sort_key;
 typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS, AFE_VIEW_COUNT } afe_view_mode;
-
-/* 筛选条件取交集，与文件名过滤一起作用于当前目录的视图索引。 */
-typedef enum {
-    AFE_TYPE_ANY, AFE_TYPE_FOLDER, AFE_TYPE_FILE, AFE_TYPE_DOCUMENT,
-    AFE_TYPE_IMAGE, AFE_TYPE_AUDIO, AFE_TYPE_VIDEO, AFE_TYPE_ARCHIVE,
-    AFE_TYPE_INSTALLER, AFE_TYPE_EXTENSION
-} afe_filter_type;
-
-typedef enum {
-    AFE_SIZE_ANY, AFE_SIZE_UNDER_1MB, AFE_SIZE_1_TO_10MB, AFE_SIZE_10_TO_100MB,
-    AFE_SIZE_100MB_TO_1GB, AFE_SIZE_1GB_UP, AFE_SIZE_CUSTOM
-} afe_filter_size;
-
-typedef enum {
-    AFE_DATE_ANY, AFE_DATE_TODAY, AFE_DATE_YESTERDAY, AFE_DATE_WEEK,
-    AFE_DATE_MONTH, AFE_DATE_YEAR, AFE_DATE_CUSTOM
-} afe_filter_date;
-
-typedef struct {
-    afe_filter_type type;
-    afe_filter_size size;
-    afe_filter_date date;
-    char extension[32];
-    uint64_t min_bytes, max_bytes;    /* 自定义大小的闭区间 */
-    cui_date start, end;              /* 自定义日期，首尾当天均包含 */
-} afe_filter;
 
 #define AFE_FILTER_POPOVER "folder-filter"
 
@@ -162,20 +121,6 @@ typedef struct afe_thumb {
     int w, h;
     double used;                  /* 上次画到界面上的时间：LRU 放人 */
 } afe_thumb;
-
-typedef struct afe_dir {
-    char path[AFE_PATH_MAX];
-    afe_entry *items;  int count, cap;
-    char *names;       size_t names_len, names_cap;
-    int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
-    int *view_tmp;                                    /* 归并排序用的暂存区 */
-    int n_dirs, n_files;
-    int err;                                          /* 读取失败时的 errno */
-    bool loaded;
-    bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
-    double load_ms;                                   /* 读盘耗时 */
-    uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
-} afe_dir;
 
 typedef struct afe_sel {
     bool *flags;  int cap;      /* 按条目下标 */
@@ -284,7 +229,7 @@ typedef struct {
     cui_rect dbg_btn;               /* 「计算大小 / 停止 / 重新计算」那个按钮上一帧的矩形 */
 } afe_props;
 
-typedef struct afe_transfer afe_transfer;   /* 一次粘贴/副本，定义在后面 */
+typedef struct afe_transfer afe_transfer;   /* 传输请求由 transfer.c 独占 */
 
 /* 收藏夹：把文件夹拖到侧栏上、或按 ⌘B，就多一项；在侧栏的「个人收藏」里列出来，
  * 存成文本文件，下次启动还在。名字可以自己起（ui_bookmarks.c 的管理窗口里）；没起的就是文件夹名，不另外存。
@@ -517,7 +462,7 @@ typedef struct afe_app {
     int set_tab;                      /* 设置框左边竖向标签：AFE_SET_TAB_* */
     char dlg_target[AFE_PATH_MAX];
     afe_transfer *pend_transfer;      /* 等用户选同名处理方式的搬运 */
-    int pend_conflicts;
+    uint64_t clip_revision;          /* 预检期间重新拷贝或剪切过，旧任务不得清空新版 */
 
     /* 提示条：afe_note 只置位，afe_ui_note 在下一帧排一次 toast */
     char note[256];
@@ -564,11 +509,11 @@ typedef struct afe_app {
     int dbg_row_count;
     int dbg_pick;                     /* 自测用：设置框里记下的那个单选项是表里的第几项（矩形在 dbg_row[2]），0 没有 */
     int dump_after;                   /* 自测用：视图转储最早等到第几帧（场景里有稍后发生的动作时用）*/
-    int dbg_fg[3];                    /* 自测用：termfg 场景的三个观测值（见 main.c）*/
+    int dbg_fg[3];                    /* 自测用：termfg 场景的三个观测值（见 tests/selftest.c）*/
     bool dbg_menu_seen;               /* 自测用：modclick 场景里，这中间右键菜单开过没有 */
     cui_rect dbg_list;                /* 自测用：文件区域上一帧的矩形（空白处右键点在它的空白部分）*/
     cui_rect dbg_menu[3];             /* 自测用：空白处右键菜单里「新建文件夹」「新建文件」「粘贴」上一帧的矩形
-                                       * （高为 0 就是这一帧没画出来。每帧开头清零，见 main.c 的 selftest_step）*/
+                                       * （高为 0 就是这一帧没画出来。每帧开头清零，见 tests/selftest.c 的 afe_selftest_step）*/
     int dbg_q;                      /* 自测用：快速预览解码结果的抽查值（见 quicklook.c 的 probe）*/
     cui_rect dbg_ql;                /* 自测用：预览面板里那张画面上一帧的矩形（滚轮要打在上面）*/
     /* 自测用：收藏夹相关的上一帧矩形（ui_favorites.c 写；高为 0 就是这一帧没画出来）。
@@ -581,7 +526,7 @@ typedef struct afe_app {
     cui_rect dbg_filter_type, dbg_filter_apply, dbg_sidebar_toggle;
     cui_rect dbg_view_mode[AFE_VIEW_COUNT], dbg_view_size, dbg_view_slider;
     int dbg_title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
-    bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（ui_dialogs.c 的 afe_ui_file_area_begin 写）*/
+    bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（views/file_area.c 的 afe_ui_file_area_begin 写）*/
     cui_rect dbg_ctx[5];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」「属性」上一帧的矩形 */
     int dbg_argv;                    /* 自测用：最近一次 afe_launch_argv 带了几个参数 */
     int dbg_launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
@@ -635,33 +580,6 @@ typedef struct afe_app {
 
 /* 粘贴时遇到同名项目的处理方式 */
 typedef enum { AFE_CONFLICT_ASK = 0, AFE_CONFLICT_SKIP, AFE_CONFLICT_KEEP_BOTH, AFE_CONFLICT_REPLACE } afe_conflict_policy;
-
-/* 一次粘贴或制作副本：把 src_dir 里的 names 搬到 dst_dir。在后台任务里跑 */
-struct afe_transfer {
-    afe_app *a;
-    bool move;
-    afe_conflict_policy policy;
-    char src_dir[AFE_PATH_MAX], dst_dir[AFE_PATH_MAX];
-    char **names;  int count;
-    char **final_names;           /* 搬完后的实际名字（"保留两者"会改名），用来在目标里选中 */
-    uint64_t dst_uid, src_uid;    /* 完成后要刷新的页签，0 表示不用 */
-    int ok, skipped, failed;      /* 工作线程写 */
-    volatile int moved_items;     /* 已经搬完几项：界面线程据此隔一阵刷新一次目标文件夹 */
-    int shown;                    /* 以下两个只有界面线程碰 */
-    double last_refresh;
-    char error[512];
-};
-
-/* 一次彻底删除：paths 是完整路径。在后台任务里跑 */
-typedef struct afe_delete_req {
-    afe_app *a;
-    char **paths;  int count;
-    uint64_t pane_uid;            /* 完成后要刷新的页签 */
-    afe_name_list select;         /* 删完按它恢复选中项（都找不到了就选中同一位置上的那一项）*/
-    bool ql;                      /* 快速预览里发起的：删完让面板接着预览挨着的那一项，提示条里写上名字 */
-    int ok, failed;
-    char error[512];
-} afe_delete_req;
 
 /* ------------------------------------------------------------------ */
 /* 属性面板（props.c 读信息和统计大小，ui_props.c 画面板）              */
@@ -733,32 +651,12 @@ enum {
 };
 
 /* ------------------------------------------------------------------ */
-/* fs.c                                                                */
-/* ------------------------------------------------------------------ */
-void afe_dir_free(afe_dir *d);
-typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1 } afe_load_status;
-/* 读入目录全部条目（含隐藏项）；隐藏项的过滤在 rebuild_view 里做。
- * budget_ms >= 0 时在调用线程上最多花这么久：超时就丢掉已读的，把 *d 清空到只剩 path，
- * 返回 AFE_LOAD_SLOW，由调用方转给后台线程；budget_ms < 0 表示不限时。
- * 可以在任意线程上调用：排序不用全局状态，两个线程各排各的目录互不影响 */
-afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
-void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden, const afe_filter *filter);
-const char *afe_entry_name(const afe_dir *d, int i);
-afe_kind afe_kind_of(const char *name, bool is_dir);   /* 按扩展名认种类（fs.c 列表行用的同一个）*/
-const char *afe_kind_label(afe_kind k);
+/* ui_entry.c */
 const char *afe_kind_icon(afe_kind k);
 cui_color   afe_kind_color(cui_ctx *ui, afe_kind k);
 /* 图标和颜色按种类来，只有可执行文件例外：换成终端的图标、用醒目的颜色（两个视图共用）*/
 const char *afe_entry_icon(const afe_entry *e);
 cui_color   afe_entry_color(cui_ctx *ui, const afe_entry *e);
-/* 权限写成 chmod 的写法：755、644；带 setuid / setgid / sticky 的是四位，4755。
- * mode 是 0（读不到）写 "—" */
-void afe_fmt_mode(uint16_t mode, char *out, size_t cap);
-/* 权限写成 ls -l 那一串：drwxr-xr-x。setuid、setgid、sticky 写成 s / S / t / T。out 至少 12 个字节 */
-void afe_mode_string(mode_t mode, char out[12]);
-void afe_fmt_size(uint64_t bytes, char *out, size_t cap);
-void afe_fmt_time(int64_t t, char *out, size_t cap);
-int  afe_view_row_of_item(const afe_dir *d, int item);
 
 /* ------------------------------------------------------------------ */
 /* nav.c                                                               */
@@ -1037,12 +935,13 @@ bool afe_ql_native_path(afe_app *a, int row, char *out, size_t cap);
 bool afe_ql_native_item_rect(afe_app *a, const char *name, cui_rect *out);
 
 /* ------------------------------------------------------------------ */
-/* state.c                                                             */
+/* 应用与浏览状态 */
 /* ------------------------------------------------------------------ */
 void afe_app_init(afe_app *a, const char *start_path);
 void afe_app_free(afe_app *a);
 afe_pane *afe_active(afe_app *a);
-void afe_pane_init(afe_pane *p, const char *path, int index);
+void afe_open_start_tab(afe_app *a, const char *path);
+void afe_pane_leave_volume(afe_app *a, int index);
 /* 给一个空槽位建标签页，目录只在后台线程上读（恢复上次的标签页用：网络盘、已经不在的卷
  * 都不会卡住启动）。调用前 tab_count 要已经把它算进去 */
 void afe_pane_create_async(afe_app *a, afe_pane *p, const char *path);
@@ -1070,10 +969,9 @@ void afe_select_only(afe_app *a, int item);
 void afe_select_toggle(afe_app *a, int item);
 void afe_select_range(afe_app *a, int item);
 void afe_select_all(afe_app *a);
+void afe_selection_capture(afe_name_list *l, const afe_pane *p);
 void afe_clear_selection(afe_app *a);
 void afe_select_by_name(afe_app *a, const char *name);
-/* 左键点了一下项目：⌘ / ⌃ 点是加选，⇧ 点是连选，连点两下是打开（见 state.c 的说明）*/
-void afe_click_item(cui_ctx *ui, afe_app *a, afe_pane *p, int item);
 /* 框选时每一帧调用：选中的 = base（按下那一刻的选择；加选时才带着，否则 NULL）并上 hit 说圈住的那些
  * （视图里的第 first 到 last 个项目）。光标落在圈住的第一项上，锚点在最后一项；一项都没圈住就是 -1 */
 typedef bool (*afe_view_hit_fn)(int view_index, void *user);
@@ -1088,7 +986,6 @@ void afe_set_sort(afe_app *a, afe_sort_key key);
 void afe_sort_click(afe_app *a, afe_sort_key key);
 void afe_set_query(afe_app *a, const char *q);
 void afe_set_filter(afe_app *a, const afe_filter *filter);
-bool afe_filter_active(const afe_filter *filter);
 void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_folder_views_load(afe_app *a);
 void afe_folder_views_free(afe_app *a);
@@ -1164,8 +1061,6 @@ bool afe_favorite_shown(const afe_app *a, int index);
 /* 设置里把个人收藏的一项从侧栏去掉 / 加回来：马上生效，并且存盘 */
 void afe_set_place_hidden(afe_app *a, int index, bool hidden);
 #define AFE_DBG_FAVORITE 3          /* 自测去点的是「下载」（afe_favorites 里的序号）*/
-/* 列出 /Volumes 下的挂载卷，写进 out，返回写入的数量 */
-int  afe_list_volumes(afe_place *out, int max);
 /* 侧栏卷行上的「推出」（本地磁盘没有这个按钮）：放到后台去卸载并弹出，完事把开在这个卷上的
  * 页签挪回本地磁盘、位置列表重读一遍；推不出来（卷还在被用）提示条说原因 */
 void afe_volume_eject(afe_app *a, const char *path);
@@ -1182,12 +1077,8 @@ void afe_thumb_tick(afe_app *a);
 void afe_thumb_queue_clear(afe_app *a);
 /* 退出前、图形环境还在的时候调：把缓存里的贴图放掉 */
 void afe_thumbs_release(afe_app *a);
-/* 缩略图视图（view_thumb.c） */
-void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p);
 /* 照片视图每帧调一次：把还不知道尺寸的图片交给后台扫头（读 EXIF/文件头，不解码整张图） */
 void afe_dim_tick(afe_app *a);
-/* 照片视图（view_photos.c） */
-void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p);
 /* 照片视图的目标行高（设置里的 photo_size，96–400，默认 180）；滑块停下来以后存盘 */
 float afe_settings_photo_size(const afe_app *a);
 void afe_settings_save_photo_size(afe_app *a, float size);
@@ -1201,6 +1092,16 @@ void afe_clip_clear(afe_app *a);
 bool afe_clip_cut_item(const afe_app *a, const afe_pane *p, const char *name);  /* 这一项在等着被剪切走 */
 void afe_paste(afe_app *a);
 void afe_duplicate(afe_app *a);
+/* 预检结果只读，示例名在调用 afe_paste_resolve 前有效。 */
+typedef struct {
+    bool move;
+    int count, shown;
+    const char *examples[5];
+    const char *destination;
+} afe_conflicts;
+const afe_conflicts *afe_paste_conflicts(const afe_app *a);
+void afe_transfers_tick(cui_ctx *ui, afe_app *a);
+void afe_transfers_release(afe_app *a);
 /* 同名冲突对话框的四个按钮 */
 void afe_paste_resolve(afe_app *a, afe_conflict_policy policy);
 
@@ -1248,7 +1149,7 @@ void afe_watch_release(afe_app *a);                      /* 退出时停掉监�
 long afe_watch_reload_count(void);                       /* 监听触发过几次重扫（自测的转储用）*/
 
 void afe_ui_frame(cui_ctx *ui, afe_app *a);
-void afe_handle_shortcuts(cui_ctx *ui, afe_app *a);
+void afe_input_frame(cui_ctx *ui, afe_app *a);
 
 /* ------------------------------------------------------------------ */
 /* UI 模块                                                             */
@@ -1331,25 +1232,10 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a);
 void afe_ui_status(cui_ctx *ui, afe_app *a);          /* ui_status.c：状态栏右下角的内存占用量，和点开以后的「运行状态」小窗。
                                                        * 由 afe_ui_status_bar 在状态栏里、靠右的那一头调用 */
 void afe_ui_sidebar(cui_ctx *ui, afe_app *a);
-void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p);
-bool afe_ui_directory_error(cui_ctx *ui, afe_app *a, int error); /* 返回用户是否点了重试 */
-void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p);
+void afe_ui_file_area(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
 void afe_quicklook_frame(cui_ctx *ui, afe_app *a);      /* ui_quicklook.c：快速预览的面板，对话框那一层 */
 void afe_ui_note(cui_ctx *ui, afe_app *a);
-
-/* 行内右键菜单（列表与图标视图共用）。
- * 右键菜单挂在"上一个交互控件"上，菜单的最小宽度取自那个控件上一帧的宽度：
- * 传 narrow_anchor = true 时先放一个同 id 的 1×1 占位，把记录下来的宽度改写成 1，
- * 整行宽的点击面才不会把菜单撑满一行 */
-void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narrow_anchor);
-
-/* 文件区域的外壳（列表、图标视图共用）。CUI 的右键菜单只会从"鼠标正压着的那个控件"上弹出来，
- * 而文件区域里空白的地方原本什么控件都没有，所以最底下垫一块不画任何东西的画布当落点。
- * 成对调用：afe_ui_file_area_begin(ui, a) → 内容 → afe_ui_file_area_end(ui, a, p)，
- * 收尾时画空白处的右键菜单（新建文件夹、粘贴、刷新……） */
-void afe_ui_file_area_begin(cui_ctx *ui, afe_app *a);
-void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p);
 
 #endif /* AFE_H */

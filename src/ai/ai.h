@@ -1,9 +1,9 @@
 /*
  * ai.h —— AI 文件管理对外的那几个入口
  *
- * 给 state.c、ui_shell.c、ui_dialogs.c、ui_settings.c、main.c 用。应用这边只认一个不透明的 afe_ai
+ * 给 state.c、ui_shell.c、views/file_area.c、ui_settings.c、tests/selftest.c 用。应用这边只认一个不透明的 afe_ai
  * （afe_app.ai）：任务、方案、设置里正在编辑的内容都在它里面，具体的类型见 ai_internal.h，
- * 实现见同目录的各个文件和 src/ui_ai_*.c。
+ * 实现见同目录的各个文件和 ui/ 子目录。
  *
  * 模型只提方案，能不能改由程序说了算：模型那边回来的只是一串「哪个文件（编号）改成什么名字」，
  * 真实的路径、文件的身份、能动的范围都由程序自己拿着，改盘上的东西永远在用户点了确认以后，

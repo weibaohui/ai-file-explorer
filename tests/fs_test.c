@@ -1,0 +1,58 @@
+/* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
+#include "../src/fs.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+int main(void) {
+    afe_dir reload = {0};
+    CHECK(afe_dir_load(&reload, ".", -1) == AFE_LOAD_OK);
+    CHECK(afe_dir_load(&reload, reload.path, -1) == AFE_LOAD_OK);
+    CHECK(!strcmp(reload.path, "."));
+    afe_dir_free(&reload);
+
+    /* 在实行夏令时的时区，这一天可能只有 23 小时。 */
+    struct tm start = {.tm_year = 124, .tm_mon = 2, .tm_mday = 10, .tm_isdst = -1};
+    struct tm next = {.tm_year = 124, .tm_mon = 2, .tm_mday = 11, .tm_isdst = -1};
+    time_t first = mktime(&start), after = mktime(&next);
+    const char *names[] = {"a.TXT", "b.txt", "c.txt", "d.txt", ".e.txt", "f.pdf", "sub"};
+    afe_entry entries[] = {
+        {.size = 10, .mtime = first}, {.size = 20, .mtime = after - 1},
+        {.size = 15, .mtime = after}, {.size = 21, .mtime = first},
+        {.size = 15, .mtime = first, .is_hidden = true},
+        {.size = 15, .mtime = first}, {.is_dir = true}
+    };
+    char pool[128];
+    afe_dir dir = {.items = entries, .names = pool, .count = sizeof entries / sizeof entries[0]};
+    CHECK(dir.count == sizeof names / sizeof names[0]);
+    for (int i = 0; i < dir.count; ++i) {
+        afe_entry *e = &entries[i];
+        e->kind = afe_kind_of(names[i], e->is_dir);
+        e->name_off = dir.names_len;
+        e->name_len = strlen(names[i]);
+        dir.names_len += e->name_len + 1;
+        CHECK(dir.names_len <= sizeof pool);
+        memcpy(pool + e->name_off, names[i], e->name_len + 1);
+    }
+
+    afe_dir_rebuild_view(&dir, AFE_SORT_SIZE, true, NULL, false, NULL);
+    CHECK(dir.view_count == 6 && dir.view[0] == 6 && dir.view[1] == 3);
+    CHECK(afe_view_row_of_item(&dir, 4) == -1);
+
+    afe_filter f = {.type = AFE_TYPE_EXTENSION, .extension = "txt",
+                    .date = AFE_DATE_CUSTOM, .start = {2024, 3, 10}, .end = {2024, 3, 10},
+                    .size = AFE_SIZE_CUSTOM, .min_bytes = 10, .max_bytes = 20};
+    afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, NULL, false, &f);
+    CHECK(dir.view_count == 2 && dir.view[0] == 0 && dir.view[1] == 1);
+    afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, "E.", true, &f);
+    CHECK(dir.view_count == 1 && dir.view[0] == 4);
+    afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(dir.view_count == dir.count);
+    free(dir.view);
+    free(dir.view_tmp);
+    return 0;
+}

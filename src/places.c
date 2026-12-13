@@ -1,0 +1,130 @@
+/* 侧栏位置的构建与显示偏好。卷推出后页签如何迁移由 state.c 决定。 */
+#include "afe.h"
+
+#include <dirent.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+
+/* ------------------------------------------------------------------ */
+/* 侧栏的「个人收藏」                                                  */
+/* ------------------------------------------------------------------ */
+
+const afe_favorite afe_favorites[] = {
+    {"home",         "个人",     "",             CUI_ICON_HOUSE},
+    {"desktop",      "桌面",     "/Desktop",     CUI_ICON_MONITOR},
+    {"documents",    "文稿",     "/Documents",   CUI_ICON_FILE_TEXT},
+    {"downloads",    "下载",     "/Downloads",   CUI_ICON_DOWNLOAD},
+    {"applications", "应用程序", "/Applications", CUI_ICON_PACKAGE},
+    {"pictures",     "图片",     "/Pictures",    CUI_ICON_IMAGE},
+    {"music",        "音乐",     "/Music",       CUI_ICON_MUSIC},
+    {"movies",       "影片",     "/Movies",      CUI_ICON_VIDEO},
+};
+const int afe_favorite_count = (int)(sizeof afe_favorites / sizeof *afe_favorites);
+
+#define PLACES_KEY "places_hidden"   /* 设置里：个人收藏中不在侧栏显示的那几项，逗号分隔；没有这一项就全显示 */
+
+/* 第 index 项的文件夹：在不在；在的话把路径写出来 */
+static bool favorite_path(int index, char *path, size_t cap) {
+    const afe_favorite *f = &afe_favorites[index];
+    const char *home = getenv("HOME");
+    if (cap) path[0] = 0;
+    if (!home) return false;
+    if (f->rel[0]) snprintf(path, cap, "%s%s", home, f->rel);
+    else snprintf(path, cap, "%s", home);
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+}
+
+/* 隐藏名单（逗号分隔的 id）里有没有它。分隔符认半角逗号、全角逗号和空白：这个文件是给人手动改的 */
+static bool hidden_list_has(const char *list, const char *id) {
+    size_t n = strlen(id);
+    for (const char *s = list; *s; ) {
+        while (*s == ' ' || *s == '\t' || *s == ',' || !strncmp(s, "，", 3)) s += !strncmp(s, "，", 3) ? 3 : 1;
+        if (!*s) break;
+        const char *e = s;
+        while (*e && *e != ' ' && *e != '\t' && *e != ',' && strncmp(e, "，", 3)) e++;
+        if ((size_t)(e - s) == n && !strncmp(s, id, n)) return true;
+        s = e;
+    }
+    return false;
+}
+
+static bool place_hidden(const afe_app *a, int index) {
+    return hidden_list_has(afe_settings_get(a, PLACES_KEY), afe_favorites[index].id);
+}
+
+bool afe_favorite_shown(const afe_app *a, int index) {
+    return index >= 0 && index < afe_favorite_count && (a->favorite_exists & (1u << index)) != 0 && !place_hidden(a, index);
+}
+
+void afe_set_place_hidden(afe_app *a, int index, bool hidden) {
+    if (index < 0 || index >= afe_favorite_count) return;
+    /* 名单整个重写：这一项按新说的，别的保持原样（包括这个机器上已经没有的那些项）。
+     * 一项都不隐藏时是空名单，等于把这一项设置删掉 */
+    char list[AFE_SET_VALUE_MAX];
+    size_t used = 0;
+    list[0] = 0;
+    for (int i = 0; i < afe_favorite_count; i++) {
+        bool h = i == index ? hidden : place_hidden(a, i);
+        if (!h) continue;
+        int w = snprintf(list + used, sizeof list - used, "%s%s", used ? "," : "", afe_favorites[i].id);
+        if (w < 0 || (size_t)w >= sizeof list - used) break;
+        used += (size_t)w;
+    }
+    if (afe_settings_set(a, PLACES_KEY, list)) afe_places_rebuild(a);
+}
+
+/* /Volumes 下的挂载卷（跳过隐藏项和指向根卷的别名），供侧栏用 */
+static int list_volumes(afe_place *out, int max) {
+    if (max <= 0) return 0;
+    DIR *dp = opendir("/Volumes");
+    if (!dp) return 0;
+    struct stat root;
+    bool have_root = stat("/", &root) == 0;
+    int n = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL && n < max) {
+        const char *nm = de->d_name;
+        if (nm[0] == '.') continue;
+        char path[AFE_PATH_MAX];
+        snprintf(path, sizeof path, "/Volumes/%s", nm);
+        struct stat st;
+        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        /* /Volumes/Macintosh HD 常常只是指向 / 的符号链接，别和根目录重复列 */
+        if (have_root && st.st_dev == root.st_dev && st.st_ino == root.st_ino) continue;
+        afe_place *pl = &out[n++];
+        snprintf(pl->label, sizeof pl->label, "%s", nm);
+        snprintf(pl->path, sizeof pl->path, "%s", path);
+        pl->icon = CUI_ICON_SERVER;
+        pl->is_volume = true;
+    }
+    closedir(dp);
+    return n;
+}
+
+void afe_places_rebuild(afe_app *a) {
+    a->favorite_exists = 0;
+    a->place_count = 0;
+    for (int i = 0; i < afe_favorite_count && a->place_count < 32; i++) {
+        char path[AFE_PATH_MAX];
+        if (!favorite_path(i, path, sizeof path)) continue;   /* 这个机器上没有这个文件夹 */
+        a->favorite_exists |= 1u << i;
+        if (place_hidden(a, i)) continue;                     /* 设置里关掉了 */
+        afe_place *pl = &a->places[a->place_count++];
+        snprintf(pl->label, sizeof pl->label, "%s", afe_favorites[i].label);
+        snprintf(pl->path, sizeof pl->path, "%s", path);
+        pl->icon = afe_favorites[i].icon;
+        pl->is_volume = false;
+    }
+    /* 根目录与挂载卷 */
+    if (a->place_count < 48) {
+        afe_place *pl = &a->places[a->place_count++];
+        snprintf(pl->label, sizeof pl->label, "Macintosh HD");
+        snprintf(pl->path, sizeof pl->path, "/");
+        pl->icon = CUI_ICON_SERVER;
+        pl->is_volume = true;
+    }
+    /* /Volumes 下的外置卷 */
+    a->place_count += list_volumes(a->places + a->place_count, 48 - a->place_count);
+}

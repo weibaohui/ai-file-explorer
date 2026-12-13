@@ -1,7 +1,7 @@
 /*
  * ai_internal.h —— AI 模块内部共用的类型和函数
  *
- * 只有 src/ai/ 里的各个文件和 src/ui_ai_*.c 用；程序别的地方只认 ai.h。
+ * 只有 src/ai/ 和 tests/selftest.c 用；程序别的地方只认 ai.h。
  *
  * 一条数据流，从上到下：
  *   选中的项目（afe_pane）→ 文件清单（afe_ai_task.files：编号、名字、种类、大小、修改时间。
@@ -393,6 +393,8 @@ bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文
 /* ai_task.c：一个任务从头到尾                                         */
 /* ------------------------------------------------------------------ */
 void afe_ai_task_begin(afe_app *a, afe_pane *p);       /* 右键菜单里的「智能重命名…」*/
+bool afe_ai_task_is_result(int state);
+void afe_ai_task_retry(afe_app *a);                    /* 分析失败回到选项，执行失败回到已有方案 */
 void afe_ai_task_start(afe_app *a);                    /* 「开始分析」：后台去问模型 */
 void afe_ai_task_cancel(afe_app *a);                   /* 叫停分析 */
 void afe_ai_task_confirm(afe_app *a);                  /* 「确认重命名」：后台去改 */

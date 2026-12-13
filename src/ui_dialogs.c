@@ -1,124 +1,13 @@
-/*
- * ui_dialogs.c —— 行内右键菜单、文件区域空白处的右键菜单、各类对话框
- *
- * 右键菜单要挂在"上一个交互控件"上，所以由视图在命中行之后调用；
- * 对话框是模态的，打开期间 afe_input_free 返回 false，底下的手动命中全部停用。
- */
+/* 模态对话框。打开期间 afe_input_free 会拦住底下的手动命中。 */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
 #include "afe.h"
-#include "ai/ai.h"
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-
-/* ------------------------------------------------------------------ */
-/* 行内右键菜单                                                        */
-/* ------------------------------------------------------------------ */
-
-void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item, bool narrow_anchor) {
-    if (narrow_anchor) {
-        /* CUI 的弹出层把"锚点上一帧的宽度"当作菜单的最小宽度。列表行的点击面是整行宽的
-         * 隐形按钮，直接挂上去菜单会被撑满一行；紧跟着放一个同 id 的 1×1 占位，记录下来的
-         * 锚点宽度就成了 1，菜单才会按内容宽度弹在鼠标处 */
-        cui_box(ui, .id = "", .width = CUI_PX(1), .height = CUI_PX(1));
-    }
-    if (!cui_context_menu_begin(ui, "ctx")) return;
-    /* 菜单项包在一个滚动容器里：弹出层最高 420 像素，项数多的菜单（文件夹上右键有十四项）
-     * 不够放，超出面板的部分会画到背景外面去；装进滚动容器后出滚动条，滚一滚都够得着。
-     * 项数少的菜单容器就是内容自己的高度，看不出差别（同「打开方式 ›」的应用列表、设置框的正文）*/
-    cui_scroll(ui, .id = "ctxbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0) {
-        /* 右键时这一行已经选中。只选了它一个，「打开」开的就是它；连别的项目一起选着，「打开」和
-         * 后面那些动作都作用在全部选中项上 */
-        bool one = p->sel.count <= 1;
-        if (cui_menu_item(ui, "打开", .icon = CUI_ICON_EXTERNAL_LINK, .shortcut = K_CMD "↓")) {
-            if (one) afe_defer_open_item(a, item);
-            else afe_defer_open_selected(a);       /* 要进文件夹，得等这一帧画完 */
-        }
-        afe_ui_openwith_menu(ui, a, p, item);      /* 「打开方式 ›」：鼠标停上去，右边展开能打开它的应用 */
-        if (p->dir.items[item].is_dir && cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) {
-            char full[AFE_PATH_MAX];
-            afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
-            afe_terminal_open(a, full);
-        }
-        if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal(a);
-        /* 属性：文件和文件夹都有（只选了一个的时候）。文件的大小自己就有，文件夹的要点了
-         * 「计算大小」在后台数 */
-        if (one && cui_menu_item(ui, "属性", .icon = CUI_ICON_INFO)) afe_properties(a);
-        cui_menu_separator(ui);
-        /* 右键时这一行已经选中，下面的动作都作用在选中项上 */
-        if (cui_menu_item(ui, "拷贝", .icon = CUI_ICON_COPY, .shortcut = K_CMD "C")) afe_clip_copy(a, false);
-        if (cui_menu_item(ui, "剪切", .icon = CUI_ICON_SCISSORS, .shortcut = K_CMD "X")) afe_clip_copy(a, true);
-        if (cui_menu_item(ui, "制作副本", .icon = CUI_ICON_LAYERS, .shortcut = K_CMD "D")) afe_duplicate(a);
-        if (cui_menu_item(ui, "拷贝路径", .icon = CUI_ICON_LINK, .shortcut = K_OPT K_CMD "C")) afe_copy_path(a);
-        cui_menu_separator(ui);
-        /* 选了好几项时重命名是灰的：一次只能改一个名字 */
-        if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = !one)) afe_rename(a);
-        afe_ai_menu(ui, a, p, item);        /* 「AI 智能操作 ›」：鼠标停上去，右边展开能做的事（不带 AI 的构建里什么都不画）*/
-        if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true)) afe_trash(a);
-        if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true)) afe_delete(a);
-    }
-    if (a->selftest) {
-        a->dbg_ctx[0] = cui_get_rect(ui, cui_make_id(ui, "打开"));
-        a->dbg_ctx[1] = cui_get_rect(ui, cui_make_id(ui, "在访达中显示"));
-        a->dbg_ctx[2] = cui_get_rect(ui, cui_make_id(ui, "重命名"));
-        a->dbg_ctx[3] = cui_get_rect(ui, cui_make_id(ui, "彻底删除…"));
-        a->dbg_ctx[4] = cui_get_rect(ui, cui_make_id(ui, "属性"));
-    }
-    cui_context_menu_end(ui);
-    a->menu_open_frame = cui_frame_count(ui);
-}
-
-/* ------------------------------------------------------------------ */
-/* 文件区域的空白处                                                    */
-/* ------------------------------------------------------------------ */
-
-void afe_ui_file_area_begin(cui_ctx *ui, afe_app *a) {
-    a->filearea = cui_get_rect(ui, cui_make_id(ui, "filearea"));                   /* 上一帧的矩形（native_mac.m 要问）*/
-    if (a->selftest) a->dbg_list = a->filearea;                                     /* 自测也要用 */
-    cui_box_begin(ui, &(cui_box){ .id = "filearea", .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL });
-    /* 叠层的最底层：不画任何东西，只求有个控件接住空白处的鼠标。有行、有格子的地方
-     * 都被后面画的内容盖着，只有空白处才轮到它成为"鼠标底下的控件" */
-    /* 鼠标底下是不是这块空白（点着滚动条的时候不是）：从空白处按下左键才开始框选（marquee.c）*/
-    a->blank_hover = cui_canvas(ui, "blank", CUI_FILL, CUI_FILL, NULL, NULL, 0).hovered;
-}
-
-void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    /* 同编号的零尺寸画布。右键按下的那一帧，底下那块画布正被鼠标压着（ui->hot 就是它），
-     * 这个成了"上一个交互控件"，cui_context_menu_begin 一比对，菜单就弹在鼠标处。
-     * 平时它当菜单的锚点：同一个编号记下的矩形以最后画的为准，宽度是 0，
-     * 菜单不会被撑成整块区域那么宽 */
-    cui_canvas(ui, "blank", CUI_PX(0), CUI_PX(0), NULL, NULL, 0);
-    afe_marquee_draw(ui, a);                     /* 框选的矩形，盖在行的上面 */
-    if (cui_context_menu_begin(ui, "blankctx")) {
-        /* 空白处的菜单说的是"当前这个文件夹"：新建、粘贴都落在这里，不动已经选中的项目。
-         * 菜单项同样包在滚动容器里（理由同行内的那个菜单）*/
-        cui_scroll(ui, .id = "blankbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0) {
-            if (cui_menu_item(ui, "新建文件夹", .icon = CUI_ICON_FOLDER, .shortcut = K_S K_CMD "N")) afe_new_folder(a);
-            if (cui_menu_item(ui, "新建文件", .icon = CUI_ICON_FILE, .shortcut = K_OPT K_CMD "N")) afe_new_file(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V",
-                              .disabled = !a->clip.valid || a->clip.count == 0)) afe_paste(a);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) afe_terminal_open(a, p->dir.path);
-            cui_menu_separator(ui);
-            if (cui_menu_item(ui, "刷新", .icon = CUI_ICON_REFRESH_CW, .shortcut = K_CMD "R")) afe_reload(a);
-            if (cui_menu_item(ui, "显示隐藏文件", .icon = CUI_ICON_EYE, .shortcut = K_S K_CMD ".", .checked = p->show_hidden))
-                afe_toggle_hidden(a);
-            if (a->selftest) {
-                a->dbg_menu[0] = cui_get_rect(ui, cui_make_id(ui, "新建文件夹"));
-                a->dbg_menu[1] = cui_get_rect(ui, cui_make_id(ui, "新建文件"));
-                a->dbg_menu[2] = cui_get_rect(ui, cui_make_id(ui, "粘贴"));
-            }
-        }
-        cui_context_menu_end(ui);
-        a->menu_open_frame = cui_frame_count(ui);
-    }
-    cui_box_end(ui);
-}
 
 /* ------------------------------------------------------------------ */
 /* 对话框                                                              */
@@ -230,26 +119,21 @@ static void dialog_ql_delete(cui_ctx *ui, afe_app *a) {
 
 /* 粘贴时撞了名字：列出前几个同名的，让用户选跳过、保留两者还是替换 */
 static void dialog_conflict(cui_ctx *ui, afe_app *a) {
-    afe_transfer *t = a->pend_transfer;
-    if (!t) { a->dlg_conflict = false; return; }
-    char desc[128];
-    snprintf(desc, sizeof desc, "这个文件夹里已经有 %d 个同名的项目。", a->pend_conflicts);
+    const afe_conflicts *c = afe_paste_conflicts(a);
+    if (!c) { a->dlg_conflict = false; return; }
+    char desc[AFE_PATH_MAX + 96];
+    snprintf(desc, sizeof desc, "目标文件夹 %s 中已有 %d 个同名项目。", c->destination, c->count);
     /* persistent + no_close_button：只能从四个按钮里选一个走，否则 pend_transfer 会悬在那里 */
-    cui_dialog(ui, t->move ? "移动时遇到同名项目" : "粘贴时遇到同名项目", &a->dlg_conflict,
+    cui_dialog(ui, c->move ? "移动时遇到同名项目" : "粘贴时遇到同名项目", &a->dlg_conflict,
                .width = 460, .description = desc, .persistent = true, .no_close_button = true) {
         cui_column(ui, .width = CUI_FILL, .gap = 6) {
-            char dst[AFE_PATH_MAX];
-            int shown = 0;
-            for (int i = 0; i < t->count && shown < 5; i++) {
-                afe_path_join(dst, sizeof dst, t->dst_dir, t->names[i]);
-                if (!afe_op_exists(dst)) continue;
+            for (int i = 0; i < c->shown; i++) {
                 cui_row(ui, .width = CUI_FILL, .gap = 8) {
                     cui_icon(ui, CUI_ICON_CIRCLE_ALERT, 14, CUI_COLOR_WARNING);
-                    cui_text(ui, t->names[i], .size = 13, .nowrap = true);
+                    cui_text(ui, c->examples[i], .size = 13, .nowrap = true);
                 }
-                shown++;
             }
-            if (a->pend_conflicts > shown)
+            if (c->count > c->shown)
                 cui_text(ui, "……", .size = 13, .color = CUI_COLOR_TEXT_MUTED);
             cui_text(ui, "所选的处理方式会用到所有同名的项目上。替换会先把旧的那份移到废纸篓。",
                      .size = 12, .color = CUI_COLOR_TEXT_MUTED);

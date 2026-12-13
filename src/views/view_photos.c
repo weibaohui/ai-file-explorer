@@ -15,7 +15,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -90,19 +90,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 
     if (a->selftest && a->dbg_photo.w == 0) a->dbg_photo = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
-    bool hovered = cui_last_hovered(ui);
-    bool rclick = hovered && cui_mouse_clicked(ui, CUI_MOUSE_RIGHT);
-    if (clicked) {
-        p->row_clicked = true;
-        afe_click_item(ui, a, p, item);
-    }
-    if (rclick) {
-        p->ctx_row = view_row;
-        if (!selected) afe_select_only(a, item);
-    }
-    if (hovered && !clicked && cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && !afe_any_dialog(a))
-        afe_drag_press(ui, a, item);
-    if (p->ctx_row == view_row) afe_ui_item_menu(ui, a, p, item, false);
+    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked);
     if (hovered) {
         char tip[AFE_NAME_MAX + 64];
         snprintf(tip, sizeof tip, "%s · %s", name, afe_kind_label((afe_kind)e->kind));
@@ -116,26 +104,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_dim_tick(a);                            /* 尺寸没扫到的交给后台；扫到了下一帧自己重排 */
     a->dbg_photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
-    if (p->dir.err || p->loading || p->dir.view_count == 0) {
-        bool retry = false;
-        afe_ui_file_area_begin(ui, a);
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                   .justify = CUI_JUSTIFY_CENTER) {
-            if (p->dir.err)
-                retry = afe_ui_directory_error(ui, a, p->dir.err);
-            else if (p->loading)
-                cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
-                                .description = "项目很多，或者是网络磁盘；读完会自动出现");
-            else if (p->query[0] || afe_filter_active(&p->filter))
-                cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
-                                .description = "调整筛选条件或清空文件名过滤");
-            else
-                cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
-        }
-        afe_ui_file_area_end(ui, a, p);
-        if (retry) afe_reload(a);
-        return;
-    }
+    if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float target = a->photo_size;
     float slot = target + AFE_PHOTO_GAP;        /* 行槽 = 行高 + 缝：纵缝和横缝严格相等 */
@@ -206,4 +175,3 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     }
     afe_ui_file_area_end(ui, a, p);
 }
-

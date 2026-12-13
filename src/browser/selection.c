@@ -1,0 +1,208 @@
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "internal.h"
+#include <sys/stat.h>
+
+/* ------------------------------------------------------------------ */
+/* 选择                                                                */
+/* ------------------------------------------------------------------ */
+
+static void sel_reserve(afe_sel *s, int n) {
+    if (s->cap < n) {
+        s->cap = n + 64;
+        s->flags = realloc(s->flags, (size_t)s->cap * sizeof *s->flags);
+        if (!s->flags && s->cap) { fprintf(stderr, "afe: out of memory\n"); abort(); }
+    }
+}
+
+static void sel_recount(afe_pane *p) {
+    afe_sel *s = &p->sel;
+    s->count = 0;
+    s->bytes = 0;
+    for (int i = 0; i < p->dir.count; i++) {
+        if (!s->flags[i]) continue;
+        s->count++;
+        s->bytes += p->dir.items[i].size;
+    }
+}
+
+void afe_selection_reset(afe_pane *p) {
+    afe_sel *s = &p->sel;
+    sel_reserve(s, p->dir.count);
+    memset(s->flags, 0, (size_t)p->dir.count * sizeof *s->flags);
+    s->cursor = s->anchor = -1;
+    s->count = 0;
+    s->bytes = 0;
+}
+
+void afe_clear_selection(afe_app *a) { afe_selection_reset(afe_active(a)); }
+
+void afe_select_only(afe_app *a, int item) {
+    afe_pane *p = afe_active(a);
+    if (item < 0 || item >= p->dir.count) { afe_selection_reset(p); return; }
+    sel_reserve(&p->sel, p->dir.count);
+    memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
+    p->sel.flags[item] = true;
+    p->sel.cursor = p->sel.anchor = item;
+    sel_recount(p);
+}
+
+void afe_select_toggle(afe_app *a, int item) {
+    afe_pane *p = afe_active(a);
+    if (item < 0 || item >= p->dir.count) return;
+    sel_reserve(&p->sel, p->dir.count);
+    p->sel.flags[item] = !p->sel.flags[item];
+    p->sel.cursor = p->sel.anchor = item;
+    sel_recount(p);
+}
+
+void afe_select_range(afe_app *a, int item) {
+    afe_pane *p = afe_active(a);
+    if (item < 0 || item >= p->dir.count) return;
+    int r1 = afe_view_row_of_item(&p->dir, item);
+    int r0 = p->sel.anchor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.anchor) : r1;
+    if (r0 < 0) r0 = r1;
+    if (r1 < 0) return;
+    if (r0 > r1) { int t = r0; r0 = r1; r1 = t; }
+    sel_reserve(&p->sel, p->dir.count);
+    memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
+    for (int r = r0; r <= r1; r++) p->sel.flags[p->dir.view[r]] = true;
+    p->sel.cursor = item;
+    sel_recount(p);
+}
+
+void afe_select_all(afe_app *a) {
+    afe_pane *p = afe_active(a);
+    sel_reserve(&p->sel, p->dir.count);
+    memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
+    for (int r = 0; r < p->dir.view_count; r++) p->sel.flags[p->dir.view[r]] = true;
+    p->sel.cursor = p->dir.view_count ? p->dir.view[p->dir.view_count - 1] : -1;
+    p->sel.anchor = p->dir.view_count ? p->dir.view[0] : -1;
+    sel_recount(p);
+}
+
+void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last, afe_view_hit_fn hit, void *user) {
+    afe_pane *p = afe_active(a);
+    sel_reserve(&p->sel, p->dir.count);
+    if (base) memcpy(p->sel.flags, base, (size_t)p->dir.count * sizeof *p->sel.flags);
+    else memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
+    p->sel.cursor = p->sel.anchor = -1;
+    if (first < 0) first = 0;
+    if (last > p->dir.view_count) last = p->dir.view_count;
+    for (int r = first; r < last; r++) {
+        if (!hit(r, user)) continue;
+        int i = p->dir.view[r];
+        p->sel.flags[i] = true;
+        if (p->sel.cursor < 0) p->sel.cursor = i;
+        p->sel.anchor = i;
+    }
+    sel_recount(p);
+}
+
+void afe_restore_selection(afe_app *a, afe_pane *p, const uint8_t *flags, int cursor, int anchor) {
+    if (!flags) return;
+    sel_reserve(&p->sel, p->dir.count);
+    memcpy(p->sel.flags, flags, (size_t)p->dir.count * sizeof *p->sel.flags);
+    p->sel.cursor = cursor < p->dir.count ? cursor : -1;
+    p->sel.anchor = anchor < p->dir.count ? anchor : -1;
+    sel_recount(p);
+}
+
+void afe_select_by_name(afe_app *a, const char *name) {
+    afe_pane *p = afe_active(a);
+    for (int i = 0; i < p->dir.count; i++) {
+        if (!strcmp(afe_entry_name(&p->dir, i), name)) {
+            afe_select_only(a, i);
+            p->scroll_to_cursor = true;
+            return;
+        }
+    }
+}
+
+void afe_cursor_to(afe_app *a, int item, bool extend) {
+    if (extend) afe_select_range(a, item);
+    else afe_select_only(a, item);
+    afe_active(a)->scroll_to_cursor = true;
+}
+
+void afe_move_cursor(afe_app *a, int delta_rows, bool extend) {
+    afe_pane *p = afe_active(a);
+    int n = p->dir.view_count;
+    if (n <= 0) return;
+    int row = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
+    int next;
+    if (row < 0) next = delta_rows > 0 ? 0 : n - 1;
+    else next = row + delta_rows;
+    if (next < 0) next = 0;
+    if (next >= n) next = n - 1;
+    afe_cursor_to(a, p->dir.view[next], extend);
+}
+
+/* ------------------------------------------------------------------ */
+/* 一组名字：刷新前记下选中项，刷新后按名字找回                         */
+/* ------------------------------------------------------------------ */
+
+void afe_names_add(afe_name_list *l, const char *name) {
+    char **arr = realloc(l->names, (size_t)(l->count + 1) * sizeof *arr);
+    if (!arr) return;
+    l->names = arr;
+    l->names[l->count++] = xstrdup(name);
+}
+
+void afe_names_free(afe_name_list *l) {
+    if (!l) return;
+    for (int i = 0; i < l->count; i++) free(l->names[i]);
+    free(l->names);
+    free(l->cursor);
+    memset(l, 0, sizeof *l);
+}
+
+/* 记下现在选中的项目：按视图顺序的名字、最后一行的位置、光标所在的名字 */
+void afe_selection_capture(afe_name_list *l, const afe_pane *p) {
+    memset(l, 0, sizeof *l);
+    l->last_row = -1;
+    for (int r = 0; r < p->dir.view_count; r++) {
+        int i = p->dir.view[r];
+        if (!p->sel.flags[i]) continue;
+        afe_names_add(l, afe_entry_name(&p->dir, i));
+        l->last_row = r;
+    }
+    if (p->sel.cursor >= 0 && p->sel.cursor < p->dir.count && p->sel.flags[p->sel.cursor])
+        l->cursor = xstrdup(afe_entry_name(&p->dir, p->sel.cursor));
+}
+
+static int cmp_str(const void *a, const void *b) {
+    return strcmp(*(char *const *)a, *(char *const *)b);
+}
+
+/* 读完目录后按名字找回选中项并释放 l。原来选的都没了（比如刚被删掉）就选中
+ * 同一位置上的那一项，同访达。条目可能上十万，所以先把名字排好再二分查找 */
+void afe_selection_restore_names(afe_pane *p, afe_name_list *l) {
+    if (!l) return;
+    afe_dir *d = &p->dir;
+    if (l->count > 0 && d->view_count > 0) {
+        qsort(l->names, (size_t)l->count, sizeof *l->names, cmp_str);
+        sel_reserve(&p->sel, d->count);
+        int found = 0;
+        for (int r = 0; r < d->view_count; r++) {
+            int i = d->view[r];
+            const char *name = afe_entry_name(d, i);
+            if (bsearch(&name, l->names, (size_t)l->count, sizeof *l->names, cmp_str)) { p->sel.flags[i] = true; found++; }
+        }
+        if (!found) {
+            int row = l->last_row >= 0 && l->last_row < d->view_count ? l->last_row : d->view_count - 1;
+            p->sel.flags[d->view[row]] = true;
+        }
+        /* 光标：按名字找，找不到就落在第一个选中的上 */
+        int cursor = -1;
+        if (l->cursor) for (int i = 0; i < d->count && cursor < 0; i++)
+            if (p->sel.flags[i] && !strcmp(afe_entry_name(d, i), l->cursor)) cursor = i;
+        for (int r = 0; r < d->view_count && cursor < 0; r++) if (p->sel.flags[d->view[r]]) cursor = d->view[r];
+        p->sel.cursor = p->sel.anchor = cursor;
+        sel_recount(p);
+        p->scroll_to_cursor = true;
+    }
+    afe_names_free(l);
+}

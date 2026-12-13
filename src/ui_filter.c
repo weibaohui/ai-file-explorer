@@ -37,7 +37,13 @@ static bool parse_extension(char *text) {
     return true;
 }
 
-static int date_key(cui_date d) { return d.year * 10000 + d.month * 100 + d.day; }
+static void filter_date_picker(cui_ctx *ui, const char *id, afe_date *date, const char *placeholder) {
+    cui_date value = {date->year, date->month, date->day};
+    cui_date_picker(ui, id, &value, .placeholder = placeholder, .width = CUI_FILL);
+    *date = (afe_date){value.year, value.month, value.day};
+}
+
+static int date_key(afe_date d) { return d.year * 10000 + d.month * 100 + d.day; }
 
 static const char *validate_filter(afe_filter *f, const afe_app *a) {
     if (f->type == AFE_TYPE_EXTENSION && !parse_extension(f->extension)) return "请输入一个扩展名，例如 jpg";
@@ -121,12 +127,12 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
         }
         if (draft->date == AFE_DATE_CUSTOM) {
             cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
-                cui_date_picker(ui, "filter-start", &draft->start, .placeholder = "开始日期", .width = CUI_FILL);
+                filter_date_picker(ui, "filter-start", &draft->start, "开始日期");
                 if (draft->start.year && cui_icon_button(ui, CUI_ICON_X, .tooltip = "清除开始日期"))
-                    draft->start = (cui_date){0};
-                cui_date_picker(ui, "filter-end", &draft->end, .placeholder = "结束日期", .width = CUI_FILL);
+                    draft->start = (afe_date){0};
+                filter_date_picker(ui, "filter-end", &draft->end, "结束日期");
                 if (draft->end.year && cui_icon_button(ui, CUI_ICON_X, .tooltip = "清除结束日期"))
-                    draft->end = (cui_date){0};
+                    draft->end = (afe_date){0};
             }
         }
 

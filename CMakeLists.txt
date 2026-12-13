@@ -32,10 +32,29 @@ endif()
 # 和 yyjson，右键菜单、工具栏、设置框里都没有 AI 的入口，普通浏览不受影响
 option(AFE_ENABLE_AI "带上 AI 文件管理功能（智能重命名）" ON)
 
+# 目录快照和排序筛选独立编译，不继承 CUI 的头文件和链接依赖。
+add_library(afe_fs STATIC src/fs.c)
+target_compile_options(afe_fs PRIVATE -Wall -Wextra)
+add_executable(afe-fs-test EXCLUDE_FROM_ALL tests/fs_test.c)
+target_link_libraries(afe-fs-test PRIVATE afe_fs)
+
 set(AFE_SOURCES
   src/main.c
+  tests/selftest.c
   src/state.c
-  src/fs.c
+  src/input.c
+  src/browser/selection.c
+  src/browser/pane.c
+  src/browser/tabs.c
+  src/transfer.c
+  src/delete.c
+  src/places.c
+  src/ui_entry.c
+  src/views/file_area.c
+  src/views/view_list.c
+  src/views/view_grid.c
+  src/views/view_thumb.c
+  src/views/view_photos.c
   src/nav.c
   src/ops.c
   src/watch.c
@@ -53,8 +72,6 @@ set(AFE_SOURCES
   src/quicklook.c
   src/ui_quicklook.c
   src/thumbnails.c
-  src/view_thumb.c
-  src/view_photos.c
   src/ui_shell.c
   src/ui_filter.c
   src/ui_status.c
@@ -64,17 +81,15 @@ set(AFE_SOURCES
   src/ui_bookmarks.c
   src/ui_openwith.c
   src/ui_props.c
-  src/view_list.c
-  src/view_grid.c
   src/ui_dialogs.c
   src/ui_settings.c
   src/menu.c
   src/marquee.c)
 
-set(AFE_LIBS cui Threads::Threads)
+set(AFE_LIBS afe_fs cui Threads::Threads)
 
 if(AFE_ENABLE_AI)
-  # AI 模块：src/ai/ 里是模型请求、方案校验、执行和日志；src/ui_ai_*.c 是界面。
+  # AI 模块：src/ai/ 里是模型请求、方案校验、执行和日志；src/ai/ui/ui_ai_*.c 是界面。
   # 网络用系统自带的 NSURLSession（src/ai/ai_http_mac.m，Objective-C），不多装 libcurl；
   # JSON 用带进仓库的 yyjson。不带 AI 的构建里这些都不编，换成 ai_stub.c 里的空实现
   list(APPEND AFE_SOURCES
@@ -83,13 +98,13 @@ if(AFE_ENABLE_AI)
     src/ai/ai_extract.c
     src/ai/ai_plan.c
     src/ai/ai_skill.c
-  src/ai/ai_task.c
+    src/ai/ai_task.c
     src/ai/ai_journal.c
     src/ai/ai_core.c
-    src/ui_ai_menu.c
-    src/ui_ai_panel.c
-    src/ui_ai_settings.c
-    src/ui_ai_menus.c)
+    src/ai/ui/ui_ai_menu.c
+    src/ai/ui/ui_ai_panel.c
+    src/ai/ui/ui_ai_settings.c
+    src/ai/ui/ui_ai_menus.c)
   add_subdirectory(third_party/yyjson)
   list(APPEND AFE_LIBS yyjson)
   if(APPLE)

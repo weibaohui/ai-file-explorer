@@ -19,7 +19,7 @@
  *
  * 没有转圈的动画：进度只画已经问完的批次、已经改完的项数，数字不变它就不动。
  */
-#include "ai/ai_internal.h"
+#include "../ai_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -29,10 +29,6 @@
 #define RESULT_ROW_H 54.0f     /* 结果里一行的高度 */
 #define LIVE_SNAPSHOT_MAX 65536   /* 流式回答一帧最多渲染这么多：更长的回答流式期间显示开头这段，
                                    * 收完显示全文（cui_markdown 是整块重画，没有增量的画法）*/
-
-static bool is_result(int state) {
-    return state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
-}
 
 static void panel_header(cui_ctx *ui, afe_app *a, const char *title, bool busy) {
     cui_row(ui, .width = CUI_FILL, .pad_left = 14, .pad_right = 10, .pad_top = 10, .pad_bottom = 8, .gap = 8,
@@ -120,7 +116,7 @@ static void screen_hint(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 static void screen_created(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     afe_ai_cfg c;
     afe_ai_cfg_load(a, &c);
     char host[256] = "", line[224];
@@ -156,7 +152,7 @@ static void screen_created(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 static void screen_analyzing(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     afe_ai_cfg c;
     afe_ai_cfg_load(a, &c);
     char host[256] = "", line[224];
@@ -205,14 +201,10 @@ static void screen_analyzing(cui_ctx *ui, afe_app *a) {
 /* 分析没成（或者叫停了）：说原因，能换一种策略重来 */
 static void screen_failed_analysis(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     cui_alert(ui, t->state == AFE_AI_CANCELLED ? "已取消" : "没有分析成", .description = t->message,
               .tone = t->state == AFE_AI_CANCELLED ? CUI_TONE_NEUTRAL : CUI_TONE_DANGER);
-    if (cui_button(ui, "重新分析", .icon = CUI_ICON_REFRESH_CW, .full_width = true)) {
-        t->state = AFE_AI_CREATED;               /* 清单还在：换一种策略再问一遍 */
-        t->message[0] = 0;
-        ai->err[0] = 0;
-    }
+    if (cui_button(ui, "重新分析", .icon = CUI_ICON_REFRESH_CW, .full_width = true)) afe_ai_task_retry(a);
     ai->dbg_start = cui_get_rect(ui, cui_make_id(ui, "重新分析"));
     if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .full_width = true)) afe_ai_task_dismiss(a);
     ai->dbg_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
@@ -221,11 +213,11 @@ static void screen_failed_analysis(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 /* REVIEWING：方案                                                      */
 /* ------------------------------------------------------------------ */
-/* 方案里的一行。新名字的输入框直接写在 op->to 上：每敲一个字就核对一遍（不碰磁盘的那几项）。
+/* 方案里的一行。输入框只改草稿。任务模块对照旧名校验，再更新选中项和版本。
  * 名字有变化时在下面画一行新旧对比（单行 diff：去掉的划掉、补上的亮出来） */
 static void plan_row(cui_ctx *ui, afe_app *a, int i) {
     afe_ai *ai = a->ai;
-    afe_ai_op *op = &ai->task->ops[i];
+    const afe_ai_op *op = &ai->task->ops[i];
     bool bad = op->conflict != AFE_AI_C_NONE;
     cui_push_id_int(ui, i);
     cui_column(ui, .width = CUI_FILL, .gap = 4, .pad_top = 8, .clip = true) {
@@ -233,13 +225,16 @@ static void plan_row(cui_ctx *ui, afe_app *a, int i) {
         bool changed = cui_checkbox(ui, op->from, &on, .disabled = bad || op->status == AFE_AI_S_DONE);
         if (i == 0) ai->dbg_chk0 = cui_last_id(ui);        /* 自测：记下这两个控件的编号，下面按上一帧的布局取矩形 */
         if (changed) afe_ai_task_toggle(a, i, on);
-        int flags = cui_input(ui, "ainew", op->to, sizeof op->to, .size = CUI_SIZE_SM);
-        if (flags & CUI_CHANGED) afe_ai_task_edited(a, i, op->to);
+        char draft[sizeof op->to];
+        snprintf(draft, sizeof draft, "%s", op->to);
+        int flags = cui_input(ui, "ainew", draft, sizeof draft, .size = CUI_SIZE_SM);
+        if (flags & CUI_CHANGED) afe_ai_task_edited(a, i, draft);
         if (flags & (CUI_BLURRED | CUI_SUBMITTED)) afe_ai_task_blur(a, i);
         if (i == 0) {
             ai->dbg_edit = cui_get_rect(ui, cui_last_id(ui));
             ai->dbg_chk = cui_get_rect(ui, ai->dbg_chk0);
         }
+        bad = op->conflict != AFE_AI_C_NONE;
         /* 新旧名字的对比：划掉的是原名，亮出来的是建议的名字。名字没变（模型觉得不用改）
          * 就不画这一块。diff 每帧重算，但对一两行的文本来说便宜 */
         if (strcmp(op->from, op->to))
@@ -278,7 +273,7 @@ static void result_row(cui_ctx *ui, afe_app *a, int i) {
 
 /* 方案上面那一行：几条建议、全选、都不改 */
 static void strip_review(cui_ctx *ui, afe_app *a) {
-    afe_ai_task *t = a->ai->task;
+    const afe_ai_task *t = a->ai->task;
     char line[64];
     cui_row(ui, .width = CUI_FILL, .pad_left = 14, .pad_right = 12, .pad_top = 8, .pad_bottom = 4, .gap = 6,
             .align = CUI_ALIGN_CENTER) {
@@ -299,7 +294,7 @@ static void strip_review(cui_ctx *ui, afe_app *a) {
 
 static void footer_review(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     char line[96];
     int sel = afe_ai_task_selected(t), bad = 0, same = 0;
     for (int i = 0; i < t->op_n; i++) {
@@ -323,7 +318,8 @@ static void footer_review(cui_ctx *ui, afe_app *a) {
             if (cui_button(ui, "重置", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) afe_ai_task_reset(a);
             ai->dbg_reset = cui_get_rect(ui, cui_make_id(ui, "重置"));
         }
-        snprintf(line, sizeof line, "确认重命名（%d）", sel);
+        /* 鼠标按下时输入框失焦，补扩展名可能改变勾选数。按下与松开必须命中同一按钮。 */
+        snprintf(line, sizeof line, "确认重命名（%d）###confirm-rename", sel);
         if (cui_button(ui, line, .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_CHECK, .full_width = true, .disabled = sel == 0))
             afe_ai_task_confirm(a);
         ai->dbg_confirm = cui_get_rect(ui, cui_last_id(ui));
@@ -336,7 +332,7 @@ static void footer_review(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 static void screen_executing(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     char line[AFE_PATH_MAX + 64];
     int done = 0, total = 0;
     if (ai->job) afe_job_read(ai->job, NULL, NULL, &done, &total, NULL);
@@ -360,7 +356,7 @@ static void screen_executing(cui_ctx *ui, afe_app *a) {
 /* 做完了：结果                                                         */
 /* ------------------------------------------------------------------ */
 static void strip_result(cui_ctx *ui, afe_app *a) {
-    afe_ai_task *t = a->ai->task;
+    const afe_ai_task *t = a->ai->task;
     const char *title = "改好了";
     cui_tone tone = CUI_TONE_SUCCESS;
     if (t->state == AFE_AI_RECOVERY) { title = "改到一半停下了"; tone = CUI_TONE_DANGER; }
@@ -370,7 +366,7 @@ static void strip_result(cui_ctx *ui, afe_app *a) {
 }
 
 static void footer_result(cui_ctx *ui, afe_app *a) {
-    afe_ai_task *t = a->ai->task;
+    const afe_ai_task *t = a->ai->task;
     int done = 0;
     for (int i = 0; i < t->op_n; i++) done += t->ops[i].status == AFE_AI_S_DONE;
     cui_separator(ui);
@@ -387,9 +383,9 @@ static void footer_result(cui_ctx *ui, afe_app *a) {
 /* 分析完了才失败（操作记录写不下来……）：没有改过任何东西，只有一句原因 */
 static void screen_failed(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     cui_alert(ui, "没有改成", .description = t->message, .tone = CUI_TONE_DANGER);
-    if (cui_button(ui, "回到方案", .icon = CUI_ICON_ARROW_LEFT, .full_width = true)) { t->state = AFE_AI_REVIEWING; t->message[0] = 0; }
+    if (cui_button(ui, "回到方案", .icon = CUI_ICON_ARROW_LEFT, .full_width = true)) afe_ai_task_retry(a);
     if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .full_width = true)) afe_ai_task_dismiss(a);
     ai->dbg_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
 }
@@ -400,11 +396,7 @@ static void screen_empty(cui_ctx *ui, afe_app *a) {
     cui_card(ui, .width = CUI_FILL, .pad = 12) {
         cui_text(ui, "没有建议", .size = 13);
     }
-    if (cui_button(ui, "重新分析", .icon = CUI_ICON_REFRESH_CW, .full_width = true)) {
-        ai->task->state = AFE_AI_CREATED;
-        ai->task->message[0] = 0;
-        ai->err[0] = 0;
-    }
+    if (cui_button(ui, "重新分析", .icon = CUI_ICON_REFRESH_CW, .full_width = true)) afe_ai_task_retry(a);
     ai->dbg_start = cui_get_rect(ui, cui_make_id(ui, "重新分析"));
     if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .full_width = true)) afe_ai_task_dismiss(a);
     ai->dbg_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
@@ -615,22 +607,11 @@ static void panel_splitter(cui_ctx *ui, afe_app *a) {
         }
     }
 }
-void afe_ai_panel_toggle(afe_app *a) {
-    afe_ai *ai = a->ai;
-    if (!ai) return;
-    if (!ai->panel) { ai->panel = true; return; }
-    if (afe_ai_busy(a)) { afe_note(a, "正在改名字", CUI_TONE_WARNING); return; }
-    /* 做完的任务留着：下次打开面板还能看到结果、还能撤销。没做完的（还没改过盘上的东西）不要了。
-     * 挂着的技能对话也留着（正在生成的追问一起留着：收尾自己会处理） */
-    if (!ai->task || !is_result(ai->task->state)) afe_ai_task_dismiss(a);
-    ai->panel = false;
-}
-
 void afe_ai_panel(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
-    afe_ai_task *t = ai->task;
+    const afe_ai_task *t = ai->task;
     int state = t ? t->state : -1;
-    bool listing = t && t->op_n > 0 && (state == AFE_AI_REVIEWING || is_result(state));
+    bool listing = t && t->op_n > 0 && (state == AFE_AI_REVIEWING || afe_ai_task_is_result(state));
     float w = panel_width(ui, a);                  /* 拖过的用拖出来的宽度，没拖过按窗口宽度算 */
 
     ai->dbg_chk = ai->dbg_edit = ai->dbg_start = ai->dbg_confirm = ai->dbg_reset = ai->dbg_cancel = ai->dbg_undo =

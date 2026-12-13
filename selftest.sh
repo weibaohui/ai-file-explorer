@@ -170,6 +170,12 @@ make_src
 out=$(run order "$SRC")
 check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
 
+echo "恢复标签页后立即切换目录：旧后台读取不能盖掉同步结果"
+make_src
+printf target > "$DST/target.txt"
+out=$(run loadswitch "$SRC")
+check "$(setting "$out" pane_loading)|$(selected "$out")" "0|target.txt " "新目录已加载，旧请求返回后仍可操作"
+
 echo "自动刷新（watch）：别的程序动了文件夹，列表自己就刷新了"
 make_src
 out=$(run watch "$SRC" 240)
@@ -288,6 +294,7 @@ check "$(selected "$out")" "$sel" "剪切后项目还在源文件夹里，等待
 echo "同名冲突：先问用户，没做决定之前什么都不动"
 make_src
 out=$(run conflict "$SRC")
+check "$(setting "$out" paste_conflicts)" "1 9 5" "同名预检统计全部九项，弹窗只展示前五项"
 check "$(cd "$SRC" && ls -A | wc -l | tr -d ' ')" "9" "对话框开着，文件夹里没有多出任何东西"
 
 echo "同名时选「保留两者」"
@@ -296,6 +303,33 @@ run keepboth "$SRC" >/dev/null
 check "$(sorted "$SRC")" \
       "a 2.txt a.txt b 2.txt b.txt link link 2 script 2.sh script.sh sub sub 2 报告 2.pdf 报告.pdf 文件 10 2.txt 文件 10.txt 文件 2 2.txt 文件 2.txt 照片 2.jpg 照片.jpg " \
       "每个副本都带上了序号（文件名把序号插在扩展名前）"
+
+echo "后台预检期间切换目录、更新剪贴板、取消和跳过"
+make_src
+printf fresh > "$DST/fresh.txt"
+out=$(run xferclip "$SRC")
+check "$(setting "$out" internal_clip)" "0 1 fresh.txt" "旧剪切任务不清空新的拷贝"
+[ -f "$DST/a.txt" ] && [ ! -e "$SRC/a.txt" ] && ok "换目录后仍移动到提交时的目标" || bad "移动目标不对"
+for scenario in xfercancel xferskip; do
+    make_src
+    printf original > "$DST/a.txt"
+    out=$(run "$scenario" "$SRC")
+    check "$(setting "$out" paste_conflicts)" "0 0 0" "处理后关闭冲突弹窗"
+    [ -f "$SRC/a.txt" ] && [ "$(cat "$DST/a.txt")" = original ] && ok "源和同名目标均未改动" || bad "源或同名目标变化"
+    if [ "$scenario" = xfercancel ]; then
+        check "$(setting "$out" internal_clip)" "1 1 a.txt" "取消后保留剪切内容"
+    else
+        check "$(setting "$out" internal_clip)" "0 0 -" "提交跳过策略后清空原剪切内容"
+    fi
+done
+
+make_src
+mkdir -p "$SANDBOX/xfer-home/.Trash"
+printf before > "$DST/a.txt"
+out=$(HOME="$SANDBOX/xfer-home" run xferreplace "$SRC")
+check "$(cat "$DST/a.txt")" "alpha" "替换预检时已存在的同名文件"
+check "$(cat "$DST/b.txt" 2>/dev/null)" "late" "保留确认前刚出现的同名文件"
+check "$(cat "$SANDBOX/xfer-home/.Trash/a.txt" 2>/dev/null)" "before" "被替换的原文件移入沙盒废纸篓"
 
 echo "制作副本（⌘D）"
 make_src
@@ -2050,6 +2084,8 @@ EOF
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+edit+confirm')
     check "$(aiop "$out" 0)" "from=a.txt to=手改的名字.txt sel=1 conflict=none status=1 err=- why=-" "在输入框里把新名字改成「手改的名字」：扩展名自己补上了，也改成了"
+    rev=$(aist "$out" rev)
+    [ "${rev:-0}" -ge 2 ] && [ "$(aist "$out" aprev)" = "$rev" ] && ok "手改和补扩展名都更新了方案，确认的是最终版本" || bad "输入框绕过了方案版本更新"
     check "$(sorted "$AISRC")" "AI-README AI-b.txt AI-data.csv AI-notes.md 手改的名字.txt " "文件夹里是改完以后的名字"
     make_ai; ai_settings mock-ok
     out=$(export AFE_AI_TEST_EDIT='0:别的名字.txt'; airun 'airename-sel+begin+start+editat+reset')
@@ -2195,6 +2231,13 @@ EOF
     out=$(AFE_AI_TASKS_DIR=/dev/null/no-such-dir airun 'airename-sel+begin+start+confirm')
     check "$(aist "$out" state)|$(sorted "$AISRC")" "failed|$AI_FILES" "操作记录写不下来：一个文件都没改"
     check "$(echo "$(aimsg "$out")" | grep -c '操作记录写不下来')" "1" "面板上说明原因"
+
+    make_ai; ai_settings mock-ok
+    out=$(AFE_AI_TASKS_DIR=/dev/null/no-such-dir airun 'airename-sel+begin+start+confirm+retrytask')
+    check "$(aist "$out" state)|$(sorted "$AISRC")" "reviewing|$AI_FILES" "记录写失败后回到方案，不自动再次改名"
+    make_ai; ai_settings mock-slow
+    out=$(airun 'airename-sel+begin+start+cancel+retrytask')
+    check "$(aist "$out" state)|$(sorted "$AISRC")" "created|$AI_FILES" "取消分析后重试回到选项，不自动改名"
 
     echo "  改到一半程序被强杀：留下的操作记录同磁盘对得上"
     make_ai; ai_settings mock-ok

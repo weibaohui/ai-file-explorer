@@ -162,6 +162,17 @@ void afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap
     }
 }
 
+/* 同名预检和实际移动之间目标仍可能出现，不能让 rename 静默覆盖。 */
+static int move_exclusive(const char *src, const char *dst) {
+#if defined(__APPLE__)
+    return renamex_np(src, dst, RENAME_EXCL);
+#else
+    /* 没有排他改名的系统尽量缩短检查与移动之间的间隔。 */
+    if (afe_op_exists(dst)) { errno = EEXIST; return -1; }
+    return rename(src, dst);
+#endif
+}
+
 bool afe_op_trash(const char *path, char *err, size_t errcap) {
     const char *home = getenv("HOME");
     if (!home || !*home) { snprintf(err, errcap, "找不到主目录"); return false; }
@@ -174,7 +185,7 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
     char name[AFE_NAME_MAX], target[AFE_PATH_MAX];
     afe_op_unique_name(trash, afe_path_last(path), name, sizeof name);
     afe_path_join(target, sizeof target, trash, name);
-    if (rename(path, target) != 0) {
+    if (move_exclusive(path, target) != 0) {
         if (errno == EXDEV)
             snprintf(err, errcap, "跨卷移动到废纸篓暂不支持");
         else
@@ -330,7 +341,7 @@ bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t
 }
 
 bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t errcap) {
-    if (rename(src, dst) == 0) { afe_job_add(j, 0, 1); return true; }
+    if (move_exclusive(src, dst) == 0) { afe_job_add(j, 0, 1); return true; }
     if (errno != EXDEV) {
         if (!err[0]) snprintf(err, errcap, "无法移动 %s：%s", src, strerror(errno));
         return false;

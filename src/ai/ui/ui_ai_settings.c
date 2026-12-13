@@ -12,7 +12,7 @@
  * （afe_ai_settings_reveal：按上一帧的布局，把最底下那一行滚进视野，上面几行就都在了；
  * 设置框的滚动区和 CUI 给对话框内容套的那层都要叫到，哪层在滚就哪层滚）。
  */
-#include "ai/ai_internal.h"
+#include "../ai_internal.h"
 
 #include <stdio.h>
 #include <stdlib.h>

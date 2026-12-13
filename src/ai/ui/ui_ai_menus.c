@@ -8,7 +8,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "ai/ai_internal.h"
+#include "../ai_internal.h"
 
 #include <errno.h>
 #include <stdio.h>

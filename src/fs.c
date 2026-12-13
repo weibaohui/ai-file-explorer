@@ -11,7 +11,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "afe.h"
+#include "fs.h"
 
 #include <dirent.h>
 #include <ctype.h>
@@ -20,6 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 #include <time.h>
@@ -134,48 +135,6 @@ const char *afe_kind_label(afe_kind k) {
     }
 }
 
-const char *afe_kind_icon(afe_kind k) {
-    switch (k) {
-    case AFE_KIND_FOLDER:  return CUI_ICON_FOLDER;
-    case AFE_KIND_APP:     return CUI_ICON_PACKAGE;
-    case AFE_KIND_IMAGE:   return CUI_ICON_IMAGE;
-    case AFE_KIND_AUDIO:   return CUI_ICON_MUSIC;
-    case AFE_KIND_VIDEO:   return CUI_ICON_VIDEO;
-    case AFE_KIND_ARCHIVE: return CUI_ICON_ARCHIVE;
-    case AFE_KIND_CODE:    return CUI_ICON_CODE;
-    case AFE_KIND_DOC:     return CUI_ICON_FILE_TEXT;
-    case AFE_KIND_PDF:     return CUI_ICON_FILE_TEXT;
-    case AFE_KIND_SHEET:   return CUI_ICON_CHART_BAR;
-    case AFE_KIND_SLIDE:   return CUI_ICON_LAYOUT_DASHBOARD;
-    case AFE_KIND_FONT:    return CUI_ICON_TYPE;
-    case AFE_KIND_LINK:    return CUI_ICON_LINK;
-    default:               return CUI_ICON_FILE;
-    }
-}
-
-cui_color afe_kind_color(cui_ctx *ui, afe_kind k) {
-    switch (k) {
-    case AFE_KIND_FOLDER:  return cui_color_of(ui, CUI_COLOR_ACCENT);
-    case AFE_KIND_APP:     return cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
-    case AFE_KIND_IMAGE:   return cui_color_of(ui, CUI_COLOR_SUCCESS);
-    case AFE_KIND_AUDIO:   return cui_color_of(ui, CUI_COLOR_INFO);
-    case AFE_KIND_VIDEO:   return cui_color_of(ui, CUI_COLOR_WARNING);
-    case AFE_KIND_LINK:    return cui_color_of(ui, CUI_COLOR_INFO);
-    case AFE_KIND_FILE:    return cui_color_of(ui, CUI_COLOR_TEXT_MUTED);
-    default:               return cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
-    }
-}
-
-/* 可执行文件不按种类画：带执行位的脚本能直接跑，要和不能跑的脚本、和一般的文件一眼分得开，
- * 所以换成终端的图标、用绿色（ls --color 里可执行文件也是绿的）。列表和图标视图都用这一对 */
-const char *afe_entry_icon(const afe_entry *e) {
-    return e->is_exec ? CUI_ICON_TERMINAL : afe_kind_icon((afe_kind)e->kind);
-}
-
-cui_color afe_entry_color(cui_ctx *ui, const afe_entry *e) {
-    return e->is_exec ? cui_color_of(ui, CUI_COLOR_SUCCESS) : afe_kind_color(ui, (afe_kind)e->kind);
-}
-
 /* ------------------------------------------------------------------ */
 /* 读目录                                                              */
 /* ------------------------------------------------------------------ */
@@ -189,7 +148,8 @@ static double now_ms(void) {
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
     afe_dir_free(d);
     if (!path || !*path) path = "/";
-    snprintf(d->path, sizeof d->path, "%s", path);
+    /* 重新加载当前目录时 path 可以直接指向 d->path。 */
+    if (path != d->path) snprintf(d->path, sizeof d->path, "%s", path);
     double t0 = now_ms();
 
     DIR *dp = opendir(d->path);
@@ -250,7 +210,6 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
             closedir(dp);
             double spent = now_ms() - t0;
             afe_dir_free(d);
-            snprintf(d->path, sizeof d->path, "%s", path);
             d->load_ms = spent;
             return AFE_LOAD_SLOW;
         }
@@ -377,7 +336,7 @@ static bool filter_type_matches(const afe_filter *f, const afe_entry *e, const c
     return false;
 }
 
-static int64_t local_midnight(cui_date date, int day_offset) {
+static int64_t local_midnight(afe_date date, int day_offset) {
     struct tm tm = {.tm_year = date.year - 1900, .tm_mon = date.month - 1,
                     .tm_mday = date.day + day_offset, .tm_isdst = -1};
     return (int64_t)mktime(&tm);
@@ -393,7 +352,7 @@ static void filter_dates(const afe_filter *f, int64_t *since, int64_t *before) {
     time_t now = time(NULL);
     struct tm tm;
     if (!localtime_r(&now, &tm)) return;
-    cui_date today = {tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday};
+    afe_date today = {tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday};
     static const int offsets[] = {
         [AFE_DATE_TODAY] = 0, [AFE_DATE_YESTERDAY] = -1, [AFE_DATE_WEEK] = -6,
         [AFE_DATE_MONTH] = -29, [AFE_DATE_YEAR] = -364
@@ -441,34 +400,6 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
 int afe_view_row_of_item(const afe_dir *d, int item) {
     for (int i = 0; i < d->view_count; i++) if (d->view[i] == item) return i;
     return -1;
-}
-
-/* /Volumes 下的挂载卷（跳过隐藏项和指向根卷的别名），供侧栏用 */
-int afe_list_volumes(afe_place *out, int max) {
-    if (max <= 0) return 0;
-    DIR *dp = opendir("/Volumes");
-    if (!dp) return 0;
-    struct stat root;
-    bool have_root = stat("/", &root) == 0;
-    int n = 0;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL && n < max) {
-        const char *nm = de->d_name;
-        if (nm[0] == '.') continue;
-        char path[AFE_PATH_MAX];
-        snprintf(path, sizeof path, "/Volumes/%s", nm);
-        struct stat st;
-        if (stat(path, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        /* /Volumes/Macintosh HD 常常只是指向 / 的符号链接，别和根目录重复列 */
-        if (have_root && st.st_dev == root.st_dev && st.st_ino == root.st_ino) continue;
-        afe_place *pl = &out[n++];
-        snprintf(pl->label, sizeof pl->label, "%s", nm);
-        snprintf(pl->path, sizeof pl->path, "%s", path);
-        pl->icon = CUI_ICON_SERVER;
-        pl->is_volume = true;
-    }
-    closedir(dp);
-    return n;
 }
 
 /* ------------------------------------------------------------------ */

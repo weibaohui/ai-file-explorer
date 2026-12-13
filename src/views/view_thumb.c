@@ -11,7 +11,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "internal.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -69,20 +69,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
 
     if (a->selftest && a->dbg_thumb.w == 0) a->dbg_thumb = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
-    bool hovered = cui_last_hovered(ui);
-    bool rclick = hovered && cui_mouse_clicked(ui, CUI_MOUSE_RIGHT);
-    if (clicked) {
-        p->row_clicked = true;
-        afe_click_item(ui, a, p, item);          /* ⌘ / ⌃ 点加选，⇧ 点连选，连点两下打开（state.c）*/
-    }
-    if (rclick) {
-        p->ctx_row = view_row;
-        if (!selected) afe_select_only(a, item);
-    }
-    /* 按下这一帧记一下：之后挪开够远就是拖动，可以拖到侧栏上（见 drag.c）*/
-    if (hovered && !clicked && cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && !afe_any_dialog(a))
-        afe_drag_press(ui, a, item);
-    if (p->ctx_row == view_row) afe_ui_item_menu(ui, a, p, item, false);
+    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked);
     /* 鼠标停在上面时的提示：名字（格子里放不下长的名字），再加上种类和权限——格子小，权限只在这儿显示。
      * 文字只在真停在上面时才拼：每帧给几十个格子各拼一遍是白费 */
     if (hovered) {
@@ -102,27 +89,7 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的格子就是对的 */
     a->dbg_exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
     a->dbg_thumb = (cui_rect){0};               /* 头一个格子的矩形也从零开始记 */
-    if (p->dir.err || p->loading || p->dir.view_count == 0) {
-        /* 后台线程正在读时只放一句静态提示，不转圈（转圈就要一直出帧）*/
-        bool retry = false;
-        afe_ui_file_area_begin(ui, a);
-        cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
-                   .justify = CUI_JUSTIFY_CENTER) {
-            if (p->dir.err)
-                retry = afe_ui_directory_error(ui, a, p->dir.err);
-            else if (p->loading)
-                cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
-                                .description = "项目很多，或者是网络磁盘；读完会自动出现");
-            else if (p->query[0] || afe_filter_active(&p->filter))
-                cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
-                                .description = "调整筛选条件或清空文件名过滤");
-            else
-                cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
-        }
-        afe_ui_file_area_end(ui, a, p);
-        if (retry) afe_reload(a);
-        return;
-    }
+    if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float cw = thumb_cell_w(a), ch = thumb_cell_h(a);
     /* 用上一帧的区域宽度定每行列数 */

@@ -611,7 +611,7 @@ void afe_quicklook_trash(afe_app *a) {
     afe_pane *p = afe_active(a);
     if (!q->open || p->loading || q->resync || !q->name[0]) return;
     /* 挪走的是面板里正看着的这一项（q->name），不是光标所在的那一项。光标会被挪走：后台的拷贝、移动做完时
-     * 重新读目录，把光标放到刚搬过来的项目上（state.c 的 transfer_done），面板里显示的还是原来这一项 */
+     * 重新读目录，把光标放到刚搬过来的项目上（transfer.c 的 transfer_done），面板里显示的还是原来这一项 */
     char full[AFE_PATH_MAX], one[256];
     afe_path_join(full, sizeof full, p->dir.path, q->name);
     if (!afe_op_trash(full, one, sizeof one)) { afe_note(a, one, CUI_TONE_DANGER); return; }

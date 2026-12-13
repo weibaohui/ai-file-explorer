@@ -665,6 +665,26 @@ void afe_ai_task_begin(afe_app *a, afe_pane *p) {
     ai->scroll = 0;
 }
 
+bool afe_ai_task_is_result(int state) {
+    return state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
+}
+
+/* 返回可编辑状态，不自动联网或改盘。已执行的结果不能重新提交。 */
+void afe_ai_task_retry(afe_app *a) {
+    afe_ai *ai = a->ai;
+    afe_ai_task *t = ai ? ai->task : NULL;
+    if (!t || ai->job) return;
+    if (t->state == AFE_AI_FAILED && t->op_n > 0)
+        t->state = AFE_AI_REVIEWING;
+    else if (t->state == AFE_AI_CANCELLED || t->state == AFE_AI_FAILED ||
+             (t->state == AFE_AI_REVIEWING && !t->op_n))
+        t->state = AFE_AI_CREATED;
+    else
+        return;
+    t->message[0] = 0;
+    ai->err[0] = 0;
+}
+
 void afe_ai_task_start(afe_app *a) {
     afe_ai *ai = a->ai;
     afe_ai_task *t = ai ? ai->task : NULL;
@@ -841,11 +861,10 @@ void afe_ai_task_edited(afe_app *a, int i, const char *name) {
 void afe_ai_task_blur(afe_app *a, int i) {
     afe_ai_task *t = a->ai ? a->ai->task : NULL;
     if (!t || t->state != AFE_AI_REVIEWING || i < 0 || i >= t->op_n) return;
-    afe_ai_op *op = &t->ops[i];
-    char before[AFE_NAME_MAX];
-    snprintf(before, sizeof before, "%s", op->to);
-    afe_ai_op_fix_ext(op, t->files[op->file].kind);
-    if (strcmp(before, op->to)) afe_ai_task_edited(a, i, op->to);
+    /* 先在副本上补扩展名，保留原值供 edited 判断这次是否真的有变更。 */
+    afe_ai_op draft = t->ops[i];
+    afe_ai_op_fix_ext(&draft, t->files[draft.file].kind);
+    afe_ai_task_edited(a, i, draft.to);
 }
 
 void afe_ai_task_reset(afe_app *a) {

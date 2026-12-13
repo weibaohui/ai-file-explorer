@@ -1,0 +1,336 @@
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
+#include "afe.h"
+#include "alloc.h"
+#include <sys/stat.h>
+#include <errno.h>
+
+typedef struct {
+    dev_t device;
+    ino_t inode;
+    bool present;
+} target_identity;
+
+/* 一次粘贴或制作副本：把 src_dir 里的 names 搬到 dst_dir。在后台任务里跑 */
+struct afe_transfer {
+    afe_app *a;
+    bool move;
+    uint64_t clip_revision;
+    target_identity *targets;
+    afe_conflicts conflicts;
+    afe_transfer *next;           /* 同时完成的冲突预检排队等待确认 */
+    afe_conflict_policy policy;
+    char src_dir[AFE_PATH_MAX], dst_dir[AFE_PATH_MAX];
+    char **names;  int count;
+    char **final_names;           /* 搬完后的实际名字（"保留两者"会改名），用来在目标里选中 */
+    uint64_t dst_uid, src_uid;    /* 完成后要刷新的页签，0 表示不用 */
+    int ok, skipped, failed;      /* 工作线程写 */
+    volatile int moved_items;     /* 已经搬完几项：界面线程据此隔一阵刷新一次目标文件夹 */
+    int shown;                    /* 以下两个只有界面线程碰 */
+    double last_refresh;
+    char error[512];
+};
+
+/* ------------------------------------------------------------------ */
+/* 文件剪贴板：拷贝、剪切、粘贴、制作副本                              */
+/* ------------------------------------------------------------------ */
+
+void afe_clip_clear(afe_app *a) {
+    for (int i = 0; i < a->clip.count; i++) free(a->clip.names[i]);
+    free(a->clip.names);
+    a->clip_revision++;
+    memset(&a->clip, 0, sizeof a->clip);
+}
+
+static bool clip_can_paste(const afe_app *a) { return a->clip.valid && a->clip.count > 0; }
+
+void afe_clip_copy(afe_app *a, bool cut) {
+    afe_pane *p = afe_active(a);
+    if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
+    afe_clip_clear(a);
+    a->clip.valid = true;
+    a->clip.cut = cut;
+    snprintf(a->clip.dir, sizeof a->clip.dir, "%s", p->dir.path);
+    a->clip.names = xmalloc((size_t)p->sel.count * sizeof *a->clip.names);
+    /* 按视图里的顺序收（排好序的），之后列给用户看时不会是磁盘上的乱序 */
+    for (int r = 0; r < p->dir.view_count; r++) {
+        int i = p->dir.view[r];
+        if (p->sel.flags[i]) a->clip.names[a->clip.count++] = xstrdup(afe_entry_name(&p->dir, i));
+    }
+    char msg[96];
+    snprintf(msg, sizeof msg, cut ? "已剪切 %d 项，粘贴后会从原处移走" : "已拷贝 %d 项", p->sel.count);
+    afe_note(a, msg, CUI_TONE_NEUTRAL);
+}
+
+bool afe_clip_cut_item(const afe_app *a, const afe_pane *p, const char *name) {
+    if (!a->clip.valid || !a->clip.cut || strcmp(a->clip.dir, p->dir.path)) return false;
+    for (int i = 0; i < a->clip.count; i++) if (!strcmp(a->clip.names[i], name)) return true;
+    return false;
+}
+
+static afe_transfer *transfer_alloc(afe_app *a, const char *src_dir, const afe_pane *dst, bool move, int count) {
+    afe_transfer *t = xmalloc(sizeof *t);
+    memset(t, 0, sizeof *t);
+    t->a = a;
+    t->move = move;
+    t->clip_revision = a->clip_revision;
+    snprintf(t->src_dir, sizeof t->src_dir, "%s", src_dir);
+    snprintf(t->dst_dir, sizeof t->dst_dir, "%s", dst->dir.path);
+    t->count = count;
+    t->names = xmalloc((size_t)count * sizeof *t->names);
+    memset(t->names, 0, (size_t)count * sizeof *t->names);
+    t->final_names = xmalloc((size_t)count * sizeof *t->final_names);
+    memset(t->final_names, 0, (size_t)count * sizeof *t->final_names);
+    t->dst_uid = dst->uid;
+    if (!strcmp(dst->dir.path, src_dir)) t->src_uid = dst->uid;
+    else for (int i = 0; i < a->tab_count && !t->src_uid; i++)
+        if (!strcmp(a->tabs[i].dir.path, src_dir)) t->src_uid = a->tabs[i].uid;
+    return t;
+}
+
+static void transfer_free(afe_transfer *t) {
+    for (int i = 0; i < t->count; i++) { free(t->names[i]); free(t->final_names[i]); }
+    free(t->names);
+    free(t->final_names);
+    free(t->targets);
+    free(t);
+}
+
+
+/* 预检和写入分别在后台执行。弹窗只展示这次预检的快照。 */
+static void check_work(afe_job *j) {
+    afe_transfer *t = j->user;
+    afe_conflicts *c = &t->conflicts;
+    c->move = t->move;
+    c->destination = t->dst_dir;
+    t->targets = calloc((size_t)t->count, sizeof *t->targets);
+    if (!t->targets) {
+        snprintf(t->error, sizeof t->error, "内存不足，无法检查同名项目");
+        return;
+    }
+    for (int i = 0; i < t->count && !afe_job_cancelled(j); i++) {
+        char dst[AFE_PATH_MAX];
+        struct stat st;
+        afe_path_join(dst, sizeof dst, t->dst_dir, t->names[i]);
+        if (lstat(dst, &st) != 0) {
+            if (errno == ENOENT) continue;
+            snprintf(t->error, sizeof t->error, "无法检查目标文件：%s", strerror(errno));
+            return;
+        }
+        t->targets[i] = (target_identity){st.st_dev, st.st_ino, true};
+        c->count++;
+        if (c->shown < (int)(sizeof c->examples / sizeof c->examples[0]))
+            c->examples[c->shown++] = t->names[i];
+    }
+}
+
+/* 只允许替换预检时见过的目标，不能把源本身移到废纸篓。 */
+static bool can_replace(const afe_transfer *t, int i, const char *src, const char *dst) {
+    const target_identity *old = &t->targets[i];
+    struct stat from, to;
+    return old->present && lstat(src, &from) == 0 && lstat(dst, &to) == 0 &&
+           old->device == to.st_dev && old->inode == to.st_ino &&
+           (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
+}
+
+static void transfer_work(afe_job *j) {
+    afe_transfer *t = j->user;
+    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_NAME_MAX], err[512];
+
+    /* 先数一遍总量，进度条才有头有尾。同一块卷上的移动只是改名，没有字节可数 */
+    bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
+    uint64_t bytes = 0;
+    int items = 0;
+    for (int i = 0; i < t->count; i++) {
+        if (afe_job_cancelled(j)) break;
+        afe_path_join(src, sizeof src, t->src_dir, t->names[i]);
+        afe_op_measure(src, j, &bytes, &items);
+    }
+    afe_job_set_total(j, t->move && !cross ? 0 : bytes, cross ? items * 2 : items);
+
+    for (int i = 0; i < t->count; i++) {
+        if (afe_job_cancelled(j)) break;
+        afe_path_join(src, sizeof src, t->src_dir, t->names[i]);
+        snprintf(name, sizeof name, "%s", t->names[i]);
+        afe_path_join(dst, sizeof dst, t->dst_dir, name);
+
+        /* 同名：跳过、先把旧的挪进废纸篓再放新的，或者给新的换个名字 */
+        if (afe_op_exists(dst)) {
+            if (t->policy == AFE_CONFLICT_SKIP) { t->skipped++; continue; }
+            if (t->policy == AFE_CONFLICT_REPLACE) {
+                if (!can_replace(t, i, src, dst)) {
+                    t->failed++;
+                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "目标已变化或与源相同，未替换 %s", name);
+                    continue;
+                }
+                char terr[256];
+                if (!afe_op_trash(dst, terr, sizeof terr)) {
+                    t->failed++;
+                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "%s", terr);
+                    continue;
+                }
+            } else {
+                afe_op_unique_name(t->dst_dir, t->names[i], name, sizeof name);
+                afe_path_join(dst, sizeof dst, t->dst_dir, name);
+            }
+        }
+
+        err[0] = 0;
+        bool ok = t->move ? afe_op_move(src, dst, j, err, sizeof err) : afe_op_copy(src, dst, j, err, sizeof err);
+        if (!ok) {
+            if (afe_job_cancelled(j)) break;
+            t->failed++;
+            if (!t->error[0]) snprintf(t->error, sizeof t->error, "%s", err);
+            continue;
+        }
+        free(t->final_names[i]);
+        t->final_names[i] = xstrdup(name);
+        t->ok++;
+        __atomic_add_fetch(&t->moved_items, 1, __ATOMIC_RELAXED);
+    }
+}
+
+static void transfer_done(afe_job *j) {
+    afe_transfer *t = j->user;
+    afe_app *a = t->a;
+
+    /* 刷新目标，把搬过去的项目选上（"保留两者"改过名，所以用的是搬完的实际名字）*/
+    afe_pane *dst = afe_pane_by_uid(a, t->dst_uid);
+    if (dst && !strcmp(dst->dir.path, t->dst_dir)) {
+        afe_name_list sel;
+        memset(&sel, 0, sizeof sel);
+        for (int i = 0; i < t->count; i++) if (t->final_names[i]) afe_names_add(&sel, t->final_names[i]);
+        sel.last_row = 0;
+        if (sel.count) sel.cursor = xstrdup(sel.names[0]);
+        afe_pane_reload(a, dst, afe_pane_index(a, dst), sel.count ? &sel : NULL);
+    }
+    /* 是移动的话，源文件夹也变了 */
+    afe_pane *src = afe_pane_by_uid(a, t->src_uid);
+    if (t->move && src && !strcmp(src->dir.path, t->src_dir)) afe_pane_reload_uid(a, t->src_uid);
+
+    char msg[640];
+    if (afe_job_cancelled(j))
+        snprintf(msg, sizeof msg, "已取消：处理了 %d / %d 项", t->ok + t->skipped, t->count);
+    else if (t->failed)
+        snprintf(msg, sizeof msg, "%d 项没能%s：%s", t->failed, t->move ? "移动" : "拷贝", t->error);
+    else {
+        char skipped[64] = "";
+        if (t->skipped) snprintf(skipped, sizeof skipped, "，跳过了 %d 项同名的", t->skipped);
+        snprintf(msg, sizeof msg, "已%s %d 项%s", t->move ? "移动" : "拷贝", t->ok, skipped);
+    }
+    afe_note(a, msg, t->failed ? CUI_TONE_DANGER : afe_job_cancelled(j) ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
+
+    transfer_free(t);
+    free(j);
+}
+
+
+static void transfer_launch(afe_app *a, afe_transfer *t) {
+    char title[96];
+    snprintf(title, sizeof title, "正在%s %d 项", t->move ? "移动" : "拷贝", t->count);
+    afe_job *job = afe_job_run_async(a, transfer_work, transfer_done, t, title);
+    if (!job) {
+        transfer_free(t);
+        afe_note(a, "无法启动传输，请稍后重试", CUI_TONE_DANGER);
+        return;
+    }
+    job->kind = AFE_JOB_TRANSFER;
+    if (t->move && t->clip_revision == a->clip_revision) afe_clip_clear(a);
+}
+
+static void check_done(afe_job *j) {
+    afe_transfer *t = j->user;
+    afe_app *a = t->a;
+    if (afe_job_cancelled(j) || t->error[0]) {
+        if (t->error[0]) afe_note(a, t->error, CUI_TONE_DANGER);
+        else afe_note(a, "已取消粘贴", CUI_TONE_NEUTRAL);
+        transfer_free(t);
+    } else if (t->conflicts.count) {
+        afe_transfer **tail = &a->pend_transfer;
+        while (*tail) tail = &(*tail)->next;
+        *tail = t;
+    } else {
+        transfer_launch(a, t);
+    }
+    free(j);
+}
+
+const afe_conflicts *afe_paste_conflicts(const afe_app *a) {
+    return a->pend_transfer ? &a->pend_transfer->conflicts : NULL;
+}
+
+void afe_paste(afe_app *a) {
+    afe_pane *p = afe_active(a);
+    if (!clip_can_paste(a)) {
+        afe_note(a, "没有可粘贴的项目（先按 " K_CMD "C 拷贝或 " K_CMD "X 剪切）", CUI_TONE_WARNING);
+        return;
+    }
+    if (a->clip.cut && !strcmp(a->clip.dir, p->dir.path)) {
+        afe_note(a, "要移动的项目已经在这个文件夹里了", CUI_TONE_WARNING);
+        return;
+    }
+    /* 在交给传输线程之前，同一次剪切只能提交一次。 */
+    if (a->clip.cut) {
+        for (afe_job *j = a->jobs; j; j = j->app_next)
+            if (j->done == check_done && ((afe_transfer *)j->user)->clip_revision == a->clip_revision) return;
+        for (afe_transfer *q = a->pend_transfer; q; q = q->next)
+            if (q->clip_revision == a->clip_revision) return;
+    }
+    afe_transfer *t = transfer_alloc(a, a->clip.dir, p, a->clip.cut, a->clip.count);
+    for (int i = 0; i < t->count; i++) t->names[i] = xstrdup(a->clip.names[i]);
+    afe_job *job = afe_job_run_async(a, check_work, check_done, t, "正在检查同名项目");
+    if (!job) {
+        transfer_free(t);
+        afe_note(a, "无法检查同名项目，请稍后重试", CUI_TONE_DANGER);
+        return;
+    }
+    job->kind = AFE_JOB_TRANSFER;
+}
+
+void afe_paste_resolve(afe_app *a, afe_conflict_policy policy) {
+    a->dlg_conflict = false;
+    afe_transfer *t = a->pend_transfer;
+    if (!t) return;
+    a->pend_transfer = t->next;
+    t->next = NULL;
+    if (policy == AFE_CONFLICT_ASK) { transfer_free(t); return; }   /* 取消 */
+    t->policy = policy;
+    transfer_launch(a, t);
+}
+
+void afe_duplicate(afe_app *a) {
+    afe_pane *p = afe_active(a);
+    if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
+    afe_name_list l;
+    afe_selection_capture(&l, p);
+    afe_transfer *t = transfer_alloc(a, p->dir.path, p, false, l.count);
+    for (int i = 0; i < l.count; i++) t->names[i] = l.names[i];     /* 名字的所有权交给任务 */
+    free(l.names);
+    free(l.cursor);
+    t->policy = AFE_CONFLICT_KEEP_BOTH;      /* 副本永远不改原名的东西 */
+    transfer_launch(a, t);
+}
+
+/* 搬运还在跑的时候隔一阵刷新一次目标文件夹：文件一个个出现，而不是最后一起冒出来 */
+void afe_transfers_tick(cui_ctx *ui, afe_app *a) {
+    if (a->pend_transfer && !afe_any_dialog(a) && !a->filter_open)
+        a->dlg_conflict = true;
+    double now = cui_time(ui);
+    for (afe_job *j = a->jobs; j; j = j->app_next) {
+        if (j->done != transfer_done) continue;
+        afe_transfer *t = j->user;
+        int moved = __atomic_load_n(&t->moved_items, __ATOMIC_RELAXED);
+        if (moved == t->shown || now - t->last_refresh < 0.5) continue;
+        t->shown = moved;
+        t->last_refresh = now;
+        afe_pane *dst = afe_pane_by_uid(a, t->dst_uid);
+        if (dst && !strcmp(dst->dir.path, t->dst_dir)) afe_pane_reload_uid(a, t->dst_uid);
+    }
+}
+
+void afe_transfers_release(afe_app *a) {
+    while (a->pend_transfer) afe_paste_resolve(a, AFE_CONFLICT_ASK);
+    afe_clip_clear(a);
+}

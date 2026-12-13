@@ -121,7 +121,40 @@ GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Int
 xattr -cr /Applications/FileExplorer.app
 ```
 
+## 代码结构
+
+打开文件夹时，`browser/pane.c` 发起读取，`fs.c` 生成目录快照和可见条目索引，`views/` 按索引绘制。
+后台返回的结果必须同时匹配页签的 `uid` 和当前的加载序号 `load_gen`。同步和异步读取共用收尾逻辑，确保切换目录后能正确结束加载、恢复选择。
+
+| 要改的行为 | 从哪里开始 | 分工 |
+| --- | --- | --- |
+| 应用入口和每帧调度 | `src/main.c`、`src/state.c` | 前者处理参数、窗口和主循环，后者管理应用生命周期、动作入口和根布局 |
+| 快捷键与延迟动作 | `src/input.c` | 每帧先处理上一帧推迟的动作，再处理拖动和快捷键，避免绘制中换掉目录 |
+| 页签、导航与选择 | `src/browser/` | `tabs.c` 管理页签顺序和开关，`pane.c` 负责导航和加载，`selection.c` 按名字保存和恢复选择 |
+| 目录读取、分类、排序、筛选 | `src/fs.h`、`src/fs.c` | 独立的 `afe_fs` 库，只依赖 C 和 POSIX。日期控件的值在 `ui_filter.c` 转换 |
+| 文件图标和颜色 | `src/ui_entry.c` | 文件视图、属性和预览共用 |
+| 点击、多选手势、拖动起点、右键菜单、空目录提示 | `src/views/file_area.c` | 外部调用 `afe_ui_file_area`，内部接口放在 `views/internal.h` |
+| 列表、图标、缩略图、照片的布局 | `src/views/view_*.c` | 处理可见范围和布局。行按钮或卡片之后立即调用 `afe_ui_item_input`，以便菜单挂在正确的控件上 |
+| 侧栏位置和个人收藏显示偏好 | `src/places.c` | 挂载卷和系统目录在这里列出。用户自己添加的收藏夹由 `bookmarks.c` 管理 |
+| 复制、移动、制作副本和彻底删除 | `src/transfer.c`、`src/delete.c` | 管理请求、确认和刷新。磁盘操作在 `ops.c`，后台调度在 `jobs.c` |
+| AI 功能 | `src/ai/` | 应用通过 `ai.h` 调用，关闭 AI 时由 `ai_stub.c` 提供空实现。面板在 `ai/ui/`，重命名方案的编辑、校验和重试由 `ai_task.c` 管理 |
+| 离屏自测 | `tests/selftest.c`、`selftest.sh` | 前者随程序编译，按帧注入输入并导出状态，后者准备沙盒并核对结果 |
+
+粘贴时，`transfer.c` 先保存源目录、目标目录和名字，在后台检查同名文件。弹窗只读取预检结果，最多展示五个示例。
+用户选择替换后，后台会按设备号和 inode 复核目标。预检期间新复制的内容不会被旧剪切任务清空。
+
 ## 自测
+
+只测试目录排序和筛选时，可以直接用 C 编译器运行，不需要 CUI 或窗口。
+
+```sh
+mkdir -p build
+cc -std=c99 src/fs.c tests/fs_test.c -o build/fs-test
+TZ=Asia/Shanghai ./build/fs-test
+TZ=America/New_York ./build/fs-test
+```
+
+运行应用自测前先执行 `./build.sh`。例如，用 `AFE_ONLY=modclick,blankempty,folderfilter ./selftest.sh` 检查多选、空目录菜单和筛选。完整自测命令如下。
 
 ```sh
 ./selftest.sh
