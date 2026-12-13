@@ -89,8 +89,13 @@ afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_d
     j->queued_at = afe_diagnostics() ? afe_now_ms() : 0;
     snprintf(j->title, sizeof j->title, "%s", title ? title : "");
 
-    job_queue *q = kind == AFE_JOB_LOAD ? &navigation : kind == AFE_JOB_AI ? &models : &disk;
+    job_queue *q = (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) ? &navigation : kind == AFE_JOB_AI ? &models : &disk;
     pthread_mutex_lock(&g_lock);
+    if (q->pending >= 64) {
+        pthread_mutex_unlock(&g_lock);
+        free(j);
+        return NULL;
+    }
     if (q->workers < q->limit && q->busy + q->pending >= q->workers) {
         pthread_attr_t attr;
         pthread_attr_init(&attr);
@@ -114,6 +119,8 @@ afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_d
     q->pending++;
     pthread_cond_signal(&q->ready);
     pthread_mutex_unlock(&g_lock);
+    /* 本帧 poll 之后提交的任务也需要下一帧，尤其是防抖定时器触发的索引。 */
+    if (a->ui) cui_request_wakeup(a->ui, WAKE_INTERVAL);
     return j;
 }
 

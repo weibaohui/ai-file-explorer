@@ -1,4 +1,4 @@
-/* 普通选择和快速预览共用的永久删除流程。 */
+/* 普通选择和快速预览共用的废纸篓和永久删除流程。 */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -11,6 +11,9 @@
 typedef struct afe_delete_req {
     afe_app *a;
     char **paths;  int count;
+    bool trash;
+    char dir[AFE_PATH_MAX];
+    uint64_t ql_gen;
     uint64_t pane_uid;            /* 完成后要刷新的页签 */
     afe_name_list select;         /* 删完按它恢复选中项（都找不到了就选中同一位置上的那一项）*/
     bool ql;                      /* 快速预览里发起的：删完让面板接着预览挨着的那一项，提示条里写上名字 */
@@ -25,8 +28,8 @@ typedef struct afe_delete_req {
 static void delete_work(afe_job *j) {
     afe_delete_req *r = j->user;
     uint64_t bytes = 0;
-    int items = 0;
-    for (int i = 0; i < r->count; i++) {
+    int items = r->trash ? r->count : 0;
+    for (int i = 0; !r->trash && i < r->count; i++) {
         if (afe_job_cancelled(j)) break;
         afe_op_measure(r->paths[i], j, &bytes, &items);
     }
@@ -35,7 +38,10 @@ static void delete_work(afe_job *j) {
     for (int i = 0; i < r->count; i++) {
         if (afe_job_cancelled(j)) break;
         err[0] = 0;
-        if (afe_op_delete(r->paths[i], j, err, sizeof err)) r->ok++;
+        bool ok = r->trash ? afe_op_trash(r->paths[i], err, sizeof err)
+                           : afe_op_delete(r->paths[i], j, err, sizeof err);
+        if (r->trash) afe_job_add(j, 0, 1);
+        if (ok) r->ok++;
         else {
             if (afe_job_cancelled(j)) break;
             r->failed++;
@@ -48,12 +54,17 @@ static void delete_done(afe_job *j) {
     afe_delete_req *r = j->user;
     afe_app *a = r->a;
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
-    if (p) afe_pane_reload(a, p, &r->select);
+    bool current = p && !strcmp(p->dir.path, r->dir);
+    if (current && (!r->trash || r->ok)) afe_pane_reload(a, p, &r->select);
     else afe_names_free(&r->select);
-    if (r->ql) a->ql.resync = true;   /* 快速预览还开着：面板接着预览挨着的那一项（下一帧 ql_resync 去换）*/
+    if (r->ql) a->ql.removing = false;
+    if (r->ql && current && a->ql.open && a->ql.gen == r->ql_gen && r->ok) a->ql.resync = true;   /* 快速预览还开着：面板接着预览挨着的那一项（下一帧 ql_resync 去换）*/
 
     char msg[640];
     if (afe_job_cancelled(j)) snprintf(msg, sizeof msg, "已取消：删除了 %d 项", r->ok);
+    else if (r->trash && r->failed) snprintf(msg, sizeof msg, "%d 项没能移到废纸篓：%s", r->failed, r->error);
+    else if (r->trash && r->ql) snprintf(msg, sizeof msg, "已移到废纸篓：%s", afe_path_last(r->paths[0]));
+    else if (r->trash) snprintf(msg, sizeof msg, "已移到废纸篓 %d 项", r->ok);
     else if (r->failed) snprintf(msg, sizeof msg, "%d 项没能删除：%s", r->failed, r->error);
     else if (r->ql) snprintf(msg, sizeof msg, "已彻底删除：%s", afe_path_last(r->paths[0]));
     else snprintf(msg, sizeof msg, "已删除 %d 项", r->ok);
@@ -65,7 +76,12 @@ static void delete_done(afe_job *j) {
 }
 
 static void submit_delete(afe_app *a, afe_delete_req *r, const char *title) {
-    if (afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title)) return;
+    snprintf(r->dir, sizeof r->dir, "%s", afe_active(a)->dir.path);
+    r->ql_gen = a->ql.gen;
+    if (afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title)) {
+        if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, r->dir)) afe_clip_clear(a);
+        return;
+    }
     r->failed = r->count;
     snprintf(r->error, sizeof r->error, "无法启动删除任务");
     delete_done(&(afe_job){ .user = r });
@@ -78,12 +94,15 @@ void afe_delete(afe_app *a) {
     a->dialogs.delete = true;
 }
 
-void afe_delete_confirm(afe_app *a) {
+static void remove_selection(afe_app *a, bool trash) {
     afe_pane *p = afe_active(a);
-    a->dialogs.delete = false;
+    if (trash) a->dialogs.trash = false;
+    else a->dialogs.delete = false;
+    if (!afe_directory_ready(a) || !p->sel.count) return;
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
     r->a = a;
+    r->trash = trash;
     r->pane_uid = p->uid;
     r->count = p->sel.count;
     r->paths = xmalloc((size_t)r->count * sizeof *r->paths);
@@ -96,10 +115,8 @@ void afe_delete_confirm(afe_app *a) {
     }
     r->count = n;
     afe_selection_capture(&r->select, p);
-    /* 被删的项目可能还在剪贴板里 */
-    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     char title[96];
-    snprintf(title, sizeof title, "正在删除 %d 项", n);
+    snprintf(title, sizeof title, trash ? "正在移到废纸篓 %d 项" : "正在删除 %d 项", n);
     submit_delete(a, r, title);
 }
 
@@ -111,23 +128,25 @@ void afe_delete_confirm(afe_app *a) {
 void afe_quicklook_delete(afe_app *a) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
-    if (!q->open || p->loading || q->resync || !q->name[0]) return;
+    if (!q->open || p->loading || q->removing || q->resync || !q->name[0]) return;
     a->dialogs.ql_delete = true;
 }
 
-void afe_quicklook_delete_confirm(afe_app *a) {
+static void remove_preview(afe_app *a, bool trash) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
     a->dialogs.ql_delete = false;
-    if (!q->open || !q->name[0]) return;
+    if (!q->open || p->loading || q->removing || q->resync || !q->name[0]) return;
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, q->name);
 
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
     r->a = a;
+    r->trash = trash;
     r->pane_uid = p->uid;
     r->ql = true;
+    q->removing = true;
     r->count = 1;
     r->paths = xmalloc(sizeof *r->paths);
     r->paths[0] = xstrdup(full);
@@ -149,7 +168,10 @@ void afe_quicklook_delete_confirm(afe_app *a) {
         keep->last_row = row;
     }
 
-    /* 被删的项目可能还在剪贴板里 */
-    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
-    submit_delete(a, r, "正在删除 1 项");
+    submit_delete(a, r, trash ? "正在移到废纸篓" : "正在删除 1 项");
 }
+
+void afe_delete_confirm(afe_app *a) { remove_selection(a, false); }
+void afe_trash_confirm(afe_app *a) { remove_selection(a, true); }
+void afe_quicklook_delete_confirm(afe_app *a) { remove_preview(a, false); }
+void afe_quicklook_trash(afe_app *a) { remove_preview(a, true); }

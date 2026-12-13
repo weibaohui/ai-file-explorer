@@ -104,11 +104,19 @@ int main(void) {
     for (int i = 2; i < 64; i++)
         CHECK(afe_job_run(&app, AFE_JOB_TRANSFER, hold, count_done, NULL, "burst"));
     CHECK(created == 4);
+    /* 等四个工作线程取走任务，再把等候队列填满。 */
+    int submitted = 64;
+    for (int i = 0; i < 5000 && submitted < 68; i++) {
+        if (afe_job_run(&app, AFE_JOB_TRANSFER, hold, count_done, NULL, "fill")) submitted++;
+        else nanosleep(&(struct timespec){0, 1000000}, NULL);
+    }
+    CHECK(submitted == 68);
+    CHECK(!afe_job_run(&app, AFE_JOB_TRANSFER, hold, count_done, NULL, "full"));
     CHECK(afe_job_run(&app, AFE_JOB_LOAD, navigate, count_done, NULL, "navigation"));
     poll_until(&navigated, 1);
     CHECK(drained == 0 && created == 5);
     __atomic_store_n(&gate, 1, __ATOMIC_RELEASE);
-    poll_until(&drained, 64);
+    poll_until(&drained, 68);
     CHECK(!app.jobs);
     puts("jobs: OK");
     return 0;

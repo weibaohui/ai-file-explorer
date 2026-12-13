@@ -46,6 +46,7 @@ typedef struct {
     /* 对话框 */
     bool new_folder, new_file, rename, trash, delete, ql_delete, conflict, shortcuts, about;
     bool settings;
+    afe_job *entry_job;
     afe_job *goto_job;
     bool goto_open;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
     bool props;                  /* 「属性」面板（ui_props.c）*/

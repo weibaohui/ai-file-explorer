@@ -143,7 +143,7 @@ void afe_duplicate_tab(afe_app *a, int index) {
     p->sort_desc = desc;
     p->show_hidden = hidden;
     p->view = view;
-    afe_pane_rebuild(p);
+    afe_pane_rebuild(a, p);
 }
 
 void afe_set_tab_locked(afe_app *a, int index, bool locked) {
@@ -176,6 +176,7 @@ void afe_move_tab(afe_app *a, int from, int to) {
 
 void afe_switch_tab(afe_app *a, int index) {
     if (index < 0 || index >= a->browser.count) return;
+    if (index != a->browser.active) afe_thumb_queue_clear(a);
     if (a->ql.open && index != a->ql.tab) afe_quicklook_close(a);   /* 预览的是原来那一页的目录：换页就收起来 */
     a->browser.session_dirty |= a->browser.active != index;
     a->browser.active = index;

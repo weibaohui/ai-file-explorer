@@ -13,13 +13,6 @@ void afe_pane_refresh_title(afe_pane *p, int index) {
     snprintf(p->title, sizeof p->title, "%s##%d", strcmp(last, "/") ? last : "Macintosh HD", index);
 }
 
-void afe_pane_rebuild(afe_pane *p) {
-    afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
-    /* 光标被过滤掉了就落回第一行 */
-    if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
-        p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
-}
-
 static void load_notes(afe_app *a, const afe_pane *p) {
     if (p->dir.err) {
         char msg[AFE_PATH_MAX + 64];
@@ -62,7 +55,7 @@ static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *selec
     p->loading = false;
     afe_selection_reset(p);
     photo_dims_alloc(p);
-    if (rebuild) afe_pane_rebuild(p);
+    if (rebuild) afe_pane_rebuild(a, p);
     afe_selection_restore_names(p, select);
     afe_pane_refresh_title(p, index);
     load_notes(a, p);
@@ -103,6 +96,8 @@ static void load_done(afe_job *j) {
         if (r->mode == LOAD_HISTORY) p->hist_pos = r->history_pos;
         if (r->mode == LOAD_NAVIGATE || r->mode == LOAD_ROOT) afe_hist_push(p, r->dir.path);
         snprintf(p->watch_path, sizeof p->watch_path, "%s", r->watch_path);
+        afe_job_detach(&p->index_job);
+        p->index_due = 0;
         afe_dir_free(&p->dir);
         p->dir = r->dir;
         memset(&r->dir, 0, sizeof r->dir);         /* 目录的所有权交给了页签 */
@@ -119,6 +114,8 @@ static void load_done(afe_job *j) {
 /* 保留旧目录到结果提交，失败时用户仍可操作原目录。 */
 static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                        load_mode mode) {
+    afe_job_detach(&p->index_job);
+    p->index_due = 0;
     afe_job_detach(&p->load_job);
     p->load_gen++;
     afe_thumb_queue_clear(a);
@@ -167,6 +164,8 @@ static void afe_pane_init(afe_pane *p, const char *path, int index) {
 }
 
 void afe_pane_free(afe_pane *p) {
+    afe_job_detach(&p->index_job);
+    p->index_due = 0;
     afe_job_detach(&p->load_job);
     p->loading = false;
     afe_dir_free(&p->dir);
@@ -186,6 +185,7 @@ static void photo_dims_alloc(afe_pane *p) {
     free(p->photo_h);
     p->photo_w = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_w) : NULL;
     p->photo_h = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_h) : NULL;
+    p->photo_scan = 0;
     p->photo_dims_n = p->dir.count;
 }
 
@@ -300,28 +300,22 @@ void afe_set_view(afe_app *a, afe_view_mode v) {
 void afe_toggle_hidden(afe_app *a) {
     afe_pane *p = afe_active(a);
     p->show_hidden = !p->show_hidden;
-    afe_pane_rebuild(p);
+    afe_pane_rebuild(a, p);
 }
 
 void afe_set_sort(afe_app *a, afe_sort_key key) {
     afe_pane *p = afe_active(a);
     p->sort = key;
     p->sort_desc = false;
-    afe_pane_rebuild(p);
+    afe_pane_rebuild(a, p);
 }
 
 void afe_sort_click(afe_app *a, afe_sort_key key) {
     afe_pane *p = afe_active(a);
     if (p->sort == key) p->sort_desc = !p->sort_desc;
     else { p->sort = key; p->sort_desc = false; }
-    afe_pane_rebuild(p);
+    afe_pane_rebuild(a, p);
     p->scroll_to_cursor = true;
-}
-
-void afe_set_query(afe_app *a, const char *q) {
-    afe_pane *p = afe_active(a);
-    if (q != p->query) snprintf(p->query, sizeof p->query, "%s", q ? q : "");
-    afe_pane_rebuild(p);
 }
 
 void afe_set_filter(afe_app *a, const afe_filter *filter) {
@@ -330,12 +324,12 @@ void afe_set_filter(afe_app *a, const afe_filter *filter) {
     p->filter_revision++;
     afe_selection_reset(p);
     p->last_click_item = -1;
-    afe_pane_rebuild(p);
+    afe_pane_rebuild(a, p);
 }
 
 void afe_refresh_view(afe_app *a) {
     afe_pane *p = afe_active(a);
-    afe_pane_rebuild(p);
+    afe_pane_rebuild(a, p);
     p->scroll_to_cursor = true;
 }
 

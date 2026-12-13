@@ -26,6 +26,7 @@ typedef struct afe_ql {
     uint64_t gen;                   /* 每换一个要预览的项目加一；比它旧的后台结果都扔掉 */
     afe_job *job;                   /* 正在为它干活的后台任务，NULL 没有。换了项目就叫它别干了 */
     bool loading;                   /* 内容还在后台读 */
+    bool removing;
     bool resync;                    /* 正在预览的这一项刚移到了废纸篓：列表重新读完以后换成光标落上的那一项 */
     bool del_held;                  /* delete 键按着没松：松开以前不再删下一项 */
     /* 图片：一张贴图。PDF：现在显示的贴图在 pages 里 */

@@ -103,28 +103,56 @@ static int list_volumes(afe_place *out, int max) {
     return n;
 }
 
-void afe_places_rebuild(afe_app *a) {
-    a->sidebar.favorite_exists = 0;
-    a->sidebar.place_count = 0;
-    for (int i = 0; i < afe_favorite_count && a->sidebar.place_count < 32; i++) {
-        char path[AFE_PATH_MAX];
-        if (!favorite_path(i, path, sizeof path)) continue;   /* 这个机器上没有这个文件夹 */
-        a->sidebar.favorite_exists |= 1u << i;
-        if (place_hidden(a, i)) continue;                     /* 设置里关掉了 */
-        afe_place *pl = &a->sidebar.places[a->sidebar.place_count++];
+typedef struct {
+    afe_app *app;
+    unsigned exists;
+    afe_place places[48];
+    int count;
+} places_request;
+
+static void places_work(afe_job *j) {
+    places_request *r = j->user;
+    for (int i = 0; i < afe_favorite_count && !afe_job_cancelled(j); i++) {
+        afe_place *pl = &r->places[r->count];
+        if (!favorite_path(i, pl->path, sizeof pl->path)) continue;
+        r->exists |= 1u << i;
         snprintf(pl->label, sizeof pl->label, "%s", afe_favorites[i].label);
-        snprintf(pl->path, sizeof pl->path, "%s", path);
         pl->icon = afe_favorites[i].icon;
-        pl->is_volume = false;
+        r->count++;
     }
-    /* 根目录与挂载卷 */
-    if (a->sidebar.place_count < 48) {
-        afe_place *pl = &a->sidebar.places[a->sidebar.place_count++];
-        snprintf(pl->label, sizeof pl->label, "Macintosh HD");
-        snprintf(pl->path, sizeof pl->path, "/");
-        pl->icon = CUI_ICON_SERVER;
-        pl->is_volume = true;
+    if (afe_job_cancelled(j)) return;
+    afe_place *root = &r->places[r->count++];
+    snprintf(root->label, sizeof root->label, "Macintosh HD");
+    snprintf(root->path, sizeof root->path, "/");
+    root->icon = CUI_ICON_SERVER;
+    root->is_volume = true;
+    r->count += list_volumes(r->places + r->count, 48 - r->count);
+}
+
+static void places_done(afe_job *j) {
+    places_request *r = j->user;
+    afe_app *a = r->app;
+    if (a->sidebar.scan_job == j) {
+        a->sidebar.scan_job = NULL;
+        a->sidebar.favorite_exists = r->exists;
+        int at = 0, n = 0;
+        for (int i = 0; i < afe_favorite_count; i++) {
+            if (!(r->exists & (1u << i))) continue;
+            if (!place_hidden(a, i)) a->sidebar.places[n++] = r->places[at];
+            at++;
+        }
+        while (at < r->count) a->sidebar.places[n++] = r->places[at++];
+        a->sidebar.place_count = n;
     }
-    /* /Volumes 下的外置卷 */
-    a->sidebar.place_count += list_volumes(a->sidebar.places + a->sidebar.place_count, 48 - a->sidebar.place_count);
+    free(r);
+}
+
+void afe_places_rebuild(afe_app *a) {
+    afe_job_detach(&a->sidebar.scan_job);
+    places_request *r = calloc(1, sizeof *r);
+    if (r) {
+        r->app = a;
+        a->sidebar.scan_job = afe_job_run(a, AFE_JOB_LAUNCH, places_work, places_done, r, "读取侧栏位置");
+    }
+    if (!a->sidebar.scan_job) { free(r); afe_note(a, "无法读取侧栏位置", CUI_TONE_WARNING); }
 }

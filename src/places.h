@@ -21,6 +21,7 @@ typedef struct {
     afe_place places[48];
     unsigned favorite_exists;         /* 位 i：afe_favorites[i] 这个文件夹在不在。每次重建 places 时看一眼，界面不为此读盘 */
     int place_count;
+    afe_job *scan_job;
     bool volume_ejecting;             /* 侧栏上有一个卷正在推出：按钮先不接第二次 */
     afe_job *volume_eject_job;        /* 推出用的后台任务，NULL 没有 */
 } afe_sidebar_state;

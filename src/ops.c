@@ -1,11 +1,7 @@
 /*
  * ops.c —— 文件操作
  *
- * 分两类：
- *   一瞬间就完的（新建、重命名、移到废纸篓、打开）直接在界面线程上调用，
- *   失败时把原因写进 err 交给界面提示。
- *   可能很慢的（拷贝、移动、删除）只能放进后台任务（jobs.c）里跑：分块检查取消、
- *   汇报进度；目标已存在时一律失败，绝不悄悄覆盖——要不要替换由调用方先问用户。
+ * 文件读写在工作线程执行，进度和取消通过任务传递。
  *
  * 废纸篓只做同卷移动（rename）；跨卷移动到废纸篓会明确报错，不做半吊子的复制删除。
  * 跨卷的"移动"则是先完整拷贝过去、确认成功，再删源文件。
@@ -100,12 +96,11 @@ bool afe_op_rename(const char *path, const char *new_name, char *err, size_t err
     }
     afe_path_join(target, sizeof target, parent, new_name);
     if (!strcmp(target, path)) return true;              /* 名字没变 */
-    if (afe_op_exists(target)) { snprintf(err, errcap, "已存在同名项目"); return false; }
-    if (rename(path, target) != 0) {
-        snprintf(err, errcap, "重命名失败：%s", strerror(errno));
-        return false;
-    }
-    return true;
+    int fd = open(parent, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) { snprintf(err, errcap, "无法打开文件夹：%s", strerror(errno)); return false; }
+    bool ok = afe_op_rename_at(fd, afe_path_last(path), new_name, err, errcap);
+    close(fd);
+    return ok;
 }
 
 /* 在 dirfd（已经打开的文件夹）里把 from 改名成 to：to 已经有了就失败，绝不盖掉别人的东西。
@@ -242,6 +237,7 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
 
     char *buf = malloc(CHUNK);
     bool ok = buf != NULL;
+    if (!ok) snprintf(err, errcap, "内存不足，无法拷贝");
     while (ok) {
         if (afe_job_cancelled(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
         ssize_t r = read(in, buf, CHUNK);
@@ -260,6 +256,11 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
         afe_job_add(j, (uint64_t)r, 0);
     }
     free(buf);
+    struct stat written;
+    if (ok && (fstat(out, &written) || written.st_size != st->st_size)) {
+        snprintf(err, errcap, "复制期间文件大小发生变化");
+        ok = false;
+    }
     close(in);
     if (close(out) != 0 && ok) {
         if (!err[0]) snprintf(err, errcap, "无法写入 %s：%s", dst, strerror(errno));
@@ -277,9 +278,20 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
     return true;
 }
 
-bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t errcap);
+/* 跨卷移动只清理实际复制过的条目，按子项先于父目录的顺序记录。 */
+typedef struct copied_item {
+    struct copied_item *next;
+    struct stat original;
+    char path[];
+} copied_item;
 
-static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, size_t errcap, int depth) {
+typedef struct {
+    copied_item *head, *tail;
+} copy_log;
+
+static bool copy_item(const char *src, const char *dst, afe_job *j, char *err, size_t errcap, int depth, copy_log *log);
+
+static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, size_t errcap, int depth, copy_log *log) {
     if (depth > MAX_DEPTH) {
         if (!err[0]) snprintf(err, errcap, "目录层级太深：%s", src);
         return false;
@@ -297,12 +309,22 @@ static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, s
     struct dirent *de;
     bool ok = true;
     char sub_src[AFE_PATH_MAX], sub_dst[AFE_PATH_MAX];
-    while (ok && (de = readdir(dp)) != NULL) {
+    while (ok) {
+        errno = 0;
+        de = readdir(dp);
+        if (!de) {
+            if (errno) { snprintf(err, errcap, "无法读取目录：%s", strerror(errno)); ok = false; }
+            break;
+        }
         if (is_dot_entry(de->d_name)) continue;
         if (afe_job_cancelled(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
+        if (strlen(src) + strlen(de->d_name) + 2 > sizeof sub_src ||
+            strlen(dst) + strlen(de->d_name) + 2 > sizeof sub_dst) {
+            snprintf(err, errcap, "子项路径过长"); ok = false; break;
+        }
         afe_path_join(sub_src, sizeof sub_src, src, de->d_name);
         afe_path_join(sub_dst, sizeof sub_dst, dst, de->d_name);
-        ok = afe_op_copy(sub_src, sub_dst, j, err, errcap);
+        ok = copy_item(sub_src, sub_dst, j, err, errcap, depth + 1, log);
     }
     closedir(dp);
     if (!ok) return false;
@@ -317,7 +339,8 @@ static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, s
     return true;
 }
 
-bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t errcap) {
+static bool copy_item(const char *src, const char *dst, afe_job *j, char *err, size_t errcap, int depth, copy_log *log) {
+    if (afe_job_cancelled(j)) return false;
     struct stat st;
     if (lstat(src, &st) != 0) {
         if (!err[0]) snprintf(err, errcap, "无法读取 %s：%s", src, strerror(errno));
@@ -327,32 +350,169 @@ bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t
         /* 替身照原样重建，不跟着它走（不然可能绕回自己，抄个没完）*/
         char target[AFE_PATH_MAX];
         ssize_t n = readlink(src, target, sizeof target - 1);
+        if (n == (ssize_t)sizeof target - 1) { snprintf(err, errcap, "替身路径过长"); return false; }
         if (n >= 0) target[n] = 0;
         if (n < 0 || symlink(target, dst) != 0) {
             if (!err[0]) snprintf(err, errcap, "无法拷贝替身 %s：%s", src, strerror(errno));
             return false;
         }
         afe_job_add(j, 0, 1);
-        return true;
-    }
-    if (!S_ISDIR(st.st_mode)) {
-        if (!S_ISREG(st.st_mode)) { afe_job_add(j, 0, 1); return true; }   /* 设备、套接字之类：跳过 */
-        return copy_regular(src, dst, &st, j, err, errcap);
-    }
-    return copy_tree(src, dst, j, err, errcap, 0);
-}
-
-bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t errcap) {
-    if (move_exclusive(src, dst) == 0) { afe_job_add(j, 0, 1); return true; }
-    if (errno != EXDEV) {
-        if (!err[0]) snprintf(err, errcap, "无法移动 %s：%s", src, strerror(errno));
+    } else if (S_ISDIR(st.st_mode)) {
+        if (!copy_tree(src, dst, j, err, errcap, depth, log)) return false;
+    } else if (S_ISREG(st.st_mode)) {
+        if (!copy_regular(src, dst, &st, j, err, errcap)) return false;
+    } else {
+        snprintf(err, errcap, "不支持复制特殊文件：%s", src);
         return false;
     }
-    /* 不在同一块卷上：先完整拷贝过去，确认成功再删源。源删不掉不算失败——目标那份是好的 */
-    if (!afe_op_copy(src, dst, j, err, errcap)) return false;
-    char ignored[512] = "";
-    (void)afe_op_delete(src, j, ignored, sizeof ignored);
+    if (log) {
+        copied_item *item = malloc(sizeof *item + strlen(src) + 1);
+        if (!item) { snprintf(err, errcap, "无法记录已复制的项目"); return false; }
+        item->original = st;
+        strcpy(item->path, src);
+        item->next = NULL;
+        if (log->tail) log->tail->next = item;
+        else log->head = item;
+        log->tail = item;
+    }
     return true;
+}
+
+static bool same_item(const char *path, const struct stat *before) {
+    struct stat now;
+    if (lstat(path, &now) || now.st_dev != before->st_dev || now.st_ino != before->st_ino) return false;
+    if (S_ISDIR(before->st_mode)) return true;
+    if (now.st_size != before->st_size || now.st_mtime != before->st_mtime) return false;
+#ifdef __APPLE__
+    return now.st_mtimespec.tv_nsec == before->st_mtimespec.tv_nsec;
+#else
+    return now.st_mtim.tv_nsec == before->st_mtim.tv_nsec;
+#endif
+}
+
+static bool remove_copied(copy_log *log, afe_job *j, char *err, size_t cap) {
+    for (copied_item *i = log->head; i; i = i->next) {
+        if (afe_job_cancelled(j) || !same_item(i->path, &i->original)) {
+            snprintf(err, cap, "已复制，取消或源项目变化，未完成源清理：%s", i->path);
+            return false;
+        }
+        if ((S_ISDIR(i->original.st_mode) ? rmdir(i->path) : unlink(i->path)) != 0) {
+            snprintf(err, cap, "已复制，源项目删除失败（%s）：%s", strerror(errno), i->path);
+            return false;
+        }
+        afe_job_add(j, 0, 1);
+    }
+    return true;
+}
+
+/* 用原子交换保持目标一直存在。换出的旧文件进不了废纸篓时尝试回滚。 */
+static bool exchange_target(const char *incoming, const char *dst, const struct stat *expected,
+                            const struct stat *prepared, bool *cleanup, char *err, size_t cap) {
+#ifdef __APPLE__
+    if (!same_item(dst, expected) || !same_item(incoming, prepared) ||
+        renamex_np(incoming, dst, RENAME_SWAP) != 0) {
+        snprintf(err, cap, "目标已变化或无法安全交换，未替换");
+        return false;
+    }
+    if (same_item(incoming, expected) && same_item(dst, prepared) && afe_op_trash(incoming, err, cap)) return true;
+    *cleanup = same_item(dst, prepared) && renamex_np(incoming, dst, RENAME_SWAP) == 0 &&
+               same_item(incoming, prepared);
+    if (!*cleanup) snprintf(err, cap, "无法回滚，请检查备份：%s", incoming);
+    else if (!err[0]) snprintf(err, cap, "目标发生变化，已回滚");
+#else
+    snprintf(err, cap, "当前平台不支持安全交换");
+#endif
+    return false;
+}
+
+/* 在目标卷的私有目录准备副本。提交前不触碰原目标，失败只清理本次暂存内容。 */
+static bool publish_copy(const char *src, const char *dst, bool move, const struct stat *expected,
+                         afe_job *j, char *err, size_t cap) {
+    char parent[AFE_PATH_MAX], stage[AFE_PATH_MAX], temp[AFE_PATH_MAX];
+    struct stat from;
+    if (lstat(src, &from) || !afe_path_parent(dst, parent, sizeof parent)) {
+        snprintf(err, cap, "无法读取源项目或目标目录"); return false;
+    }
+    if (S_ISDIR(from.st_mode)) {
+        char root[AFE_PATH_MAX], dest[AFE_PATH_MAX];
+        if (!realpath(src, root) || !realpath(parent, dest) || !strcmp(root, "/") ||
+            (!strncmp(root, dest, strlen(root)) && (!dest[strlen(root)] || dest[strlen(root)] == '/'))) {
+            snprintf(err, cap, "目标路径无效或位于源文件夹内"); return false;
+        }
+    }
+    if ((size_t)snprintf(stage, sizeof stage, "%s/.afe-XXXXXX", parent) >= sizeof stage ||
+        (size_t)snprintf(temp, sizeof temp, "%s/%s", stage, afe_path_last(dst)) >= sizeof temp ||
+        !mkdtemp(stage)) {
+        snprintf(err, cap, "无法在目标目录准备临时副本"); return false;
+    }
+    afe_path_join(temp, sizeof temp, stage, afe_path_last(dst));
+    copy_log log = {0};
+    bool ok = copy_item(src, temp, j, err, cap, 0, move ? &log : NULL);
+    bool cleanup = true;
+    if (ok && (afe_job_cancelled(j) || !same_item(src, &from))) {
+        snprintf(err, cap, "已取消或源项目发生变化"); ok = false;
+    }
+    if (ok && expected) {
+        struct stat prepared;
+        if (lstat(temp, &prepared)) {
+            snprintf(err, cap, "临时副本不可用"); ok = false;
+        } else ok = exchange_target(temp, dst, expected, &prepared, &cleanup, err, cap);
+    } else if (ok && move_exclusive(temp, dst)) {
+        snprintf(err, cap, "无法提交副本：%s", strerror(errno)); ok = false;
+    }
+    if (!ok && cleanup) {
+        char ignored[256] = "";
+        if (!afe_op_delete(temp, NULL, ignored, sizeof ignored))
+            snprintf(err, cap, "操作未完成，临时副本未能清理：%s", temp);
+    }
+    (void)rmdir(stage);
+    if (ok && move) ok = remove_copied(&log, j, err, cap);
+    while (log.head) {
+        copied_item *next = log.head->next;
+        free(log.head);
+        log.head = next;
+    }
+    return ok;
+}
+
+bool afe_op_replace(const char *src, const char *dst, bool move, const struct stat *expected,
+                    afe_job *j, char *err, size_t cap) {
+    struct stat from;
+    if (!expected || lstat(src, &from) || afe_job_cancelled(j) ||
+        (from.st_dev == expected->st_dev && from.st_ino == expected->st_ino)) {
+        snprintf(err, cap, "无法替换：源项目无效、与目标相同或任务已取消");
+        return false;
+    }
+    /* 不能把源项目的祖先（连同源本身）作为被替换的旧目录移到废纸篓。 */
+    if (S_ISDIR(expected->st_mode)) {
+        char folder[AFE_PATH_MAX], parent[AFE_PATH_MAX], resolved[AFE_PATH_MAX];
+        if (!realpath(dst, folder) || !afe_path_parent(src, parent, sizeof parent) || !realpath(parent, resolved) ||
+            (!strncmp(folder, resolved, strlen(folder)) &&
+             (!resolved[strlen(folder)] || resolved[strlen(folder)] == '/'))) {
+            snprintf(err, cap, "无法替换包含源项目的目录"); return false;
+        }
+    }
+    if (move && from.st_dev == expected->st_dev) {
+        bool cleanup = false;
+        if (!exchange_target(src, dst, expected, &from, &cleanup, err, cap)) return false;
+        afe_job_add(j, 0, 1);
+        return true;
+    }
+    return publish_copy(src, dst, move, expected, j, err, cap);
+}
+
+bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t cap) {
+    return publish_copy(src, dst, false, NULL, j, err, cap);
+}
+
+bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t cap) {
+    if (afe_job_cancelled(j)) return false;
+    if (move_exclusive(src, dst) == 0) { afe_job_add(j, 0, 1); return true; }
+    if (errno != EXDEV) {
+        snprintf(err, cap, "无法移动 %s：%s", src, strerror(errno));
+        return false;
+    }
+    return publish_copy(src, dst, true, NULL, j, err, cap);
 }
 
 static void measure_dir(const char *dir, afe_job *j, uint64_t *bytes, int *items, int depth) {
@@ -385,7 +545,11 @@ void afe_op_measure(const char *path, afe_job *j, uint64_t *bytes, int *items) {
 
 static bool delete_tree(const char *path, afe_job *j, char *err, size_t errcap, int depth) {
     struct stat st;
-    if (lstat(path, &st) != 0) return true;        /* 已经不在了，就当删掉了 */
+    if (lstat(path, &st) != 0) {
+        if (errno == ENOENT) return true;
+        snprintf(err, errcap, "无法检查待删除项目：%s", strerror(errno));
+        return false;
+    }
     if (!S_ISDIR(st.st_mode)) {
         if (unlink(path) != 0) {
             if (!err[0]) snprintf(err, errcap, "无法删除 %s：%s", path, strerror(errno));
@@ -412,6 +576,9 @@ static bool delete_tree(const char *path, afe_job *j, char *err, size_t errcap, 
     while (ok && (de = readdir(dp)) != NULL) {
         if (is_dot_entry(de->d_name)) continue;
         if (afe_job_cancelled(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
+        if (strlen(path) + strlen(de->d_name) + 2 > sizeof sub) {
+            snprintf(err, errcap, "子项路径过长"); ok = false; break;
+        }
         afe_path_join(sub, sizeof sub, path, de->d_name);
         ok = delete_tree(sub, j, err, errcap, depth + 1);
     }

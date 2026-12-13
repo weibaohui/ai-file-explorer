@@ -6,7 +6,10 @@
 /* ------------------------------------------------------------------ */
 /* ops.c                                                               */
 /* ------------------------------------------------------------------ */
-/* 下面这些是一瞬间就完的事，直接在界面线程上调用 */
+/* 文件操作由后台任务调用。 */
+struct stat;
+bool afe_op_replace(const char *src, const char *dst, bool move, const struct stat *expected,
+                    afe_job *j, char *err, size_t cap);
 bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap);
 bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap);   /* 新建空文件 */
 bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap);

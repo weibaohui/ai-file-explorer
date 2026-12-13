@@ -22,7 +22,14 @@
 
 typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
 
+typedef enum { SAVE_SESSION, SAVE_BOOKMARKS, SAVE_SETTINGS, SAVE_COUNT } afe_save_kind;
+typedef struct { double due; unsigned attempts; } afe_save_retry;
+void afe_save_result(afe_app *a, afe_save_kind kind, bool ok);
+void afe_save_tick(afe_app *a, bool exiting);
+void afe_settings_retry(afe_app *a);
+
 struct afe_app {
+    afe_save_retry saves[SAVE_COUNT];
     cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
     afe_ai *ai;                       /* AI 文件管理（面板、任务、设置里正在编辑的内容）。不带 AI 的构建里是 NULL */
     cui_app *ca;                      /* CUI 的应用（窗口、事件循环）。「跟着系统换明暗」的开关在它上面，main.c 建好后记下来（theme.c 用）*/
@@ -60,6 +67,8 @@ struct afe_app {
 void afe_app_init(afe_app *a, const char *start_path);
 void afe_app_free(afe_app *a);
 
+typedef enum { AFE_ENTRY_FOLDER, AFE_ENTRY_FILE, AFE_ENTRY_RENAME } afe_entry_action;
+void afe_entry_submit(afe_app *a, afe_entry_action action);
 void afe_new_folder(afe_app *a);
 void afe_new_file(afe_app *a);
 /* 前往文件夹：⌘⇧G 弹出对话框，输入一个路径，在新标签页里打开（见 afe_path_resolve）。

@@ -58,6 +58,7 @@ typedef struct {
 
 typedef struct afe_dir {
     char path[AFE_PATH_MAX];
+    unsigned *entry_refs;  /* 只共享加载完成的条目和名字，视图索引独立 */
     afe_entry *items;  int count, cap;
     char *names;       size_t names_len, names_cap;
     int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
@@ -70,6 +71,8 @@ typedef struct afe_dir {
     uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
 } afe_dir;
 
+/* 在提交任务前由所有者创建只读快照。out 必须为空，之后用 afe_dir_free 释放。 */
+void afe_dir_share_entries(afe_dir *out, afe_dir *source);
 void afe_dir_free(afe_dir *d);
 typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1, AFE_LOAD_CANCELLED = 2 } afe_load_status;
 /* 读入目录全部条目（含隐藏项）；隐藏项的过滤在 rebuild_view 里做。

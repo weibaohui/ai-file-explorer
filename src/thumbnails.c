@@ -136,37 +136,46 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
         if (now - t->used < 5.0) return 0;
     }
     a->images.misses++;
-    /* 缓存里没有：排进解码队列（去重；队列满就顶掉最老的，反正要的格子下一帧还会再来要） */
-    for (int i = 0; i < a->images.queued; i++)
-        if (!strcmp(a->images.queue[i], path)) return 0;
-    if (a->images.queued < AFE_THUMB_QUEUE_MAX) {
-        snprintf(a->images.queue[a->images.queued++], AFE_PATH_MAX, "%s", path);
-    } else {
-        memmove(a->images.queue[0], a->images.queue[1], (size_t)(a->images.queued - 1) * AFE_PATH_MAX);
-        snprintf(a->images.queue[a->images.queued - 1], AFE_PATH_MAX, "%s", path);
+    /* 排队时已经有完整条目，解码时不再遍历当前目录。 */
+    if (a->images.thumb_job) {
+        const afe_thumb_req *running = a->images.thumb_job->user;
+        if (!strcmp(running->path, path)) return 0;
     }
+    for (int i = 0; i < a->images.queued; i++)
+        if (!strcmp(a->images.queue[i].path, path)) return 0;
+    if (a->images.queued == AFE_THUMB_QUEUE_MAX) return 0;
+    afe_thumb_input *in = &a->images.queue[a->images.queued++];
+    snprintf(in->path, sizeof in->path, "%s", path);
+    in->mtime = e->mtime;
+    in->size = e->size;
+    in->kind = e->kind;
+    cui_request_wakeup(a->ui, WAKE_STEP);
     return 0;
 }
 
-/* ---- 照片视图的尺寸扫描：只读文件头，不解码整张 ---- */
+/* 可见行优先，后台每次只带一批文件名和一份目录路径。 */
+#define DIM_BATCH 128
+typedef struct {
+    int item;
+    char name[AFE_NAME_MAX];
+    uint32_t w, h;
+} dim_entry;
 
 typedef struct {
     afe_app *a;
-    uint64_t uid;                 /* 目标页签：下标会变，按身份找 */
-    uint64_t gen;                 /* 发起时页签的读取代号：页签换过目录结果就不要了 */
-    int n;                        // 扫了多少个（快照按条目下标 1:1 对应）
-    int64_t *mtime;               // 快照：文件改过没（改过的不写回）
-    uint64_t *size;
-    char (*path)[AFE_PATH_MAX];
-    uint32_t *w, *h;              // 扫出来的宽高，0 是读不出
+    uint64_t uid, gen;
+    char dir[AFE_PATH_MAX];
+    int count, next;
+    dim_entry entries[DIM_BATCH];
 } afe_dim_req;
 
 static void dim_work(afe_job *j) {
     afe_dim_req *r = j->user;
-    for (int i = 0; i < r->n; i++) {
-        if (afe_job_cancelled(j)) return;
-        if (!r->path[i][0]) continue;
-        afe_image_dimensions(r->path[i], &r->w[i], &r->h[i]);
+    for (int i = 0; i < r->count && !afe_job_cancelled(j); i++) {
+        dim_entry *e = &r->entries[i];
+        char path[AFE_PATH_MAX];
+        afe_path_join(path, sizeof path, r->dir, e->name);
+        afe_image_dimensions(path, &e->w, &e->h);
     }
 }
 
@@ -175,69 +184,52 @@ static void dim_done(afe_job *j) {
     afe_app *a = r->a;
     if (a->images.dim_job == j) a->images.dim_job = NULL;
     afe_pane *p = afe_pane_by_uid(a, r->uid);
-    if (p && p->load_gen == r->gen && p->photo_w && p->photo_dims_n >= r->n) {
-        for (int i = 0; i < r->n; i++) {
-            if (!r->w[i]) continue;
-            /* 文件在这中间被改过就不写：下回扫到最新的再说 */
-            if (p->dir.items[i].mtime == r->mtime[i] && p->dir.items[i].size == r->size[i]) {
-                p->photo_w[i] = r->w[i];
-                p->photo_h[i] = r->h[i];
-            }
+    if (!afe_job_cancelled(j) && p && p->load_gen == r->gen && p->photo_w && p->photo_h) {
+        for (int i = 0; i < r->count; i++) {
+            dim_entry *e = &r->entries[i];
+            p->photo_w[e->item] = e->w;
+            /* 宽 0、高非零表示这份快照已尝试过，刷新目录后才重试。 */
+            p->photo_h[e->item] = e->h ? e->h : UINT32_MAX;
         }
+        p->photo_scan = r->next;
+        cui_request_wakeup(a->ui, WAKE_STEP);
     }
-    cui_request_wakeup(a->ui, WAKE_STEP);       /* 尺寸到账：约一帧让瀑布重排 */
-    free(r->path);                              /* 一整块 calloc 的数组：整块放 */
-    free(r->mtime);
-    free(r->size);
-    free(r->w);
-    free(r->h);
     free(r);
 }
 
-/* 每帧调一次：页签里还有不知道尺寸的图片（photo_w == 0）就交给后台扫一遍。
- * 只在照片视图里干活：别的视图不扫尺寸也不续唤醒 */
-void afe_dim_tick(afe_app *a) {
-    if (afe_active(a)->view != AFE_VIEW_PHOTOS) return;
-    if (a->images.dim_job) return;
-    afe_pane *p = afe_active(a);
-    if (!p->photo_w || p->loading || p->dir.count <= 0) return;
-    int unknown = 0;
-    for (int i = 0; i < p->dir.count; i++)
-        if (p->dir.items[i].kind == AFE_KIND_IMAGE && !p->photo_w[i]) unknown++;
-    if (!unknown) return;
+static void dim_add(afe_dim_req *r, const afe_pane *p, int item) {
+    if (p->dir.items[item].kind != AFE_KIND_IMAGE || p->photo_h[item]) return;
+    for (int i = 0; i < r->count; i++) if (r->entries[i].item == item) return;
+    dim_entry *e = &r->entries[r->count++];
+    e->item = item;
+    snprintf(e->name, sizeof e->name, "%s", afe_entry_name(&p->dir, item));
+}
 
+void afe_dim_tick(afe_app *a) {
+    afe_pane *p = afe_active(a);
+    if (a->images.dim_job) {
+        const afe_dim_req *r = a->images.dim_job->user;
+        if (p->view == AFE_VIEW_PHOTOS && p->uid == r->uid && p->load_gen == r->gen) return;
+        afe_job_detach(&a->images.dim_job);
+    }
+    if (p->view != AFE_VIEW_PHOTOS || p->loading || !p->photo_w || !p->photo_h ||
+        p->photo_scan >= p->dir.count) return;
     afe_dim_req *r = calloc(1, sizeof *r);
     if (!r) return;
     r->a = a;
     r->uid = p->uid;
     r->gen = p->load_gen;
-    r->n = p->dir.count;
-    r->path = calloc((size_t)r->n, sizeof *r->path);
-    r->mtime = calloc((size_t)r->n, sizeof *r->mtime);
-    r->size = calloc((size_t)r->n, sizeof *r->size);
-    r->w = calloc((size_t)r->n, sizeof *r->w);
-    r->h = calloc((size_t)r->n, sizeof *r->h);
-    if (!r->path || !r->mtime || !r->size || !r->w || !r->h) {
-        free(r->path); free(r->mtime); free(r->size); free(r->w); free(r->h); free(r);
-        return;
+    snprintf(r->dir, sizeof r->dir, "%s", p->dir.path);
+    for (int i = p->vis_first; i >= 0 && i < p->vis_last && i < p->dir.view_count && r->count < DIM_BATCH; i++)
+        dim_add(r, p, p->dir.view[i]);
+    r->next = p->photo_scan;
+    while (r->next < p->dir.count && r->count < DIM_BATCH) {
+        dim_add(r, p, r->next);
+        r->next++;
     }
-    for (int i = 0; i < r->n; i++) {
-        r->mtime[i] = p->dir.items[i].mtime;
-        r->size[i] = p->dir.items[i].size;
-        if (p->dir.items[i].kind == AFE_KIND_IMAGE && !p->photo_w[i]) {
-            char path[AFE_PATH_MAX];
-            afe_path_join(path, sizeof path, p->dir.path, afe_entry_name(&p->dir, i));
-            snprintf(r->path[i], AFE_PATH_MAX, "%s", path);
-        }
-    }
-    char title[64];
-    snprintf(title, sizeof title, "正在读取图片尺寸（%d 张）", unknown);
-    a->images.dim_job = afe_job_run(a, AFE_JOB_QUICKLOOK, dim_work, dim_done, r, title);
-    if (!a->images.dim_job) {
-        free(r->path); free(r->mtime); free(r->size); free(r->w); free(r->h); free(r);
-        return;
-    }
-    cui_request_wakeup(a->ui, WAKE_STEP);       /* 扫描期间界面照常出帧，扫完自动重排 */
+    if (!r->count) { p->photo_scan = r->next; free(r); return; }
+    a->images.dim_job = afe_job_run(a, AFE_JOB_QUICKLOOK, dim_work, dim_done, r, "正在读取图片尺寸");
+    if (!a->images.dim_job) { free(r); return; }
 }
 
 void afe_thumb_queue_clear(afe_app *a) {
@@ -247,31 +239,22 @@ void afe_thumb_queue_clear(afe_app *a) {
 static void thumb_done(afe_job *j);           /* 解码完了在界面线程上接结果（定义在下面） */
 
 /* 排队的头一个交给后台（一次一张）；缓存超了放掉最久没画上界面的。
- * 只在缩略图视图里干活：别的视图既不排队也不解码，也不为它们续唤醒 */
+ * 缩略图和照片视图共用队列，其他视图不续唤醒。 */
 void afe_thumb_tick(afe_app *a) {
-    if (afe_active(a)->view != AFE_VIEW_THUMB) return;
+    afe_view_mode view = afe_active(a)->view;
+    if (view != AFE_VIEW_THUMB && view != AFE_VIEW_PHOTOS) return;
     if (!a->images.thumb_job && a->images.queued > 0) {
         afe_thumb_req *r = calloc(1, sizeof *r);
         if (r) {
             r->a = a;
-            snprintf(r->path, sizeof r->path, "%s", a->images.queue[0]);
-            memmove(a->images.queue[0], a->images.queue[1], (size_t)(a->images.queued - 1) * AFE_PATH_MAX);
-            a->images.queued--;
-            /* 修改时间和大小按现在的目录条目记：文件在这中间被改过，缓存就对不上号，下回重解 */
-            const afe_pane *p = afe_active(a);
-            for (int i = 0; i < p->dir.count; i++) {
-                if (!strcmp(afe_entry_name(&p->dir, i), afe_path_last(r->path))) {
-                    r->mtime = p->dir.items[i].mtime;
-                    r->size = p->dir.items[i].size;
-                    r->kind = p->dir.items[i].kind;
-                    break;
-                }
-            }
-            if (r->kind != AFE_KIND_IMAGE && r->kind != AFE_KIND_PDF) r->kind = AFE_KIND_IMAGE;
+            const afe_thumb_input *in = &a->images.queue[0];
+            snprintf(r->path, sizeof r->path, "%s", in->path);
+            r->mtime = in->mtime;
+            r->size = in->size;
+            r->kind = in->kind;
+            memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
             a->images.thumb_job = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
             if (!a->images.thumb_job) { free(r); return; }
-            /* 链条的每一环都自己续上唤醒：解码完收结果、发下一张，界面不用人点也会一直动 */
-            cui_request_wakeup(a->ui, WAKE_STEP);
         }
     }
 }

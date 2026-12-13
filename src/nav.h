@@ -44,6 +44,9 @@ typedef struct afe_pane {
     float photo_content_h;           /* 照片视图整个瀑布的内容高度（每帧分区算出，框选自动滚动用） */
     uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
+    afe_job *index_job;
+    double index_due;
+    int photo_scan;
     afe_job *load_job;               /* 仅由界面线程持有，换目录或关页签时取消 */
     bool loading;                    /* 后台线程正在读这个目录 */
     char watch_path[AFE_PATH_MAX];    /* 读目录时解析，避免每帧 realpath */

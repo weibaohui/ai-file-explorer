@@ -29,11 +29,18 @@ typedef struct afe_thumb {
 } afe_thumb;
 
 typedef struct {
+    char path[AFE_PATH_MAX];
+    int64_t mtime;
+    uint64_t size;
+    uint8_t kind;
+} afe_thumb_input;
+
+typedef struct {
     afe_thumb thumbs[AFE_THUMB_KEEP]; /* 缩略图缓存：按路径+修改时间对上号就用，不重新解码 */
     int count;
     size_t bytes;
     uint64_t hits, misses, evictions;
-    char queue[24][AFE_PATH_MAX];   /* 等着解码的路径：可见的格子每帧来要，没有就排队 */
+    afe_thumb_input queue[24];   /* 等着解码的路径：可见的格子每帧来要，没有就排队 */
     int queued;
     afe_job *thumb_job;               /* 正在解码的那一个，NULL 没有（一次只解一张，翻照片才不抢） */
     float thumb_size;                 /* 缩略图格子的边长（设置里的 thumb_size，64–256） */

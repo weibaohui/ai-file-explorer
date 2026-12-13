@@ -52,7 +52,7 @@ typedef struct {
 /* bookmarks.c —— 收藏夹                                               */
 /* ------------------------------------------------------------------ */
 void afe_bookmarks_load(afe_app *a);          /* 启动时从文件读进来 */
-void afe_bookmarks_save(const afe_app *a);    /* 一有增删就存盘 */
+void afe_bookmarks_save(afe_app *a);    /* 一有增删就存盘 */
 bool afe_bookmarks_add(afe_app *a, const char *path);   /* 只加进内存，满了返回 false；调用方负责存盘 */
 void afe_bookmarks_remove(afe_app *a, int index);       /* 从内存摘掉并存盘 */
 bool afe_sidebar_has(const afe_app *a, const char *path);   /* 内置位置或收藏里已经有了 */

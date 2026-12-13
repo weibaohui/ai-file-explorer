@@ -66,18 +66,18 @@ void afe_bookmarks_load(afe_app *a) {
     fclose(fp);
 }
 
-void afe_bookmarks_save(const afe_app *a) {
+void afe_bookmarks_save(afe_app *a) {
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     afe_user_data_file("AFE_BOOKMARKS_FILE", "bookmarks.txt", file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) { afe_save_result(a, SAVE_BOOKMARKS, false); return; }
     fprintf(fp, "# FileExplorer 的收藏夹：一行一个文件夹的路径，可以手动增删；路径后面加一个制表符和名字，就是给它起的名字\n");
     for (int i = 0; i < a->bookmarks.count; i++) {
         const afe_bookmark *b = &a->bookmarks.items[i];
         if (b->name[0]) fprintf(fp, "%s\t%s\n", b->path, b->name);
         else fprintf(fp, "%s\n", b->path);
     }
-    afe_user_data_end(fp, file, tmp);
+    afe_save_result(a, SAVE_BOOKMARKS, afe_user_data_end(fp, file, tmp));
 }
 
 bool afe_bookmarks_add(afe_app *a, const char *path) {

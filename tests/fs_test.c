@@ -22,7 +22,13 @@ int main(void) {
     CHECK(afe_dir_load_cancelable(&reload, ".", -1, &stop) == AFE_LOAD_OK);
     CHECK(afe_dir_rebuild_cancelable(&reload, AFE_SORT_NAME, false, NULL, true, NULL, &stop));
     CHECK(reload.count == reload.view_count);
+    afe_dir snapshot = {0};
+    afe_dir_share_entries(&snapshot, &reload);
+    CHECK(snapshot.items == reload.items && snapshot.names == reload.names && !snapshot.view);
     afe_dir_free(&reload);
+    afe_dir_rebuild_view(&snapshot, AFE_SORT_SIZE, true, NULL, true, NULL);
+    CHECK(snapshot.view_count == snapshot.count && snapshot.count > 0);
+    afe_dir_free(&snapshot);
 
     /* 在实行夏令时的时区，这一天可能只有 23 小时。 */
     struct tm start = {.tm_year = 124, .tm_mon = 2, .tm_mday = 10, .tm_isdst = -1};

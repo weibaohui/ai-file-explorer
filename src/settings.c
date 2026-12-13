@@ -97,6 +97,7 @@ const char *afe_settings_get(const afe_app *a, const char *key) {
 
 static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
     if (!key || !*key || strlen(key) >= sizeof a->settings.items[0].key) return false;
+    if (value && strlen(value) >= AFE_SET_VALUE_MAX) return false;
     char v[AFE_SET_VALUE_MAX];
     snprintf(v, sizeof v, "%s", value ? value : "");
     trim(v);
@@ -119,7 +120,12 @@ static bool set_value(afe_app *a, const char *key, const char *value, bool requi
         snprintf(a->settings.items[at].value, sizeof a->settings.items[0].value, "%s", v);
     }
     bool saved = save(a);
+    if (!require_disk || saved) afe_save_result(a, SAVE_SETTINGS, saved);
     return saved || !require_disk;
+}
+
+void afe_settings_retry(afe_app *a) {
+    afe_save_result(a, SAVE_SETTINGS, save(a));
 }
 
 bool afe_settings_set(afe_app *a, const char *key, const char *value) {

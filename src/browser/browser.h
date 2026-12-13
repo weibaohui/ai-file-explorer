@@ -71,6 +71,7 @@ void afe_set_view(afe_app *a, afe_view_mode v);
 void afe_toggle_hidden(afe_app *a);
 void afe_set_sort(afe_app *a, afe_sort_key key);
 void afe_sort_click(afe_app *a, afe_sort_key key);
+void afe_index_tick(afe_app *a);
 void afe_set_query(afe_app *a, const char *q);
 void afe_set_filter(afe_app *a, const afe_filter *filter);
 void afe_folder_views_load(afe_app *a);

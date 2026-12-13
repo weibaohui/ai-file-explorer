@@ -35,9 +35,26 @@ static void *xrealloc(void *p, size_t n) {
     return q;
 }
 
+void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
+    if (!source->entry_refs) {
+        source->entry_refs = xrealloc(NULL, sizeof *source->entry_refs);
+        *source->entry_refs = 1;
+    }
+    __atomic_add_fetch(source->entry_refs, 1, __ATOMIC_RELAXED);
+    *out = *source;
+    out->view = out->view_tmp = NULL;
+    out->view_count = out->view_cap = 0;
+}
+
 void afe_dir_free(afe_dir *d) {
-    free(d->items);    d->items = NULL;    d->count = d->cap = 0;
-    free(d->names);    d->names = NULL;    d->names_len = d->names_cap = 0;
+    if (!d->entry_refs || !__atomic_sub_fetch(d->entry_refs, 1, __ATOMIC_ACQ_REL)) {
+        free(d->entry_refs);
+        free(d->items);
+        free(d->names);
+    }
+    d->entry_refs = NULL;
+    d->items = NULL; d->count = d->cap = 0;
+    d->names = NULL; d->names_len = d->names_cap = 0;
     free(d->view);     d->view = NULL;     d->view_count = d->view_cap = 0;
     free(d->view_tmp); d->view_tmp = NULL;
     d->n_dirs = d->n_files = 0;

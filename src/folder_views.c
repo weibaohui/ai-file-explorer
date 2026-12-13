@@ -89,13 +89,13 @@ afe_view_mode afe_folder_view_get(const afe_app *a, const char *path) {
     return AFE_VIEW_LIST;
 }
 
-static void write_views(const char *file, const afe_folder_view *head) {
+static bool write_views(const char *file, const afe_folder_view *head) {
     char tmp[AFE_PATH_MAX + 8];
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) return false;
     for (const afe_folder_view *v = head; v; v = v->next)
         fprintf(fp, "%c%s%c", '0' + v->view, v->path, '\0');
-    afe_user_data_end(fp, file, tmp);
+    return afe_user_data_end(fp, file, tmp);
 }
 
 void afe_folder_view_save(afe_app *a, const char *path, afe_view_mode view) {
@@ -107,12 +107,13 @@ void afe_folder_view_save(afe_app *a, const char *path, afe_view_mode view) {
     /* 多个窗口进程同时改不同的目录时，在锁内读最新版本再合并这一项。 */
     snprintf(lock, sizeof lock, "%s.lock", file);
     int fd = open(lock, O_CREAT | O_RDWR | O_CLOEXEC, 0600);
-    if (fd < 0) return;
-    if (flock(fd, LOCK_EX) == 0) {
+    bool saved = false;
+    if (fd >= 0 && flock(fd, LOCK_EX | LOCK_NB) == 0) {
         afe_folder_view *latest = NULL;
         if (read_views(&latest, file) && update_view(&latest, path, view))
-            write_views(file, latest);
+            saved = write_views(file, latest);
         free_views(&latest);
     }
-    close(fd);
+    if (fd >= 0) close(fd);
+    if (!saved) afe_note(a, "文件夹视图未能保存，本次更改仅在当前窗口生效", CUI_TONE_WARNING);
 }

@@ -11,8 +11,8 @@ struct cui_ctx;
 typedef void (*afe_job_work)(afe_job *j);   /* 在工作线程里跑：只碰磁盘和 j 上的计数，不碰界面状态 */
 typedef void (*afe_job_done)(afe_job *j);   /* 界面线程接收或释放 user，返回后由 jobs.c 释放 j */
 
-typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT } afe_job_kind;
-/* LAUNCH、QUICKLOOK、PROPS、AI：状态栏不画（一闪而过，或者进度画在别处）*/
+typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT, AFE_JOB_INDEX } afe_job_kind;
+/* LAUNCH、QUICKLOOK、PROPS、AI、INDEX：状态栏不画（一闪而过，或者进度画在别处）*/
 
 struct afe_job {
     afe_job_kind kind;                     /* AFE_JOB_*：状态栏据此决定画读取提示还是进度条 */
@@ -32,7 +32,7 @@ struct afe_job {
 };
 
 bool afe_diagnostics(void);
-/* 入队失败返回 NULL，user 仍归调用方。成功后 work 在后台执行，done 在界面线程收尾。 */
+/* 每组最多等候 64 项。入队失败返回 NULL，user 仍归调用方。成功后 work 在后台执行，done 在界面线程收尾。 */
 afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title);
 /* 界面线程按类型遍历任务。首次传 NULL，之后传上次返回的任务，期间不可 poll。 */
 const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous);

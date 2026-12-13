@@ -46,8 +46,9 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
 void afe_app_free(afe_app *a) {
     afe_job_detach(&a->dialogs.goto_job);
+    afe_job_detach(&a->sidebar.scan_job);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
-    afe_session_flush(a);            /* 退出之前把开着的标签页记下来 */
+    afe_save_tick(a, true);          /* 退出之前把开着的标签页记下来 */
     for (int i = 0; i < a->browser.count; i++) afe_pane_free(&a->browser.tabs[i]);
     a->browser.count = 0;
     afe_folder_views_free(a);
@@ -302,32 +303,6 @@ void afe_trash(afe_app *a) {
     a->dialogs.trash = true;
 }
 
-/* 移到废纸篓只是一个 rename，再多的项目也是一瞬间的事，直接在界面线程上做 */
-void afe_trash_confirm(afe_app *a) {
-    afe_pane *p = afe_active(a);
-    a->dialogs.trash = false;
-    int ok = 0, fail = 0;
-    char err[256] = "";
-    for (int i = 0; i < p->dir.count; i++) {
-        if (!p->sel.flags[i]) continue;
-        char full[AFE_PATH_MAX], one[256];
-        afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));
-        if (afe_op_trash(full, one, sizeof one)) ok++;
-        else { fail++; if (!err[0]) snprintf(err, sizeof err, "%s", one); }
-    }
-    /* 剪贴板里的项目可能刚被挪走了，别再留着 */
-    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
-    afe_reload(a);
-    char msg[400];
-    if (fail) {
-        snprintf(msg, sizeof msg, "%d 项没能移到废纸篓：%s", fail, err);
-        afe_note(a, msg, CUI_TONE_DANGER);
-    } else {
-        snprintf(msg, sizeof msg, "已移到废纸篓 %d 项", ok);
-        afe_note(a, msg, CUI_TONE_SUCCESS);
-    }
-}
-
 void afe_copy_path(afe_app *a) {
     afe_pane *p = afe_active(a);
     char buf[AFE_PATH_MAX * 2];
@@ -475,6 +450,7 @@ void afe_note(afe_app *a, const char *msg, cui_tone tone) {
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     const double start = afe_diagnostics() ? afe_now_ms() : 0;
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
+    afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
     afe_menu_run(a);                             /* 系统菜单里选中的动作（它可能还要攒一个动作，排在下面兑现）*/
@@ -510,7 +486,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     afe_ui_dialogs(ui, a);
     afe_quicklook_frame(ui, a);                    /* 快速预览的面板（ui_quicklook.c）*/
     afe_ui_note(ui, a);
-    afe_session_flush(a);                        /* 这一帧里开着的标签页变了的话，现在存盘 */
+    afe_save_tick(a, false);                    /* 这一帧里开着的标签页变了的话，现在存盘 */
     if (start) {
         double elapsed = afe_now_ms() - start;
         if (elapsed >= 50) fprintf(stderr, "afe slow ui_ms=%.1f\n", elapsed);

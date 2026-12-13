@@ -2,6 +2,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 #include "app.h"
 #include "ops.h"
 #include "alloc.h"
@@ -11,6 +14,8 @@
 typedef struct {
     dev_t device;
     ino_t inode;
+    off_t size;
+    struct timespec modified;
     bool present;
 } target_identity;
 
@@ -100,6 +105,14 @@ static void transfer_free(afe_transfer *t) {
 
 
 /* 预检和写入分别在后台执行。弹窗只展示这次预检的快照。 */
+static struct timespec modified_time(const struct stat *st) {
+#ifdef __APPLE__
+    return st->st_mtimespec;
+#else
+    return st->st_mtim;
+#endif
+}
+
 static void check_work(afe_job *j) {
     afe_transfer *t = j->user;
     afe_conflicts *c = &t->conflicts;
@@ -119,7 +132,7 @@ static void check_work(afe_job *j) {
             snprintf(t->error, sizeof t->error, "无法检查目标文件：%s", strerror(errno));
             return;
         }
-        t->targets[i] = (target_identity){st.st_dev, st.st_ino, true};
+        t->targets[i] = (target_identity){st.st_dev, st.st_ino, st.st_size, modified_time(&st), true};
         c->count++;
         if (c->shown < (int)(sizeof c->examples / sizeof c->examples[0]))
             c->examples[c->shown++] = t->names[i];
@@ -127,11 +140,14 @@ static void check_work(afe_job *j) {
 }
 
 /* 只允许替换预检时见过的目标，不能把源本身移到废纸篓。 */
-static bool can_replace(const afe_transfer *t, int i, const char *src, const char *dst) {
+static bool can_replace(const afe_transfer *t, int i, const char *src, const char *dst, struct stat *expected) {
     const target_identity *old = &t->targets[i];
     struct stat from, to;
-    return old->present && lstat(src, &from) == 0 && lstat(dst, &to) == 0 &&
-           old->device == to.st_dev && old->inode == to.st_ino &&
+    if (!old->present || lstat(src, &from) || lstat(dst, &to)) return false;
+    *expected = to;
+    struct timespec modified = modified_time(&to);
+    return old->size == to.st_size && old->modified.tv_sec == modified.tv_sec &&
+           old->modified.tv_nsec == modified.tv_nsec && old->device == to.st_dev && old->inode == to.st_ino &&
            (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
 }
 
@@ -156,21 +172,17 @@ static void transfer_work(afe_job *j) {
         snprintf(name, sizeof name, "%s", t->names[i]);
         afe_path_join(dst, sizeof dst, t->dst_dir, name);
 
-        /* 同名：跳过、先把旧的挪进废纸篓再放新的，或者给新的换个名字 */
+        struct stat expected;
+        bool replace = false;
         if (afe_op_exists(dst)) {
             if (t->policy == AFE_CONFLICT_SKIP) { t->skipped++; continue; }
             if (t->policy == AFE_CONFLICT_REPLACE) {
-                if (!can_replace(t, i, src, dst)) {
+                if (!can_replace(t, i, src, dst, &expected)) {
                     t->failed++;
                     if (!t->error[0]) snprintf(t->error, sizeof t->error, "目标已变化或与源相同，未替换 %s", name);
                     continue;
                 }
-                char terr[256];
-                if (!afe_op_trash(dst, terr, sizeof terr)) {
-                    t->failed++;
-                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "%s", terr);
-                    continue;
-                }
+                replace = true;
             } else {
                 afe_op_unique_name(t->dst_dir, t->names[i], name, sizeof name);
                 afe_path_join(dst, sizeof dst, t->dst_dir, name);
@@ -178,7 +190,8 @@ static void transfer_work(afe_job *j) {
         }
 
         err[0] = 0;
-        bool ok = t->move ? afe_op_move(src, dst, j, err, sizeof err) : afe_op_copy(src, dst, j, err, sizeof err);
+        bool ok = replace ? afe_op_replace(src, dst, t->move, &expected, j, err, sizeof err) :
+                  t->move ? afe_op_move(src, dst, j, err, sizeof err) : afe_op_copy(src, dst, j, err, sizeof err);
         if (!ok) {
             if (afe_job_cancelled(j)) break;
             t->failed++;

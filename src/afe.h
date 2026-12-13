@@ -22,7 +22,8 @@
  *   browser/  页签、目录加载和选择恢复
  *   input.c   输入门控、延迟动作、快捷键
  *   transfer.c 文件剪贴板、同名预检和传输
- *   delete.c  永久删除
+ *   delete.c  废纸篓和永久删除
+ *   entry_action.c 新建与普通重命名
  *   ui_*.c    各块界面（每帧调用，即时模式）
  *   main.c    入口、字体、主循环、性能统计、自测注入
  *

@@ -44,6 +44,11 @@ target_compile_definitions(afe-jobs-test PRIVATE pthread_create=afe_test_create)
 target_include_directories(afe-jobs-test PRIVATE "${CUI_DIR}/include")
 target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
 
+if(APPLE)
+  add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c)
+  target_compile_definitions(afe-ops-test PRIVATE renamex_np=afe_test_renamex unlink=afe_test_unlink)
+endif()
+
 set(AFE_SOURCES
   src/main.c
   tests/selftest.c
@@ -65,9 +70,11 @@ set(AFE_SOURCES
   src/input.c
   src/browser/selection.c
   src/browser/pane.c
+  src/browser/index.c
   src/browser/tabs.c
   src/transfer.c
   src/delete.c
+  src/entry_action.c
   src/places.c
   src/ui_entry.c
   src/views/file_area.c
@@ -82,6 +89,7 @@ set(AFE_SOURCES
   src/bookmarks.c
   src/settings.c
   src/user_data.c
+  src/save_retry.c
   src/theme.c
   src/terminal.c
   src/openwith.c

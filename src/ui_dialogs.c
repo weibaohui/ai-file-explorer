@@ -14,43 +14,19 @@
 /* 对话框                                                              */
 /* ------------------------------------------------------------------ */
 
-/* 新建文件夹、新建文件：输入一个名字，建好后刷新并选中新项目 */
-static void dialog_new_entry(cui_ctx *ui, afe_app *a, bool *open, const char *title, const char *label,
-                             const char *ok_label, const char *description, bool file) {
-    afe_pane *p = afe_active(a);
+/* 新建和重命名共用一个对话框，等待期间锁定请求参数。 */
+static void dialog_entry(cui_ctx *ui, afe_app *a, bool *open, const char *title, const char *label,
+                         const char *ok_label, const char *description, afe_entry_action action) {
+    const char *id = action == AFE_ENTRY_RENAME ? "rename" : action == AFE_ENTRY_FILE ? "newfile" : "newfolder";
     cui_dialog(ui, title, open, .width = 420, .description = description) {
-        int flags = cui_input(ui, file ? "newfile" : "newfolder", a->dialogs.text, sizeof a->dialogs.text,
-                              .label = label, .autofocus = true);
-        cui_dialog_footer(ui) {
-            if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) *open = false;
-            if (cui_button(ui, ok_label, .variant = CUI_BUTTON_PRIMARY) || (flags & CUI_SUBMITTED)) {
-                char err[256];
-                bool ok = file ? afe_op_touch(p->dir.path, a->dialogs.text, err, sizeof err)
-                               : afe_op_mkdir(p->dir.path, a->dialogs.text, err, sizeof err);
-                if (ok) {
-                    *open = false;
-                    afe_reload_select(a, a->dialogs.text);
-                } else {
-                    afe_note(a, err, CUI_TONE_DANGER);
-                }
-            }
-        }
-    }
-}
-
-static void dialog_rename(cui_ctx *ui, afe_app *a) {
-    cui_dialog(ui, "重命名", &a->dialogs.rename, .width = 420) {
-        int flags = cui_input(ui, "rename", a->dialogs.text, sizeof a->dialogs.text, .label = "新名称", .autofocus = true);
-        cui_dialog_footer(ui) {
-            if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) a->dialogs.rename = false;
-            if (cui_button(ui, "确定", .variant = CUI_BUTTON_PRIMARY) || (flags & CUI_SUBMITTED)) {
-                char err[256];
-                if (afe_op_rename(a->dialogs.target, a->dialogs.text, err, sizeof err)) {
-                    a->dialogs.rename = false;
-                    afe_reload_select(a, a->dialogs.text);
-                } else {
-                    afe_note(a, err, CUI_TONE_DANGER);
-                }
+        if (a->dialogs.entry_job) {
+            cui_text(ui, "正在处理…");
+        } else {
+            int flags = cui_input(ui, id, a->dialogs.text, sizeof a->dialogs.text, .label = label, .autofocus = true);
+            cui_dialog_footer(ui) {
+                if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) *open = false;
+                if (cui_button(ui, ok_label, .variant = CUI_BUTTON_PRIMARY) || (flags & CUI_SUBMITTED))
+                    afe_entry_submit(a, action);
             }
         }
     }
@@ -222,11 +198,11 @@ static void dialog_about(cui_ctx *ui, afe_app *a) {
 }
 
 void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
-    if (a->dialogs.new_folder) dialog_new_entry(ui, a, &a->dialogs.new_folder, "新建文件夹", "名称", "创建",
-                                            "在当前文件夹里创建一个新文件夹", false);
-    if (a->dialogs.new_file)   dialog_new_entry(ui, a, &a->dialogs.new_file, "新建文件", "名称（含扩展名）", "创建",
-                                            "在当前文件夹里创建一个空的文件", true);
-    if (a->dialogs.rename)     dialog_rename(ui, a);
+    if (a->dialogs.new_folder) dialog_entry(ui, a, &a->dialogs.new_folder, "新建文件夹", "名称", "创建",
+                                            "在当前文件夹里创建一个新文件夹", AFE_ENTRY_FOLDER);
+    if (a->dialogs.new_file)   dialog_entry(ui, a, &a->dialogs.new_file, "新建文件", "名称（含扩展名）", "创建",
+                                            "在当前文件夹里创建一个空的文件", AFE_ENTRY_FILE);
+    if (a->dialogs.rename)     dialog_entry(ui, a, &a->dialogs.rename, "重命名", "新名称", "确定", NULL, AFE_ENTRY_RENAME);
     if (a->dialogs.goto_open)       dialog_goto(ui, a);
     if (a->dialogs.trash)      dialog_trash(ui, a);
     if (a->dialogs.delete)     dialog_delete(ui, a);

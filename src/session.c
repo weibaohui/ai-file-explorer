@@ -28,17 +28,22 @@ bool afe_session_restore_on(const afe_app *a) {
 
 void afe_session_flush(afe_app *a) {
     if (!a->browser.session_dirty) return;
-    a->browser.session_dirty = false;
-    if (!afe_session_restore_on(a)) return;
+    if (!afe_session_restore_on(a)) {
+        a->browser.session_dirty = false;
+        afe_save_result(a, SAVE_SESSION, true);
+        return;
+    }
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) { afe_save_result(a, SAVE_SESSION, false); return; }
     fprintf(fp, "# FileExplorer 上次开着的标签页：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删\n");
     for (int i = 0; i < a->browser.count; i++)
         fprintf(fp, "%s|%d|%d\n", a->browser.tabs[i].dir.path, a->browser.tabs[i].locked ? 1 : 0, a->browser.tabs[i].color);
     fprintf(fp, "active %d\n", a->browser.active);
-    afe_user_data_end(fp, file, tmp);
+    bool ok = afe_user_data_end(fp, file, tmp);
+    a->browser.session_dirty = !ok;
+    afe_save_result(a, SAVE_SESSION, ok);
 }
 
 bool afe_session_restore(afe_app *a) {

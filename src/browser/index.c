@@ -1,0 +1,89 @@
+/* 大目录的搜索、排序和筛选共享不可变条目，每次只生成一份新索引。 */
+#include "internal.h"
+#include "../monotonic.h"
+
+#define BACKGROUND_THRESHOLD 4096
+#define SEARCH_DELAY_MS 120
+
+typedef struct {
+    afe_app *app;
+    uint64_t uid, gen;
+    afe_dir dir;
+    afe_sort_key sort;
+    bool desc, hidden;
+    afe_filter filter;
+    char query[128];
+} index_request;
+
+static void fix_cursor(afe_pane *p) {
+    if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
+        p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
+}
+
+static void index_work(afe_job *j) {
+    index_request *r = j->user;
+    if (!afe_job_cancelled(j))
+        afe_dir_rebuild_cancelable(&r->dir, r->sort, r->desc, r->query, r->hidden, &r->filter, &j->cancel);
+}
+
+static void index_done(afe_job *j) {
+    index_request *r = j->user;
+    afe_pane *p = afe_pane_by_uid(r->app, r->uid);
+    if (p && p->index_job == j) {
+        p->index_job = NULL;
+        if (p->load_gen == r->gen && !afe_job_cancelled(j)) {
+            free(p->dir.view);
+            free(p->dir.view_tmp);
+            p->dir.view = r->dir.view;
+            p->dir.view_tmp = r->dir.view_tmp;
+            p->dir.view_count = r->dir.view_count;
+            p->dir.view_cap = r->dir.view_cap;
+            r->dir.view = r->dir.view_tmp = NULL;
+            p->ctx_row = -1;
+            p->scroll_to_cursor = true;
+            fix_cursor(p);
+        }
+    }
+    afe_dir_free(&r->dir);
+    free(r);
+}
+
+void afe_pane_rebuild(afe_app *a, afe_pane *p) {
+    afe_job_detach(&p->index_job);
+    p->index_due = 0;
+    if (p->dir.count < BACKGROUND_THRESHOLD) {
+        afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
+        fix_cursor(p);
+        return;
+    }
+    index_request *r = xmalloc(sizeof *r);
+    *r = (index_request){ .app = a, .uid = p->uid, .gen = p->load_gen, .sort = p->sort,
+                          .desc = p->sort_desc, .hidden = p->show_hidden, .filter = p->filter };
+    snprintf(r->query, sizeof r->query, "%s", p->query);
+    afe_dir_share_entries(&r->dir, &p->dir);
+    p->index_job = afe_job_run(a, AFE_JOB_INDEX, index_work, index_done, r, "更新目录视图");
+    if (!p->index_job) {
+        afe_dir_free(&r->dir);
+        free(r);
+        afe_note(a, "无法更新目录视图，请稍后重试", CUI_TONE_WARNING);
+    }
+}
+
+void afe_set_query(afe_app *a, const char *q) {
+    afe_pane *p = afe_active(a);
+    if (q != p->query) snprintf(p->query, sizeof p->query, "%s", q ? q : "");
+    if (p->dir.count < BACKGROUND_THRESHOLD) { afe_pane_rebuild(a, p); return; }
+    afe_job_detach(&p->index_job);
+    p->index_due = afe_now_ms() + SEARCH_DELAY_MS;
+    if (a->ui) cui_request_wakeup(a->ui, SEARCH_DELAY_MS / 1000.0f);
+}
+
+void afe_index_tick(afe_app *a) {
+    for (int i = 0; i < a->browser.count; i++) {
+        afe_pane *p = &a->browser.tabs[i];
+        if (!p->index_due) continue;
+        double left = p->index_due - afe_now_ms();
+        if (left > 0) { if (a->ui) cui_request_wakeup(a->ui, (float)(left / 1000)); }
+        else afe_pane_rebuild(a, p);
+    }
+}
