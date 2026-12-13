@@ -1707,26 +1707,31 @@ else
     dupest() { dupef "$(dupes "$1")" "$2"; }
     dupeline() { echo "$1" | sed -n "s/^DUPE g=$2 i=$3 //p"; }      # 重复清理里第几组第几份的转储行
     # 操作记录同磁盘对不对得上：done 的那几项新名字在、原名不在，别的状态原名在。打出「几项 done、几项对不上」。
-    # mkdir 那种没有「原名」的行（from 是空的）只数 done，不做存在性核对
+    # mkdir 那种没有「原名」的行（from 是空的）只数 done，不做存在性核对。
+    # system() 起的 sh 把标准输入关掉（</dev/null），别和 awk 抢同一根管道；整份 JSON 也不拍成一行
+    # （这台机器的 grep -o 在很长的一行上会丢掉落在它缓冲边界上的匹配，203 行只数得出 185）：
+    # 操作记录是按字段缩进排版的，一个字段一行，按行喂给 grep 正好
     journaldisk() {
-        { cat "$SANDBOX/ai-tasks/"*.json 2>/dev/null || true; } | tr -d '\n' |
+        { cat "$SANDBOX/ai-tasks/"*.json 2>/dev/null || true; } |
             grep -o -e '"from": "[^"]*"' -e '"to": "[^"]*"' -e '"status": "[^"]*"' |
             awk -F'"' -v dir="$1" '{
                 key = $2; sub(/: $/, "", key); val = $4;
                 if (key == "from") f = val; else if (key == "to") t = val;
-                else if (val == "done") { d++; if (f != "" && system("test -e \"" dir "/" t "\" && ! test -e \"" dir "/" f "\"")) bad++ }
-                else if (f != "" && system("test -e \"" dir "/" f "\"")) bad++;
+                else if (val == "done") { d++; if (f != "" && system("test -e \"" dir "/" t "\" && ! test -e \"" dir "/" f "\" </dev/null")) bad++ }
+                else if (f != "" && system("test -e \"" dir "/" f "\" </dev/null")) bad++;
             } END { print d + 0, bad + 0 }'
     }
     journals() {   # 操作记录里各种状态各几项，按状态的字母顺序排（done:4 failed:1 ）
         sed -n 's/^ *"status": "\([a-z_]*\)",*$/\1/p' "$SANDBOX/ai-tasks/"*.json 2>/dev/null | sort | uniq -c | awk '{ print $2 ":" $1 }' | sort | tr '\n' ' '
     }
     # 同 run，只是多给 AFE_AI_EARLY：转储一打完就退（这些场景只看转储，不为截图，不用干等到帧数上限）
+    # AFE_TEST_HOME：把「个人文件夹」指到沙盒里（清走的那几份进的是沙盒的废纸篓，不是用户真的那个）
     airun() {
         if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
         rm -f "$SKIPF"
         rm -f "$SANDBOX/session.txt"
         frames=${2:-900}                           # 默认第 900 帧（15 秒上下）截一张图就退出；拖时间的场景多给一些
+        HOME=${AFE_TEST_HOME:-$HOME} \
         AFE_SELFTEST=$1 AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_AI_EARLY=1 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
         AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=${AFE_AI_TASKS_DIR:-$SANDBOX/ai-tasks} \
@@ -1756,6 +1761,14 @@ else
     check "$(stat -f '%Lp' "$SANDBOX/ai-tasks/"*.json) $(stat -f '%Lp' "$SANDBOX/ai-tasks")" "600 700" "操作记录只有本人读得到"
     aishot 'airename-sel+begin+start+confirm' 260 airename
 
+    # 清单里每行的修改时间得是它自己的。以前拼清单的循环里用一个栈上的缓冲排时间、JSON 里只存了它的
+    # 指针：真到写请求的时候缓冲早出作用域，每一行的修改时间都成了最后一个文件的（ASan 抓的）
+    make_ai; touch -t 202001010000 "$AISRC/a.txt"
+    ai_settings mock-ok; mockclear
+    out=$(airun 'airename-sel+begin+start')
+    check "$(mockbody 1 | grep -o '"modified":"[^"]*"' | sort -u | wc -l | tr -d ' ')" "2" "清单里的修改时间是每个文件自己的（不是全成了同一分钟）"
+    check "$(mockbody 1 | grep -c '"name":"a.txt"[^}]*"modified":"2020-01-01')" "1" "a.txt 那一行写着它自己的 2020 年"
+
     echo "  看图改名：勾上「附带图片内容」，图片编成 data URL 附在请求里"
     make_ai; printf 'P1\n2 2\n1 0 0 1 1 0 0 1\n' > "$AISRC/logo.png"
     ai_settings mock-ok; mockclear
@@ -1766,6 +1779,13 @@ else
     mockbody 1 | grep -Fq '"image_seq":1' && ok "清单里 image_seq 指出图片对应哪一项" || bad "清单里没有 image_seq"
     mockbody 1 | grep -Fq 'data:image/png;base64,' && ok "图片整个编成 data URL 附在请求里" || bad "请求里没有 data URL"
     check "$(mockline 1 | sed 's/ len=[0-9]*//')" "model=mock-ok auth=yes files=6" "请求的清单里是 6 个文件"
+    # 勾了看图以后、点「开始分析」以前，在设置里把「支持图片输入」关掉了：勾还勾着，一张图都不该发
+    make_ai; printf 'P1\n2 2\n1 0 0 1 1 0 0 1\n' > "$AISRC/logo.png"
+    ai_settings mock-ok; mockclear
+    out=$(airun 'airename-sel+begin+images+novision+start+confirm')
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)" "done 6 0" "勾了看图又关掉了图片识别：6 个文件照样改名"
+    check "$(grep -c '"type":"image_url"' "$MOCK/$((MOCKN + 1)).json")" "0" "设置里关了图片识别：请求里一张图都没附"
+    if mockbody 1 | grep -Fq 'image_seq'; then bad "关了图片识别，清单还按看图的那一套发"; else ok "清单是普通的那一套（没有 image_seq）"; fi
 
     echo "  AI 整理：建文件夹、挪文件、操作记录带动作、撤销原样恢复"
     make_ai_dir; ai_settings mock-organize; mockclear
@@ -1784,10 +1804,42 @@ else
     set -- $(journaldisk "$AISRC") 0 0               # 改成了几项、操作记录同磁盘对不上的有几项
     [ "$1" -eq 3 ] && [ "$2" -eq 0 ] && ok "操作记录和磁盘对得上（挪过去的两项新位置都在）" || bad "操作记录和磁盘对不上（done=$1 bad=$2）"
 
+    # 文件多：分几批问，各批的建议并进同一份方案。200 个文件 + 3 个要建的文件夹 = 203 条，比操作记录以前
+    # 写死的行数（200）还多：多出来的那几条以前悄悄漏记
+    make_ai
+    i=0; while [ "$i" -lt 195 ]; do printf 'file %s\n' "$i" > "$AISRC/f$(printf '%03d' "$i").txt"; i=$((i + 1)); done
+    ai_settings mock-organize-full; mockclear
+    out=$(airun 'aiorganize-obegin+start+confirm' 1800)
+    check "$(mockreq)|$(aist "$out" state) $(aist "$out" n) $(aist "$out" ops) $(aist "$out" ok)" "5|done 200 203 203" "200 个文件分 5 批问完，方案 203 条（建 3 个文件夹、挪 200 个文件）都成了"
+    check "$(sorted "$AISRC")" "其他 数据 文本 " "根目录里只剩建出来的三个文件夹"
+    check "$(ls "$AISRC/文本" | wc -l | tr -d ' ')|$(sorted "$AISRC/数据")|$(sorted "$AISRC/其他")" "198|data.csv |README " "200 个文件按扩展名各归各位（198 + 1 + 1）"
+    check "$(journals)" "done:203 " "操作记录里 203 项一条不少"
+    set -- $(journaldisk "$AISRC") 0 0
+    [ "$1" -eq 203 ] && [ "$2" -eq 0 ] && ok "操作记录和磁盘对得上（203 项的新位置都在）" || bad "操作记录和磁盘对不上（done=$1 bad=$2）"
+
     make_ai_dir; ai_settings mock-organize; mockclear
     out=$(airun 'aiorganize-obegin+start+confirm+undo')
     check "$(sorted "$AISRC")" "$AI_DIR_FILES" "撤销以后原样恢复（挪走的回到原地，建出来的文件夹收掉了）"
     check "$(aist "$out" state)|$(setting "$out" ai.undo)" "done|0" "撤销把 3 项都改了回去（撤销完没有可再撤的）"
+
+    # 最平常的整理方案：建几个文件夹、把东西全挪进去。条数比清单里的项还多（7 项、8 条）。
+    # 解析时放建议的数组以前按项数留地方，这样的方案会写出去
+    make_ai_dir; ai_settings mock-organize-full; mockclear
+    out=$(airun 'aiorganize-obegin+start+confirm')
+    check "$(aist "$out" state) $(aist "$out" n) $(aist "$out" ops) $(aist "$out" ok) $(aist "$out" failed)" "done 7 8 8 0" "清单 7 项，方案 8 条（建 3 个文件夹、挪 5 个文件）：都成了"
+    check "$(sorted "$AISRC")" "link proj.backup sub 其他 数据 文本 " "根目录里只剩没挪的（替身、两个文件夹）和建出来的三个"
+    check "$(sorted "$AISRC/文本")|$(sorted "$AISRC/数据")|$(sorted "$AISRC/其他")" "a.txt b.txt notes.md |data.csv |README " "按扩展名各归各位"
+    check "$(journals)" "done:8 " "操作记录里 8 项一条不少"
+
+    # 方案出来以后、确认以前：目标文件夹的位置上被放了一个替身（指到这个文件夹外面）。确认的时候该核对出来：
+    # 回到方案，一份都不挪，替身指到的那个文件夹里也不多出东西
+    make_ai_dir; ai_settings mock-organize; mockclear
+    out=$(airun 'aiorganize-obegin+start+symdir:文档+confirm')
+    check "$(aist "$out" state)|$(echo "$(aimsg "$out")" | grep -c '没有整理')" "reviewing|1" "动手以前核对出来目标文件夹成了替身：回到方案，这一趟什么都没整理"
+    check "$(aif "$(aiop "$out" 0)" conflict)|$(aif "$(aiop "$out" 1)" conflict)|$(aif "$(aiop "$out" 2)" conflict)" "taken|gone|gone" "建文件夹的那条（名字被替身占了）和挪的两条都标成有问题"
+    check "$(aiwhy "$(aiop "$out" 1)")" "目标文件夹变成了替身：不往替身里挪" "挪的那条写着原因"
+    check "$(sorted "$AISRC")" "${AI_DIR_FILES}文档 " "文件夹里只多了那个替身，别的一个没动"
+    check "$(ls -A "$AISRC-symlink-target" | wc -l | tr -d ' ')" "0" "替身指到的那个文件夹里什么都没进去"
 
     echo "  整理的方案不老实：目标带着路径的整份拒绝，一个文件都不动"
     make_ai_dir; ai_settings mock-organize-escape; mockclear
@@ -1797,7 +1849,8 @@ else
     case "$(aimsg "$out")" in *"目标带着路径"*) ok "失败时说了原因（模型的目标带着路径）";; *) bad "失败没说原因（实际「$(aimsg "$out")」）";; esac
 
     # 重复文件清理：本地扫描找到完全重复的（不花 token），AI 建议保留哪份，勾上的移到废纸篓。
-    # 夹具：a.txt 和 sub/a-copy.txt 内容一样、b.txt 和 c.txt 内容一样、d.txt 独一份
+    # 夹具：a.txt 和 sub/a-copy.txt 内容一样、b.txt 和 c.txt 内容一样、d.txt 独一份。
+    # 清走的那几份得进沙盒的废纸篓（AFE_TEST_HOME 把个人文件夹指到沙盒里），不能进用户真的那个
     make_dupe() {
         rm -rf "$AISRC" "$SANDBOX/ai-tasks"; mkdir -p "$AISRC/sub"
         printf 'apple\n'  > "$AISRC/a.txt"
@@ -1808,6 +1861,8 @@ else
         printf 'cherry\n' > "$AISRC/d.txt"
         printf 'apple\n' > "$AISRC/.apple-hidden"       # 隐藏的重复：不扫它，也不动它
     }
+    mkdir -p "$SANDBOX/home"; AFE_TEST_HOME=$SANDBOX/home; export AFE_TEST_HOME
+    rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"   # 前面的场景也用这个假家目录：从空的对起
     make_dupe; ai_settings mock-dupe-keep; mockclear
     out=$(airun 'aidupe-confirm')
     check "$(dupest "$out" state)|$(dupest "$out" groups)|$(dupest "$out" ok)" "done|2|2" "扫到 2 组重复，AI 建议以后清走了 2 份"
@@ -1815,8 +1870,10 @@ else
     check "$(mockreq)" "1" "找重复本身不联网：只有 AI 建议这一个请求"
     mockbody 1 | grep -Fq 'sub/a-copy.txt' && ok "AI 看到的分组摘要里有成员的相对路径" || bad "请求里没有分组摘要"
     check "$(sorted "$AISRC")" ".apple-hidden b.txt d.txt sub " "根目录里 a.txt、c.txt 进了废纸篓，别的都在（隐藏的那份重复没被扫进来）"
+    [ -f "$SANDBOX/home/.Trash/a.txt" ] && [ -f "$SANDBOX/home/.Trash/c.txt" ] && ok "清走的两份就在沙盒的废纸篓里（不碰用户真的那个）" || bad "沙盒的废纸篓里没有清走的那两份"
     check "$(dupeline "$out" 0 1 | sed 's/ path=.*//')" "keep=1 sel=0 status=0 err=-" "AI 点名的 sub/a-copy.txt 是第一组的保留份（转储里写着）"
     check "$(cat "$SANDBOX/ai-tasks/"*.json | grep -c '"action": "trash"')" "2" "操作记录里 2 项都写着 action=trash"
+    check "$(ls "$SANDBOX/ai-tasks" | sed -n 's/^\([a-z]\)-.*/\1/p' | sort -u | tr '\n' ' ')" "d " "清理任务的操作记录用 d- 开头（同一天同一个序号也不会和改名、整理的 t- 撞成同一个文件）"
     set -- $(journaldisk "$AISRC") 0 0
     [ "$1" -eq 2 ] && [ "$2" -eq 0 ] && ok "操作记录和磁盘对得上（清走的都不在了）" || bad "操作记录和磁盘对不上（done=$1 bad=$2）"
 
@@ -1837,6 +1894,18 @@ else
     check "$(dupest "$out" ok)" "2" "确认以后照样清走了 2 份"
     check "$(dupest "$out" advised)" "0" "AI 没启用：没有建议"
     [ ! -f "$AISRC/a.txt" ] && [ -f "$AISRC/sub/a-copy.txt" ] && ok "点过勾的组保留的是用户点的 sub/a-copy.txt" || bad "换保留份没生效"
+
+    # 预览出来以后、动手以前：第一组要保留的那一份被别的程序改了。这一组不能再清（清走一份，改过的就成了独一份）：
+    # 这一组的记成跳过、写着原因；别的组不受牵连，照清
+    make_dupe; ai_settings mock-dupe-keep; mockclear
+    printf 'ai.enabled = 0\n' >> "$SANDBOX/settings.conf"
+    out=$(airun 'aidupe-keepmod+confirm')
+    check "$(dupest "$out" state) $(dupest "$out" ok) $(dupest "$out" skipped) $(dupest "$out" failed)" "partial 1 1 0" "保留的那一份变过了：第一组没有动，第二组照清"
+    check "$(dupeline "$out" 0 1 | sed 's/ path=.*//')" "keep=0 sel=1 status=3 err=这一组要保留的那一份变过了，没有动：重新找一遍" "第一组要清走的那份是「跳过」，写着为什么"
+    check "$(cat "$AISRC/a.txt")" "被别的程序改过了" "被改过的保留份原样留着"
+    check "$(sorted "$AISRC")|$(sorted "$AISRC/sub")" ".apple-hidden a.txt b.txt d.txt sub |a-copy.txt " "第一组的两份都还在，第二组的 c.txt 进了废纸篓"
+    unset AFE_TEST_HOME
+    check "$(ls "$SANDBOX/home/.Trash" | wc -l | tr -d ' ')" "7" "这几趟清走的 7 份全在沙盒的废纸篓里，用户真的废纸篓一份都没进"
 
     # 分组摘要装不下（路径长、组多）：整组整组地放，放不下的组不列、结尾注明还有几组；列出来的组听 AI 的，
     # 没列出来的用本地默认。拼接的长度以前会越界，这一段盯着它。
@@ -1875,7 +1944,16 @@ else
           "9 pdf" "条件是「扩展名 pdf」（type 9 = EXTENSION）"
     check "$(viewrows "$out")" "空白.pdf " "列表里只剩符合条件的那一份（别的都筛掉了）"
     mockbody 1 | grep -Fq '找 pdf' && ok "模型收到的是用户输入的那句话" || bad "请求里没有用户的那句话"
-    check "$(mockreq)" "1" "筛选只发这一个请求"
+    check "$(mockreq)|$(setting "$out" ai.filtertabs)" "1|1" "筛选只发这一个请求；开着的那一个页签在筛选"
+
+    # 等回答的这一两秒里用户切到了别的页签：条件是照着原来那个页签问的，得落在它身上，
+    # 不能放到碰巧开着的这个上（配会晚点回答的 mock-filter-late）
+    make_ai; mkdir -p "$AISRC/sub2"; printf 'x\n' > "$AISRC/sub2/x.pdf"; printf 'y\n' > "$AISRC/sub2/y.txt"
+    ai_settings mock-filter-late; mockclear
+    out=$(airun 'aifiltertab' 1200)
+    check "$(echo "$out" | sed -n 's/^TAB 1 .* //p')" "$AISRC/sub2" "回答回来的时候开着的确实是另一个页签"
+    check "$(setting "$out" ai.filtertabs)|$(setting "$out" ai.filterset | cut -d' ' -f1)" "1,0|0" "条件落在当初问的那个页签上（第一个），开着的这个没有被筛"
+    check "$(viewrows "$out")" "x.pdf y.txt " "开着的这个页签里文件一个没少"
 
     # 模型答得不像话：原地说明，列表一个不动
     make_ai; printf 'P1\n2 2\n0 0 0 0\n' > "$AISRC/空白.pdf"; ai_settings mock-filter-bad; mockclear
@@ -2061,6 +2139,31 @@ else
         bad "没有生成 sub.md"
     fi
     mockbody 1 | grep -Fq "inner.txt" && ok "发给模型的请求里带着目录清单" || bad "请求里没有目录清单"
+
+    # 文件夹的名字里带点（proj.v2）：落盘名是整个名字加 .md，不是把 .v2 当成扩展名换掉。
+    # 里面只有隐藏项目的文件夹：清单后面注明一声，别让模型以为看漏了
+    make_ai_dir; ai_settings mock-echo; mockclear
+    mkdir -p "$AISRC/proj.v2" "$AISRC/hollow"
+    printf 'secret\n' > "$AISRC/proj.v2/.secret"
+    out=$(airun 'skilldir:proj.v2')
+    check "$(note_of "$out")" "已生成 proj.v2.md" "文件夹技能的成果落在 proj.v2 旁边的 proj.v2.md"
+    if [ -e "$AISRC/proj.md" ]; then bad "把 .v2 当成了扩展名，落成了 proj.md"; else ok "没有把 .v2 当成扩展名（没有 proj.md）"; fi
+    if grep -Fq "（里面只有隐藏项目）" "$AISRC/proj.v2.md" 2>/dev/null; then ok "里面只有隐藏项目的文件夹：清单后面注明了"; else bad "清单后面没有注明「里面只有隐藏项目」"; fi
+    if grep -Fq ".secret" "$AISRC/proj.v2.md" 2>/dev/null; then bad "隐藏项的名字还是列进了清单"; else ok "隐藏项照旧不进清单"; fi
+    out=$(airun 'skilldir:hollow')
+    if grep -Fq "（这是个空文件夹）" "$AISRC/hollow.md" 2>/dev/null; then ok "空文件夹：清单后面说清楚了它是空的"; else bad "空文件夹的清单后面没有说明"; fi
+
+    # 模板里同一个占位符写了好几处、值又很长（225 个字符的文件夹名）：按展开以后的确切长度留地方。
+    # 以前只给正文和清单留、其余的靠 256 字节的余量：三遍长名字就写出了缓冲
+    seg=$(printf 'd%.0s' $(seq 1 225))
+    mkdir -p "$AISRC/$seg"; printf 'inner\n' > "$AISRC/$seg/inner.txt"
+    rm -rf "$SKILLS"; mkdir -p "$SKILLS/dir-long"
+    printf '{"name":"长名字的文件夹","input":"dirlisting","user":"名字：{{filename}}\\n再念一遍：{{filename}}\\n第三遍：{{filename}}\\n{{size}}\\n{{dirlisting}}\\n完。"}\n' > "$SKILLS/dir-long/manifest.json"
+    printf '给这个文件夹出一份体检报告。\n' > "$SKILLS/dir-long/SKILL.md"
+    out=$(airun "skilldir:$seg" 1200)
+    want=$(printf '名字：%s\n再念一遍：%s\n第三遍：%s\n文件夹' "$seg" "$seg" "$seg")
+    check "$(head -4 "$AISRC/$seg.md" 2>/dev/null)" "$want" "同一个占位符写了三遍、每遍 225 个字符：都换全了，一字不差"
+    if grep -Fq "inner.txt" "$AISRC/$seg.md" 2>/dev/null; then ok "后面的目录清单也在"; else bad "长名字后面的目录清单丢了"; fi
 
     # output=panel 的技能：回答不落盘不进剪贴板，挂进右边的 AI 面板（跟重命名任务同一个框，
     # Markdown 渲染），面板自己打开。面板里「复制」把回答原样放进剪贴板，「完成」清掉、面板收起

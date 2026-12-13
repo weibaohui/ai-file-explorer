@@ -70,7 +70,8 @@ typedef struct afe_ai_op {
     char why[128];                 /* 有问题时的一句说明 */
     int disk;  char disk_why[96];  /* 上一次连磁盘一起核对时查出来的问题（文件不在了、名字被占）。
                                     * 用户改名字只重新算不用碰磁盘的那几项，这两样留着 */
-    bool selected;                 /* 用户勾上的才改 */
+    dev_t mk_dev;  ino_t mk_ino;   /* mkdir 建成的那一个的身份（撤销时核对：位置上被换了别的文件夹就不收）*/
+    bool have_mk, selected;        /* 用户勾上的才改 */
     int status;                    /* AFE_AI_S_* */
     char error[128];               /* 失败的原因 */
 } afe_ai_op;
@@ -256,6 +257,7 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     char filter_msg[192];          /* 失败、叫停、没启用时的一句说明 */
     char filter_summary[160];      /* 应用成功的条件人话（面板显示用）*/
     bool filter_applied;           /* 上一次的条件应用上了 */
+    uint64_t filter_pane;          /* 条件落在了哪个页签上（清除的时候清的是它，不是碰巧开着的那个）*/
     bool filter_open;              /* 它的弹层这一帧开着（afe_title_blank 要知道：开着时标题栏不拖窗口）*/
     cui_rect dbg_filter_btn, dbg_filter_input, dbg_filter_go;   /* 自测要点的那几个 */
     float panel_w;                 /* 面板的宽度（拖左缘的把手改；0 是还没拖过）*/

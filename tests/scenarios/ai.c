@@ -18,6 +18,10 @@
  *   editat     同上，改的是 AFE_AI_TEST_EDIT 写的那几项（"第几行:新名字"，几项之间用 + 隔开）；直接调函数，不走输入框
  *   reset      点「重置」
  *   text       开始分析以前勾上「附带文本文件的开头」
+ *   images     开始分析以前勾上「附带图片内容」
+ *   novision   开始分析以前：把设置里的 ai.vision 关掉（配 images：勾了看图又把「支持图片输入」关了，一张图都不该发）
+ *   symdir:<名字>  方案出来以后、确认以前：在这个文件夹里放一个叫这个名字的替身，指到文件夹外面（配 mock-organize：
+ *              目标文件夹成了替身，确认以后该核对出来，什么都不能挪）
  *   swap       方案出来以后、确认以前：把头一个文件的内容改掉（像别的程序动过它）。确认以后这一项该被跳过
  *   taken      方案出来以后、确认以前：在文件夹里放一个同名的文件。确认以后该停下来回到方案，什么也不改
  *   orig       改完以后：在文件夹里放一个文件，占着头一项原来的名字（配 undo：这一项该撤销不成，也不盖掉它）
@@ -107,7 +111,8 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     static const char *const at2[] = { "confirm", "deselect", "edit", "editat", "reset", "swap", "taken", NULL };
     static const char *const at3[] = { "stop", "grab", "quit", NULL };
     static const char *const at4[] = { "orig", "undo", "undocall", NULL };
-    int need = !strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") ? 0 : !strcmp(st, "go") ? 1 : -1;
+    int need = !strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "novision") ? 0
+             : !strcmp(st, "go") ? 1 : !strncmp(st, "symdir:", 7) ? 2 : -1;
     for (int i = 0; need < 0 && at2[i]; i++) need = !strcmp(st, at2[i]) ? 2 : need;
     for (int i = 0; need < 0 && at3[i]; i++) need = !strcmp(st, at3[i]) ? 3 : need;
     for (int i = 0; need < 0 && at4[i]; i++) need = !strcmp(st, at4[i]) ? 4 : need;
@@ -125,13 +130,13 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     if (!strcmp(st, "sel") || !strcmp(st, "begin") || !strcmp(st, "obegin") || !strcmp(st, "toggle") || !strcmp(st, "menu") || !strcmp(st, "menuset") ||
         !strncmp(st, "selone:", 7) || !strncmp(st, "addfile:", 8))
         ready = frame >= 8;
-    else if (!strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images")) ready = state == AFE_AI_CREATED;
+    else if (!strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "novision")) ready = state == AFE_AI_CREATED;
     else if (!strcmp(st, "confirm")) ready = state == AFE_AI_REVIEWING && idle;
     else if (!strcmp(st, "undo")) ready = result && idle && ai->dbg_undo.h > 0;
     else if (!strcmp(st, "stop")) { ready = state == AFE_AI_EXECUTING && done_items >= 1; wait = 2; }
     else if (!strcmp(st, "cancel")) ready = state == AFE_AI_ANALYZING;
     else if (!strcmp(st, "deselect") || !strcmp(st, "edit") || !strcmp(st, "editat") || !strcmp(st, "reset") ||
-             !strcmp(st, "swap") || !strcmp(st, "taken"))
+             !strcmp(st, "swap") || !strcmp(st, "taken") || !strncmp(st, "symdir:", 7))
         ready = state == AFE_AI_REVIEWING && idle;
     else if (!strcmp(st, "orig")) ready = result && idle && t && t->op_n > 0;
     else if (!strcmp(st, "grab")) { ready = state == AFE_AI_EXECUTING && done_items >= 1 && t && t->op_n > 1; wait = 2; }
@@ -214,6 +219,16 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         else if (!strcmp(st, "begin")) afe_ai_task_begin(a, afe_active(a));
         else if (!strcmp(st, "obegin")) afe_ai_organize_begin(a, afe_active(a));
         else if (!strcmp(st, "toggle")) afe_ai_panel_toggle(a);
+        else if (!strcmp(st, "novision")) afe_settings_set(a, "ai.vision", "0");   /* 勾了看图以后，用户在设置里把「支持图片输入」关了 */
+        else if (!strncmp(st, "symdir:", 7)) {
+            /* 方案出来以后、确认以前：要挪进去的那个目标文件夹的位置上，有人放了一个替身
+             * （指到这个文件夹外面的另一个文件夹）。确认以后该核对出来，一份都不挪 */
+            char outside[AFE_PATH_MAX], link[AFE_PATH_MAX];
+            snprintf(outside, sizeof outside, "%s-symlink-target", in);   /* 和这个文件夹并排 */
+            mkdir(outside, 0755);
+            afe_path_join(link, sizeof link, in, st + 7);
+            symlink(outside, link);
+        }
         else if (!strcmp(st, "retrytask")) afe_ai_task_retry(a);
         else if (!strcmp(st, "undocall")) afe_ai_task_undo(a);
         else if (!strcmp(st, "editat")) {
@@ -320,27 +335,41 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->test.dump_after = frame + 40;
     }
-    else if (!strcmp(what, "skilldir")) {         /* 文件夹技能（input=dirlisting）：选中子文件夹 sub，
-                                                   * {{dirlisting}} 换成目录清单（mock-echo 把收到的 user
-                                                   * 消息原样带回），没写 output：落成 sub 旁边的 sub.md */
+    else if (!strncmp(what, "skilldir", 8)) {       /* 文件夹技能（input=dirlisting）：选中子文件夹（名字跟在后面：
+                                                   * skilldir:文件夹名；没写就是 sub），{{dirlisting}} 换成目录清单
+                                                   * （mock-echo 把收到的 user 消息原样带回），没写 output：落成它旁边的 <文件夹名>.md */
+        const char *name = what[8] == ':' && what[9] ? what + 9 : "sub";
         if (frame == 5) a->test.dump_after = 1000000;
-        if (frame == 100) afe_select_by_name(a, "sub");
+        if (frame == 100) afe_select_by_name(a, name);
         if (frame == 150) afe_skill_run(a, 0);
         if (frame == 152) a->test.dump_after = frame + 40;
     }
     else if (!strncmp(what, "aidupe", 6)) {       /* 重复文件清理：扫描 → AI 建议（REVIEWING）→
                                                    * toggle 步点第一个成员的勾选框（换保留份）→
+                                                   * keepmod 步把第一组要保留的那一份改掉（像别的程序动过它）→
                                                    * confirm 步点「移到废纸篓」。结果出来打转储 */
-        static bool clicked1, clicked2, dumped;
+        static bool clicked1, clicked2, modded, dumped;
         static uint64_t ready_at;
         if (frame == 5) {
             a->test.dump_after = 1000000;
-            clicked1 = clicked2 = dumped = false;
+            clicked1 = clicked2 = modded = dumped = false;
             ready_at = 0;
         }
         if (frame == 100) afe_ai_dupe_begin(a, afe_active(a));
         afe_ai_dupe *d = a->ai ? a->ai->dupe : NULL;
         if (d && d->state == AFE_DUPE_REVIEWING && !ready_at) ready_at = frame;
+        if (d && d->state == AFE_DUPE_REVIEWING && ready_at && !modded && strstr(what, "keepmod") && frame >= ready_at + 20) {
+            modded = true;
+            /* 预览出来了、动手以前：第一组要保留的那一份被别的程序改了（内容、大小、修改时间都变了）。
+             * 这一组不能再清：清走的那份就成了独一份 */
+            for (int k = 0; k < d->group[0].n; k++)
+                if (d->group[0].member[k].keep) {
+                    char path[AFE_PATH_MAX];
+                    afe_path_join(path, sizeof path, afe_active(a)->dir.path, d->group[0].member[k].path);
+                    FILE *fp = fopen(path, "w");
+                    if (fp) { fputs("被别的程序改过了\n", fp); fclose(fp); }
+                }
+        }
         if (d && d->state == AFE_DUPE_REVIEWING && ready_at && !clicked1 && strstr(what, "toggle") && frame >= ready_at + 20) {
             /* 点击是三帧的事（挪过去、按下、松开）：这几帧都得调到，做完才算点了。
              * 勾选框的矩形连着右边的说明文字，中心不在框上：点它左上角的那一块 */
@@ -361,7 +390,10 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
     }
     else if (!strncmp(what, "aifilter", 8)) {     /* AI 筛选：点 ✦ 打开弹层 → 输入框打一句话 → 点「筛选」。
                                                    * 模型回来条件就生效了（VIEW 里只剩符合的），结果打转储。
+                                                   * 后缀 tab：请求还在路上的时候开一个别的文件夹的页签、切过去
+                                                   * （配会晚点回答的 mock-filter-late）：条件该落在当初问的那个页签上。
                                                    * click_rect 每帧都要调（它自己看 frame 到没到点）*/
+        bool tab = strstr(what, "tab") != NULL;
         static bool dumped;
         if (frame == 5) { a->test.dump_after = 1000000; dumped = false; }
         selftest_click_rect(ui, a->ai->dbg_filter_btn, frame, 100);
@@ -371,6 +403,11 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         if (frame == 149) cui_input_key(ui, CUI_KEY_A, false, CUI_MOD_PRIMARY);
         if (frame == 150) { cui_input_key(ui, CUI_KEY_NONE, false, 0); cui_input_text(ui, "找 pdf"); }
         if (frame >= 170 && frame <= 176) selftest_click_rect(ui, a->ai->dbg_filter_go, frame, 170);
+        if (tab && frame == 200) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/sub2", in);
+            afe_tab_open(a, path, NULL);          /* 用户这时切到了别的文件夹 */
+        }
         if (!dumped && a->ai && !a->ai->filter_job && frame > 180) {
             a->test.dump_after = frame + 30;
             dumped = true;

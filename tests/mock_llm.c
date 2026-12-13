@@ -39,10 +39,13 @@
  *                        user 的 content 是数组（带图的请求）也认：取数组里 text 那一项
  *   mock-organize        整理任务：先建一个「文档」文件夹，再把 a.txt、notes.md 挪进去
  *   mock-organize-escape 整理任务：move 的 target_dir 带着路径（sub/逃出去），整份方案该被拒
+ *   mock-organize-full  整理任务：建「文本」「数据」「其他」三个文件夹，把清单里的文件按扩展名都挪进去
+ *                        （条数比清单里的项多；清单多的分几批问，文件夹只在头一批里建）
  *   mock-dupe-keep       重复清理：第 1 组保「sub/a-copy.txt」、第 2 组保「b.txt」（配 selftest 的夹具）
  *   mock-dupe-bad        重复清理：建议全都不合格（组里没有的文件、不存在的组、缺字段），程序该当它没说
  *   mock-dupe-last       重复清理：每组保留分组摘要里列在最后的那一份（摘要里没列的组不提）
  *   mock-filter          自然语言筛选：回一个「扩展名 pdf」的条件 JSON
+ *   mock-filter-late     同上，只是先睡 1.5 秒再回（测「等回答的时候用户切到了别的页签」）
  *   mock-filter-bad      自然语言筛选：回一堆不认识的词，程序该原地报错、列表一个不动
  *   mock-slow            睡 6 秒再回答，对方先断了就提前收手（测超时、取消）
  *   别的                 同 mock-ok
@@ -195,6 +198,32 @@ static void make_plan(char *plan, size_t cap, const char *model, const file_item
         put(plan, cap, o, "]}");
         return;
     }
+    /* 整理任务：不是文件夹的都按扩展名挪进三个文件夹（文本、数据、其他）。条数比清单里的项还多：
+     * 「建几个文件夹、把东西都挪进去」是整理里最平常的方案。文件夹只在头一批里建（清单头一项的编号是 f001
+     * 的就是头一批），后面几批只挪——不然每一批都要建同一批文件夹，方案里就撞了 */
+    if (!strcmp(model, "mock-organize-full")) {
+        size_t o = put(plan, cap, 0, "{\"operations\":[");
+        bool any = false;
+        if (n > 0 && !strcmp(files[0].id, "f001")) {
+            o = put(plan, cap, o, "{\"action\":\"mkdir\",\"target_name\":\"文本\",\"reason\":\"按种类归组\"},"
+                                  "{\"action\":\"mkdir\",\"target_name\":\"数据\",\"reason\":\"按种类归组\"},"
+                                  "{\"action\":\"mkdir\",\"target_name\":\"其他\",\"reason\":\"按种类归组\"}");
+            any = true;
+        }
+        for (int i = 0; i < n; i++) {
+            if (files[i].is_dir) continue;
+            const char *dot = strrchr(files[i].name, '.');
+            const char *dir = !dot ? "其他" : !strcmp(dot, ".txt") || !strcmp(dot, ".md") ? "文本"
+                                 : !strcmp(dot, ".csv") ? "数据" : "其他";
+            char op[256];
+            snprintf(op, sizeof op, "%s{\"action\":\"move\",\"file_id\":\"%s\",\"target_dir\":\"%s\",\"reason\":\"按种类归组\"}",
+                     any ? "," : "", files[i].id, dir);
+            o = put(plan, cap, o, op);
+            any = true;
+        }
+        put(plan, cap, o, "]}");
+        return;
+    }
     /* 重复清理的保留建议：mock-dupe-keep 按夹具点名保哪份；mock-dupe-bad 全都不合格，
      * 程序该当它没说（用本地默认：每组保最旧的） */
     if (!strcmp(model, "mock-dupe-keep") || !strcmp(model, "mock-dupe-bad")) {
@@ -207,8 +236,8 @@ static void make_plan(char *plan, size_t cap, const char *model, const file_item
         return;
     }
     /* 自然语言筛选：mock-filter 回一个能用的条件；mock-filter-bad 全是认不得的词 */
-    if (!strcmp(model, "mock-filter") || !strcmp(model, "mock-filter-bad")) {
-        snprintf(plan, cap, !strcmp(model, "mock-filter")
+    if (!strcmp(model, "mock-filter") || !strcmp(model, "mock-filter-late") || !strcmp(model, "mock-filter-bad")) {
+        snprintf(plan, cap, strcmp(model, "mock-filter-bad")
                      ? "{\"type\":\"any\",\"extension\":\"pdf\",\"size\":\"any\",\"date\":\"any\"}"
                      : "{\"type\":\"galaxy\",\"size\":\"hugemusic\",\"date\":\"last dynasty\",\"extension\":\"/etc/\"}");
         return;
@@ -498,9 +527,11 @@ static void handle(int fd, const char *logdir, FILE *log, int seq, int port) {
                          "\"content\":\"\"},\"finish_reason\":\"stop\"}]}", NULL);
         return;
     }
-    if (!strcmp(model, "mock-slow")) {
-        /* 睡 6 秒再回答。对方等不及把连接断了就提前收手：这个服务一次只接一个请求，别拖着后面的场景 */
-        for (int ms = 0; ms < 6000; ms += 100) {
+    /* 睡一会儿再回答：mock-slow 6 秒，mock-filter-late 1.5 秒（够自测在这个请求还在路上的时候做点别的）。
+     * 对方等不及把连接断了就提前收手：这个服务一次只接一个请求，别拖着后面的场景 */
+    int slow_ms = !strcmp(model, "mock-slow") ? 6000 : !strcmp(model, "mock-filter-late") ? 1500 : 0;
+    if (slow_ms) {
+        for (int ms = 0; ms < slow_ms; ms += 100) {
             char peek;
             usleep(100000);
             if (recv(fd, &peek, 1, MSG_PEEK | MSG_DONTWAIT) == 0) break;

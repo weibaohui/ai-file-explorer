@@ -101,31 +101,35 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
     yyjson_mut_obj_add_str(md, jroot, "root", root);
     yyjson_mut_obj_add_str(md, jroot, "state", state);
     yyjson_mut_obj_add_int(md, jroot, "time", (int64_t)time(NULL));
-    for (int i = 0; i < n && md && jroot && ops; i++) {
+    bool whole = true;                                   /* 每一行都得整个记上：少一行的记录等于那一项没有记录，
+                                                          * 拿它去核对磁盘就是错的 */
+    for (int i = 0; i < n && whole && md && jroot && ops; i++) {
         const afe_ai_row *r = &rows[i];
         yyjson_mut_val *o = yyjson_mut_obj(md);
-        if (!o) break;
+        if (!o) { whole = false; break; }
         yyjson_mut_obj_add_str(md, o, "action", afe_ai_op_action_name(r->action));
         yyjson_mut_obj_add_str(md, o, "from", r->from);
         yyjson_mut_obj_add_str(md, o, "to", r->to);
         yyjson_mut_obj_add_str(md, o, "reason", r->reason ? r->reason : "");
         if (r->have_fp) {
             yyjson_mut_val *fp = yyjson_mut_obj(md);
-            yyjson_mut_obj_add_int(md, fp, "dev", (int64_t)r->fp.dev);
-            yyjson_mut_obj_add_uint(md, fp, "ino", (uint64_t)r->fp.ino);
-            yyjson_mut_obj_add_int(md, fp, "size", (int64_t)r->fp.size);
-            yyjson_mut_obj_add_int(md, fp, "mtime_s", r->fp.mtime_s);
-            yyjson_mut_obj_add_int(md, fp, "mtime_ns", (int64_t)r->fp.mtime_ns);
-            yyjson_mut_obj_add_val(md, o, "fp", fp);
+            if (fp) {
+                yyjson_mut_obj_add_int(md, fp, "dev", (int64_t)r->fp.dev);
+                yyjson_mut_obj_add_uint(md, fp, "ino", (uint64_t)r->fp.ino);
+                yyjson_mut_obj_add_int(md, fp, "size", (int64_t)r->fp.size);
+                yyjson_mut_obj_add_int(md, fp, "mtime_s", r->fp.mtime_s);
+                yyjson_mut_obj_add_int(md, fp, "mtime_ns", (int64_t)r->fp.mtime_ns);
+                yyjson_mut_obj_add_val(md, o, "fp", fp);
+            }
         }
         yyjson_mut_obj_add_str(md, o, "status", status_name(r->status));
         yyjson_mut_obj_add_str(md, o, "error", r->error ? r->error : "");
-        yyjson_mut_arr_append(ops, o);
+        if (!yyjson_mut_arr_append(ops, o)) whole = false;
     }
-    if (md && jroot && ops) yyjson_mut_obj_add_val(md, jroot, "ops", ops);
-    char *json = md ? yyjson_mut_write(md, YYJSON_WRITE_PRETTY, NULL) : NULL;
+    if (md && jroot && ops && whole) yyjson_mut_obj_add_val(md, jroot, "ops", ops);
+    char *json = md && whole ? yyjson_mut_write(md, YYJSON_WRITE_PRETTY, NULL) : NULL;
     yyjson_mut_doc_free(md);
-    if (!json) { SAY("内存不够，写不出操作记录"); return false; }
+    if (!json) { SAY("内存不够，写不出完整的操作记录"); return false; }
 
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     snprintf(file, sizeof file, "%s/%s.json", dir, id);

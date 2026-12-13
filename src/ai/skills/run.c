@@ -87,17 +87,30 @@ static const char *skill_var(const char *name, size_t n, const char *filename, c
     return NULL;
 }
 
+/* 模板渲染出来会有多长（不含收尾的空字符）：和渲染走同一套认法，每个认得的占位符换成它的值。
+ * 不能靠「文件名、扩展名、大小都短，留一点余量」：模板里把 {{filename}} 写上两遍，再碰上一个
+ * 200 字节的长名字，就写出去了。占位符有多少个、每个换成多长，这儿都算进去 */
+static size_t skill_render_len(const char *tpl, const char *filename, const char *ext,
+                               const char *size_txt, const char *content, const char *dirlisting) {
+    size_t o = strlen(tpl);
+    const char *p = tpl;
+    while ((p = strstr(p, "{{")) != NULL) {
+        const char *e = strstr(p, "}}");
+        if (!e) break;                                   /* 没收口的 {{：到结尾原样保留 */
+        size_t seg = (size_t)(e + 2 - p);
+        const char *v = skill_var(p + 2, seg - 4, filename, ext, size_txt, content, dirlisting);
+        o = o - seg + (v ? strlen(v) : seg);             /* 认得的换成值；认不得的原样留着 */
+        p = e + 2;
+    }
+    return o;
+}
+
 static char *skill_render_user(const char *tpl, const char *filename, const char *ext,
-                               const char *size_txt, const char *content, size_t content_n,
-                               const char *dirlisting, char *err, size_t errcap) {
-    /* {{content}} / {{dirlisting}} 可能写了好几处：先数一遍，按次数给替换的文本留够地方。
-     * 模板 ≤ 8K、正文 ≤ 256K、清单 ≤ 16K，怎么写都有界；只有内存真的不够才发不出去，
+                               const char *size_txt, const char *content, const char *dirlisting,
+                               char *err, size_t errcap) {
+    /* 模板 ≤ 8K、正文 ≤ 256K、清单 ≤ 16K，怎么写都有界；只有内存真的不够才发不出去，
      * 明说一声，不悄悄发半条 */
-    size_t runs = 0;
-    for (const char *p = tpl; (p = strstr(p, "{{content}}")) != NULL; p += 11) runs += content_n;
-    for (const char *p = tpl; (p = strstr(p, "{{dirlisting}}")) != NULL; p += 14)
-        runs += dirlisting ? strlen(dirlisting) : 0;
-    size_t cap = strlen(tpl) + runs + 256;
+    size_t cap = skill_render_len(tpl, filename, ext, size_txt, content, dirlisting) + 1;
     char *out = malloc(cap);
     if (!out) { snprintf(err, errcap, "内存不够，user 消息拼不出来"); return NULL; }
     size_t o = 0;
@@ -109,10 +122,10 @@ static char *skill_render_user(const char *tpl, const char *filename, const char
         memcpy(out + o, p, head); o += head;
         const char *e = strstr(b, "}}");
         if (!e) { size_t n = strlen(b); memcpy(out + o, b, n); o += n; break; }   /* 没收口的 {{：到结尾原样保留 */
-        const char *v = skill_var(b + 2, (size_t)(e - b) - 2, filename, ext, size_txt, content, dirlisting);
-        size_t seg = (size_t)(e + 2 - b);          /* 不认识的占位符原样保留（连 {{ }} 一起）*/
+        size_t seg = (size_t)(e + 2 - b);
+        const char *v = skill_var(b + 2, seg - 4, filename, ext, size_txt, content, dirlisting);
         if (v) { size_t vn = strlen(v); memcpy(out + o, v, vn); o += vn; }
-        else   { memcpy(out + o, b, seg); o += seg; }
+        else   { memcpy(out + o, b, seg); o += seg; }    /* 不认识的占位符原样保留（连 {{ }} 一起）*/
         p = e + 2;
     }
     out[o] = 0;
@@ -165,11 +178,11 @@ static void skill_work(afe_job *j) {
                               : have_text ? content_n : strlen(SKILL_NO_TEXT);
     char *user = NULL;
     if (r->user_tpl[0]) {
-        user = skill_render_user(r->user_tpl, r->name, ext, size_txt, body, body_n, dirlisting,
+        user = skill_render_user(r->user_tpl, r->name, ext, size_txt, body, dirlisting,
                                  r->err, sizeof r->err);
         if (!user) { free(content); free(dirlisting); return; }   /* err 里已说明，不请求模型、不建文件 */
     } else if (r->in_dir) {
-        size_t cap = body_n + 512;
+        size_t cap = body_n + sizeof r->name + 256;         /* 文件夹名最长 512 字节：地方按它留足，别把名字截在半个字上 */
         user = malloc(cap);
         if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); free(dirlisting); return; }
         snprintf(user, cap, "文件夹名：%s\n\n目录清单（名字、种类、大小、修改时间）：\n%s",
@@ -385,7 +398,9 @@ void afe_skill_run(afe_app *a, int i) {
     afe_path_join(r->src, sizeof r->src, p->dir.path, afe_entry_name(&p->dir, sel));
     afe_path_parent(r->src, r->dir, sizeof r->dir);
     snprintf(r->name, sizeof r->name, "%s", afe_entry_name(&p->dir, sel));
-    const char *dot = strrchr(r->name, '.');
+    /* 落盘的名字拿「去掉扩展名」的那一段当底：文件夹的名字整个都是名字（project.v2 就叫 project.v2，
+     * 该落成 project.v2.md），不去点 */
+    const char *dot = want_dir ? NULL : strrchr(r->name, '.');
     size_t stem_len = dot && dot != r->name ? (size_t)(dot - r->name) : strlen(r->name);
     if (stem_len >= sizeof r->stem) stem_len = sizeof r->stem - 1;
     memcpy(r->stem, r->name, stem_len); r->stem[stem_len] = 0;

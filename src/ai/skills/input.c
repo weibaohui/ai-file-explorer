@@ -1,6 +1,9 @@
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE                       /* O_NOFOLLOW（替身不跟进）不在 POSIX 那一档里 */
+#endif
 
 #include "input.h"
 #include "../../fs.h"
@@ -55,10 +58,22 @@ bool afe_skill_read_text(const char *path, char **out, size_t *out_n, bool *bina
     for (;;) {
         if (n >= cap) break;
         ssize_t k = pread(fd, buf + n, cap - n, (off_t)n);
-        if (k <= 0) break;
+        if (k < 0) {
+            if (errno == EINTR) continue;
+            snprintf(err, errcap, "读到一半出错了（%s），发不出去", strerror(errno));
+            free(buf); close(fd); return false;
+        }
+        if (k == 0) break;                                  /* 到结尾了 */
         n += (size_t)k;
     }
     close(fd);
+    /* 比刚才看到的长度短：文件在读的时候被截短了。半篇正文当整篇发出去，模型照着它翻译、总结，
+     * 用户拿到的就是缺了尾巴的东西还不知道——不如明说 */
+    if (n < (size_t)st.st_size) {
+        free(buf);
+        snprintf(err, errcap, "文件在读的时候变短了，没有发出去；再试一次");
+        return false;
+    }
     if (n == 0) { free(buf); *binary = true; return false; }          /* 空文件：只有元数据可用 */
     if (memchr(buf, 0, n)) { free(buf); *binary = true; return false; }
     int ctrl = 0;
@@ -105,33 +120,30 @@ static char *skill_base64(const unsigned char *src, size_t n) {
     return out;
 }
 
-/* 读整个图片文件（有界），编成 base64，拼成 data URL。返回 false 时 err 里写明原因，
- * 不发请求。和 skill_read_text 一个口径：大小、类型先核对，读一半断了也明说 */
-bool afe_skill_read_image(const char *path, const char *ext, char **out, char *err, size_t errcap) {
+/* 从已经打开的描述符读整个图片文件（有界），编成 base64，拼成 data URL。返回 false 时 err 里写明原因，
+ * 不发请求。和 skill_read_text 一个口径：大小、类型先核对，读一半断了也明说。
+ * 怎么打开、打开以后要不要先核对身份，由调用方管；描述符也由调用方关 */
+bool afe_skill_read_image_fd(int fd, const char *ext, char **out, char *err, size_t errcap) {
     *out = NULL;
     const char *mime = afe_skill_image_mime(ext);
     if (!mime) { snprintf(err, errcap, "这个技能只认图片（png、jpg、gif、webp、bmp）"); return false; }
-    /* 先用非阻塞方式打开，再确认是普通文件，避免在检查前卡在管道上。 */
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-    if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
     struct stat st;
-    if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); close(fd); return false; }
-    if (!S_ISREG(st.st_mode)) { snprintf(err, errcap, "它不是常规文件"); close(fd); return false; }
-    if (st.st_size == 0) { snprintf(err, errcap, "这个图片文件是空的"); close(fd); return false; }
+    if (fstat(fd, &st) != 0) { snprintf(err, errcap, "看不了这个文件（%s）", strerror(errno)); return false; }
+    if (!S_ISREG(st.st_mode)) { snprintf(err, errcap, "它不是常规文件"); return false; }
+    if (st.st_size == 0) { snprintf(err, errcap, "这个图片文件是空的"); return false; }
     if (st.st_size > (off_t)SKILL_IMAGE_MAX) {
         snprintf(err, errcap, "图片超过 %u MB，这一版识别不了", (unsigned)(SKILL_IMAGE_MAX >> 20));
-        close(fd); return false;
+        return false;
     }
     size_t n = (size_t)st.st_size;
     unsigned char *buf = malloc(n);
-    if (!buf) { snprintf(err, errcap, "内存不够，读不了这张图片"); close(fd); return false; }
+    if (!buf) { snprintf(err, errcap, "内存不够，读不了这张图片"); return false; }
     size_t got = 0;
     while (got < n) {
         ssize_t k = pread(fd, buf + got, n - got, (off_t)got);
-        if (k <= 0) { snprintf(err, errcap, "图片读到一半断了，发不出去"); free(buf); close(fd); return false; }
+        if (k <= 0) { snprintf(err, errcap, "图片读到一半断了，发不出去"); free(buf); return false; }
         got += (size_t)k;
     }
-    close(fd);
     char *b64 = skill_base64(buf, n);
     free(buf);
     if (!b64) { snprintf(err, errcap, "内存不够，图片编不了码"); return false; }
@@ -142,6 +154,17 @@ bool afe_skill_read_image(const char *path, const char *ext, char **out, char *e
     free(b64);
     *out = url;
     return true;
+}
+
+/* 按路径打开再读。先用非阻塞方式打开，再确认是普通文件，避免在检查前卡在管道上。
+ * 要读的是「核对过身份的那一个文件」的话别用这个（打开和读是两回事情），自己打开、核对，再走上面那个 */
+bool afe_skill_read_image(const char *path, const char *ext, char **out, char *err, size_t errcap) {
+    *out = NULL;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0) { snprintf(err, errcap, "打不开这个文件（%s）", strerror(errno)); return false; }
+    bool ok = afe_skill_read_image_fd(fd, ext, out, err, errcap);
+    close(fd);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -169,14 +192,21 @@ static int dirlist_cmp(const void *a, const void *b) {
 bool afe_skill_read_dirlisting(const char *path, char **out, char *err, size_t errcap) {
     *out = NULL;
     if (err && errcap) err[0] = 0;
-    DIR *d = opendir(path);
-    if (!d) { snprintf(err, errcap, "打不开这个文件夹（%s）", strerror(errno)); return false; }
+    /* 不跟进替身地打开：选中的文件夹在读以前要是被换成了替身，opendir 会跟着走进别的文件夹，
+     * 那里的名字和属性就发给模型了。自己开（不跟替身、得是文件夹），再拿描述符转成 DIR */
+    int dfd = open(path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (dfd < 0) { snprintf(err, errcap, "打不开这个文件夹（%s）", strerror(errno)); return false; }
+    DIR *d = fdopendir(dfd);
+    if (!d) { close(dfd); snprintf(err, errcap, "打不开这个文件夹（%s）", strerror(errno)); return false; }
     dirlist_item *items = malloc(sizeof(dirlist_item) * DIRLIST_MAX_ITEMS);
     if (!items) { closedir(d); snprintf(err, errcap, "内存不够，列不了这个文件夹"); return false; }
-    int n = 0, total = 0;
+    int n = 0, total = 0, hidden = 0;
     struct dirent *de;
     while ((de = readdir(d)) != NULL) {
-        if (de->d_name[0] == '.') continue;              /* 隐藏项不进清单 */
+        if (de->d_name[0] == '.') {                         /* 隐藏项不进清单；数一下有几个（. 和 .. 不算）*/
+            if (de->d_name[1] && strcmp(de->d_name, "..")) hidden++;
+            continue;
+        }
         total++;
         if (n >= DIRLIST_MAX_ITEMS) continue;            /* 超出上限：只计数，列出来的照样往下收 */
         dirlist_item *it = &items[n];
@@ -223,7 +253,7 @@ bool afe_skill_read_dirlisting(const char *path, char **out, char *err, size_t e
     free(items);
     char tail[128] = "";
     if (shown < total) snprintf(tail, sizeof tail, "\n（还有 %d 项没有列进来）", total - shown);
-    else if (shown == 0) snprintf(tail, sizeof tail, "\n（这是个空文件夹）");
+    else if (shown == 0) snprintf(tail, sizeof tail, hidden ? "\n（里面只有隐藏项目）" : "\n（这是个空文件夹）");
     if (o + strlen(tail) + 1 > cap) o = cap - strlen(tail) - 1;   /* 上面留着地方，走不到这儿；兜个底 */
     memcpy(buf + o, tail, strlen(tail) + 1);
     *out = buf;

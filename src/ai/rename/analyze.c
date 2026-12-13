@@ -82,8 +82,9 @@ typedef struct afe_ai_an {
     char system[8192];            /* 发给模型的 system：任务上写的（kind=rename 的技能），空着用内置契约 */
     int kind;                     /* AFE_AI_TASK_*：改名 / 整理 */
     int strategy;  char project[64];  bool send_text;  bool send_images;
-    afe_ai_file *files;  int n;   /* 清单的拷贝：身份、正文开头都在后台补上 */
+    afe_ai_file *files;  int n;   /* 清单的拷贝：身份、正文开头都在后台补上；图片只在用到的那一批里短暂地挂着 */
     afe_ai_sugg *sugg;  int sugg_n;
+    int sugg_cap;                  /* sugg 实际有几格。改名每项至多一条；整理还能多出建文件夹的，得按任务种类留 */
     afe_ai_op *ops;  int op_n;    /* 建议变成了方案，后台里就连磁盘核对过 */
     int dropped;                  /* 清单里有几个文件已经不在了 */
     long long t0;                 /* 分析是哪一刻开始的 */
@@ -111,7 +112,9 @@ static char *build_user(const afe_ai_an *x, int from, int count, const char *fol
         yyjson_mut_obj_add_str(md, o, "kind", f->kind < AFE_KIND_COUNT ? afe_kind_label((afe_kind)f->kind) : "文件");
         if (f->kind != AFE_KIND_FOLDER)               /* 文件夹的「大小」只是目录项占的几个字节，对模型没有意义，不发 */
             yyjson_mut_obj_add_int(md, o, "size", (int64_t)f->size);
-        yyjson_mut_obj_add_str(md, o, "modified", date);
+        /* add_str 只存指针不拷贝：date 是这一轮的栈缓冲，下一轮就被盖掉了。得拷进文档里（add_strcpy），
+         * 不然写请求的时候每一行的修改时间都成了最后一个文件的 */
+        yyjson_mut_obj_add_strcpy(md, o, "modified", date);
         if (f->head[0]) yyjson_mut_obj_add_str(md, o, "text_head", f->head);
         if (f->img_attached) yyjson_mut_obj_add_int(md, o, "image_seq", f->img_seq);
         else if (x->send_images && f->kind == AFE_KIND_IMAGE)
@@ -157,6 +160,11 @@ static int org_op_cmp(const void *a, const void *b) {
     return strcmp(oa->to, ob->to);
 }
 
+/* 一张图片编成 data URL 以后有多长（不含收尾的空字符）：base64 每 3 个字节出 4 个字符 */
+static long long image_url_len(const char *mime, uint64_t size) {
+    return (long long)(strlen("data:") + strlen(mime) + strlen(";base64,") + (size + 2) / 3 * 4);
+}
+
 static void an_work(afe_job *j) {
     if (afe_job_cancelled(j)) return;
     afe_ai_an *x = j->user;
@@ -185,15 +193,6 @@ static void an_work(afe_job *j) {
         f.head[0] = 0;
         if (x->send_text && f.kind != AFE_KIND_FOLDER && afe_ai_text_file(f.name, f.size))
             afe_ai_read_head(dfd, f.name, f.head, sizeof f.head);
-        /* 看图改名：图片的 data URL 在这里读（≤8MB/张）。读不成（太大、不是图片）就放着不管：
-         * 清单里会注明没有附上，不当成错误，别的文件照常分析。整理任务不看图 */
-        if (x->send_images && x->kind != AFE_AI_TASK_ORGANIZE && f.kind == AFE_KIND_IMAGE && !f.image) {
-            char p[AFE_PATH_MAX];
-            afe_path_join(p, sizeof p, x->root, f.name);
-            char ext[16];
-            afe_skill_item_ext(ext, sizeof ext, f.name);
-            afe_skill_read_image(p, ext, &f.image, NULL, 0);
-        }
         x->files[kept++] = f;
     }
     x->n = kept;
@@ -207,23 +206,40 @@ static void an_work(afe_job *j) {
     char folder[AFE_NAME_MAX];
     snprintf(folder, sizeof folder, "%s", afe_path_last(x->root));
     for (int b = 0; b < x->batches; b++) {
-        if (afe_job_cancelled(j)) return;                  /* 叫停了：半份建议不要 */
+        if (afe_job_cancelled(j)) { close(dfd); return; }    /* 叫停了：半份建议不要 */
         x->batch = b;
         int from = b * batch_n, count = AFE_MIN(batch_n, kept - from);
         /* 这一批发哪几张图：一个请求里图片的总量有预算，放不下的只发元数据（清单里注明）。
-         * 预算按请求算：这一批放不下的，下一批还有机会 */
+         * 图到要用的时候才读、这一批问完就放：手里最多只有一个请求的量，不把整个任务的图都堆在内存里 */
         const char *imgs[AFE_AI_BATCH_IMG];
         int img_n = 0;
         long long img_bytes = 0;
         for (int i = from; i < from + count; i++) {
             afe_ai_file *f = &x->files[i];
             f->img_attached = false;
-            if (x->send_images && f->image && img_bytes + (long long)strlen(f->image) <= (long long)AFE_AI_IMG_BUDGET) {
-                f->img_attached = true;
-                f->img_seq = img_n + 1;
-                img_bytes += (long long)strlen(f->image);
-                imgs[img_n++] = f->image;
+            if (!x->send_images || f->kind != AFE_KIND_IMAGE) continue;
+            char ext[16];
+            afe_skill_item_ext(ext, sizeof ext, f->name);
+            const char *mime = afe_skill_image_mime(ext);
+            if (!mime) continue;                             /* 不是认得的图片格式：只发元数据 */
+            if (img_bytes + image_url_len(mime, f->size) > (long long)AFE_AI_IMG_BUDGET) continue;   /* 放不下：不白读 */
+            /* 相对这个文件夹、不跟进替身地打开，再连指纹核对一遍：读到的得是清单里核对过的那一个文件，
+             * 不是中途被换上来的别的什么 */
+            int ifd = openat(dfd, f->name, O_RDONLY | O_CLOEXEC | O_NONBLOCK | O_NOFOLLOW);
+            struct stat ist;
+            afe_ai_fp now;
+            if (ifd >= 0) {
+                if (fstat(ifd, &ist) == 0 && S_ISREG(ist.st_mode)) {
+                    afe_ai_fp_of(&ist, &now);
+                    if (afe_ai_fp_same(&now, &f->fp)) afe_skill_read_image_fd(ifd, ext, &f->image, NULL, 0);
+                }
+                close(ifd);
             }
+            if (!f->image) continue;                         /* 读不成（太大、变了、读不了）：清单里会注明没有附上 */
+            f->img_attached = true;
+            f->img_seq = img_n + 1;
+            img_bytes += (long long)strlen(f->image);
+            imgs[img_n++] = f->image;
         }
         char *user = build_user(x, from, count, folder);
         char *text = NULL;
@@ -240,11 +256,13 @@ static void an_work(afe_job *j) {
             close(dfd);
             return;
         }
+        /* 问完了：这一批的图放掉（下面的解析、后面的批次都用不着它们了）*/
+        for (int i = from; i < from + count; i++) { free(x->files[i].image); x->files[i].image = NULL; }
         int k = x->kind == AFE_AI_TASK_ORGANIZE
             ? afe_ai_plan_parse_organize(text, x->files + from, count, from, x->sugg + x->sugg_n,
-                                         AFE_AI_MAX_FILES - x->sugg_n, x->error, sizeof x->error)
+                                         x->sugg_cap - x->sugg_n, x->error, sizeof x->error)
             : afe_ai_plan_parse(text, x->files + from, count, from, x->sugg + x->sugg_n,
-                                AFE_AI_MAX_FILES - x->sugg_n, x->error, sizeof x->error);
+                                x->sugg_cap - x->sugg_n, x->error, sizeof x->error);
         free(text);
         if (k < 0) { x->failed = 1; close(dfd); return; }
         x->sugg_n += k;
@@ -323,7 +341,7 @@ static void an_done(afe_job *j) {
         if (ai->job == j) ai->job = NULL;
         afe_ai_files_free(t->files, t->n);                 /* 上一份清单（可能带着图）放掉 */
         free(t->ops);
-        t->files = x->files;  x->files = NULL;      /* 清单连同身份、图片交还给任务 */
+        t->files = x->files;  x->files = NULL;      /* 清单连同身份交还给任务（图片在每一批问完时就放了）*/
         t->n = x->n;
         t->ops = x->ops;      x->ops = NULL;
         t->op_n = x->op_n;
@@ -345,6 +363,7 @@ static void an_done(afe_job *j) {
 }
 
 static void an_work_counted(afe_job *j) { an_work(j); afe_rename_worker_finished(); }
+
 void afe_ai_task_start(afe_app *a) {
     afe_ai *ai = a->ai;
     afe_ai_task *t = ai ? ai->task : NULL;
@@ -357,10 +376,11 @@ void afe_ai_task_start(afe_app *a) {
     if (!cfg.model[0]) { snprintf(ai->err, sizeof ai->err, "还没有填模型的名字"); return; }
     if (!afe_ai_url_check(cfg.url, NULL, 0, ai->err, sizeof ai->err)) return;
 
-    /* 面板上选的（策略、项目名称、带不带正文、带不带图）以点这一下的时候为准 */
+    /* 面板上选的（策略、项目名称、带不带正文、带不带图）以点这一下的时候为准。
+     * 带不带图还得看设置里「支持图片输入」这会儿开没开：勾了以后又把它关掉的，一张图都不发 */
     t->strategy = ai->opt_strategy < AFE_AI_STRAT_COUNT ? ai->opt_strategy : AFE_AI_STRAT_PLAIN;
     t->send_text = ai->opt_text;
-    t->send_images = ai->opt_images;
+    t->send_images = ai->opt_images && afe_ai_vision(a);
     snprintf(t->project, sizeof t->project, "%s", ai->opt_project);
 
     afe_ai_an *x = calloc(1, sizeof *x);
@@ -380,7 +400,10 @@ void afe_ai_task_start(afe_app *a) {
     /* 整理不看图：它面对的是整个文件夹，图一张张发又贵又没必要 */
     x->send_images = t->send_images && t->kind != AFE_AI_TASK_ORGANIZE;
     x->files = malloc((size_t)t->n * sizeof *x->files);
-    x->sugg = calloc((size_t)t->n, sizeof *x->sugg);
+    /* 建议最多有几条：改名每一项至多一条；整理每一项至多被挪一次，另外还能建文件夹（解析器按「条数不超过
+     * 两倍的项数」把关）。只按项数留的话，「建一个文件夹、把所有项都挪进去」就是最平常的方案，也会写出去 */
+    x->sugg_cap = t->kind == AFE_AI_TASK_ORGANIZE ? t->n * 2 : t->n;
+    x->sugg = calloc((size_t)x->sugg_cap, sizeof *x->sugg);
     if (!x->files || !x->sugg) { an_free(x); snprintf(ai->err, sizeof ai->err, "内存不够"); return; }
     memcpy(x->files, t->files, (size_t)t->n * sizeof *x->files);
     for (int i = 0; i < t->n; i++) t->files[i].image = NULL;   /* 图片的包袱移交给了拷贝：两份清单别抱着同一张图 */

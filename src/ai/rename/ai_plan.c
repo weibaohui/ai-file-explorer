@@ -372,6 +372,8 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
     char (*fk)[KEY_MAX] = fn ? calloc((size_t)fn, KEY_MAX) : NULL;
     char (*ok)[KEY_MAX] = n ? calloc((size_t)n, KEY_MAX) : NULL;
     if ((fn && !fk) || (n && !ok)) { free(fk); free(ok); return; }
+    struct stat rs;
+    dev_t root_dev = dfd >= 0 && fstat(dfd, &rs) == 0 ? rs.st_dev : 0;
     for (int i = 0; i < fn; i++) fold_key(t->files[i].name, fk[i], KEY_MAX);
     for (int i = 0; i < n; i++) fold_key(t->ops[i].to, ok[i], KEY_MAX);
 
@@ -450,8 +452,7 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
                     if (op->have_fp && !afe_ai_fp_same(&now, &op->fp)) {
                         op->disk = AFE_AI_C_GONE;
                         snprintf(op->disk_why, sizeof op->disk_why, "分析之后变过了");
-                    } else if (fstatat(dfd, op->target_dir, &st2, AT_SYMLINK_NOFOLLOW) != 0 ||
-                               !S_ISDIR(st2.st_mode)) {
+                    } else if (fstatat(dfd, op->target_dir, &st2, AT_SYMLINK_NOFOLLOW) != 0) {
                         /* 目标文件夹现在不存在：要是方案里 mkdir 了它就还来得及，否则这条没处挪 */
                         bool planned = false;
                         for (int j = 0; j < n && !planned; j++)
@@ -460,6 +461,17 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
                             op->disk = AFE_AI_C_NOSUCH;
                             snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹不存在，方案里也没有要建它");
                         }
+                    } else if (S_ISLNK(st2.st_mode)) {
+                        /* 替身：按完整路径挪会跟着它走到别的文件夹里去，挪完对不上 */
+                        op->disk = AFE_AI_C_NOSUCH;
+                        snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹是替身，不往替身里挪");
+                    } else if (!S_ISDIR(st2.st_mode)) {
+                        op->disk = AFE_AI_C_NOSUCH;
+                        snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹不是文件夹");
+                    } else if (st2.st_dev != root_dev) {
+                        /* 挂载点（别的卷）：那样的「挪」是先拷贝再删源，挪完对不上身份、也没法撤销 */
+                        op->disk = AFE_AI_C_NOSUCH;
+                        snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹在别的卷上，不往里挪");
                     } else if (fstatat(dfd, op->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
                                !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
                         op->disk = AFE_AI_C_TAKEN;

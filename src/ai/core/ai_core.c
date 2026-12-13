@@ -139,6 +139,11 @@ void afe_ai_dump(const afe_app *a) {
                fp && afe_filter_active(&fp->filter) ? 1 : 0,
                fp ? (int)fp->filter.type : 0, fp ? (int)fp->filter.size : 0, fp ? (int)fp->filter.date : 0,
                fp && fp->filter.extension[0] ? fp->filter.extension : "-", afe_ai_filter_busy(a) ? 1 : 0);
+        /* 每个页签各有没有筛选条件（按页签的顺序，逗号隔开）：条件落在当初问的那个页签上，不是碰巧开着的这个 */
+        printf("SET ai.filtertabs=");
+        for (int i = 0; i < a->browser.count; i++)
+            printf("%s%d", i ? "," : "", afe_filter_active(&a->browser.tabs[i].filter) ? 1 : 0);
+        printf("\n");
     }
 
     const afe_ai_task *t = ai->task;

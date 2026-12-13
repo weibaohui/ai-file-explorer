@@ -90,10 +90,18 @@ static bool ext_ok(const char *s, char *out, size_t cap) {
     return true;
 }
 
+static long date_key(afe_date d) { return (long)d.year * 10000 + d.month * 100 + d.day; }
+
+/* 整个字符串得是 YYYY-MM-DD，日子还得真的存在（2 月 30 日、带着尾巴的都不认）*/
 static bool parse_ymd(const char *s, afe_date *d) {
     int y = 0, m = 0, day = 0;
-    if (sscanf(s, "%d-%d-%d", &y, &m, &day) != 3) return false;
-    if (y < 1970 || y > 2999 || m < 1 || m > 12 || day < 1 || day > 31) return false;
+    char tail[2];
+    if (sscanf(s, "%d-%d-%d%1s", &y, &m, &day, tail) != 3) return false;
+    if (y < 1970 || y > 2999 || m < 1 || m > 12 || day < 1) return false;
+    static const int mdays[] = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int limit = mdays[m - 1];
+    if (m == 2 && ((y % 4 == 0 && y % 100 != 0) || y % 400 == 0)) limit = 29;
+    if (day > limit) return false;
     *d = (afe_date){ y, m, day };
     return true;
 }
@@ -110,16 +118,32 @@ static void summary_put(char *out, size_t cap, size_t *o, const char *fmt, ...) 
 
 static void filter_summary(const afe_filter *f, char *out, size_t cap) {
     static const char *const types[] = { NULL, "文件夹", "文件", "文档", "图片", "音频", "视频", "压缩包", "安装包" };
-    static const char *const sizes[] = { NULL, "小于 1 MB", "1–10 MB", "10–100 MB", "100 MB–1 GB", "1 GB 及以上" };
     static const char *const dates[] = { NULL, "今天", "昨天", "近 7 天", "近 30 天", "近 365 天" };
     out[0] = 0;
     size_t o = 0;
     if (f->type == AFE_TYPE_EXTENSION) summary_put(out, cap, &o, "扩展名 %s", f->extension);
     else if (f->type != AFE_TYPE_ANY && f->type < (int)(sizeof types / sizeof types[0]) && types[f->type])
         summary_put(out, cap, &o, "类型：%s", types[f->type]);
-    if (f->size != AFE_SIZE_ANY && f->size < (int)(sizeof sizes / sizeof sizes[0]) && sizes[f->size])
-        summary_put(out, cap, &o, "%s大小：%s", o ? " · " : "", sizes[f->size]);
-    if (f->date != AFE_DATE_ANY && f->date < (int)(sizeof dates / sizeof dates[0]) && dates[f->date])
+    if (f->size == AFE_SIZE_CUSTOM) {
+        /* 自定义范围：两端都可以只给一头，给到哪儿说到哪儿 */
+        if (f->min_bytes && f->max_bytes != UINT64_MAX)
+            summary_put(out, cap, &o, "%s大小：%llu–%llu MB", o ? " · " : "",
+                        (unsigned long long)(f->min_bytes / 1000000u), (unsigned long long)(f->max_bytes / 1000000u));
+        else if (f->min_bytes)
+            summary_put(out, cap, &o, "%s大小：%llu MB 及以上", o ? " · " : "", (unsigned long long)(f->min_bytes / 1000000u));
+        else if (f->max_bytes != UINT64_MAX)
+            summary_put(out, cap, &o, "%s大小：%llu MB 及以下", o ? " · " : "", (unsigned long long)(f->max_bytes / 1000000u));
+        else
+            summary_put(out, cap, &o, "%s大小：不限", o ? " · " : "");
+    } else if (f->size != AFE_SIZE_ANY) {
+        static const char *const sizes[] = { NULL, "小于 1 MB", "1–10 MB", "10–100 MB", "100 MB–1 GB", "1 GB 及以上" };
+        if (f->size < (int)(sizeof sizes / sizeof sizes[0]) && sizes[f->size])
+            summary_put(out, cap, &o, "%s大小：%s", o ? " · " : "", sizes[f->size]);
+    }
+    if (f->date == AFE_DATE_CUSTOM)
+        summary_put(out, cap, &o, "%s时间：%04d-%02d-%02d 至 %04d-%02d-%02d", o ? " · " : "",
+                    f->start.year, f->start.month, f->start.day, f->end.year, f->end.month, f->end.day);
+    else if (f->date != AFE_DATE_ANY && f->date < (int)(sizeof dates / sizeof dates[0]) && dates[f->date])
         summary_put(out, cap, &o, "%s时间：%s", o ? " · " : "", dates[f->date]);
     if (!out[0]) snprintf(out, cap, "没有可用的筛选条件");
 }
@@ -135,23 +159,52 @@ static bool filter_parse(const char *text, afe_filter *f, char *err, size_t errc
         f->type = (afe_filter_type)type_of(yyjson_get_str(yyjson_obj_get(root, "type")));
         f->size = (afe_filter_size)size_of(yyjson_get_str(yyjson_obj_get(root, "size")));
         f->date = (afe_filter_date)date_of(yyjson_get_str(yyjson_obj_get(root, "date")));
+        /* 扩展名比「类型」具体：类型、扩展名都给了就用扩展名（「文件 + pdf」就是要 pdf 的文件）。
+         * 文件夹和扩展名说不到一块儿：这种矛盾的条件整份不认 */
         const char *ext = yyjson_get_str(yyjson_obj_get(root, "extension"));
-        if (f->type == AFE_TYPE_ANY && ext && *ext) f->type = AFE_TYPE_EXTENSION;   /* 只给了扩展名也算数 */
-        if (f->type == AFE_TYPE_EXTENSION) {
-            char low[32];
-            if (!ext_ok(ext, low, sizeof low)) f->type = AFE_TYPE_ANY;
-            else snprintf(f->extension, sizeof f->extension, "%s", low);
+        char low[32];
+        bool have_ext = ext && *ext && ext_ok(ext, low, sizeof low);
+        if (have_ext && f->type == AFE_TYPE_FOLDER) {
+            yyjson_doc_free(doc);
+            snprintf(err, errcap, "模型给的条件说不到一块儿（文件夹按扩展名筛不了），列表没有动");
+            return false;
         }
+        if (have_ext) {
+            f->type = AFE_TYPE_EXTENSION;
+            snprintf(f->extension, sizeof f->extension, "%s", low);
+        }
+        /* 自定义大小：两端都可以只给一头（「100 MB 以上的视频」只给下限）。乘 1000000 以前先看会不会绕回去 */
         yyjson_val *mn = yyjson_obj_get(root, "min_mb"), *mx = yyjson_obj_get(root, "max_mb");
-        if (f->size == AFE_SIZE_ANY && yyjson_is_int(mn) && yyjson_is_int(mx) && yyjson_get_int(mn) >= 0 &&
-            yyjson_get_int(mx) > yyjson_get_int(mn)) {
-            f->size = AFE_SIZE_CUSTOM;
-            f->min_bytes = (uint64_t)yyjson_get_int(mn) * 1000000u;
-            f->max_bytes = (uint64_t)yyjson_get_int(mx) * 1000000u;
+        if (f->size == AFE_SIZE_ANY && (yyjson_is_int(mn) || yyjson_is_int(mx))) {
+            int64_t lo = yyjson_is_int(mn) ? yyjson_get_int(mn) : 0;
+            int64_t hi = yyjson_is_int(mx) ? yyjson_get_int(mx) : -1;
+            bool lo_ok = !yyjson_is_int(mn) || (lo >= 0 && (uint64_t)lo <= UINT64_MAX / 1000000u);
+            bool hi_ok = !yyjson_is_int(mx) || (hi >= 0 && (uint64_t)hi <= UINT64_MAX / 1000000u);
+            if (lo_ok && hi_ok) {
+                uint64_t minb = yyjson_is_int(mn) ? (uint64_t)lo * 1000000u : 0;
+                uint64_t maxb = yyjson_is_int(mx) ? (uint64_t)hi * 1000000u : UINT64_MAX;
+                if (minb <= maxb) {                       /* 反过来的范围不是条件 */
+                    f->size = AFE_SIZE_CUSTOM;
+                    f->min_bytes = minb;
+                    f->max_bytes = maxb;
+                }
+            }
         }
+        /* 自定义日期：两头都给才有效，还得是正着的（开始晚于结束的列表必然是空的，不认）*/
         const char *s1 = yyjson_get_str(yyjson_obj_get(root, "start")), *s2 = yyjson_get_str(yyjson_obj_get(root, "end"));
-        if (f->date == AFE_DATE_ANY && s1 && s2 && parse_ymd(s1, &f->start) && parse_ymd(s2, &f->end))
-            f->date = AFE_DATE_CUSTOM;
+        if (f->date == AFE_DATE_ANY && s1 && s2) {
+            afe_date a, b;
+            if (parse_ymd(s1, &a) && parse_ymd(s2, &b)) {
+                if (date_key(a) > date_key(b)) {
+                    yyjson_doc_free(doc);
+                    snprintf(err, errcap, "模型给的日期范围是反的（开始晚于结束），列表没有动");
+                    return false;
+                }
+                f->start = a;
+                f->end = b;
+                f->date = AFE_DATE_CUSTOM;
+            }
+        }
         ok = f->type != AFE_TYPE_ANY || f->size != AFE_SIZE_ANY || f->date != AFE_DATE_ANY;
     }
     yyjson_doc_free(doc);
@@ -185,22 +238,27 @@ static void filter_done(afe_job *j) {
     filter_req *x = j->user;
     afe_app *a = x->a;
     afe_ai *ai = a ? a->ai : NULL;
-    if (ai && ai->filter_seq == x->seq) {
-        if (ai->filter_job == j) ai->filter_job = NULL;
-        if (x->cancelled) {
-            snprintf(ai->filter_msg, sizeof ai->filter_msg, "叫停了");
-        } else if (!x->ok) {
-            snprintf(ai->filter_msg, sizeof ai->filter_msg, "%s", x->err);
-        } else {
-            afe_pane *p = afe_pane_by_uid(a, x->pane_uid);
-            if (!p) {
-                snprintf(ai->filter_msg, sizeof ai->filter_msg, "那个页签已经关了，条件没有地方应用");
+    if (ai) {
+        if (ai->filter_job == j) ai->filter_job = NULL;     /* 不看序号也得清：失效的那份回来时不许占着「正在问」*/
+        if (ai->filter_seq == x->seq) {
+            if (x->cancelled) {
+                snprintf(ai->filter_msg, sizeof ai->filter_msg, "叫停了");
+            } else if (!x->ok) {
+                snprintf(ai->filter_msg, sizeof ai->filter_msg, "%s", x->err);
             } else {
-                afe_set_filter(a, &x->f);                       /* 一次调用即生效（大目录自动转后台）*/
-                filter_sync_draft(a, &x->f);
-                snprintf(ai->filter_summary, sizeof ai->filter_summary, "%s · 已应用", x->summary);
-                ai->filter_msg[0] = 0;
-                ai->filter_applied = true;
+                afe_pane *p = afe_pane_by_uid(a, x->pane_uid);
+                if (!p) {
+                    snprintf(ai->filter_msg, sizeof ai->filter_msg, "那个页签已经关了，条件没有地方应用");
+                } else {
+                    /* 落在发请求的那个页签上（一次调用即生效，大目录自动转后台）。等回答的这一两秒里
+                     * 用户可能切到了别的页签：条件是照着原来那个页签问的，不能放到碰巧开着的这个上 */
+                    afe_pane_set_filter(a, p, &x->f);
+                    if (afe_active(a) == p) filter_sync_draft(a, &x->f);   /* 漏斗面板的草稿说的是当前页签：它不是当前页签就别动 */
+                    ai->filter_pane = p->uid;
+                    snprintf(ai->filter_summary, sizeof ai->filter_summary, "%s · 已应用", x->summary);
+                    ai->filter_msg[0] = 0;
+                    ai->filter_applied = true;
+                }
             }
         }
     }
@@ -237,12 +295,22 @@ bool afe_ai_filter_busy(const afe_app *a) {
 }
 
 void afe_ai_filter_clear(afe_app *a) {
-    afe_set_filter(a, &(afe_filter){0});
-    filter_sync_draft(a, &(afe_filter){0});
     afe_ai *ai = a->ai;
+    /* 清的是上次应用条件的那个页签（还开着的话）；那个页签关了才退到当前页签 */
+    afe_pane *p = ai ? afe_pane_by_uid(a, ai->filter_pane) : NULL;
+    afe_pane_set_filter(a, p ? p : afe_active(a), &(afe_filter){0});
+    filter_sync_draft(a, &(afe_filter){0});
     if (ai) {
         ai->filter_applied = false;
         ai->filter_summary[0] = 0;
+        ai->filter_pane = 0;
+        /* 还在路上的一份答案就地作废（序号对不上，回来不再应用）：刚清掉的条件不能又被它盖回来 */
+        ai->filter_seq++;
+        if (ai->filter_job) {
+            afe_job_cancel(ai->filter_job);
+            afe_job_detach(&ai->filter_job);
+            ai->filter_job = NULL;
+        }
     }
 }
 
@@ -267,7 +335,6 @@ void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {
     }
     ai->dbg_filter_btn = cui_get_rect(ui, cui_last_id(ui));
 
-    bool was_open = cui_popover_is_open(ui, AIFILTER_POPOVER);
     cui_popover(ui, AIFILTER_POPOVER, .placement = CUI_PLACE_BOTTOM_END, .width = 340, .pad = 14, .gap = 8) {
         cui_text(ui, "AI 筛选", .font = CUI_FONT_MEDIUM);
         cui_text(ui, "用一句话描述想找的文件，例如「上周改过的 PDF」", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
@@ -288,7 +355,6 @@ void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {
         if (ai->filter_msg[0]) cui_text(ui, ai->filter_msg, .size = 12, .color = CUI_COLOR_DANGER);
         else if (ai->filter_summary[0]) cui_text(ui, ai->filter_summary, .size = 12, .color = CUI_COLOR_SUCCESS);
     }
-    if (was_open && !cui_popover_is_open(ui, AIFILTER_POPOVER)) cui_popover_open(ui, AIFILTER_POPOVER);
     ai->filter_open = cui_popover_is_open(ui, AIFILTER_POPOVER);
 }
 
