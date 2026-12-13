@@ -1,0 +1,30 @@
+#ifndef AFE_OPS_H
+#define AFE_OPS_H
+
+#include "base.h"
+
+/* ------------------------------------------------------------------ */
+/* ops.c                                                               */
+/* ------------------------------------------------------------------ */
+/* 下面这些是一瞬间就完的事，直接在界面线程上调用 */
+bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap);
+bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap);   /* 新建空文件 */
+bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap);
+bool afe_op_trash(const char *path, char *err, size_t errcap);
+/* 在 dirfd（打开着的文件夹）里改名：目标已经有了就失败，绝不覆盖（给 AI 改名用，见 ops.c）*/
+bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, size_t errcap);
+/* 打开文件不在这里：见 openwith.c 的 afe_open_with（按设置里的打开方式挑应用）*/
+bool afe_op_exists(const char *path);
+bool afe_op_is_dir(const char *path);
+bool afe_op_same_volume(const char *a, const char *b);   /* 之间 rename 能不能直接成功 */
+/* 在 dir 里给 base 找一个不重名的名字：base 2、base 3 …（文件名把序号插在扩展名前）*/
+void afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap);
+
+/* 下面这些可能很慢，只能放在后台任务（jobs.c）里跑；分块检查取消并汇报进度。
+ * 目标已存在时一律失败，绝不悄悄覆盖——要不要替换由调用方决定 */
+void afe_op_measure(const char *path, afe_job *j, uint64_t *bytes, int *items);  /* 递归统计，给进度条用 */
+bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t errcap);
+bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t errcap);  /* 同卷 rename，跨卷 拷贝+删除 */
+bool afe_op_delete(const char *path, afe_job *j, char *err, size_t errcap);      /* 整棵树删掉，不进废纸篓 */
+
+#endif /* AFE_OPS_H */

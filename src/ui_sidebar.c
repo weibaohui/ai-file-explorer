@@ -13,7 +13,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <string.h>
 
@@ -40,24 +40,24 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
     cui_scroll(ui, .id = "sidebar", .width = CUI_PX(AFE_SIDEBAR_W), .height = CUI_FILL,
                .pad = 10, .gap = 2) {
         /* 内置的几项可能被设置关掉了几个、甚至全部：一项都没有又没有书签时，连标题也不显示 */
-        bool any = a->bookmark_count > 0;
-        for (int i = 0; i < a->place_count; i++) if (!a->places[i].is_volume) { any = true; break; }
+        bool any = a->bookmarks.count > 0;
+        for (int i = 0; i < a->sidebar.place_count; i++) if (!a->sidebar.places[i].is_volume) { any = true; break; }
         if (any) cui_nav_section(ui, "个人收藏");
-        for (int i = 0; i < a->place_count; i++) {
-            const afe_place *pl = &a->places[i];
+        for (int i = 0; i < a->sidebar.place_count; i++) {
+            const afe_place *pl = &a->sidebar.places[i];
             if (pl->is_volume) continue;
             if (cui_nav_item(ui, pl->label, .icon = pl->icon, .selected = !strcmp(pl->path, cur)))
                 afe_go(a, pl->path, true);
         }
 
         /* 收藏了的文件夹。不同的文件夹可能同名，所以每个各占一个 id 作用域 */
-        for (int i = 0; i < a->bookmark_count; i++) {
-            const afe_bookmark *b = &a->bookmarks[i];
+        for (int i = 0; i < a->bookmarks.count; i++) {
+            const afe_bookmark *b = &a->bookmarks.items[i];
             cui_push_id_int(ui, i);
             if (cui_nav_item(ui, afe_path_last(b->path), .icon = afe_bookmark_icon(b->path),
                              .selected = !strcmp(b->path, cur)))
                 afe_go(a, b->path, true);
-            if (a->selftest && i < 8) a->bmgr.dbg_side[i] = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled && i < 8) a->bookmarks.manager.dbg_side[i] = cui_get_rect(ui, cui_last_id(ui));
             if (cui_context_menu_begin(ui, "bm")) {
                 if (cui_menu_item(ui, "打开", .icon = CUI_ICON_FOLDER)) afe_go(a, b->path, true);
                 if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal_path(a, b->path);
@@ -70,18 +70,18 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
                 if (cui_menu_item(ui, "取消收藏", .icon = CUI_ICON_X, .danger = true))
                     afe_defer_remove_bookmark(a, i);
                 if (cui_menu_item(ui, "管理收藏夹…", .icon = CUI_ICON_SETTINGS)) afe_defer_bmgr(a, i);
-                if (a->selftest) a->bmgr.dbg_side_menu = cui_get_rect(ui, cui_make_id(ui, "管理收藏夹…"));
+                if (a->test.enabled) a->bookmarks.manager.dbg_side_menu = cui_get_rect(ui, cui_make_id(ui, "管理收藏夹…"));
                 cui_context_menu_end(ui);
-                a->menu_open_frame = cui_frame_count(ui);
+                a->menu.open_frame = cui_frame_count(ui);
             }
             cui_pop_id(ui);
         }
 
         cui_gap(ui, 10);
         cui_nav_section(ui, "位置");
-        a->dbg_eject_n = 0;
-        for (int i = 0; i < a->place_count; i++) {
-            const afe_place *pl = &a->places[i];
+        a->test.eject_n = 0;
+        for (int i = 0; i < a->sidebar.place_count; i++) {
+            const afe_place *pl = &a->sidebar.places[i];
             if (!pl->is_volume) continue;
             bool local = !strcmp(pl->path, "/");        /* 本地磁盘：推不得，也不给按钮 */
             cui_push_id_int(ui, i);
@@ -91,9 +91,9 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
                 if (local) { cui_pop_id(ui); continue; }
                 /* 常显的「推出」。导航项把行宽占满，按钮画在它右边；点一下在后台推出 */
                 cui_canvas_result c = cui_canvas(ui, "推出", CUI_PX(22), CUI_PX(22), paint_eject, NULL, 0);
-                if (c.clicked) { fprintf(stderr, "EJECT-CLICK: %s (n=%d)\n", pl->path, a->dbg_eject_n); afe_volume_eject(a, pl->path); }
-                a->dbg_eject_n++;
-                if (a->selftest && a->dbg_eject_find && !strcmp(pl->label, a->dbg_eject_find)) a->dbg_eject = c.rect;
+                if (c.clicked) { fprintf(stderr, "EJECT-CLICK: %s (n=%d)\n", pl->path, a->test.eject_n); afe_volume_eject(a, pl->path); }
+                a->test.eject_n++;
+                if (a->test.enabled && a->test.eject_find && !strcmp(pl->label, a->test.eject_find)) a->test.eject = c.rect;
             }
             cui_pop_id(ui);
         }

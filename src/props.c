@@ -19,7 +19,7 @@
 #define _DARWIN_C_SOURCE            /* st_birthtime、st_flags 这些 BSD 才有的字段 */
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -237,14 +237,14 @@ static void size_done(afe_job *j) {
     /* 自测的观测值：最近这一次是不是被叫停的、停在第几项、从叫停到收手隔了多久 */
     ps->dbg_stopped = r->stopped ? 1 : 0;
     ps->dbg_seen = r->seen;
-    ps->dbg_stop_ms = r->stopped && a->dbg_props_cancel_ms > 0.0 ? r->end_ms - a->dbg_props_cancel_ms : -1.0;
+    ps->dbg_stop_ms = r->stopped && a->test.props_cancel_ms > 0.0 ? r->end_ms - a->test.props_cancel_ms : -1.0;
     /* 这一趟统计用了多久、那段时间界面出了多少帧、最慢的一帧。关了面板才收手的那次不等这个：
      * 它的收尾哪一帧才被处理不一定，这几个数要的是「统计进行中」的那一段 */
-    if (mine && a->dbg_props_scan_start_ms > 0.0) {
-        a->dbg_props_scan_ms = r->end_ms - a->dbg_props_scan_start_ms;
-        a->dbg_props_scan_frames = (int)a->frames - a->dbg_props_scan_frames;
-        a->dbg_props_scan_peak_ms = AFE_MAX(a->dbg_props_scan_peak_ms, a->frame_ms_max_steady);
-        a->dbg_props_scan_start_ms = 0.0;
+    if (mine && a->test.props_scan_start_ms > 0.0) {
+        a->test.props_scan_ms = r->end_ms - a->test.props_scan_start_ms;
+        a->test.props_scan_frames = (int)a->status.frames - a->test.props_scan_frames;
+        a->test.props_scan_peak_ms = AFE_MAX(a->test.props_scan_peak_ms, a->status.frame_ms_max_steady);
+        a->test.props_scan_start_ms = 0.0;
     }
     if (mine && r->gen == ps->gen && !r->stopped && ps->size_state == AFE_SIZE_RUNNING) {
         ps->size = r->size;
@@ -265,8 +265,8 @@ void afe_props_show(afe_app *a, const char *path) {
     memset(&ps->size, 0, sizeof ps->size);
     ps->dbg_stopped = ps->dbg_seen = 0;
     ps->dbg_stop_ms = -1.0;
-    a->dbg_props_cancel_ms = 0.0;
-    a->dlg_props = true;
+    a->test.props_cancel_ms = 0.0;
+    a->dialogs.props = true;
 
     afe_props_req *r = make_req(a);
     if (!r) { ps->state = AFE_PROPS_FAILED; ps->info.err = ENOMEM; return; }
@@ -283,19 +283,19 @@ void afe_props_close(afe_app *a) {
     /* 叫停以后界面不再等它们：收尾那一下不占用空闲时的事件循环 */
     if (ps->info_job) { afe_job_cancel(ps->info_job); afe_job_unwatch(ps->info_job); ps->info_job = NULL; }
     if (ps->size_job) {
-        a->dbg_props_cancel_ms = now_ms();
+        a->test.props_cancel_ms = now_ms();
         afe_job_cancel(ps->size_job);
         afe_job_unwatch(ps->size_job);
         ps->size_job = NULL;
         ps->size_state = AFE_SIZE_NONE;
     }
     ps->gen++;                                        /* 已经在路上回来的结果是过期的 */
-    a->dlg_props = false;
+    a->dialogs.props = false;
 }
 
 void afe_props_frame(cui_ctx *ui, afe_app *a) {
     (void)ui;
-    if (a->dlg_props) return;
+    if (a->dialogs.props) return;
     /* 面板关了：叉、Esc、点外面、点「好」都一样，这一帧里正在跑的后台任务全部叫停 */
     afe_props *ps = &a->props;
     if (ps->info_job || ps->size_job) afe_props_close(a);
@@ -303,29 +303,29 @@ void afe_props_frame(cui_ctx *ui, afe_app *a) {
 
 void afe_props_size_start(afe_app *a) {
     afe_props *ps = &a->props;
-    if (!a->dlg_props || ps->state != AFE_PROPS_READY) return;
+    if (!a->dialogs.props || ps->state != AFE_PROPS_READY) return;
     if (ps->size_job) {                              /* 上一趟刚叫停、线程还在收手：不等它，它回来时自己认不是自己 */
         afe_job_cancel(ps->size_job);
         ps->size_job = NULL;
     }
     afe_props_req *r = make_req(a);
     if (!r) return;
-    r->test_delay_us = a->selftest ? a->dbg_props_delay_us : 0;
+    r->test_delay_us = a->test.enabled ? a->test.props_delay_us : 0;
     ps->size_state = AFE_SIZE_RUNNING;
     memset(&ps->size, 0, sizeof ps->size);
     ps->dbg_stopped = ps->dbg_seen = 0;
     ps->dbg_stop_ms = -1.0;
-    a->dbg_props_cancel_ms = 0.0;
-    a->dbg_props_scan_start_ms = now_ms();
-    a->dbg_props_scan_frames = (int)a->frames;
-    a->dbg_props_scan_peak_ms = a->frame_ms_max_steady;
+    a->test.props_cancel_ms = 0.0;
+    a->test.props_scan_start_ms = now_ms();
+    a->test.props_scan_frames = (int)a->status.frames;
+    a->test.props_scan_peak_ms = a->status.frame_ms_max_steady;
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "统计「%s」的大小", afe_path_last(ps->path));
     ps->size_job = afe_job_run_async(a, size_work, size_done, r, title);   /* 起不了线程就明说，不当场跑 */
     if (!ps->size_job) {
         free(r);
         ps->size_state = AFE_SIZE_NONE;
-        a->dbg_props_scan_start_ms = 0.0;
+        a->test.props_scan_start_ms = 0.0;
         afe_note(a, "系统这会儿起不了新的线程，没法统计大小。过一会儿再试", CUI_TONE_WARNING);
         return;
     }
@@ -336,7 +336,7 @@ void afe_props_size_start(afe_app *a) {
 void afe_props_size_stop(afe_app *a) {
     afe_props *ps = &a->props;
     if (!ps->size_job) return;
-    a->dbg_props_cancel_ms = now_ms();
+    a->test.props_cancel_ms = now_ms();
     afe_job_cancel(ps->size_job);
     /* 面板不关：这一趟的结果不要了，按钮变回「计算大小」。线程收手那一下还等着收（最多再看一项），
      * 收完了就不再为它唤醒 */

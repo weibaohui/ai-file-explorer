@@ -75,7 +75,7 @@ void afe_ai_settings_open(afe_app *a) {
 
 /* 「AI 设置…」这条近路：打开设置框，跳到 AI 那一栏，滚到 AI 那一段 */
 void afe_ai_settings_scroll_to(afe_app *a) {
-    a->set_tab = AFE_SET_TAB_AI;
+    a->settings.tab = AFE_SET_TAB_AI;
 }
 
 void afe_ai_settings_reveal(cui_ctx *ui, afe_app *a) {

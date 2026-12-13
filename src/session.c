@@ -16,7 +16,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -27,17 +27,17 @@ bool afe_session_restore_on(const afe_app *a) {
 }
 
 void afe_session_flush(afe_app *a) {
-    if (!a->session_dirty) return;
-    a->session_dirty = false;
+    if (!a->browser.session_dirty) return;
+    a->browser.session_dirty = false;
     if (!afe_session_restore_on(a)) return;
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return;
     fprintf(fp, "# FileExplorer 上次开着的标签页：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删\n");
-    for (int i = 0; i < a->tab_count; i++)
-        fprintf(fp, "%s|%d|%d\n", a->tabs[i].dir.path, a->tabs[i].locked ? 1 : 0, a->tabs[i].color);
-    fprintf(fp, "active %d\n", a->tab_active);
+    for (int i = 0; i < a->browser.count; i++)
+        fprintf(fp, "%s|%d|%d\n", a->browser.tabs[i].dir.path, a->browser.tabs[i].locked ? 1 : 0, a->browser.tabs[i].color);
+    fprintf(fp, "active %d\n", a->browser.active);
     afe_user_data_end(fp, file, tmp);
 }
 
@@ -48,7 +48,7 @@ bool afe_session_restore(afe_app *a) {
     if (!fp) return false;
     char line[AFE_PATH_MAX + 16];
     int active = 0;
-    while (a->tab_count < AFE_MAX_TABS && fgets(line, sizeof line, fp)) {
+    while (a->browser.count < AFE_MAX_TABS && fgets(line, sizeof line, fp)) {
         size_t n = strlen(line);
         if (n == sizeof line - 1 && line[n - 1] != '\n') {   /* 比缓冲还长的一行：整个不要 */
             int c;
@@ -66,15 +66,15 @@ bool afe_session_restore(afe_app *a) {
         *locked++ = 0;
         if (line[0] != '/') continue;                        /* 注释、空行、不是绝对路径的都跳过 */
         int c = atoi(color);
-        afe_pane *p = &a->tabs[a->tab_count];
+        afe_pane *p = &a->browser.tabs[a->browser.count];
         afe_pane_create_async(a, p, line);
         p->locked = atoi(locked) != 0;
         p->color = (uint8_t)(c >= 0 && c <= AFE_TAB_COLORS ? c : 0);
-        a->tab_count++;
+        a->browser.count++;
     }
     fclose(fp);
-    if (a->tab_count == 0) return false;
-    if (active < 0 || active >= a->tab_count) active = 0;
-    a->tab_active = active;
+    if (a->browser.count == 0) return false;
+    if (active < 0 || active >= a->browser.count) active = 0;
+    a->browser.active = active;
     return true;
 }

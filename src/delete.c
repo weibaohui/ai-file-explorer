@@ -3,7 +3,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "ops.h"
 #include "alloc.h"
 
 /* 一次彻底删除：paths 是完整路径。在后台任务里跑 */
@@ -67,12 +68,12 @@ static void delete_done(afe_job *j) {
 void afe_delete(afe_app *a) {
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
-    a->dlg_delete = true;
+    a->dialogs.delete = true;
 }
 
 void afe_delete_confirm(afe_app *a) {
     afe_pane *p = afe_active(a);
-    a->dlg_delete = false;
+    a->dialogs.delete = false;
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
     r->a = a;
@@ -89,7 +90,7 @@ void afe_delete_confirm(afe_app *a) {
     r->count = n;
     afe_selection_capture(&r->select, p);
     /* 被删的项目可能还在剪贴板里 */
-    if (a->clip.valid && !strcmp(a->clip.dir, p->dir.path)) afe_clip_clear(a);
+    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     char title[96];
     snprintf(title, sizeof title, "正在删除 %d 项", n);
     afe_job *job = afe_job_run(a, delete_work, delete_done, r, title);
@@ -105,13 +106,13 @@ void afe_quicklook_delete(afe_app *a) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
     if (!q->open || p->loading || q->resync || !q->name[0]) return;
-    a->dlg_ql_delete = true;
+    a->dialogs.ql_delete = true;
 }
 
 void afe_quicklook_delete_confirm(afe_app *a) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
-    a->dlg_ql_delete = false;
+    a->dialogs.ql_delete = false;
     if (!q->open || !q->name[0]) return;
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, q->name);
@@ -143,7 +144,7 @@ void afe_quicklook_delete_confirm(afe_app *a) {
     }
 
     /* 被删的项目可能还在剪贴板里 */
-    if (a->clip.valid && !strcmp(a->clip.dir, p->dir.path)) afe_clip_clear(a);
+    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     afe_job *job = afe_job_run(a, delete_work, delete_done, r, "正在删除 1 项");
     job->kind = AFE_JOB_DELETE;
 }

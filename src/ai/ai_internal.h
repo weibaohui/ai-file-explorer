@@ -14,6 +14,7 @@
 #define AFE_AI_INTERNAL_H
 
 #include "ai.h"
+#include "../afe.h"
 #include <pthread.h>
 #include <sys/stat.h>
 #include <sys/types.h>
@@ -252,7 +253,7 @@ typedef struct {
                                     * SKILL.md 是发给模型的 system 提示词；菜单项对「选中 ≥1」显示 */
 } afe_ai_skill;
 
-struct afe_ai {                      /* 不透明的类型在 afe.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
+struct afe_ai {                      /* 不透明的类型在 app.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
     afe_ai_result *result;         /* 面板上挂着的技能对话（output=panel；当前的一场）*/
     unsigned result_version;       /* 每份新结果有自己的滚动位置 */

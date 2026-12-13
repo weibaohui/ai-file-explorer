@@ -5,7 +5,7 @@
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
 #endif
-#include "afe.h"
+#include "app.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -77,14 +77,14 @@ static void free_views(afe_folder_view **head) {
 
 void afe_folder_views_load(afe_app *a) {
     char file[AFE_PATH_MAX];
-    if (view_file(file, sizeof file) && !read_views(&a->folder_views, file))
-        free_views(&a->folder_views);
+    if (view_file(file, sizeof file) && !read_views(&a->browser.folder_views, file))
+        free_views(&a->browser.folder_views);
 }
 
-void afe_folder_views_free(afe_app *a) { free_views(&a->folder_views); }
+void afe_folder_views_free(afe_app *a) { free_views(&a->browser.folder_views); }
 
 afe_view_mode afe_folder_view_get(const afe_app *a, const char *path) {
-    for (const afe_folder_view *v = a->folder_views; v; v = v->next)
+    for (const afe_folder_view *v = a->browser.folder_views; v; v = v->next)
         if (!strcmp(v->path, path)) return v->view;
     return AFE_VIEW_LIST;
 }
@@ -104,7 +104,7 @@ static void write_views(const char *file, const afe_folder_view *head) {
 }
 
 void afe_folder_view_save(afe_app *a, const char *path, afe_view_mode view) {
-    if (!update_view(&a->folder_views, path, view)) return;
+    if (!update_view(&a->browser.folder_views, path, view)) return;
     char file[AFE_PATH_MAX], dir[AFE_PATH_MAX], lock[AFE_PATH_MAX + 8];
     if (!view_file(file, sizeof file) || !afe_path_parent(file, dir, sizeof dir)) return;
     (void)mkdir(dir, 0755);

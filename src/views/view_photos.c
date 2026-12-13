@@ -88,7 +88,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
     }
     cui_card_end(ui);
 
-    if (a->selftest && a->dbg_photo.w == 0) a->dbg_photo = cui_get_rect(ui, cui_make_id(ui, "cell"));
+    if (a->test.enabled && a->test.photo.w == 0) a->test.photo = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
     bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked);
     if (hovered) {
@@ -103,10 +103,10 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_dim_tick(a);                            /* 尺寸没扫到的交给后台；扫到了下一帧自己重排 */
-    a->dbg_photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
+    a->test.photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
-    float target = a->photo_size;
+    float target = a->images.photo_size;
     float slot = target + AFE_PHOTO_GAP;        /* 行槽 = 行高 + 缝：纵缝和横缝严格相等 */
     int view_count = p->dir.view_count;
 

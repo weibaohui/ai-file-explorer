@@ -21,7 +21,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "native.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -111,7 +112,7 @@ static void palette_key(char key[32], int preset, bool dark) {
 void afe_theme_palette_load(afe_app *a) {
     char path[AFE_PATH_MAX];
     afe_user_data_file("AFE_PALETTE_FILE", "theme-colors.conf", path, sizeof path);
-    a->theme_colors_loaded = false;
+    a->theme.colors_loaded = false;
     FILE *fp = fopen(path, "r");
     if (!fp) {
         if (errno != ENOENT) return;
@@ -120,10 +121,10 @@ void afe_theme_palette_load(afe_app *a) {
             for (int dark = 0; dark < 2; dark++) {
                 char key[32];
                 palette_key(key, preset, dark);
-                snprintf(a->theme_colors[preset][dark], AFE_SET_VALUE_MAX, "%s", afe_settings_get(a, key));
+                snprintf(a->theme.colors[preset][dark], AFE_SET_VALUE_MAX, "%s", afe_settings_get(a, key));
             }
         }
-        a->theme_colors_loaded = true;
+        a->theme.colors_loaded = true;
         return;
     }
     char colors[AFE_THEME_PRESET_COUNT][2][AFE_SET_VALUE_MAX] = {{{0}}};
@@ -147,8 +148,8 @@ void afe_theme_palette_load(afe_app *a) {
     }
     bool read_ok = !ferror(fp);
     if (fclose(fp) == 0 && read_ok) {
-        memcpy(a->theme_colors, colors, sizeof colors);
-        a->theme_colors_loaded = true;
+        memcpy(a->theme.colors, colors, sizeof colors);
+        a->theme.colors_loaded = true;
     }
 }
 
@@ -161,7 +162,7 @@ static bool save_palette(const afe_app *a, int changed_preset, bool changed_dark
     for (int preset = 0; preset < AFE_THEME_PRESET_COUNT; preset++) {
         for (int dark = 0; dark < 2; dark++) {
             const char *entry = preset == changed_preset && dark == changed_dark
-                              ? value : a->theme_colors[preset][dark];
+                              ? value : a->theme.colors[preset][dark];
             if (!*entry) continue;
             char key[32];
             palette_key(key, preset, dark);
@@ -182,23 +183,23 @@ static bool read_color(const char *value, size_t len, int slot, uint32_t *rgb) {
 }
 
 bool afe_theme_color_is_custom(const afe_app *a, int slot) {
-    const char *value = a->theme_colors[afe_theme_preset(a)][cui_get_theme_mode(a->ui) == CUI_THEME_DARK];
+    const char *value = a->theme.colors[afe_theme_preset(a)][cui_get_theme_mode(a->ui) == CUI_THEME_DARK];
     uint32_t rgb;
     return read_color(value, strlen(value), slot, &rgb);
 }
 
 bool afe_theme_set_color(afe_app *a, int slot, const cui_color *color) {
     if (slot < 0 || slot >= COLOR_COUNT || !a->ui) return false;
-    if (!a->theme_colors_loaded) {
+    if (!a->theme.colors_loaded) {
         afe_theme_palette_load(a);
-        if (!a->theme_colors_loaded) {
+        if (!a->theme.colors_loaded) {
             afe_note(a, "无法读取原有配色，颜色未保存", CUI_TONE_WARNING);
             return false;
         }
     }
     int preset = afe_theme_preset(a);
     bool dark = cui_get_theme_mode(a->ui) == CUI_THEME_DARK;
-    char *old = a->theme_colors[preset][dark];
+    char *old = a->theme.colors[preset][dark];
     char value[COLOR_COUNT * COLOR_DIGITS + 1];
     memset(value, '-', sizeof value - 1);
     size_t old_len = strlen(old);
@@ -278,7 +279,7 @@ bool afe_theme_begin_palette(afe_app *a, cui_color base[CUI_TOKEN_COUNT]) {
     if (!ui) return false;
     int preset = afe_theme_preset(a);
     bool dark = cui_get_theme_mode(ui) == CUI_THEME_DARK;
-    const char *custom = a->theme_colors[preset][dark];
+    const char *custom = a->theme.colors[preset][dark];
     size_t len = strlen(custom);
     if (!preset && !len) return false;
     cui_theme *theme = cui_theme_get(ui);
@@ -308,7 +309,7 @@ void afe_theme_end_palette(afe_app *a, const cui_color base[CUI_TOKEN_COUNT]) {
 
 void afe_theme_apply(afe_app *a) {
     if (!a->ui || !a->ca) return;
-    a->theme_pending = false;
+    a->theme.pending = false;
     cui_set_accent(a->ui, afe_theme_accent(a));
     int mode = afe_theme_mode(a);
     cui_app_follow_system_theme(a->ca, false);      /* 选了浅色、深色要先把它关掉，不然刚设好又被系统盖回去 */
@@ -332,7 +333,7 @@ void afe_theme_set(afe_app *a, int mode) {
     if (mode < 0 || mode >= AFE_THEME_COUNT) mode = AFE_THEME_SYSTEM;
     /* 存不进去就不换：换了就和存着的不一样，设置框里标的、下次启动用的都还是原来那种 */
     if (afe_settings_set(a, "theme", mode == AFE_THEME_SYSTEM ? "" : k_modes[mode])) { /* 默认的不存 */
-        a->theme_pending = true;
+        a->theme.pending = true;
         if (a->ui) cui_request_redraw(a->ui);
     } else {
         note_full(a, "明暗");
@@ -342,7 +343,7 @@ void afe_theme_set(afe_app *a, int mode) {
 void afe_theme_set_accent(afe_app *a, cui_accent accent) {
     if ((int)accent < 0 || accent >= CUI_ACCENT_COUNT) accent = AFE_ACCENT_DEFAULT;
     if (afe_settings_set(a, "accent", accent == AFE_ACCENT_DEFAULT ? "" : cui_accent_name(accent))) {
-        a->theme_pending = true;
+        a->theme.pending = true;
         if (a->ui) cui_request_redraw(a->ui);
     } else {
         note_full(a, "主题色");
@@ -352,7 +353,7 @@ void afe_theme_set_accent(afe_app *a, cui_accent accent) {
 void afe_theme_set_preset(afe_app *a, int preset) {
     if (preset < 0 || preset >= afe_theme_preset_count() || preset == afe_theme_preset(a)) return;
     if (afe_settings_set_persistent(a, "theme_preset", k_presets[preset].key)) {
-        a->theme_pending = true;
+        a->theme.pending = true;
         if (a->ui) cui_request_redraw(a->ui);
     } else {
         afe_note(a, "未能保存外观预设", CUI_TONE_WARNING);

@@ -3,7 +3,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "../src/selftest.h"
+#include "../src/afe.h"
 #include "../src/monotonic.h"
 
 #include <stdio.h>
@@ -151,7 +151,7 @@ static void selftest_title_hits(afe_app *a) {
     bool has_lights = afe_native_lights(&lights);
     float mid = r.y + r.h * 0.5f;
     float edge = r.x + r.w - 4;
-    a->dbg_title = (afe_native_test_blank(34, r.y + r.h - 4) ? 1 : 0) |
+    a->test.title = (afe_native_test_blank(34, r.y + r.h - 4) ? 1 : 0) |
                    (afe_native_test_blank(tools.x + tools.w * 0.5f, tools.y + tools.h * 0.5f) ? 2 : 0) |
                    (afe_native_test_blank(s.x + s.w * 0.5f, s.y + s.h * 0.5f) ? 4 : 0) |
                    (afe_native_test_blank(g.x + g.w * 0.5f, g.y + g.h * 0.5f) ? 8 : 0) |
@@ -167,13 +167,13 @@ static void selftest_title_hits(afe_app *a) {
 /* 自测：右键点第 tab 个标签页，等菜单出来（第 200 帧），把鼠标挪到「跳转到收藏的文件夹」上，级联菜单就展开了 */
 static void selftest_tab_jump(cui_ctx *ui, afe_app *a, uint64_t frame, int tab) {
     if (frame == 100) {
-        cui_rect r = a->tab_rects[tab];
+        cui_rect r = a->tabbar.rects[tab];
         cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
     }
     if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
     if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
     if (frame == 200) {
-        cui_rect r = a->dbg_fav[0];
+        cui_rect r = a->test.fav[0];
         cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     }
 }
@@ -197,7 +197,7 @@ static void selftest_click_item(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_
         r = cui_get_rect(ui, cui_make_id(ui, "cell"));
         cui_pop_id(ui);
     } else {
-        r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){ 0, 0, 0, 0 };
+        r = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){ 0, 0, 0, 0 };
         r.y += (float)row * AFE_ROW_H;
     }
     if (kind == 0) { selftest_click_rect(ui, r, frame, at); return; }
@@ -210,18 +210,18 @@ static void selftest_click_item(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_
  * 选择框这就贴着色条弹出来了，要去点色块用 selftest_tab_swatch */
 static void selftest_tab_color_open(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, int tab) {
     if (frame == at) {
-        cui_rect r = a->tab_rects[tab];
+        cui_rect r = a->tabbar.rects[tab];
         cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
     }
     if (frame == at + 1) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
     if (frame == at + 2) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
-    selftest_click_rect(ui, a->dbg_tabcolor_item, frame, at + 100);
+    selftest_click_rect(ui, a->test.tabcolor_item, frame, at + 100);
 }
 
 /* 自测：第 at 帧把鼠标挪到选择框里第 swatch 块色块上（0 是"无颜色"），下一帧按下左键，再下一帧松开。
  * 色块的排法见 ui_tabs.c 的 paint_swatches */
 static void selftest_tab_swatch(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t at, int swatch) {
-    cui_rect r = a->dbg_row[3];                    /* 选择框里那一排色块上一帧的矩形 */
+    cui_rect r = a->test.row[3];                    /* 选择框里那一排色块上一帧的矩形 */
     r.x += 3 + (float)swatch * 30;
     r.y += 3;
     r.w = r.h = 22;
@@ -234,7 +234,7 @@ static void selftest_ctx_click(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t
     if (frame == at) cui_input_mouse_move(ui, on.x + on.w * 0.5f, on.y + on.h * 0.5f);
     if (frame == at + 1) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
     if (frame == at + 2) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
-    selftest_click_rect(ui, a->dbg_ctx[item], frame, at + 100);
+    selftest_click_rect(ui, a->test.ctx[item], frame, at + 100);
 }
 
 /* 自测：文件区域里一块空白处的坐标。where：
@@ -242,7 +242,7 @@ static void selftest_ctx_click(cui_ctx *ui, afe_app *a, uint64_t frame, uint64_t
  *   1 图标视图里某一排格子右边的空当（从最后一排往上，找露在外面的那一排）
  *   2 文件区域的最下面（贴着状态栏） */
 static cui_vec2 selftest_blank_point(cui_ctx *ui, afe_app *a, int where) {
-    cui_rect r = a->dbg_list;                    /* 文件区域上一帧的矩形 */
+    cui_rect r = a->test.list;                    /* 文件区域上一帧的矩形 */
     cui_vec2 m = { r.x + r.w * 0.5f, r.y + r.h - 12.0f };
     afe_pane *p = afe_active(a);
     if (where == 1 && p->grid_cols > 0) {
@@ -278,7 +278,7 @@ static void selftest_blank_right_click(cui_ctx *ui, afe_app *a, uint64_t frame, 
 
 /* 自测：打开「前往文件夹」，等对话框淡入完（第 100 帧）把 text 打进去，第 130 帧回车 */
 static void selftest_goto(cui_ctx *ui, afe_app *a, uint64_t frame, const char *text) {
-    if (frame == 5) { afe_goto_open(a); a->dump_after = 220; }
+    if (frame == 5) { afe_goto_open(a); a->test.dump_after = 220; }
     if (frame == 100) cui_input_text(ui, text);
     if (frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
     if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
@@ -292,7 +292,7 @@ static int g_watch_ms;   /* watch 场景：从写盘到被文件监听叫醒隔�
 static void dump_view(afe_app *a, uint64_t frame) {
     afe_pane *p = afe_active(a);
     printf("VIEW %d %.3f %.3f %.3f %.3f\n", p->dir.view_count, p->dir.load_ms,
-           a->frame_ms_avg, a->frame_ms_max, a->frame_ms_max_steady);
+           a->status.frame_ms_avg, a->status.frame_ms_max, a->status.frame_ms_max_steady);
     for (int r = 0; r < p->dir.view_count && r < 500; r++) {
         int i = p->dir.view[r];
         printf("%s%s\n", p->sel.flags[i] ? "* " : "", afe_entry_name(&p->dir, i));
@@ -305,37 +305,37 @@ static void dump_view(afe_app *a, uint64_t frame) {
         printf("JOB %s | %llu / %llu 字节 | %d / %d 项 | %s\n", j->title,
                (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
     }
-    for (int i = 0; i < a->bookmark_count; i++) printf("BM %s\n", a->bookmarks[i].path);
-    for (int i = 0; i < a->bookmark_count; i++) printf("BMN %d %s\n", i, a->bookmarks[i].name);   /* 自己起的名字，没起的是空的 */
+    for (int i = 0; i < a->bookmarks.count; i++) printf("BM %s\n", a->bookmarks.items[i].path);
+    for (int i = 0; i < a->bookmarks.count; i++) printf("BMN %d %s\n", i, a->bookmarks.items[i].name);   /* 自己起的名字，没起的是空的 */
     /* 收藏夹的管理窗口（bmgr* 场景）：开没开、选中的是第几个、列出来的是第几个（按顺序，空格隔开）、
      * 名字、路径两栏里的字，路径那一栏的报错，搜索框里的字，标成「不在了」的是第几个、还有几个没看过，
      * 上一帧画出来几行，AFE_SELFTEST_PICK 里还剩几个没用 */
-    printf("SET bm_open=%d\n", a->bmgr.open ? 1 : 0);
-    printf("SET bm_sel=%d\n", a->bmgr.sel);
+    printf("SET bm_open=%d\n", a->bookmarks.manager.open ? 1 : 0);
+    printf("SET bm_sel=%d\n", a->bookmarks.manager.sel);
     {
         char line[AFE_BOOKMARKS_MAX * 4];
         size_t used = 0;
         line[0] = 0;
-        for (int i = 0; i < a->bmgr.shown_n && used < sizeof line; i++)
-            used += (size_t)snprintf(line + used, sizeof line - used, "%s%d", i ? " " : "", a->bmgr.shown[i]);
+        for (int i = 0; i < a->bookmarks.manager.shown_n && used < sizeof line; i++)
+            used += (size_t)snprintf(line + used, sizeof line - used, "%s%d", i ? " " : "", a->bookmarks.manager.shown[i]);
         printf("SET bm_shown=%s\n", line);
         used = 0; line[0] = 0;
         int unknown = 0, rows = 0;
-        for (int i = 0; i < a->bookmark_count && used < sizeof line; i++) {
-            if (!((a->bmgr.checked >> i) & 1u)) unknown++;
-            else if (!((a->bmgr.exists >> i) & 1u)) used += (size_t)snprintf(line + used, sizeof line - used, "%s%d", used ? " " : "", i);
-            rows += a->bmgr.dbg_rows[i].h > 0;
+        for (int i = 0; i < a->bookmarks.count && used < sizeof line; i++) {
+            if (!((a->bookmarks.manager.checked >> i) & 1u)) unknown++;
+            else if (!((a->bookmarks.manager.exists >> i) & 1u)) used += (size_t)snprintf(line + used, sizeof line - used, "%s%d", used ? " " : "", i);
+            rows += a->bookmarks.manager.dbg_rows[i].h > 0;
         }
         printf("SET bm_gone=%s\n", line);
         printf("SET bm_unknown=%d\n", unknown);
         printf("SET bm_rows=%d\n", rows);
     }
-    printf("SET bm_name=%s\n", a->bmgr.edit_name);
-    printf("SET bm_path=%s\n", a->bmgr.edit_path);
-    printf("SET bm_err=%s\n", a->bmgr.path_err);
-    printf("SET bm_search=%s\n", a->bmgr.search);
-    printf("SET bm_picks=%d\n", a->bmgr.dbg_pick_todo);
-    printf("SET bm_checks=%d\n", a->bmgr.checks);   /* 这个进程里一共看过几回它们在不在 */
+    printf("SET bm_name=%s\n", a->bookmarks.manager.edit_name);
+    printf("SET bm_path=%s\n", a->bookmarks.manager.edit_path);
+    printf("SET bm_err=%s\n", a->bookmarks.manager.path_err);
+    printf("SET bm_search=%s\n", a->bookmarks.manager.search);
+    printf("SET bm_picks=%d\n", a->bookmarks.manager.dbg_pick_todo);
+    printf("SET bm_checks=%d\n", a->bookmarks.manager.checks);   /* 这个进程里一共看过几回它们在不在 */
     /* 每一项的权限（exec*、sortmode 场景）：视图里的顺序，一项是 名字:权限:ls -l 那一串:带不带执行位。
      * 权限是 chmod 的写法（755、644，带 setuid 这些位的四位），指向的东西读不到的替身是「—」。
      * execbadge：看得见的头一个可执行文件，它的「可执行」徽标上一帧画出来没有；
@@ -350,8 +350,8 @@ static void dump_view(afe_app *a, uint64_t frame) {
                p->dir.items[i].mode ? rwx : "-", p->dir.items[i].is_exec ? 1 : 0);
     }
     printf("\n");
-    printf("SET execbadge=%d\n", a->dbg_exec.h > 0 ? 1 : 0);
-    printf("SET cols=%u\n", a->list_cols);
+    printf("SET execbadge=%d\n", a->test.exec.h > 0 ? 1 : 0);
+    printf("SET cols=%u\n", a->test.list_cols);
     printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
     /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
      * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
@@ -366,42 +366,42 @@ static void dump_view(afe_app *a, uint64_t frame) {
         printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(afe_theme_preset(a)), bg.r, bg.g, bg.b);
     }
     printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
-    printf("SET show_perf=%d\n", a->show_perf);
+    printf("SET show_perf=%d\n", a->status.show_perf);
     printf("SET resident=%d\n", afe_resident_on(a));        /* 常驻状态栏开着没有 */
     printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
     printf("SET pane_loading=%d\n", p->loading);
     printf("SET watch=%ld\n", afe_watch_reload_count());   /* 文件监听（别的程序动文件夹）触发过几次重扫 */
-    if (a->dbg_resident.w > 0) print_rect("dbg_resident", a->dbg_resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
+    if (a->test.resident.w > 0) print_rect("dbg_resident", a->test.resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
     /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
      * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、
      * 最近 60 帧里最慢的一帧、当前文件夹所在磁盘的可用空间（没有这项信息时最后一栏是 -1）*/
-    printf("SET mempill=%d\n", a->dbg_status_pill.h > 0 ? 1 : 0);
-    printf("SET status_open=%d\n", a->status_open);
-    printf("SET mem=%lld\n", (long long)a->mem_bytes);
-    printf("SET perf=%.3f|%.3f|%.3f|%lld\n", p->dir.load_ms, a->frame_ms_avg, a->frame_ms_max,
+    printf("SET mempill=%d\n", a->test.status_pill.h > 0 ? 1 : 0);
+    printf("SET status_open=%d\n", a->status.open);
+    printf("SET mem=%lld\n", (long long)a->status.mem_bytes);
+    printf("SET perf=%.3f|%.3f|%.3f|%lld\n", p->dir.load_ms, a->status.frame_ms_avg, a->status.frame_ms_max,
            p->dir.have_space ? (long long)p->dir.free_bytes : -1LL);
     /* 本程序自己的 CPU 占用（selfres、selfbusy 场景）：百分数乘 10 取整（-10 是还没量出来） */
-    printf("SET self=%d\n", (int)(a->self_cpu < 0.0f ? -10.0f : a->self_cpu * 10.0f + 0.5f));
+    printf("SET self=%d\n", (int)(a->status.self_cpu < 0.0f ? -10.0f : a->status.self_cpu * 10.0f + 0.5f));
     const afe_conflicts *conflicts = afe_paste_conflicts(a);
-    printf("SET paste_conflicts=%d %d %d\n", a->dlg_conflict, conflicts ? conflicts->count : 0,
+    printf("SET paste_conflicts=%d %d %d\n", a->dialogs.conflict, conflicts ? conflicts->count : 0,
            conflicts ? conflicts->shown : 0);
-    printf("SET internal_clip=%d %d %s\n", a->clip.cut, a->clip.count,
-           a->clip.count ? a->clip.names[0] : "-");
-    printf("SET settings_open=%d\n", a->dlg_settings);
-    printf("SET set_tab=%d\n", a->set_tab);
-    printf("SET pick=%d\n", a->dbg_pick > 0 ? a->dbg_pick - 1 : 0);
+    printf("SET internal_clip=%d %d %s\n", a->transfers.clip.cut, a->transfers.clip.count,
+           a->transfers.clip.count ? a->transfers.clip.names[0] : "-");
+    printf("SET settings_open=%d\n", a->dialogs.settings);
+    printf("SET set_tab=%d\n", a->settings.tab);
+    printf("SET pick=%d\n", a->test.pick > 0 ? a->test.pick - 1 : 0);
     printf("SET session_restore=%d\n", afe_session_restore_on(a));
-    printf("SET tab_menu_open=%d\n", a->dbg_fg[0]);
-    printf("SET tab_pick=%d\n", a->dbg_tabcolor);   /* 给标签页挑颜色：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
+    printf("SET tab_menu_open=%d\n", a->test.fg[0]);
+    printf("SET tab_pick=%d\n", a->test.tabcolor);   /* 给标签页挑颜色：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
     /* 「前往文件夹」的对话框还开没开、里面是什么、上次回车时说了什么 */
-    printf("SET goto_open=%d\n", a->dlg_goto);
-    printf("SET goto_err=%s\n", a->goto_err);
-    printf("SET goto_text=%s\n", a->goto_text);
+    printf("SET goto_open=%d\n", a->dialogs.goto_open);
+    printf("SET goto_err=%s\n", a->dialogs.goto_err);
+    printf("SET goto_text=%s\n", a->dialogs.goto_text);
     /* 标签页右键菜单的级联菜单这一帧画出来没有（看它第一项的矩形）；bmname 是每个收藏显示的名字 */
-    printf("SET jump=%d\n", a->dbg_fav[1].h > 0);
-    for (int i = 0; i < a->bookmark_count; i++) {
+    printf("SET jump=%d\n", a->test.fav[1].h > 0);
+    for (int i = 0; i < a->bookmarks.count; i++) {
         char label[AFE_NAME_MAX + 96];
         afe_bookmark_label(a, i, label, sizeof label);
         printf("SET bmname%d=%s\n", i, label);
@@ -413,10 +413,10 @@ static void dump_view(afe_app *a, uint64_t frame) {
     for (int i = 0; i < afe_favorite_count; i++)
         if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
     printf("SET fav=%s\n", fav);
-    printf("SET blankmenu=%d\n", a->dbg_menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
+    printf("SET blankmenu=%d\n", a->test.menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
     printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图，2 缩略图 */
-    printf("SET thumb=%d %d\n", a->thumb_n, a->thumb_qn);       /* 缓存里几张、还排着几张 */
-    printf("SET thumbcell=%.0f %.0f\n", a->dbg_thumb.w, a->dbg_thumb.h);   /* 缩略图视图头一个格子的大小 */
+    printf("SET thumb=%d %d\n", a->images.count, a->images.queued);       /* 缓存里几张、还排着几张 */
+    printf("SET thumbcell=%.0f %.0f\n", a->test.thumb.w, a->test.thumb.h);   /* 缩略图视图头一个格子的大小 */
     {
         int known = 0, images = 0;
         const afe_pane *dp = p;
@@ -426,12 +426,12 @@ static void dump_view(afe_app *a, uint64_t frame) {
                 if (dp->photo_w && dp->photo_w[i]) known++;
             }
         printf("SET photo=%d %d\n", known, images);            /* 尺寸扫出来几张 / 一共有几张图片 */
-        printf("SET photocell=%.0f %.0f\n", a->dbg_photo.w, a->dbg_photo.h);   /* 照片视图头一张照片的大小 */
+        printf("SET photocell=%.0f %.0f\n", a->test.photo.w, a->test.photo.h);   /* 照片视图头一张照片的大小 */
     }
-    printf("SET key0=%d key1=%d\n", a->dbg_key[0], a->dbg_key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
-    printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter_open);
-    printf("SET sidebar=%d %.0f\n", a->sidebar_hidden, a->filearea.x);
-    printf("SET nmenu=%d\n", a->native_menu);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
+    printf("SET key0=%d key1=%d\n", a->test.key[0], a->test.key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
+    printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter.open);
+    printf("SET sidebar=%d %.0f\n", a->sidebar.hidden, a->filearea.x);
+    printf("SET nmenu=%d\n", a->menu.native);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
     /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
      * 以及那一行上几个地方按鼠标算不算空白处（titlehit 场景写进 dbg_title）*/
     {
@@ -442,24 +442,24 @@ static void dump_view(afe_app *a, uint64_t frame) {
         print_rect("ttools", a->title.tools);
         print_rect("tsearch", a->title.search);
         print_rect("tgear", a->title.gear);
-        printf("SET thits=%d\n", a->dbg_title);
+        printf("SET thits=%d\n", a->test.title);
     }
     /* 框选：上一帧看得见的行、选了几项、矩形正在不在画、矩形的形状；
      * 多选以后右键：「重命名」点没点得出对话框、在访达中显示的那条命令带了几个参数 */
     printf("SET vis=%d %d\n", p->vis_first, p->vis_last);
     printf("SET sel=%d\n", p->sel.count);
     printf("SET ctrl=%d\n", afe_native_test_ctrl_taken());        /* ⌃ 点被截下来几次（按下、松开各算一次）*/
-    printf("SET menuseen=%d\n", a->dbg_menu_seen ? 1 : 0);                     /* modclick：这中间右键菜单开过没有 */
+    printf("SET menuseen=%d\n", a->test.menu_seen ? 1 : 0);                     /* modclick：这中间右键菜单开过没有 */
     printf("SET mq=%d\n", a->mq.active ? 1 : 0);
     print_rect("mqrect", a->mq.rect);
     /* 打开方式：右键菜单里「打开方式 ›」开没开、这一帧画出来没有、列了哪些应用（OW 行，头一行是「打开」
      * 会用的那个）；OWRULE 行是设置里的规则（扩展名 应用）；设置框那一栏里的内容；
      * 自测里启动命令只记参数不真的启动：launches 是几次，args0 / args1 是头一次和最近一次的参数 */
     printf("SET owopen=%d\n", a->ow.open ? 1 : 0);
-    printf("SET owshown=%d\n", a->dbg_ow[0].rect.h > 0 ? 1 : 0);
-    printf("SET owlist=%d\n", a->dbg_ow_count);
-    printf("SET owtextedit=%d\n", a->dbg_ow_textedit ? 1 : 0);
-    for (int i = 0; i < a->dbg_ow_count && i < 12; i++) printf("OW %d %s\n", i, a->dbg_ow[i].path);
+    printf("SET owshown=%d\n", a->test.ow[0].rect.h > 0 ? 1 : 0);
+    printf("SET owlist=%d\n", a->test.ow_count);
+    printf("SET owtextedit=%d\n", a->test.ow_textedit ? 1 : 0);
+    for (int i = 0; i < a->test.ow_count && i < 12; i++) printf("OW %d %s\n", i, a->test.ow[i].path);
     for (int i = 0; i < afe_open_rule_count(a); i++) {
         char ext[40], app[AFE_PATH_MAX];
         if (afe_open_rule_at(a, i, ext, sizeof ext, app, sizeof app)) printf("OWRULE %s %s\n", ext, app);
@@ -467,18 +467,18 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET owext=%s\n", a->ow.ext);
     printf("SET owerr=%s\n", a->ow.err);
     printf("SET owsel=%d\n", a->ow.sel);
-    printf("SET owselpath=%s\n", a->dbg_ow_sel_path);
-    printf("SET owfirst=%s\n", a->dbg_ow_first_path);
+    printf("SET owselpath=%s\n", a->test.ow_sel_path);
+    printf("SET owfirst=%s\n", a->test.ow_first_path);
     printf("SET owinst=%d\n", a->ow.installed_count);
-    printf("SET launches=%d\n", a->dbg_launches);
-    printf("SET args0=%s\n", a->dbg_args[0]);
-    printf("SET args1=%s\n", a->dbg_args[1]);
-    printf("SET ctx=%d\n", (uint64_t)frame <= a->menu_open_frame + 1 ? 1 : 0);   /* 行的右键菜单此刻开没开（上一帧还画着就是开着）*/
+    printf("SET launches=%d\n", a->test.launches);
+    printf("SET args0=%s\n", a->test.args[0]);
+    printf("SET args1=%s\n", a->test.args[1]);
+    printf("SET ctx=%d\n", (uint64_t)frame <= a->menu.open_frame + 1 ? 1 : 0);   /* 行的右键菜单此刻开没开（上一帧还画着就是开着）*/
     /* 属性面板（prop* 场景）：开没开、说的是哪个文件夹；基本信息（读到没有|权限位|所有者|群组|直接包含几项|
      * 隐藏|锁着|创建时间|修改时间|读不了时的 errno|是不是替身|替身指向哪里）；大小（状态|字节|磁盘占用|文件数|文件夹数|没读到的|
      * 最近这一次是不是被叫停的|它看了几项）；量的几个数（这一趟统计用了多久|期间界面出了多少帧|最慢的一帧|
      * 从叫停到工作线程收手隔了多久）*/
-    printf("SET props=%d\n", a->dlg_props);
+    printf("SET props=%d\n", a->dialogs.props);
     printf("SET prop_path=%s\n", a->props.path);
     printf("SET prop_info=%d|%o|%s|%s|%d|%d|%d|%lld|%lld|%d|%d|%s|%llu|%d\n", a->props.state, (unsigned)(a->props.info.mode & 07777),
            a->props.info.owner, a->props.info.group, a->props.info.direct, a->props.info.hidden ? 1 : 0,
@@ -488,27 +488,27 @@ static void dump_view(afe_app *a, uint64_t frame) {
     printf("SET prop_size=%d|%llu|%llu|%d|%d|%d|%d|%d\n", a->props.size_state,
            (unsigned long long)a->props.size.bytes, (unsigned long long)a->props.size.disk, a->props.size.files,
            a->props.size.dirs, a->props.size.unreadable, a->props.dbg_stopped, a->props.dbg_seen);
-    printf("SET prop_meas=%.0f|%d|%.3f|%.1f\n", a->dbg_props_scan_ms, a->dbg_props_scan_frames,
-           a->dbg_props_scan_peak_ms, a->props.dbg_stop_ms);
-    printf("SET rename_open=%d\n", a->dlg_rename);
-    printf("SET ql_delete_open=%d\n", a->dlg_ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
-    printf("SET dbg_eject_n=%d\n", a->dbg_eject_n);       /* 侧栏里有几个「推出」按钮（本地磁盘不算） */
-    printf("SET reveal=%d\n", a->dbg_argv);
+    printf("SET prop_meas=%.0f|%d|%.3f|%.1f\n", a->test.props_scan_ms, a->test.props_scan_frames,
+           a->test.props_scan_peak_ms, a->props.dbg_stop_ms);
+    printf("SET rename_open=%d\n", a->dialogs.rename);
+    printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
+    printf("SET dbg_eject_n=%d\n", a->test.eject_n);       /* 侧栏里有几个「推出」按钮（本地磁盘不算） */
+    printf("SET reveal=%d\n", a->test.argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
     printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
-           a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->dbg_q,
+           a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->test.q,
            (int)(a->ql.zoom * 1000.0f));
     /* TAB <序号> <是不是开着的 0/1> <锁没锁 0/1> <颜色序号> <文件夹> */
-    for (int i = 0; i < a->tab_count; i++)
-        printf("TAB %d %d %d %d %s\n", i, i == a->tab_active, a->tabs[i].locked, a->tabs[i].color,
-               a->tabs[i].dir.path);
+    for (int i = 0; i < a->browser.count; i++)
+        printf("TAB %d %d %d %d %s\n", i, i == a->browser.active, a->browser.tabs[i].locked, a->browser.tabs[i].color,
+               a->browser.tabs[i].dir.path);
     /* <序号> <名字> <bundle id> <装没装> <命令里带着自己的 bundle id> */
     for (int i = 0; i < afe_terminal_count; i++)
         printf("TERM %d %s %s %d %d\n", i, afe_terminals[i].label, afe_terminals[i].bundle,
-               (a->term_found & (1u << i)) != 0,
+               (a->terminal.found & (1u << i)) != 0,
                strstr(afe_terminals[i].command, afe_terminals[i].bundle) != NULL);
-    if (a->note[0]) printf("NOTE %s\n", a->note);
+    if (a->notice.text[0]) printf("NOTE %s\n", a->notice.text);
 #ifdef AFE_ENABLE_AI
     afe_ai_dump(a);                /* SET ai… 和 AIOP 行（密钥只说有没有、多长，不打印本身）*/
 #endif
@@ -579,7 +579,7 @@ static void selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
             if (!plus) break;
             s = plus + 1;
         }
-        a->dump_after = 1000000;                  /* 什么时候打由这里定（转储另外还要等没有要盯的后台任务）*/
+        a->test.dump_after = 1000000;                  /* 什么时候打由这里定（转储另外还要等没有要盯的后台任务）*/
         afe_ai_test_delay_ms = atoi(getenv("AFE_TEST_AI_EXEC_DELAY") ? getenv("AFE_TEST_AI_EXEC_DELAY") : "0");
         if (settings) {                             /* 同右键菜单里的「AI 设置…」：打开设置框，滚到 AI 那一栏 */
             afe_settings_open(a);
@@ -587,8 +587,8 @@ static void selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
         }
     }
     /* 设置框是淡入的，AI 那一栏还要滚一下：按时间等它稳下来（帧来得快慢不等，不能按帧数等）再动设置框里的东西 */
-    if (a->dlg_settings) { if (!t_dialog) t_dialog = afe_now_ms(); } else t_dialog = 0;
-    bool settled = a->dlg_settings && afe_now_ms() - t_dialog >= 1000.0;
+    if (a->dialogs.settings) { if (!t_dialog) t_dialog = afe_now_ms(); } else t_dialog = 0;
+    bool settled = a->dialogs.settings && afe_now_ms() - t_dialog >= 1000.0;
     /* 只在沙盒里动文件：当前文件夹得是调用方给的那个，或者它里面的文件夹（go 这一步会切到子文件夹去）*/
     const char *active = afe_active(a)->dir.path;
     size_t inlen = in ? strlen(in) : 0;
@@ -600,11 +600,11 @@ static void selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
     bool result = state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
 
     if (idx >= nsteps) {
-        if (!armed) { armed = 1; a->dump_after = (int)frame + 30; }
+        if (!armed) { armed = 1; a->test.dump_after = (int)frame + 30; }
         /* 自己约着下一帧（同属性那几个场景，见 wakeprops 前面的说明）*/
         cui_request_wakeup(ui, 0.01f);
         /* 自测只看转储、不看画面的那些场景（AFE_AI_EARLY）：转储打完就走，不用等到截图的那一帧 */
-        if (getenv("AFE_AI_EARLY") && a->dumped) {
+        if (getenv("AFE_AI_EARLY") && a->test.dumped) {
             if (!quit_at) quit_at = frame + 3;
             if (frame >= quit_at) cui_app_quit(NULL);
         }
@@ -676,14 +676,14 @@ static void selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
 
     if (!strcmp(st, "menu") || !strcmp(st, "menuset")) {   /* 右键第一行 → 停到「AI 智能操作」→ 点级联菜单里的一项 */
         if (frame == at) {
-            cui_rect row = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){ 0, 0, 0, 0 };
+            cui_rect row = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){ 0, 0, 0, 0 };
             afe_pane *p = afe_active(a);                  /* 只选中了一项：在它上面右键（右键点到别的行上，选中的就换成那一行了）*/
             int only = -1, nsel = 0;
             for (int r = 0; p && r < p->dir.view_count; r++) {
                 int i = p->dir.view[r];
                 if (i >= 0 && i < p->dir.count && p->sel.flags && p->sel.flags[i]) { only = r; nsel++; }
             }
-            if (nsel == 1 && only > 0 && a->dbg_row_count > 0) row.y += (float)only * AFE_ROW_H;   /* 样本都不满一屏，没滚动过 */
+            if (nsel == 1 && only > 0 && a->test.row_count > 0) row.y += (float)only * AFE_ROW_H;   /* 样本都不满一屏，没滚动过 */
             cui_input_mouse_move(ui, row.x + row.w * 0.5f, row.y + row.h * 0.5f);
         }
         if (frame == at + 1) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
@@ -813,7 +813,7 @@ static void selftest_bmgr(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
     static char steps[16][160];
     static int nsteps, idx, armed;
     static uint64_t at;             /* 当前这一步从哪一帧开始 */
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     if (frame == 5) {
         nsteps = idx = armed = 0;
         at = 60;
@@ -829,20 +829,20 @@ static void selftest_bmgr(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             s = plus + 1;
         }
         if (!nsteps) { snprintf(steps[0], sizeof steps[0], "open"); nsteps = 1; }   /* 光一个 bmgr：打开看一眼 */
-        a->dump_after = 1000000;                 /* 什么时候打由这里定（转储另外还要等没有要盯的后台任务）*/
+        a->test.dump_after = 1000000;                 /* 什么时候打由这里定（转储另外还要等没有要盯的后台任务）*/
     }
     /* 全程自己约着下一帧（同属性那几个场景，见 wakeprops 前面的说明）*/
     cui_request_wakeup(ui, 0.02f);
     bool here = in && *in && !strcmp(afe_active(a)->dir.path, in);
     if (idx >= nsteps || !here) {
-        if (!armed) { armed = 1; a->dump_after = (int)frame + 30; }
+        if (!armed) { armed = 1; a->test.dump_after = (int)frame + 30; }
         return;
     }
     const char *st = steps[idx];
     uint64_t t = at;
     if (!strcmp(st, "tabmenu")) {                /* 右键菜单和级联菜单要从一开头就等着它们出来 */
         selftest_tab_jump(ui, a, frame, 0);
-        selftest_click_rect(ui, a->dbg_fav[3], frame, 260);
+        selftest_click_rect(ui, a->test.fav[3], frame, 260);
         if (frame >= 290) { idx++; at = 290; }
         return;
     }
@@ -898,7 +898,7 @@ static void selftest_bmgr(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
 
 void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame) {
     if (!what) return;
-    a->selftest = true;
+    a->test.enabled = true;
     const char *arg = getenv("AFE_SELFTEST_ARG");    /* 第二个文件夹：粘贴、移动的目标 */
     if (!arg) arg = afe_active(a)->dir.path;
     /* 会动文件的场景只在当前目录确实是调用方指定的沙盒时才跑（AFE_SELFTEST_IN 是起始文件夹）：
@@ -917,11 +917,11 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     bool dump_now = false;
     if (getenv("AFE_DUMP_VIEW")) {
         if (getenv("AFE_DUMP_FRAME")) dump_now = (long)frame == atol(getenv("AFE_DUMP_FRAME"));
-        else if (frame >= 40 && (long)frame >= a->dump_after && !a->dumped && !afe_jobs_waiting(a)) { dump_now = true; a->dumped = true; }
+        else if (frame >= 40 && (long)frame >= a->test.dump_after && !a->test.dumped && !afe_jobs_waiting(a)) { dump_now = true; a->test.dumped = true; }
     }
     if (dump_now) dump_view(a, frame);
-    cui_rect r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){0, 0, 0, 0};
-    cui_rect r1 = a->dbg_row_count > 1 ? a->dbg_row[1] : r;
+    cui_rect r = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){0, 0, 0, 0};
+    cui_rect r1 = a->test.row_count > 1 ? a->test.row[1] : r;
     float cx = r.x + r.w * 0.5f, cy = r.y + r.h * 0.5f;
     float cx1 = r1.x + r1.w * 0.5f, cy1 = r1.y + r1.h * 0.5f;
 
@@ -948,7 +948,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "tabs")) {
         if (frame == 5) afe_new_tab(a);
     } else if (!strcmp(what, "shortcuts")) {
-        if (frame == 5) a->dlg_shortcuts = true;
+        if (frame == 5) a->dialogs.shortcuts = true;
     } else if (!strcmp(what, "sort")) {
         if (frame == 5) afe_sort_click(a, AFE_SORT_MTIME);
     } else if (!strcmp(what, "sortmode") || !strcmp(what, "sortmodedesc")) {
@@ -960,8 +960,8 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
     } else if (!strcmp(what, "execclick") || !strcmp(what, "execclickgrid")) {
         /* 点在「可执行」徽标上：和点在这一行（格子）别处一样，是选中这一项，徽标不吃掉这一下 */
-        if (frame == 5) { a->dump_after = 160; if (!strcmp(what, "execclickgrid")) afe_set_view(a, AFE_VIEW_GRID); }
-        selftest_click_rect(ui, a->dbg_exec, frame, 100);
+        if (frame == 5) { a->test.dump_after = 160; if (!strcmp(what, "execclickgrid")) afe_set_view(a, AFE_VIEW_GRID); }
+        selftest_click_rect(ui, a->test.exec, frame, 100);
     } else if (!strcmp(what, "empty")) {
         if (frame == 5) afe_set_query(a, "zzz-no-such-file");
     }
@@ -972,9 +972,9 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 6) afe_set_view(a, AFE_VIEW_GRID);
     } else if (!strcmp(what, "loadswitch")) {
         /* 模拟恢复标签页后立即切换路径。故意在同一帧发起两次读取，旧结果只能稍后返回。 */
-        if (in_src && frame == 5 && a->tab_count < AFE_MAX_TABS) {
-            int idx = a->tab_count++;
-            afe_pane_create_async(a, &a->tabs[idx], in);
+        if (in_src && frame == 5 && a->browser.count < AFE_MAX_TABS) {
+            int idx = a->browser.count++;
+            afe_pane_create_async(a, &a->browser.tabs[idx], in);
             afe_switch_tab(a, idx);
             afe_go(a, arg, true);
         }
@@ -997,7 +997,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "keepboth")) {
         if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
         if (in_src && frame == 10) afe_paste(a);
-        if (frame >= 14 && a->dlg_conflict) afe_paste_resolve(a, AFE_CONFLICT_KEEP_BOTH);
+        if (frame >= 14 && a->dialogs.conflict) afe_paste_resolve(a, AFE_CONFLICT_KEEP_BOTH);
     } else if (!strcmp(what, "xferreplace")) {
         if (in_src && frame == 5) {
             afe_select_by_name(a, "a.txt");
@@ -1006,7 +1006,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             afe_clip_copy(a, false);
         }
         if (in_src && frame == 8) afe_go(a, arg, true);
-        if (in_dst && a->dlg_conflict) {
+        if (in_dst && a->dialogs.conflict) {
             /* 同名列表生成后，另一个程序新建了 b.txt。 */
             char path[AFE_PATH_MAX];
             afe_path_join(path, sizeof path, arg, "b.txt");
@@ -1029,7 +1029,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 afe_go(a, in, true);
             }
         }
-        if (in_dst && a->dlg_conflict)
+        if (in_dst && a->dialogs.conflict)
             afe_paste_resolve(a, !strcmp(what, "xferskip") ? AFE_CONFLICT_SKIP : AFE_CONFLICT_ASK);
     } else if (!strcmp(what, "duplicate")) {
         if (in_src && frame == 5) { afe_select_by_name(a, "报告.pdf"); afe_duplicate(a); }
@@ -1102,15 +1102,15 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         } else if (what[6] >= '0' && what[6] <= '6') {
             seq[n++] = what[6] - '0';
         }
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 100 + (uint64_t)n * (what[6] == 'f' ? 3 : 40) + 60; }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 100 + (uint64_t)n * (what[6] == 'f' ? 3 : 40) + 60; }
         for (int i = 0; i < n; i++)
-            selftest_click_rect(ui, a->dbg_set_tab[seq[i]], frame, 100 + (uint64_t)i * (what[6] == 'f' ? 3 : 40));
+            selftest_click_rect(ui, a->test.set_tab[seq[i]], frame, 100 + (uint64_t)i * (what[6] == 'f' ? 3 : 40));
     } else if (!strncmp(what, "settabr", 7) && what[7] >= '0' && what[7] <= '6') {   /* 临时调试：走真的 AppKit 事件队列点第 k 项 */
         int k = what[7] - '0';
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 170; }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 170; }
         if (frame == 20) afe_native_test_show_transparent();
         if (frame == 100 || frame == 103) {
-            cui_rect r = a->dbg_set_tab[k];
+            cui_rect r = a->test.set_tab[k];
             afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h * 0.5f, frame == 100, false);
         }
     } else if (!strcmp(what, "termscan")) {      /* 装了哪些终端 */
@@ -1118,10 +1118,10 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "setpick")) {       /* 在设置框里点一个第三方终端的单选项。
                                                  * 截图模式头几十帧跑得飞快，对话框那时还在淡入，
                                                  * 所以等到第 100 帧再点，转储也要等点击之后 */
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
-        selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_TERMINAL], frame, 60);
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_TERMINAL], frame, 60);
         if (frame == 100) {
-            cui_rect r = a->dbg_row[2];
+            cui_rect r = a->test.row[2];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -1134,42 +1134,42 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "setperf")) {
         if (frame == 5) afe_set_show_perf(a, false);
     } else if (!strcmp(what, "statusclick")) {     /* 点状态栏右下角的内存占用量：弹出「运行状态」 */
-        if (frame == 5) a->dump_after = 160;        /* 转储要等点击以后（小窗淡入完的那一帧再看截图）*/
+        if (frame == 5) a->test.dump_after = 160;        /* 转储要等点击以后（小窗淡入完的那一帧再看截图）*/
         if (frame == 100) {                         /* 照上一帧记下的矩形去点 */
-            cui_rect r = a->dbg_status_pill;
+            cui_rect r = a->test.status_pill;
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     } else if (!strcmp(what, "statusesc")) {       /* 选着一项，开着「运行状态」按 Esc：只收起小窗，选中的不取消 */
-        if (frame == 5) a->dump_after = 200;
+        if (frame == 5) a->test.dump_after = 200;
         selftest_click_item(ui, a, frame, 20, 1, false, 0);   /* 第二行是 a.txt（第一行是文件夹 sub）*/
-        if (frame == 60) a->status_open = true;
+        if (frame == 60) a->status.open = true;
         if (frame == 150) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
         if (frame == 151) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
     } else if (!strcmp(what, "selfres")) {      /* 「运行状态」小窗里的 CPU 占用：真的点开（同 statusclick），等读数量满一个整秒再打
                                                  * （量的是小窗淡入完了以后那一个整秒，没量出来之前是「—」）。内存占用量可能在设置里关过，先打开 */
         static double t0;                       /* 点开是哪一刻。按时间等，不看帧号：空闲的时候一帧多快看机器 */
-        if (frame == 5) { afe_set_show_perf(a, true); a->dump_after = 100000; }
+        if (frame == 5) { afe_set_show_perf(a, true); a->test.dump_after = 100000; }
         if (frame == 100) {                     /* 照上一帧记下的矩形去点 */
-            cui_rect r = a->dbg_status_pill;
+            cui_rect r = a->test.status_pill;
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
         if (frame == 103) t0 = afe_now_ms();
-        if (frame > 103 && afe_now_ms() - t0 >= 1700.0) a->dump_after = (int)frame;   /* 小窗淡入半秒、再量一个整秒 */
+        if (frame > 103 && afe_now_ms() - t0 >= 1700.0) a->test.dump_after = (int)frame;   /* 小窗淡入半秒、再量一个整秒 */
     } else if (!strcmp(what, "selfbusy")) {     /* 同上，但小窗是直接打开的，并且从第 6 帧起每帧故意空转 25 毫秒：CPU 的读数该明显上去 */
-        if (frame == 5) { afe_set_show_perf(a, true); a->dump_after = 75; a->status_open = true; }
+        if (frame == 5) { afe_set_show_perf(a, true); a->test.dump_after = 75; a->status.open = true; }
         if (frame >= 6) {
             double t = afe_now_ms();
             while (afe_now_ms() - t < 25.0) { }
         }
     } else if (!strcmp(what, "setplace")) {         /* 在设置框里点「下载」的勾选框：从侧栏去掉；再点一下又回来 */
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
-        selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_SIDEBAR], frame, 60);
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_SIDEBAR], frame, 60);
         if (frame == 100) {
-            cui_rect r = a->dbg_row[5];
+            cui_rect r = a->test.row[5];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -1183,9 +1183,9 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "placesall")) {      /* 个人收藏全关掉：连「个人收藏」这个标题也不显示（截图）*/
         if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
     } else if (!strcmp(what, "setsessionclick")) {   /* 在设置框里点掉"启动时恢复上次的标签页"（同 setpick，要等淡入结束）*/
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 110; }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
         if (frame == 100) {
-            cui_rect r = a->dbg_row[4];
+            cui_rect r = a->test.row[4];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -1220,9 +1220,9 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "termmissing")) {   /* 选中的终端已经不在了：挑一个这台机器上没装的 */
         static bool done;
         if (in_src && frame == 5) afe_terminal_scan(a);
-        if (in_src && frame > 5 && frame < 80 && !done && !a->term_scanning) {
+        if (in_src && frame > 5 && frame < 80 && !done && !a->terminal.scanning) {
             for (int i = 0; i < afe_terminal_count; i++) {
-                if (a->term_found & (1u << i)) continue;
+                if (a->terminal.found & (1u << i)) continue;
                 afe_settings_set(a, "terminal", afe_terminals[i].command);
                 afe_terminal_open(a, in);
                 break;
@@ -1242,35 +1242,35 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
             afe_tab_insert(a, arg, 2);
             afe_tab_insert(a, sub, 1);           /* 现在开着的是它 */
-            a->tabs[0].locked = true;            /* 直接改，不要提示条 */
-            a->tabs[0].color = 4;
-            a->tabs[1].color = 1;
-            a->tabs[2].color = 6;
+            a->browser.tabs[0].locked = true;            /* 直接改，不要提示条 */
+            a->browser.tabs[0].color = 4;
+            a->browser.tabs[1].color = 1;
+            a->browser.tabs[2].color = 6;
         }
     } else if (!strcmp(what, "tabmenu")) {       /* 右键点第一个标签页，再点菜单里的"关闭其他标签页" */
         if (frame == 5 || frame == 6) afe_new_tab(a);
-        if (frame == 5) a->dump_after = 230;
+        if (frame == 5) a->test.dump_after = 230;
         if (frame == 100) {
-            cui_rect r = a->tab_rects[0];
+            cui_rect r = a->tabbar.rects[0];
             cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
         if (frame == 200) {
-            cui_rect r = a->dbg_row[3];          /* 菜单项"关闭其他标签页"上一帧的矩形 */
+            cui_rect r = a->test.row[3];          /* 菜单项"关闭其他标签页"上一帧的矩形 */
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 201) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 202) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     } else if (!strcmp(what, "tablock")) {       /* 锁定的标签页里打开文件夹：另开一个标签页 */
-        if (frame == 5) a->tabs[0].locked = true;
+        if (frame == 5) a->browser.tabs[0].locked = true;
         if (frame == 8) {
             char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
             afe_go(a, sub, true);
         }
         if (frame == 14) afe_up(a);              /* 新开的那个没锁：它自己回上一级，不再多开 */
-        if (frame == 20) a->tabs[0].locked = false;
+        if (frame == 20) a->browser.tabs[0].locked = false;
         if (frame == 24) afe_switch_tab(a, 0);
         if (frame == 28) {                       /* 解除锁定以后，它自己进去 */
             char sub[AFE_PATH_MAX];
@@ -1284,7 +1284,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             const char *h = getenv("HOME");
             snprintf(home, sizeof home, "%s", h ? h : "/");
             afe_tab_insert(a, arg, 1);           /* [SRC, DST*] */
-            a->tabs[1].locked = true;
+            a->browser.tabs[1].locked = true;
             afe_tab_insert(a, home, 2);          /* [SRC, DST(锁), home*] */
             afe_tab_insert(a, sub, 3);           /* [SRC, DST(锁), home, sub*] */
         }
@@ -1301,74 +1301,74 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             afe_move_tab(a, 2, 0);
         }
     } else if (!strcmp(what, "tabcolor")) {      /* 给标签页选颜色，走真的路径：右键 → 「颜色…」→ 点色块。两个标签页各来一次 */
-        if (frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 660; }   /* [SRC, DST*] */
+        if (frame == 5) { afe_tab_insert(a, arg, 1); a->test.dump_after = 660; }   /* [SRC, DST*] */
         selftest_tab_color_open(ui, a, frame, 100, 0);
         selftest_tab_swatch(ui, a, frame, 300, 5);
         selftest_tab_color_open(ui, a, frame, 400, 1);
         selftest_tab_swatch(ui, a, frame, 600, 2);
     } else if (!strcmp(what, "tabpick")) {       /* 选择框开着的样子（截图）*/
-        if (frame == 5) { afe_set_tab_color(a, 0, 3); a->dump_after = 270; }
+        if (frame == 5) { afe_set_tab_color(a, 0, 3); a->test.dump_after = 270; }
         selftest_tab_color_open(ui, a, frame, 100, 0);
     } else if (!strcmp(what, "tabcoloresc")) {   /* 选择框开着的时候按 Esc：收起来，颜色不动 */
-        if (frame == 5) { afe_set_tab_color(a, 0, 4); a->dump_after = 320; }
+        if (frame == 5) { afe_set_tab_color(a, 0, 4); a->test.dump_after = 320; }
         selftest_tab_color_open(ui, a, frame, 100, 0);
         if (frame == 260 || frame == 261) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 260, 0);
     } else if (!strcmp(what, "tabcolornone")) {  /* 点第一块（无颜色）：把原来涂的颜色擦掉 */
-        if (frame == 5) { afe_set_tab_color(a, 0, 4); a->dump_after = 360; }
+        if (frame == 5) { afe_set_tab_color(a, 0, 4); a->test.dump_after = 360; }
         selftest_tab_color_open(ui, a, frame, 100, 0);
         selftest_tab_swatch(ui, a, frame, 300, 0);
     } else if (!strcmp(what, "tabcolormove")) {  /* 挑到一半前面插进来一个标签页：颜色还涂在原来那个标签页上 */
-        if (frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 460; }   /* [SRC, DST*]：给第二个挑 */
+        if (frame == 5) { afe_tab_insert(a, arg, 1); a->test.dump_after = 460; }   /* [SRC, DST*]：给第二个挑 */
         selftest_tab_color_open(ui, a, frame, 100, 1);
         if (frame == 300) {
             char sub[AFE_PATH_MAX];
-            snprintf(sub, sizeof sub, "%s/sub", a->tabs[0].dir.path);
+            snprintf(sub, sizeof sub, "%s/sub", a->browser.tabs[0].dir.path);
             afe_tab_insert(a, sub, 0);                      /* [sub*, SRC, DST]：它挪到了第三个 */
         }
         selftest_tab_swatch(ui, a, frame, 400, 2);
     } else if (!strcmp(what, "tabcolorclose")) { /* 挑到一半那个标签页关掉了：选择框收起来，谁也不涂 */
-        if (frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 360; }   /* [SRC, DST*] */
+        if (frame == 5) { afe_tab_insert(a, arg, 1); a->test.dump_after = 360; }   /* [SRC, DST*] */
         selftest_tab_color_open(ui, a, frame, 100, 1);
         if (frame == 300) afe_close_tab(a, 1);
     } else if (!strcmp(what, "tabdrop") || !strcmp(what, "tabdropend") || !strcmp(what, "tabdropfile")) {
         /* 把列表第一行（sub 文件夹，tabdropfile 是 a.txt）拖到标签栏上 */
         bool onto_tab = !strcmp(what, "tabdrop"), file = !strcmp(what, "tabdropfile");
-        if (frame == 5) { afe_new_tab(a); a->dump_after = 230; }   /* [SRC, home*] */
+        if (frame == 5) { afe_new_tab(a); a->test.dump_after = 230; }   /* [SRC, home*] */
         if (frame == 6) afe_switch_tab(a, 0);
         if (frame == 100) {
-            cui_rect r = a->dbg_row[file];     /* 第一行是 sub，第二行是 a.txt */
+            cui_rect r = a->test.row[file];     /* 第一行是 sub，第二行是 a.txt */
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 102) {
             if (onto_tab) {
-                cui_rect r = a->tab_rects[0];    /* 压在第一个标签页上：开在它右边 */
+                cui_rect r = a->tabbar.rects[0];    /* 压在第一个标签页上：开在它右边 */
                 cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
             } else {                             /* 标签栏右边的空白处：开在最后 */
-                cui_rect s = a->tab_strip;
+                cui_rect s = a->tabbar.strip;
                 cui_input_mouse_move(ui, s.x + s.w - 60, s.y - 16);
             }
         }
         if (frame == 106) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     } else if (!strcmp(what, "tabfinderdrop")) { /* 访达拖一个文件夹进来，落在第一个标签页上 */
-        if (frame == 5) { afe_new_tab(a); a->dump_after = 230; }   /* [SRC, home*] */
+        if (frame == 5) { afe_new_tab(a); a->test.dump_after = 230; }   /* [SRC, home*] */
         if (frame == 60) {
             static char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", in);   /* in 是起始文件夹（第一个标签页）；现在开着的是后加的那个 */
             const char *paths[1] = { sub };
-            cui_rect r = a->tab_rects[0];
+            cui_rect r = a->tabbar.rects[0];
             cui_input_file_drop(ui, paths, 1, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
         }
     } else if (!strcmp(what, "tabdropmid")) {    /* 拖着文件夹悬在标签栏上（截图浮层）*/
         if (frame == 5) afe_new_tab(a);
         if (frame == 6) afe_switch_tab(a, 0);
         if (frame == 100) {
-            cui_rect r = a->dbg_row[0];
+            cui_rect r = a->test.row[0];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 102) {
-            cui_rect r = a->tab_rects[0];
+            cui_rect r = a->tabbar.rects[0];
             cui_input_mouse_move(ui, r.x + r.w * 0.4f, r.y + r.h * 0.5f);
         }
     }
@@ -1381,7 +1381,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             afe_bookmarks_add(a, sub);
             afe_bookmarks_add(a, arg);
             afe_bookmarks_save(a);
-            a->dump_after = 260;
+            a->test.dump_after = 260;
         }
         if (frame == 200) afe_native_menu_click("收藏夹", "sub");   /* 点收藏夹里的第一项 */
     } else if (!strcmp(what, "favkey")) {         /* ⌘B：收藏，再按一次取消；侧栏里本来就有的收藏不了 */
@@ -1401,7 +1401,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             afe_go(a, home ? home : "/", true);
         }
         if (armed && frame == 110) afe_go(a, in, true);
-        if (frame == 5) a->dump_after = 150;
+        if (frame == 5) a->test.dump_after = 150;
     } else if (!strcmp(what, "favopen") || !strcmp(what, "favjump") || !strcmp(what, "favclose") ||
                !strcmp(what, "favstay") || !strcmp(what, "favempty") || !strcmp(what, "favjumplock")) {
         /* 标签页的右键菜单 → 鼠标停在「跳转到收藏的文件夹」上，级联菜单就展开了。
@@ -1416,16 +1416,16 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 afe_bookmarks_save(a);
             }
             afe_new_tab(a);
-            a->tabs[0].locked = !strcmp(what, "favjumplock");
-            a->dump_after = 330;
+            a->browser.tabs[0].locked = !strcmp(what, "favjumplock");
+            a->test.dump_after = 330;
         }
         selftest_tab_jump(ui, a, frame, 0);
         if (!strcmp(what, "favjump") || !strcmp(what, "favjumplock"))
-            selftest_click_rect(ui, a->dbg_fav[1], frame, 260);                             /* 级联菜单的第一项 */
-        if (!strcmp(what, "favstay")) selftest_click_rect(ui, a->dbg_fav[0], frame, 260);   /* 「跳转到」这一项本身 */
-        if (!strcmp(what, "favempty")) selftest_click_rect(ui, a->dbg_fav[2], frame, 260);  /* 「收藏这个文件夹」 */
+            selftest_click_rect(ui, a->test.fav[1], frame, 260);                             /* 级联菜单的第一项 */
+        if (!strcmp(what, "favstay")) selftest_click_rect(ui, a->test.fav[0], frame, 260);   /* 「跳转到」这一项本身 */
+        if (!strcmp(what, "favempty")) selftest_click_rect(ui, a->test.fav[2], frame, 260);  /* 「收藏这个文件夹」 */
         if (!strcmp(what, "favclose") && frame == 260) {                                    /* 挪到别的菜单项上 */
-            cui_rect r = a->dbg_row[3];
+            cui_rect r = a->test.row[3];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
     } else if (!strcmp(what, "favmany")) {        /* 收藏得多了，级联菜单里要滚动：滚到底，点最后一项 */
@@ -1439,15 +1439,15 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             }
             afe_bookmarks_save(a);
             afe_new_tab(a);
-            a->dump_after = 360;
+            a->test.dump_after = 360;
         }
         selftest_tab_jump(ui, a, frame, 0);
         if (frame == 240) {                                /* 鼠标挪进级联菜单（停在第一项上）*/
-            cui_rect r = a->dbg_fav[1];
+            cui_rect r = a->test.fav[1];
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 260) cui_input_scroll(ui, 0, -40);     /* 滚到底 */
-        selftest_click_rect(ui, a->dbg_fav[2], frame, 300); /* 最后一项 */
+        selftest_click_rect(ui, a->test.fav[2], frame, 300); /* 最后一项 */
     } else if (!strcmp(what, "favedge")) {        /* 标签页开到右边了：右键菜单贴着窗口右缘，级联菜单改往左展开（截图）*/
         if (in_src && frame == 5) {
             char sub[AFE_PATH_MAX];
@@ -1461,11 +1461,11 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 snprintf(p, sizeof p, "%s/f%02d", dir, i);
                 if (afe_op_is_dir(p)) afe_tab_insert(a, p, -1);
             }
-            a->dump_after = 330;
+            a->test.dump_after = 330;
         }
-        selftest_tab_jump(ui, a, frame, a->tab_count - 1);
+        selftest_tab_jump(ui, a, frame, a->browser.count - 1);
     } else if (!strcmp(what, "favmenutoggle")) {  /* 系统菜单栏「收藏夹」里的「收藏当前文件夹」，点两次 */
-        if (frame == 5) a->dump_after = 440;
+        if (frame == 5) a->test.dump_after = 440;
         if (frame == 200) afe_native_menu_click("收藏夹", "收藏当前文件夹");
         if (frame == 380) afe_native_menu_click("收藏夹", "取消收藏当前文件夹");
     } else if (!strcmp(what, "favlabels")) {      /* 两个同名的收藏：名字里带上上一级才分得清 */
@@ -1506,7 +1506,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             for (int i = 0; i < AFE_MAX_TABS - 1; i++) afe_tab_insert(a, arg, -1);   /* 把标签页开满 */
         if (frame == 5 && !strcmp(what, "gotokey")) { /* 用 ⌘⇧G 打开，不走函数 */
             cui_input_key(ui, CUI_KEY_G, true, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
-            a->dump_after = 220;
+            a->test.dump_after = 220;
             snprintf(text, sizeof text, "%s", arg);
         }
         if (frame == 6 && !strcmp(what, "gotokey")) cui_input_key(ui, CUI_KEY_G, false, CUI_MOD_PRIMARY | CUI_MOD_SHIFT);
@@ -1522,7 +1522,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         static bool armed = false;
         if (in_src && frame == 5) {                /* 进了 sub 以后当前目录就不是起始文件夹了，先把许可记下来 */
             armed = true;
-            a->dump_after = 220;
+            a->test.dump_after = 220;
             char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", in);
             afe_go(a, sub, true);
@@ -1534,65 +1534,65 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     } else if (!strcmp(what, "gotolook")) {       /* 对话框刚打开、还没输入的样子（截图）*/
         if (frame == 5) afe_goto_open(a);
     } else if (!strcmp(what, "gomenu")) {         /* 系统菜单「前往」里的「前往文件夹…」*/
-        if (frame == 5) a->dump_after = 200;
+        if (frame == 5) a->test.dump_after = 200;
         if (frame == 100) afe_native_menu_click("前往", "前往文件夹…");
     } else if (!strcmp(what, "nmenu")) {          /* 系统菜单栏里的内容（什么都没选、什么都没拷贝）*/
-        if (frame == 5) a->dump_after = 120;
+        if (frame == 5) a->test.dump_after = 120;
     } else if (!strcmp(what, "nmenustate")) {     /* 全选、拷贝以后：编辑里的几项能点了 */
-        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); a->dump_after = 120; }
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); a->test.dump_after = 120; }
     } else if (!strcmp(what, "nmenudialog")) {    /* 设置框开着：应用自己的菜单项都灰了 */
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 120; }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 120; }
     } else if (!strcmp(what, "nmenuact")) {       /* 在系统菜单里选两项：新建标签页、换成图标视图 */
-        if (frame == 5) a->dump_after = 200;
+        if (frame == 5) a->test.dump_after = 200;
         if (frame == 60) afe_native_menu_click("文件", "新建标签页");
         if (frame == 90) afe_native_menu_click("显示", "图标视图");
     } else if (!strcmp(what, "nkey")) {           /* ⌘W 归系统菜单，⌘T 归 CUI 的窗口视图：各只处理一次 */
-        if (in_src && frame == 5) { afe_tab_insert(a, arg, 1); a->dump_after = 200; }   /* [起始文件夹, 第二个*] */
-        if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);                    /* 关掉开着的第二个 */
+        if (in_src && frame == 5) { afe_tab_insert(a, arg, 1); a->test.dump_after = 200; }   /* [起始文件夹, 第二个*] */
+        if (frame == 60) a->test.key[0] = afe_native_test_key("w", 1);                    /* 关掉开着的第二个 */
         if (frame == 62) cui_input_key(ui, CUI_KEY_NONE, false, 0);                       /* 松开 ⌘ */
-        if (frame == 120) a->dbg_key[1] = afe_native_test_key("t", 1);                   /* 新开一张，在最后 */
+        if (frame == 120) a->test.key[1] = afe_native_test_key("t", 1);                   /* 新开一张，在最后 */
         if (frame == 122) cui_input_key(ui, CUI_KEY_NONE, false, 0);
     } else if (!strcmp(what, "nkeyclose")) {      /* 只剩一张标签页时按 ⌘W：关窗口（程序退出，截不到图）*/
-        if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
+        if (frame == 60) a->test.key[0] = afe_native_test_key("w", 1);
     }
 #ifdef AFE_ENABLE_AI
     else if (!strcmp(what, "skillrun")) {         /* 声明式技能：右键 a.txt 走真的菜单路径（菜单开着=截图为
                                                    * 证），转换走 afe_skill_run——和菜单项同一个入口。
                                                    * 合成点击对滚动容器的坐标差是已知的脆弱点，不赌坐标 */
-        if (frame == 5) a->dump_after = 1000000;
-        if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;   /* 第二行：b.txt（第一行是 a.txt）*/
+        if (frame == 5) a->test.dump_after = 1000000;
+        if (frame == 100) { cui_rect r = a->test.row[0]; r.y += 1.0f * AFE_ROW_H;   /* 第二行：b.txt（第一行是 a.txt）*/
                             cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
         if (frame == 150) afe_skill_run(a, 0);    /* 第一个技能：转换为 Markdown */
-        if (frame == 152) a->dump_after = frame + 40;   /* 转换是后台任务：收工再打转储 */
+        if (frame == 152) a->test.dump_after = frame + 40;   /* 转换是后台任务：收工再打转储 */
     }
     else if (!strcmp(what, "skillclip")) {        /* manifest 写了 user 模板和 "output":"clipboard" 的技能：
                                                    * 右键 b.txt 走真的菜单路径，转换走 afe_skill_run（和菜单项同一个
                                                    * 入口）。回答不落盘、进剪贴板：自测用 pbpaste 对答案，正好断言
                                                    * 「发给模型的就是渲染后的模板」（假模型 mock-echo 把 user 消息原样带回）*/
-        if (frame == 5) a->dump_after = 1000000;
-        if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;   /* 第二行：b.txt */
+        if (frame == 5) a->test.dump_after = 1000000;
+        if (frame == 100) { cui_rect r = a->test.row[0]; r.y += 1.0f * AFE_ROW_H;   /* 第二行：b.txt */
                             cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
         if (frame == 150) afe_skill_run(a, 0);
-        if (frame == 152) a->dump_after = frame + 40;
+        if (frame == 152) a->test.dump_after = frame + 40;
     }
     else if (!strcmp(what, "skillbin")) {         /* 模板里的 {{content}} 遇上二进制：换成一句说明，不装作读过。
                                                    * 没写 output 的技能照旧落在旁边的 .md 里（mock-echo 把收到的
                                                    * user 消息原样带回，.md 的内容就是渲染后的模板）；不赌行序，按名字选中 */
-        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 5) a->test.dump_after = 1000000;
         if (frame == 100) afe_select_by_name(a, "blob.bin");
         if (frame == 150) afe_skill_run(a, 0);
-        if (frame == 152) a->dump_after = frame + 40;
+        if (frame == 152) a->test.dump_after = frame + 40;
     }
     else if (!strcmp(what, "skillimg") || !strcmp(what, "skillimgfifo")) {
         /* 按名字选中 logo.png。同一路径分别放普通文件和管道，测试图片输入和类型检查。 */
-        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 5) a->test.dump_after = 1000000;
         if (frame == 100) afe_select_by_name(a, "logo.png");
         if (frame == 150) afe_skill_run(a, 0);
-        if (frame == 152) a->dump_after = frame + 40;
+        if (frame == 152) a->test.dump_after = frame + 40;
     }
     else if (!strncmp(what, "skillpanelhist", 14)) {  /* 对话历史：b.txt 上总结一场，再换 a.txt 总结
                                                        *（b.txt 那场收进历史，当前变成 a.txt 的）。
@@ -1601,7 +1601,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                                                        * "skillpanel" 开头，前缀匹配会先吞掉它 */
         bool pick = !strcmp(what, "skillpanelhistpick");
         static bool ran1, ran2, done_all;
-        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 5) a->test.dump_after = 1000000;
         if (frame == 100) afe_select_by_name(a, "b.txt");
         if (frame == 150) afe_skill_run(a, 0);
         if (!ran1 && frame >= 300 && a->ai->result && !a->ai->skill_job && !a->ai->result->follow) {
@@ -1612,7 +1612,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (ran2 && !done_all && a->ai->result && !a->ai->skill_job && !a->ai->result->follow) {
             done_all = true;
             if (pick) afe_ai_history_pick(a, 0);   /* 切回最近一场：b.txt 的对话 */
-            a->dump_after = frame + 30;
+            a->test.dump_after = frame + 30;
         }
     }
     else if (!strncmp(what, "skillpanel", 10)) {  /* output=panel 的技能：回答挂进右边的 AI 面板（跟重命名
@@ -1623,36 +1623,36 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         bool copy = !strcmp(what, "skillpanelcopy"), done = !strcmp(what, "skillpaneldone");
         bool follow = !strcmp(what, "skillpanelfollow"), regen = !strcmp(what, "skillpanelregen");
         static bool followed;                          /* 只触发一次（每个场景是独立的进程）*/
-        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 5) a->test.dump_after = 1000000;
         if (frame == 100) afe_select_by_name(a, "b.txt");
         if (frame == 150) afe_skill_run(a, 0);
-        if (frame == 152 && !copy && !done && !follow && !regen) a->dump_after = frame + 60;   /* 转换收工、面板画出来就打转储 */
-        if (copy) { selftest_click_rect(ui, a->ai->dbg_copy, frame, 240); if (frame == 242) a->dump_after = frame + 40; }
-        if (done) { selftest_click_rect(ui, a->ai->dbg_result_done, frame, 240); if (frame == 242) a->dump_after = frame + 40; }
+        if (frame == 152 && !copy && !done && !follow && !regen) a->test.dump_after = frame + 60;   /* 转换收工、面板画出来就打转储 */
+        if (copy) { selftest_click_rect(ui, a->ai->dbg_copy, frame, 240); if (frame == 242) a->test.dump_after = frame + 40; }
+        if (done) { selftest_click_rect(ui, a->ai->dbg_result_done, frame, 240); if (frame == 242) a->test.dump_after = frame + 40; }
         /* 追问 / 重新生成：等第一场回答挂出来了再触发（流式要一两秒），收工再打转储 */
         if (follow && frame >= 200 && !followed && a->ai->result && !a->ai->result->follow && !a->ai->skill_job) {
             followed = true;
             afe_ai_result_follow(a, "一句话概括一下");
-            a->dump_after = frame + 600;
+            a->test.dump_after = frame + 600;
         }
         if (regen && frame >= 200 && !followed && a->ai->result && !a->ai->result->follow && !a->ai->skill_job) {
             followed = true;
             afe_ai_result_regenerate(a);
-            a->dump_after = frame + 600;
+            a->test.dump_after = frame + 600;
         }
     }
     else if (!strcmp(what, "aimodelpick")) {      /* 模型选择器画在面板上；换模型走 afe_ai_model_use
                                                    * （选择器选中那一下的同一个入口）：名单、当前模型都该存住 */
-        if (frame == 5) a->dump_after = 1000000;
-        if (frame == 150) { afe_ai_model_use(a, "mock-echo"); a->dump_after = frame + 30; }
+        if (frame == 5) a->test.dump_after = 1000000;
+        if (frame == 150) { afe_ai_model_use(a, "mock-echo"); a->test.dump_after = frame + 30; }
     }
     else if (!strcmp(what, "renamemenu")) {       /* 智能重命名现在是 kind=rename 的技能：右键 →
                                                    * AI 智能操作 › 技能项，点下去建的是同一个重命名任务、
                                                    * 开的是同一个面板；「开始分析」发的 system 就是 SKILL.md
                                                    * （mock 抓到的请求体里找得到标志句） */
-        if (frame == 5) a->dump_after = 1000000;
+        if (frame == 5) a->test.dump_after = 1000000;
         if (frame == 60) afe_select_only(a, afe_active(a)->dir.view[0]);
-        if (frame == 100) { cui_rect r = a->dbg_row[0];   /* 右键第一行（选中的就是它）*/
+        if (frame == 100) { cui_rect r = a->test.row[0];   /* 右键第一行（选中的就是它）*/
                             cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
@@ -1660,16 +1660,16 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f); }
         selftest_click_rect(ui, a->ai->dbg_skill[0], frame, 300);
         selftest_click_rect(ui, a->ai->dbg_start, frame, 380);
-        if (frame == 382) a->dump_after = frame + 300;   /* 分析是后台任务：收工再打转储 */
+        if (frame == 382) a->test.dump_after = frame + 300;   /* 分析是后台任务：收工再打转储 */
     }
     else if (!strcmp(what, "aimenupack")) {       /* 设置「AI 菜单」栏：识别 meta.json + skills/ 技能包，点开关关闭 */
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 180; }
-        selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 180; }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->ai->dbg_pack_sw[0], frame, 120);
     }
     else if (!strcmp(what, "aimenudisabled") || !strcmp(what, "aimenuenabled")) { /* 对照技能包开关前后的级联菜单 */
-        if (frame == 5) a->dump_after = 200;
-        if (frame == 100) { cui_rect r = a->dbg_row[0]; r.y += 1.0f * AFE_ROW_H;
+        if (frame == 5) a->test.dump_after = 200;
+        if (frame == 100) { cui_rect r = a->test.row[0]; r.y += 1.0f * AFE_ROW_H;
                             cui_input_mouse_move(ui, r.x + 120.0f, r.y + r.h * 0.5f); }
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
         if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
@@ -1680,20 +1680,20 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     }
 #endif
     else if (!strcmp(what, "residentclose")) {  /* 常驻：⌘W 关最后一张只是把窗口收起来，程序还在（转储打得出来就是还活着）*/
-        if (frame == 5) a->dump_after = 150;
-        if (frame == 60) a->dbg_key[0] = afe_native_test_key("w", 1);
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 60) a->test.key[0] = afe_native_test_key("w", 1);
         if (frame == 62) cui_input_key(ui, CUI_KEY_NONE, false, 0);
     } else if (!strcmp(what, "residentset")) {    /* 设置里的「常驻系统状态栏」：勾选框画出来了（dbg_resident 有矩形）。
                                                    * 切换走真的 afe_set_resident（和勾选框同一个入口）：存盘 + 当场换
                                                    * 激活策略。设置框按时间淡入，先等它稳；点选框的坐标是滚动区
                                                    * 内容系的，合成鼠标点击对不上面板，所以不走点击 */
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 150; }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
         if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
     } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
-        if (frame == 5) a->dump_after = 120;
+        if (frame == 5) a->test.dump_after = 120;
         if (frame == 60) selftest_title_hits(a);
     } else if (!strcmp(what, "titledialog")) {    /* 对话框开着：那一行哪儿都不拖 */
-        if (frame == 5) { afe_settings_open(a); a->dump_after = 120; }
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 120; }
         if (frame == 60) selftest_title_hits(a);
     } else if (!strncmp(what, "marquee", 7)) {
         /* 框选：在文件区域的空白处按下左键、拖出一个矩形，碰到的项目被选中。
@@ -1704,7 +1704,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         bool grid = !strncmp(what, "marqueegrid", 11), scroll = !strncmp(what, "marqueescroll", 13);
         bool hold = strstr(what, "hold") != NULL;                 /* 一直按着不松：截图里看那个矩形 */
         if (frame == 5) {
-            a->dump_after = scroll ? 720 : 220;
+            a->test.dump_after = scroll ? 720 : 220;
             if (grid) afe_set_view(a, AFE_VIEW_GRID);
             if (add) afe_select_only(a, mp->dir.view[0]);          /* 原来选着第一行：加选以后它还得在 */
             if (esc) afe_select_only(a, mp->dir.view[1]);          /* 取消框选以后还原成它 */
@@ -1713,7 +1713,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         }
         if (add && (frame == 10 || frame == 142))                  /* 按着 ⌘ 框选 */
             cui_input_key(ui, CUI_KEY_NONE, false, frame == 10 ? CUI_MOD_PRIMARY : 0);
-        cui_rect area = a->dbg_list, row0 = a->dbg_row_count > 0 ? a->dbg_row[0] : area;
+        cui_rect area = a->test.list, row0 = a->test.row_count > 0 ? a->test.row[0] : area;
         cui_vec2 from = { area.x + area.w * 0.8f, area.y + area.h - 24.0f };
         cui_vec2 to = { area.x + area.w * 0.5f, row0.y + 3 * AFE_ROW_H + AFE_ROW_H * 0.5f };
         uint64_t up = 140;
@@ -1734,7 +1734,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         /* 滚出去十行了就松手（滚不了那么快的话到第 700 帧也松）*/
         bool done = scroll && frame > 110 && frame < 700 && mp->vis_first >= 10;   /* 已经滚出去了 */
         if (!hold && (frame == up || done)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
-        if (done) a->dump_after = (int)frame + 30;                /* 不用等到第 720 帧 */
+        if (done) a->test.dump_after = (int)frame + 30;                /* 不用等到第 720 帧 */
     } else if (!strncmp(what, "multi", 5) || !strcmp(what, "menurename")) {
         /* 多选以后右键：菜单里的动作作用在全部选中项上。menurename 是对照组：只选一项时「重命名」点得出来 */
         afe_pane *mp = afe_active(a);
@@ -1743,12 +1743,12 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         int first = open ? 0 : 3;                 /* 从视图里的第几项开始选（前两行是 f1、f2 两个文件夹，第三行是 a.txt）*/
         int item = open ? 0 : reveal ? 1 : del ? 3 : 2;      /* 点菜单里的第几项 */
         if (in_src && frame == 5) {
-            a->dump_after = del || single ? 460 : 400;
+            a->test.dump_after = del || single ? 460 : 400;
             afe_select_only(a, mp->dir.view[first]);
             if (!single) afe_select_range(a, mp->dir.view[first + 1]);
         }
         if (in_src && del) {                      /* 删的那三项用框选选出来：最后三行 */
-            cui_rect area = a->dbg_list, row0 = a->dbg_row_count > 0 ? a->dbg_row[0] : area;
+            cui_rect area = a->test.list, row0 = a->test.row_count > 0 ? a->test.row[0] : area;
             float y = row0.y + 8 * AFE_ROW_H + AFE_ROW_H * 0.5f;
             if (frame == 100) cui_input_mouse_move(ui, area.x + area.w * 0.8f, area.y + area.h - 24.0f);
             if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
@@ -1756,10 +1756,10 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (frame == 140) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
         }
         /* 第 200 帧在选中的某一行上右键，第 300 帧点菜单里的那一项 */
-        cui_rect row = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){ 0, 0, 0, 0 };
+        cui_rect row = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){ 0, 0, 0, 0 };
         row.y += (float)(del ? 9 : first) * AFE_ROW_H;
         selftest_ctx_click(ui, a, frame, 200, row, item);
-        if (del) selftest_click_rect(ui, a->dbg_del_btn, frame, 420);   /* 确认框是第 302 帧出来的，等它淡入再点「删除」 */
+        if (del) selftest_click_rect(ui, a->test.del_btn, frame, 420);   /* 确认框是第 302 帧出来的，等它淡入再点「删除」 */
     } else if (!strncmp(what, "ow", 2)) {
         /* 打开方式（openwith.c）。自测里启动命令只记下参数（SET args0 / args1），不会真的去开应用。
          *   owmenu            右键 →「打开方式」：列表的样子（截图）。owpick / owpicklast 点头一行 / 最后一行
@@ -1780,7 +1780,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         bool set = !strncmp(what, "owset", 5), add = !strcmp(what, "owsetadd"), bad = !strcmp(what, "owseterr");
         int row = folder ? 0 : unknown ? 2 : 1;      /* sub / a.zzqq / a.txt */
         if (in_src && frame == 5) {
-            a->dump_after = 420;
+            a->test.dump_after = 420;
             t0 = 0;
             if (unknown) {                           /* 系统不认识的扩展名：现建一个文件 */
                 char f[AFE_PATH_MAX];
@@ -1788,7 +1788,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 FILE *fp = fopen(f, "w");
                 if (fp) { fputc('z', fp); fclose(fp); }
                 afe_reload(a);
-                a->dump_after = 560;
+                a->test.dump_after = 560;
             }
             if (!strcmp(what, "owrule") || !strcmp(what, "owmulti") || reset)
                 afe_open_rule_set(a, "txt", "/System/Applications/TextEdit.app");
@@ -1803,8 +1803,8 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             }
             if (set) {
                 afe_settings_open(a);
-                a->set_tab = AFE_SET_TAB_OPENWITH;
-                a->dump_after = 640;
+                a->settings.tab = AFE_SET_TAB_OPENWITH;
+                a->test.dump_after = 640;
                 if (!strcmp(what, "owsetremove") || !strcmp(what, "owsetedit"))
                     afe_open_rule_set(a, "md", "/System/Applications/TextEdit.app");
                 if (!strcmp(what, "owsetremove")) afe_open_rule_set(a, "txt", "/System/Applications/Preview.app");
@@ -1820,7 +1820,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             /* 第 100 帧在那一行上右键，第 200 帧把鼠标挪到「打开方式」上，级联菜单展开；第 320 帧动手。
              * owedge 贴着窗口右缘右键（菜单和级联都放不下右边，得往左展开）；owgrid 在图标视图里 */
             bool edge = !strcmp(what, "owedge"), grid = !strcmp(what, "owgrid");
-            cui_rect r = a->dbg_row_count > 0 ? a->dbg_row[0] : (cui_rect){ 0, 0, 0, 0 };
+            cui_rect r = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){ 0, 0, 0, 0 };
             if (grid) {                               /* 图标视图：a.txt 的格子（视图里的第 1 项）*/
                 cui_push_id_int(ui, 1);
                 r = cui_get_rect(ui, cui_make_id(ui, "cell"));
@@ -1833,23 +1833,23 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
             if (frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
             if (frame == 200) {
-                cui_rect o = a->dbg_ow_row;
+                cui_rect o = a->test.ow_row;
                 cui_input_mouse_move(ui, o.x + o.w * 0.5f, o.y + o.h * 0.5f);
             }
             if (alt && frame >= 300 && frame <= 322) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_ALT);
             /* 头一行（「打开」会用的那个应用）：owpick，和按住 ⌥ 的、文件夹的、多选的那几个场景都点它 */
             if (!strcmp(what, "owpick") || alt || folder || !strcmp(what, "owmany"))
-                selftest_click_rect(ui, a->dbg_ow[0].rect, frame, 320);
+                selftest_click_rect(ui, a->test.ow[0].rect, frame, 320);
             if (last) {
-                int k = a->dbg_ow_count < 12 ? a->dbg_ow_count - 1 : 11;
-                if (k >= 0) selftest_click_rect(ui, a->dbg_ow[k].rect, frame, 320);
+                int k = a->test.ow_count < 12 ? a->test.ow_count - 1 : 11;
+                if (k >= 0) selftest_click_rect(ui, a->test.ow[k].rect, frame, 320);
             }
-            if (reset) selftest_click_rect(ui, a->dbg_ow_reset, frame, 320);
-            if (other) selftest_click_rect(ui, a->dbg_ow_other, frame, 320);
+            if (reset) selftest_click_rect(ui, a->test.ow_reset, frame, 320);
+            if (other) selftest_click_rect(ui, a->test.ow_other, frame, 320);
             /* 「打开方式」这一项本身点一下：菜单和级联菜单都不收起（鼠标一直停在它上面）*/
             if (stay && (frame == 321 || frame == 322)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 321);
             if (esc && (frame == 320 || frame == 321)) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 320, 0);
-        } else if (in_src && t0 == 0 && frame >= 100 && a->dbg_ow_add[2].h > 0 && a->ow.installed_count > 0) {
+        } else if (in_src && t0 == 0 && frame >= 100 && a->test.ow_add[2].h > 0 && a->ow.installed_count > 0) {
             /* 对话框淡入以后那一栏才有矩形，从这一帧起排后面的动作。还得等应用列表真的从后台问回来：
              * 按钮不等列表就画出来了，机器特别忙时列表要到几百帧以后才回来——列表还没回来就在下拉框里
              * 按 ↓ 和回车，什么也选不上，「添加」加不进去（installed_count 是列表回来时才有的）*/
@@ -1860,30 +1860,30 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             /* owsetadd：写扩展名 → 点开下拉框 → ↓ 高亮第一项 → 回车选中 → 点「添加」。
              * owseterr：什么都不写就点「添加」是一种提示；写了带空格的扩展名、选了应用再点是另一种；
              * 退格删干净、改写成 .TXT（规范成小写的 txt），选过的应用还留着，这次加得进去 */
-            if (bad) selftest_click_rect(ui, a->dbg_ow_add[2], frame, t + 2);
-            if (add || bad) selftest_click_rect(ui, a->dbg_ow_add[0], frame, t + 10);
+            if (bad) selftest_click_rect(ui, a->test.ow_add[2], frame, t + 2);
+            if (add || bad) selftest_click_rect(ui, a->test.ow_add[0], frame, t + 10);
             if (add && frame == t + 12) cui_input_text(ui, "md");
             if (bad && frame == t + 20) cui_input_text(ui, "a b");
-            if (add || bad) selftest_click_rect(ui, a->dbg_ow_add[1], frame, add ? t + 20 : t + 30);
+            if (add || bad) selftest_click_rect(ui, a->test.ow_add[1], frame, add ? t + 20 : t + 30);
             uint64_t kd = add ? t + 40 : t + 50;              /* ↓ 高亮第一项 */
             uint64_t ke = kd + 5;                             /* 回车选中 */
             if (frame == kd || frame == kd + 1) cui_input_key(ui, CUI_KEY_DOWN, frame == kd, 0);
             if (frame == ke || frame == ke + 1) cui_input_key(ui, CUI_KEY_ENTER, frame == ke, 0);
-            if (add || bad) selftest_click_rect(ui, a->dbg_ow_add[2], frame, add ? t + 60 : t + 65);
+            if (add || bad) selftest_click_rect(ui, a->test.ow_add[2], frame, add ? t + 60 : t + 65);
             if (bad) {
                 /* 选完应用，键盘焦点回到了下拉框上：改扩展名之前先再点一下输入框 */
-                selftest_click_rect(ui, a->dbg_ow_add[0], frame, t + 72);
+                selftest_click_rect(ui, a->test.ow_add[0], frame, t + 72);
                 if (frame >= t + 78 && frame <= t + 80) cui_input_key(ui, CUI_KEY_BACKSPACE, true, 0);
                 if (frame == t + 81) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);
                 if (frame == t + 88) cui_input_text(ui, ".TXT");
-                selftest_click_rect(ui, a->dbg_ow_add[2], frame, t + 98);
+                selftest_click_rect(ui, a->test.ow_add[2], frame, t + 98);
             }
             /* owsetedit：规则里已有的扩展名，下拉框先对到规则里的应用上 */
             if (!strcmp(what, "owsetedit")) {
-                selftest_click_rect(ui, a->dbg_ow_add[0], frame, t + 10);
+                selftest_click_rect(ui, a->test.ow_add[0], frame, t + 10);
                 if (frame == t + 20) cui_input_text(ui, "md");
             }
-            if (!strcmp(what, "owsetremove")) selftest_click_rect(ui, a->dbg_ow_rm[0], frame, t + 10);
+            if (!strcmp(what, "owsetremove")) selftest_click_rect(ui, a->test.ow_rm[0], frame, t + 10);
         }
     } else if (!strncmp(what, "prop", 4)) {
         /* 文件夹的「属性」面板（props.c / ui_props.c）。状态看 SET prop_* 行。
@@ -1914,9 +1914,9 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             printed = esc_sent = 0;
             stop_at = 0;
             t_run = -1.0;
-            a->dump_after = 1000000;                     /* 什么时候打由这里定：等该发生的都发生了
+            a->test.dump_after = 1000000;                     /* 什么时候打由这里定：等该发生的都发生了
                                                              （转储另外还要等没有要盯的后台任务）*/
-            a->dbg_props_delay_us = !strcmp(what, "propsrun") ? 20000 : by_esc || by_button ? 3000 : 0;
+            a->test.props_delay_us = !strcmp(what, "propsrun") ? 20000 : by_esc || by_button ? 3000 : 0;
             char special[AFE_PATH_MAX];
             if (gone) afe_props_show(a, "/afe-selftest-no-such-dir/no-such-folder");
             else if (hidden_dir || link_dir) {
@@ -1926,19 +1926,19 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         }
         if (stage == 0) {
             if (via_menu) {
-                cui_rect crow = a->dbg_row[0]; crow.y += (float)ctx_row * AFE_ROW_H;
+                cui_rect crow = a->test.row[0]; crow.y += (float)ctx_row * AFE_ROW_H;
                 selftest_ctx_click(ui, a, frame, 40, crow, 4);   /* 右键那一行 → 第 140 帧点「属性」*/
-                if (a->dlg_props && ps->state == AFE_PROPS_READY) { stage = 1; t1 = frame; }
+                if (a->dialogs.props && ps->state == AFE_PROPS_READY) { stage = 1; t1 = frame; }
             } else if (ps->state != AFE_PROPS_LOADING) {
                 stage = 1;
                 t1 = frame;
             }
         } else if (stage == 1) {
             if (gone) {
-                if (frame == t1 + 20) a->dump_after = frame + 3;
+                if (frame == t1 + 20) a->test.dump_after = frame + 3;
             } else if (file_props || !ps->info.is_dir) {
                 /* 文件的属性：大小自己就有，没有「计算大小」按钮——直接收工打转储 */
-                if (frame == t1 + 20) a->dump_after = frame + 3;
+                if (frame == t1 + 20) a->test.dump_after = frame + 3;
             } else {
                 selftest_click_rect(ui, ps->dbg_btn, frame, t1 + 30);     /* 面板淡入完，点「计算大小」*/
                 if (frame == t1 + 32) stage = 2;
@@ -1953,11 +1953,11 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                     esc_frame = frame;
                 }
                 if (esc_sent && frame == esc_frame + 1) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
-                if (!a->dlg_props && watch_after_close < 0)
+                if (!a->dialogs.props && watch_after_close < 0)
                     watch_after_close = afe_jobs_waiting(a) ? 1 : 0;      /* 关掉以后界面还等不等它 */
                 if (watch_after_close >= 0 && !ps->size_job && !ps->info_job && ps->dbg_stopped) {
                     stage = 3;                                            /* 线程收手了，收尾也做完了 */
-                    a->dump_after = frame + 3;
+                    a->test.dump_after = frame + 3;
                 }
             } else if (by_button) {
                 if (midway && !stop_at) stop_at = frame;
@@ -1966,19 +1966,19 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                     first_stopped = ps->dbg_stopped;                      /* 头一趟是被叫停的，记下来 */
                     first_seen = ps->dbg_seen;
                     first_stop_ms = ps->dbg_stop_ms;
-                    first_scan_ms = a->dbg_props_scan_ms;
+                    first_scan_ms = a->test.props_scan_ms;
                     stage = 4;
                     t3 = frame;
                 }
             } else if (ps->size_state == AFE_SIZE_DONE || (ps->size_state == AFE_SIZE_NONE && frame > t1 + 36)) {
                 stage = 5;                                                /* 算完了（没点着按钮的话原样打出来看）*/
-                a->dump_after = frame + 3;
+                a->test.dump_after = frame + 3;
             }
         } else if (stage == 4) {
             selftest_click_rect(ui, ps->dbg_btn, frame, t3 + 5);          /* 再点一次「计算大小」，这回算完 */
-            if (ps->size_state == AFE_SIZE_DONE) { stage = 5; a->dump_after = frame + 3; }
+            if (ps->size_state == AFE_SIZE_DONE) { stage = 5; a->test.dump_after = frame + 3; }
         }
-        if (a->dumped && !printed) {
+        if (a->test.dumped && !printed) {
             printed = 1;
             printf("SET prop_close_watch=%d\n", watch_after_close);       /* 关掉面板后的头一帧界面还等不等那个任务 */
             printf("SET prop_first=%d|%d|%.1f|%.0f\n", first_stopped, first_seen, first_stop_ms, first_scan_ms);
@@ -2001,7 +2001,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         static double t0 = 0;
         static int f0 = 0, phase = 0;
         if (frame == 2) { t0 = afe_now_ms(); phase = 1; }
-        else if (phase == 1 && afe_now_ms() - t0 >= 2500.0 && !a->term_scanning && afe_active(a)->dir.loaded) {
+        else if (phase == 1 && afe_now_ms() - t0 >= 2500.0 && !a->terminal.scanning && afe_active(a)->dir.loaded) {
             if (!getenv("AFE_WAKEAI_CLOSED")) a->ai->panel = true;   /* 打开面板（没有任务）；设了 AFE_WAKEAI_CLOSED 就不开 */
             t0 = afe_now_ms();
             phase = 2;
@@ -2013,7 +2013,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             phase = 3;
         } else if (phase == 3 && afe_now_ms() - t0 >= 1020.0) {
             afe_res_sample(a, cui_time(ui));
-            printf("WAKE %d %d\n", (int)frame - f0, (int)(a->self_cpu * 10.0f + 0.5f));
+            printf("WAKE %d %d\n", (int)frame - f0, (int)(a->status.self_cpu * 10.0f + 0.5f));
             fflush(stdout);
             phase = 4;
         } else if (phase == 4) {
@@ -2037,8 +2037,8 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 2) {                    /* 赶在窗口睡着之前：不截图的隐藏模式只走 3 帧就睡 */
             t0 = afe_now_ms();
             phase = 1;
-        } else if (phase == 1 && afe_now_ms() - t0 >= 2500.0 && !a->term_scanning && afe_active(a)->dir.loaded) {
-            a->dbg_props_delay_us = 10000;   /* 启动时的活儿都干完了，再打开面板 */
+        } else if (phase == 1 && afe_now_ms() - t0 >= 2500.0 && !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            a->test.props_delay_us = 10000;   /* 启动时的活儿都干完了，再打开面板 */
             afe_props_show(a, afe_active(a)->dir.path);
             t_open = afe_now_ms();
             phase = 2;
@@ -2048,20 +2048,20 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             f0 = (int)frame;
             phase = 3;
         } else if (phase == 3 && afe_now_ms() - t0 >= 1000.0) {
-            a->dbg_fg[0] = (int)frame - f0;                            /* 统计进行中的 1 秒 */
-            a->dbg_fg[2] = cui_needs_redraw(ui) ? 1 : 0;               /* 那一刻界面自己还有没有要重画的 */
-            a->dlg_props = false;                                      /* 关掉面板 */
+            a->test.fg[0] = (int)frame - f0;                            /* 统计进行中的 1 秒 */
+            a->test.fg[2] = cui_needs_redraw(ui) ? 1 : 0;               /* 那一刻界面自己还有没有要重画的 */
+            a->dialogs.props = false;                                      /* 关掉面板 */
             tc = afe_now_ms();
             fc = (int)frame;
             afe_res_restart(a, cui_time(ui), false);
             afe_res_sample(a, cui_time(ui));   /* 从这一刻记起：量关掉以后的这一秒，程序自己用了多少 CPU */
             phase = 4;
         } else if (phase == 4 && afe_now_ms() - tc >= 1020.0) {          /* 多等 20 毫秒：取样窗口要实打实满一个整秒 */
-            a->dbg_fg[1] = (int)frame - fc;                            /* 关掉以后的 1 秒 */
+            a->test.fg[1] = (int)frame - fc;                            /* 关掉以后的 1 秒 */
             phase = 5;
             afe_res_sample(a, cui_time(ui));  /* 满一秒了 */
-            printf("WAKE %d %d %d %d %.1f %d %d\n", a->dbg_fg[0], a->dbg_fg[1], ps->dbg_stopped, ps->dbg_seen,
-                   ps->dbg_stop_ms, a->dbg_fg[2], (int)(a->self_cpu * 10.0f + 0.5f));
+            printf("WAKE %d %d %d %d %.1f %d %d\n", a->test.fg[0], a->test.fg[1], ps->dbg_stopped, ps->dbg_seen,
+                   ps->dbg_stop_ms, a->test.fg[2], (int)(a->status.self_cpu * 10.0f + 0.5f));
             fflush(stdout);
         } else if (phase == 5) {
             cui_app_quit(NULL);
@@ -2082,10 +2082,10 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         static double t0 = 0, t_write = 0;
         static int phase = 0, printed = 0;
         if (in_src && frame == 2) {
-            a->dump_after = 1 << 30;         /* 先把转储按住：监听刷完了再放 */
+            a->test.dump_after = 1 << 30;         /* 先把转储按住：监听刷完了再放 */
             t0 = afe_now_ms();
             phase = 1;
-        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 && !a->term_scanning && afe_active(a)->dir.loaded) {
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 && !a->terminal.scanning && afe_active(a)->dir.loaded) {
             char f[AFE_PATH_MAX], g[AFE_PATH_MAX];
             snprintf(f, sizeof f, "%s/new.txt", in);
             int fd = open(f, O_WRONLY | O_CREAT | O_EXCL, 0644);
@@ -2110,15 +2110,15 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             afe_pane *p = afe_active(a);
             for (int i = 0; i < p->dir.count && !seen; i++)
                 seen = !strcmp(afe_entry_name(&p->dir, i), "new.txt");
-            if (seen || afe_now_ms() - t_write >= 15000.0) { a->dump_after = (int)frame + 10; phase = 4; }
-        } else if (phase == 4 && a->dumped) {
+            if (seen || afe_now_ms() - t_write >= 15000.0) { a->test.dump_after = (int)frame + 10; phase = 4; }
+        } else if (phase == 4 && a->test.dumped) {
             if (!printed) { printed = 1; printf("SET watch_ms=%d\n", g_watch_ms); fflush(stdout); }
             cui_app_quit(NULL);
             phase = 5;
         }
         if (phase == 1) cui_request_wakeup(ui, 0.05f);           /* 心跳：等启动的活儿干完 */
         else if (phase == 2) cui_request_wakeup(ui, 30.0f);      /* 看门狗：监听叫不醒也得走到转储 */
-        else if (phase == 3 || (phase == 4 && !a->dumped)) cui_request_wakeup(ui, 0.05f);   /* 醒过来了：照常走完 */
+        else if (phase == 3 || (phase == 4 && !a->test.dumped)) cui_request_wakeup(ui, 0.05f);   /* 醒过来了：照常走完 */
     } else if (!strcmp(what, "watchroot")) {
         /* 监听目录本身被改名走、再改回来（WatchRoot）：绕开应用直接 POSIX 操作。把页签
          * 的目录整个挪走，趁它不在监听路径上的时候往里写个新文件，再挪回原位——挪走、
@@ -2132,10 +2132,10 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         static double t0 = 0, t_op = 0;
         static int phase = 0, printed = 0, root_ms = 0;
         if (in_src && frame == 2) {
-            a->dump_after = 1 << 30;         /* 先把转储按住：监听刷完了再放 */
+            a->test.dump_after = 1 << 30;         /* 先把转储按住：监听刷完了再放 */
             t0 = afe_now_ms();
             phase = 1;
-        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 && !a->term_scanning && afe_active(a)->dir.loaded) {
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 && !a->terminal.scanning && afe_active(a)->dir.loaded) {
             char f[AFE_PATH_MAX];
             snprintf(f, sizeof f, "%s.away", in);
             rename(in, f);                   /* 监听着的目录本身被挪走 */
@@ -2163,15 +2163,15 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             afe_pane *p = afe_active(a);
             for (int i = 0; i < p->dir.count && !seen; i++)
                 seen = !strcmp(afe_entry_name(&p->dir, i), "restored.txt");
-            if (seen || afe_now_ms() - t_op >= 15000.0) { a->dump_after = (int)frame + 10; phase = 6; }
-        } else if (phase == 6 && a->dumped) {
+            if (seen || afe_now_ms() - t_op >= 15000.0) { a->test.dump_after = (int)frame + 10; phase = 6; }
+        } else if (phase == 6 && a->test.dumped) {
             if (!printed) { printed = 1; printf("SET watchroot_ms=%d\n", root_ms); fflush(stdout); }
             cui_app_quit(NULL);
             phase = 7;
         }
         if (phase == 1 || phase == 2 || phase == 3) cui_request_wakeup(ui, 0.1f);   /* 心跳：前面几步走得动就行 */
         else if (phase == 4) cui_request_wakeup(ui, 30.0f);      /* 看门狗：监听叫不醒也得走到转储 */
-        else if (phase == 5 || (phase == 6 && !a->dumped)) cui_request_wakeup(ui, 0.05f);   /* 醒过来了：照常走完 */
+        else if (phase == 5 || (phase == 6 && !a->test.dumped)) cui_request_wakeup(ui, 0.05f);   /* 醒过来了：照常走完 */
     } else if (!strncmp(what, "modclick", 8)) {
         /* 按着修饰键点选（afe_click_item）。视图里的第 1 到 5 行依次是 a.txt、b.txt、link、script.sh、报告.pdf。
          *   modclickcmd / modclickshift     ⌘ 点加选、⇧ 点连选：鼠标输入直接交给 CUI。先普通点一下 a.txt，
@@ -2195,8 +2195,8 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         int mod = ctrl ? CUI_MOD_CTRL : shift ? CUI_MOD_SHIFT : CUI_MOD_PRIMARY;
         if (in_src && frame == 5) {
             armed = true;
-            a->dbg_menu_seen = false;
-            a->dump_after = 260;
+            a->test.menu_seen = false;
+            a->test.dump_after = 260;
             if (grid) afe_set_view(a, AFE_VIEW_GRID);
         }
         /* 排进队列的 ⌃ 点，本地监视器在窗口没显示出来的时候也截得到，这些场景不用显示窗口。只有「状态栏上」
@@ -2205,7 +2205,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
          * 所以只给它显示，而且等它前面那下合成的点选做完了（第 42 帧）再显示 */
         if (in_src && outside && frame == 60) afe_native_test_show_transparent();
         if (armed && in_src) {
-            if (frame >= 36 && frame <= 258 && afe_menu_open(ui, a)) a->dbg_menu_seen = true;
+            if (frame >= 36 && frame <= 258 && afe_menu_open(ui, a)) a->test.menu_seen = true;
             if (twice) {
                 if (frame == 38) cui_input_key(ui, CUI_KEY_NONE, false, mod);      /* ⌘ 按着 */
                 selftest_click_item(ui, a, frame, 40, 1, false, 0);                /* 加上 */
@@ -2224,7 +2224,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 selftest_click_item(ui, a, frame, 40, 1, false, 0);                /* 先普通点一下 */
                 if (frame == 98) cui_input_key(ui, CUI_KEY_NONE, false, CUI_MOD_CTRL);
                 if (frame == 101 || frame == 103 || frame == 161 || frame == 163) {
-                    cui_rect r = a->dbg_list;
+                    cui_rect r = a->test.list;
                     afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h + 12.0f, (frame & 3) == 1, frame >= 160);
                 }
             } else if (right) {
@@ -2253,7 +2253,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         bool file = !strcmp(what, "blankfile");
         if (in_src && frame == 5) {
             armed = true;
-            a->dump_after = dialog || file || paste ? 400 : 220;
+            a->test.dump_after = dialog || file || paste ? 400 : 220;
             if (grid) afe_set_view(a, AFE_VIEW_GRID);
             if (!strcmp(what, "blanksel")) afe_select_all(a);
             if (!strcmp(what, "blankpaste")) { afe_select_all(a); afe_clip_copy(a, false); }
@@ -2261,7 +2261,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (armed && in_src && !strcmp(what, "blankpaste") && frame == 8) afe_go(a, arg, true);
         bool here = armed && (in_src || (paste && in_dst));         /* 此刻在沙盒里，可以动手 */
         if (!strcmp(what, "blankclear")) {                          /* 没有菜单的时候，左键点空白处照旧取消选择 */
-            if (frame == 5) a->dump_after = 60;
+            if (frame == 5) a->test.dump_after = 60;
             if (frame == 10) cui_input_mouse_move(ui, cx, cy);
             if (frame == 11) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
             if (frame == 12) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
@@ -2271,9 +2271,9 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         } else {
             selftest_blank_right_click(ui, a, frame, 100, edge ? 2 : grid ? 1 : 0);
             /* 菜单项上一帧的矩形：第 200 帧挪过去，202 帧松开左键 */
-            if (here && dialog) selftest_click_rect(ui, a->dbg_menu[0], frame, 200);   /* 新建文件夹 */
-            if (here && !strcmp(what, "blankfile")) selftest_click_rect(ui, a->dbg_menu[1], frame, 200);
-            if (here && paste) selftest_click_rect(ui, a->dbg_menu[2], frame, 200);
+            if (here && dialog) selftest_click_rect(ui, a->test.menu[0], frame, 200);   /* 新建文件夹 */
+            if (here && !strcmp(what, "blankfile")) selftest_click_rect(ui, a->test.menu[1], frame, 200);
+            if (here && paste) selftest_click_rect(ui, a->test.menu[2], frame, 200);
             /* 对话框是第 202 帧打开的，等它淡入（100 帧左右）再回车 */
             if (here && (dialog || !strcmp(what, "blankfile")) && (frame == 320 || frame == 321))
                 cui_input_key(ui, CUI_KEY_ENTER, frame == 320, 0);
@@ -2288,7 +2288,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             cui_input_key(ui, CUI_KEY_ESCAPE, frame == 150, 0);
         if (later_grid && frame == 150) afe_set_view(a, AFE_VIEW_GRID);   /* 菜单开着换视图：菜单还得有人画，Esc 还能关 */
         if (!strcmp(what, "blankviewesc")) {
-            if (frame == 5) a->dump_after = 260;
+            if (frame == 5) a->test.dump_after = 260;
             if (frame == 200 || frame == 201) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 200, 0);
         }
     }
@@ -2313,7 +2313,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 8) afe_select_by_name(a, pick);
         if (frame == 20) cui_input_key(ui, CUI_KEY_SPACE, true, 0);
         if (frame == 21) cui_input_key(ui, CUI_KEY_SPACE, false, 0);
-        if (frame == 5) a->dump_after = 260;
+        if (frame == 5) a->test.dump_after = 260;
         if (!strcmp(what, "qlnav") && frame == 100) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
         if (!strcmp(what, "qlnav") && frame == 101) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
         if (!strcmp(what, "qlclosefast")) {                  /* 还没读完就关掉：晚回来的结果要扔掉（自绘面板的年代的事，现在开着不出后台任务，留着验开关）*/
@@ -2363,28 +2363,28 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (frame == 100) cui_input_key(ui, CUI_KEY_BACKSPACE, true, mod);
             if (frame == 101) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);
             if (frame == 102) cui_input_key(ui, CUI_KEY_NONE, false, 0);
-            selftest_click_rect(ui, a->dbg_del_btn, frame, 150);
+            selftest_click_rect(ui, a->test.del_btn, frame, 150);
         }
     } else if (!strncmp(what, "folderfilter", 12)) {
-        if (frame == 5) a->dump_after = 170;
+        if (frame == 5) a->test.dump_after = 170;
         selftest_click_rect(ui, a->title.filter, frame, 20);
-        if (frame == 55 && a->filter_open && (!strcmp(what, "folderfilter") || !strcmp(what, "folderfilterreset"))) {
-            a->filter_draft.type = AFE_TYPE_EXTENSION;
-            snprintf(a->filter_draft.extension, sizeof a->filter_draft.extension, " .PDF ");
-            a->filter_draft.size = AFE_SIZE_UNDER_1MB;
-            a->filter_draft.date = AFE_DATE_TODAY;
+        if (frame == 55 && a->filter.open && (!strcmp(what, "folderfilter") || !strcmp(what, "folderfilterreset"))) {
+            a->filter.draft.type = AFE_TYPE_EXTENSION;
+            snprintf(a->filter.draft.extension, sizeof a->filter.draft.extension, " .PDF ");
+            a->filter.draft.size = AFE_SIZE_UNDER_1MB;
+            a->filter.draft.date = AFE_DATE_TODAY;
             afe_set_query(a, "报告");
             if (afe_active(a)->dir.view_count > 0) afe_select_only(a, afe_active(a)->dir.view[0]);
         }
         if (!strcmp(what, "folderfiltertype")) {
-            selftest_click_rect(ui, a->dbg_filter_type, frame, 55);
+            selftest_click_rect(ui, a->test.filter_type, frame, 55);
             if (frame == 75) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
             if (frame == 76) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
             if (frame == 82) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
             if (frame == 83) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
         }
         if (!strcmp(what, "folderfilter") || !strcmp(what, "folderfiltertype"))
-            selftest_click_rect(ui, a->dbg_filter_apply, frame, 110);
+            selftest_click_rect(ui, a->test.filter_apply, frame, 110);
         if (!strcmp(what, "folderfilterreset")) {
             if (frame == 100) afe_set_filter(a, &(afe_filter){.type = AFE_TYPE_IMAGE});
             if (frame == 110) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
@@ -2392,21 +2392,21 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (frame == 130 && in_src) { afe_set_query(a, ""); afe_go(a, arg, true); }
         }
     } else if (!strcmp(what, "folderview")) {
-        if (frame == 5) a->dump_after = 160;
-        selftest_click_rect(ui, a->dbg_view_mode[AFE_VIEW_GRID], frame, 30);
+        if (frame == 5) a->test.dump_after = 160;
+        selftest_click_rect(ui, a->test.view_mode[AFE_VIEW_GRID], frame, 30);
         if (frame == 60 && in_src) afe_go(a, arg, true);
         if (frame == 90 && in_dst) {
-            a->dbg_key[0] = (int)afe_active(a)->view;
+            a->test.key[0] = (int)afe_active(a)->view;
             afe_back(a);
         }
     } else if (!strcmp(what, "sidebartoggle")) {
-        if (frame == 5) a->dump_after = 150;
-        selftest_click_rect(ui, a->dbg_sidebar_toggle, frame, 25);
+        if (frame == 5) a->test.dump_after = 150;
+        selftest_click_rect(ui, a->test.sidebar_toggle, frame, 25);
     } else if (!strcmp(what, "thumbsizeclick")) {
-        if (frame == 5) a->dump_after = 160;
-        selftest_click_rect(ui, a->dbg_view_mode[AFE_VIEW_THUMB], frame, 20);
-        selftest_click_rect(ui, a->dbg_view_size, frame, 65);
-        cui_rect right_half = a->dbg_view_slider;
+        if (frame == 5) a->test.dump_after = 160;
+        selftest_click_rect(ui, a->test.view_mode[AFE_VIEW_THUMB], frame, 20);
+        selftest_click_rect(ui, a->test.view_size, frame, 65);
+        cui_rect right_half = a->test.view_slider;
         right_half.x += right_half.w * 0.5f;
         right_half.w *= 0.5f;
         selftest_click_rect(ui, right_half, frame, 110);
@@ -2416,25 +2416,25 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (in_src && frame == 5) selftest_make_media(in);
         if (frame == 6) afe_reload(a);
         if (frame == 8) afe_set_view(a, AFE_VIEW_THUMB);
-        if (frame == 5) a->dump_after = 280;            /* 解码一次一张，等队列排完再打转储 */
-        if (!strcmp(what, "thumbzoom") && frame == 10) a->thumb_size = 200.0f;
+        if (frame == 5) a->test.dump_after = 280;            /* 解码一次一张，等队列排完再打转储 */
+        if (!strcmp(what, "thumbzoom") && frame == 10) a->images.thumb_size = 200.0f;
     } else if (!strcmp(what, "photos") || !strcmp(what, "photosize")) {
         /* 照片视图：图片按原本的长宽比排成瀑布，尺寸后台扫头；photosize 把目标行高改到 300 */
         if (in_src && frame == 5) selftest_make_media(in);
         if (frame == 6) afe_reload(a);
         if (frame == 8) afe_set_view(a, AFE_VIEW_PHOTOS);
-        if (frame == 5) a->dump_after = 280;
-        if (!strcmp(what, "photosize") && frame == 10) a->photo_size = 300.0f;
+        if (frame == 5) a->test.dump_after = 280;
+        if (!strcmp(what, "photosize") && frame == 10) a->images.photo_size = 300.0f;
     } else if (!strcmp(what, "voleject")) {
         /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
          * 侧栏的「位置」里就有它。⏏ 悬停才出现：先把鼠标挪到按钮上，再按一下。
          * 推出放到后台做（卸载+弹出），完事位置列表重读、提示条报卷名；转储等后台任务收尾再打 */
         if (frame == 5) {
-            a->dbg_eject_find = getenv("AFE_EJECT_VOL");
-            a->dump_after = 220;
+            a->test.eject_find = getenv("AFE_EJECT_VOL");
+            a->test.dump_after = 220;
         }
         if (frame == 100) {
-            cui_rect r = a->dbg_eject;
+            cui_rect r = a->test.eject;
             if (r.w > 0) cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
         if (frame == 101 || frame == 102) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 101);
@@ -2445,20 +2445,20 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 5) {
             if (choose || edit || reset) {
                 afe_settings_open(a);
-                a->set_tab = AFE_SET_TAB_APPEARANCE;
+                a->settings.tab = AFE_SET_TAB_APPEARANCE;
             }
             if (!strcmp(what, "palettedark")) afe_theme_set(a, AFE_THEME_DARK);
             if (!strcmp(what, "palettelight")) afe_theme_set(a, AFE_THEME_LIGHT);
             if (!strcmp(what, "palettedefault")) afe_theme_set_preset(a, 0);
-            a->dump_after = choose || edit || reset ? 200 : 60;
+            a->test.dump_after = choose || edit || reset ? 200 : 60;
         }
         if (choose) {
-            selftest_click_rect(ui, a->dbg_palette_preset, frame, 100);
+            selftest_click_rect(ui, a->test.palette_preset, frame, 100);
             if (frame == 125 || frame == 126) cui_input_key(ui, CUI_KEY_DOWN, frame == 125, 0);
             if (frame == 128 || frame == 129) cui_input_key(ui, CUI_KEY_ENTER, frame == 128, 0);
         }
         if (edit) {
-            cui_rect picker = a->dbg_palette_picker;
+            cui_rect picker = a->test.palette_picker;
             selftest_click_rect(ui, picker, frame, 100);
             /* 选择器朝下展开，点击弹出层底部的第一个色块。 */
             cui_rect first_swatch = { picker.x + 12, picker.y + picker.h + 207, 22, 22 };
@@ -2466,9 +2466,9 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             /* 先关闭浮层，再提交草稿。 */
             cui_rect outside = { picker.x + 280, picker.y + picker.h + 32, 1, 1 };
             selftest_click_rect(ui, outside, frame, 135);
-            selftest_click_rect(ui, a->dbg_palette_save, frame, 150);
+            selftest_click_rect(ui, a->test.palette_save, frame, 150);
         }
-        if (reset) selftest_click_rect(ui, a->dbg_palette_reset, frame, 100);
+        if (reset) selftest_click_rect(ui, a->test.palette_reset, frame, 100);
     } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统
@@ -2486,12 +2486,12 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (green) afe_theme_set_accent(a, CUI_ACCENT_GREEN);
             else if (blue) afe_theme_set_accent(a, CUI_ACCENT_BLUE);
             if (dialog) afe_settings_open(a);
-            a->dump_after = dialog ? 200 : 60;
+            a->test.dump_after = dialog ? 200 : 60;
         }
         /* 等设置框淡入完再点。先切到「外观」标签页，再点选择器或色块 */
-        if (strstr(what, "click")) selftest_click_rect(ui, a->dbg_set_tab[AFE_SET_TAB_APPEARANCE], frame, 100);
+        if (strstr(what, "click")) selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_APPEARANCE], frame, 100);
         if (strstr(what, "click") && frame == 150) {
-            cui_rect r = swatch ? a->dbg_accent[CUI_ACCENT_GREEN] : a->dbg_theme_seg;
+            cui_rect r = swatch ? a->test.accent[CUI_ACCENT_GREEN] : a->test.theme_seg;
             cui_input_mouse_move(ui, r.x + r.w * (swatch ? 0.5f : 5.0f / 6.0f), r.y + r.h * 0.5f);
         }
         if (strstr(what, "click") && (frame == 151 || frame == 152))
@@ -2501,7 +2501,7 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 5) {
             char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", afe_active(a)->dir.path);
-            a->tabs[0].locked = true;
+            a->browser.tabs[0].locked = true;
             afe_set_tab_color(a, 0, 4);
             afe_tab_insert(a, arg, 1);
             afe_tab_insert(a, sub, 2);
@@ -2532,22 +2532,22 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (phase == 0 && t >= 1.0) {
                 f1 = (int)frame; phase = 1;
             } else if (phase == 1 && t >= 1.6) {
-                a->dbg_fg[0] = (int)frame - f1;
+                a->test.fg[0] = (int)frame - f1;
                 phase = 2;
             } else if (phase == 2 && (given_up || t >= 6.0)) {
-                a->dbg_fg[1] = given_up ? 1 : 0;     /* 到 6 秒还没放弃也算 0，下面几项照样量 */
+                a->test.fg[1] = given_up ? 1 : 0;     /* 到 6 秒还没放弃也算 0，下面几项照样量 */
                 f2 = (int)frame; t2 = t;
                 phase = 3;
                 cui_request_wakeup(ui, 1.3f);
             } else if (phase == 3 && t >= t2 + 1.2) {
-                a->dbg_fg[2] = (int)frame - f2;
+                a->test.fg[2] = (int)frame - f2;
                 t3 = t;
                 phase = 4;
                 cui_request_wakeup(ui, 0.6f);
             } else if (phase == 4 && t >= t3 + 0.4) {
                 int left = 0;
                 for (afe_job *j = a->jobs; j; j = j->app_next) left++;
-                printf("FG %d %d %d %d\n", a->dbg_fg[1], a->dbg_fg[0], a->dbg_fg[2], left);
+                printf("FG %d %d %d %d\n", a->test.fg[1], a->test.fg[0], a->test.fg[2], left);
                 fflush(stdout);
                 phase = 5;
                 cui_request_wakeup(ui, 1.0f);
@@ -2559,14 +2559,14 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         }
     }
     /* 放在最后：场景代码还要用上一帧记下的矩形，清早了就读到 0 */
-    memset(a->dbg_fav, 0, sizeof a->dbg_fav);   /* 这几格只说明"上一帧画没画"，每帧重新记 */
-    memset(a->dbg_menu, 0, sizeof a->dbg_menu);
+    memset(a->test.fav, 0, sizeof a->test.fav);   /* 这几格只说明"上一帧画没画"，每帧重新记 */
+    memset(a->test.menu, 0, sizeof a->test.menu);
 }
 
 
 void afe_selftest_finish(afe_app *a, const char *scenario) {
     /* 后台任务拖过截图截止帧时仍然给脚本一个快照。 */
-    if (scenario && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !a->dumped) {
+    if (scenario && getenv("AFE_DUMP_VIEW") && !getenv("AFE_DUMP_FRAME") && !a->test.dumped) {
         cui_color base_palette[CUI_TOKEN_COUNT];
         afe_theme_begin_palette(a, base_palette);
         dump_view(a, cui_frame_count(cui_app_ui(a->ca)));

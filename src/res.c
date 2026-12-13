@@ -17,7 +17,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <sys/resource.h>
 
@@ -33,28 +33,28 @@ static uint64_t cpu_time_ns(void) {
 }
 
 void afe_res_restart(afe_app *a, double now, bool after_fade) {
-    a->res_t0 = 0.0;
-    a->res_fade_until = after_fade ? now + RES_FADE_S : 0.0;
-    a->self_cpu = -1.0f;
+    a->status.res_t0 = 0.0;
+    a->status.res_fade_until = after_fade ? now + RES_FADE_S : 0.0;
+    a->status.self_cpu = -1.0f;
 }
 
 void afe_res_sample(afe_app *a, double now) {
-    if (a->res_fade_until > 0.0 && now < a->res_fade_until) {
+    if (a->status.res_fade_until > 0.0 && now < a->status.res_fade_until) {
         /* 小窗还在淡入：只把起点挪到这一帧（淡入的那些帧本来就要画，这里多问的一次系统调用只在这半秒里有）*/
-        a->res_cpu_ns = cpu_time_ns();
-        a->res_t0 = now;
+        a->status.res_cpu_ns = cpu_time_ns();
+        a->status.res_t0 = now;
         return;
     }
-    if (a->res_t0 > 0.0 && now - a->res_t0 < RES_WINDOW_S) return;   /* 还没满一个整秒：不问系统 */
+    if (a->status.res_t0 > 0.0 && now - a->status.res_t0 < RES_WINDOW_S) return;   /* 还没满一个整秒：不问系统 */
     uint64_t cpu = cpu_time_ns();
-    if (a->res_t0 > 0.0 && now > a->res_t0)
-        a->self_cpu = (float)((double)(cpu - a->res_cpu_ns) / 1000000000.0 / (now - a->res_t0) * 100.0);
-    a->res_cpu_ns = cpu;
-    a->res_t0 = now;
+    if (a->status.res_t0 > 0.0 && now > a->status.res_t0)
+        a->status.self_cpu = (float)((double)(cpu - a->status.res_cpu_ns) / 1000000000.0 / (now - a->status.res_t0) * 100.0);
+    a->status.res_cpu_ns = cpu;
+    a->status.res_t0 = now;
 }
 
 float afe_res_wait(const afe_app *a, double now) {
-    if (a->res_t0 <= 0.0 || a->self_cpu >= 0.0f) return 0.0f;         /* 没在量，或者读数已经有了 */
-    float wait = (float)(a->res_t0 + RES_WINDOW_S - now);
+    if (a->status.res_t0 <= 0.0 || a->status.self_cpu >= 0.0f) return 0.0f;         /* 没在量，或者读数已经有了 */
+    float wait = (float)(a->status.res_t0 + RES_WINDOW_S - now);
     return wait > 0.0f ? wait : 0.0f;
 }

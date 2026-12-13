@@ -1,0 +1,51 @@
+#ifndef AFE_NATIVE_H
+#define AFE_NATIVE_H
+
+#include "menu.h"
+#include "openwith.h"
+#include <cui/cui_app.h>
+
+/* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
+bool afe_native_init(cui_app *ca, afe_app *a);
+void afe_native_wake(void);   /* 投一个合成事件把「取下一个事件」的等待打断：文件监听（watch.c）报了变动，叫醒主循环 */
+void afe_native_menu_dump(void);                               /* 自测 */
+bool afe_native_menu_click(const char *menu, const char *item); /* 自测 */
+int afe_native_test_key(const char *key, unsigned mods);       /* 自测。返回 1：窗口里的视图接走了；2：系统菜单接走了 */
+bool afe_native_lights(cui_rect *r);        /* 红黄绿按钮在窗口里占的那块地方（全屏时没有，返回 false）*/
+bool afe_native_test_blank(float x, float y);                   /* 自测。这一处按下鼠标算不算标题栏的空白处 */
+void afe_native_test_ctrl_click(float x, float y, bool down, bool right);  /* 自测。带着 ⌃ 按下（松开）鼠标，排进事件队列走真的派发 */
+void afe_native_test_show_transparent(void);                      /* 自测。隐藏模式下窗口没显示，系统不派鼠标事件：把它全透明、不接真鼠标地显示出来 */
+int  afe_native_test_ctrl_taken(void);                          /* 自测：⌃ 点被截下来几次 */
+bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
+bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
+void afe_native_appearance(bool follow_system, bool dark);    /* 应用和窗口自己的外观：交还给系统，或者固定成深色、浅色（theme.c 用）*/
+
+/* 常驻系统状态栏：右上角一个文件夹图标，关掉窗口（红按钮、⌘W 关到最后一页）只是收起来，
+ * 图标左键调出或收起主窗口，右键弹小菜单（开/收窗口、设置…、退出）；⌘Q 和菜单里的退出照旧
+ * 是真退出。应用的身份跟着主窗口走：开着是普通应用（菜单栏在），收起来才算 accessory */
+void afe_native_set_resident(bool on);                        /* 开或关（加减状态栏图标；应用的身份跟着主窗口走：开着 Regular、收起 Accessory），settings.c 的开关实时调它 */
+bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
+bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
+bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
+bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导 */
+
+/* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */
+void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path));
+
+/* 把一段文本放进系统剪贴板（技能的回答 output=clipboard 时用；ai_skill.c 在界面线程上调）。
+ * 放进去了返回 true */
+bool afe_native_clipboard_set(const char *text);
+/* 推出一个挂载卷（NSWorkspace 的卸载+弹出，慢操作，放到后台线程上调）：成功返回 true，
+ * 失败把系统给的原因写进 err（卷还在被使用之类的） */
+bool afe_native_eject_volume(const char *path, char *err, size_t errcap);
+
+/* native_mac.m 里问系统的几件事（openwith.c 用），都可以在后台线程上调用 */
+/* 这个路径（文件或文件夹）系统能交给哪些应用：默认的那个写进 def（可以是 NULL，没有就是 path[0] = 0），
+ * 其余的按名字排好写进 apps（最多 max 个），返回写入了几个；出不了结果返回 -1 */
+int  afe_native_apps_for(const char *path, afe_ow_app *apps, int max, afe_ow_app *def);
+/* 常见位置（/Applications、~/Applications、/System/Applications 和它们里面一层）装了哪些应用，按名字排好 */
+int  afe_native_apps_installed(afe_ow_app *apps, int max);
+/* 应用的名字：访达里显示的那种。out 至少 AFE_OW_NAME_MAX 大 */
+void afe_native_app_label(const char *path, char *out, size_t cap);
+
+#endif /* AFE_NATIVE_H */

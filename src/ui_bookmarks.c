@@ -1,7 +1,7 @@
 /*
  * ui_bookmarks.c —— 「收藏夹」的管理窗口：收藏了哪些文件夹一览，能加、能删、能改名字和路径、能挪顺序
  *
- * 清单还是 afe_app.bookmarks 那一份（侧栏、菜单里列的是它），这里只管改：
+ * 清单还是 afe_app.bookmarks.items 那一份（侧栏、菜单里列的是它），这里只管改：
  *   查  搜索框只列名字或路径里有这些字的；文件夹已经不在了的，那一行右边标出来
  *   增  「添加…」用系统的选择框挑一个文件夹；同一个文件夹不收藏两回
  *   删  「移除」，或者按 delete
@@ -16,7 +16,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "native.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,7 +44,7 @@ static void check_work(afe_job *j) {
 
 static void check_done(afe_job *j) {
     afe_bmgr_check *c = j->user;
-    afe_bmgr *m = &c->a->bmgr;
+    afe_bmgr *m = &c->a->bookmarks.manager;
     if (m->check == j) m->check = NULL;
     if (c->gen == m->check_gen) {                     /* 看的这会儿清单又变了：这一份对不上号，不要了 */
         m->exists = c->exists;
@@ -55,7 +56,7 @@ static void check_done(afe_job *j) {
 }
 
 static void check_start(afe_app *a) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     if (!m->open || m->check || !m->recheck) return;
     m->recheck = false;
     m->checks++;
@@ -63,17 +64,17 @@ static void check_start(afe_app *a) {
     if (!c) return;
     c->a = a;
     c->gen = m->check_gen;
-    c->n = a->bookmark_count;
+    c->n = a->bookmarks.count;
     c->paths = calloc(c->n ? (size_t)c->n : 1, AFE_PATH_MAX);
     if (!c->paths) { free(c); return; }
-    for (int i = 0; i < c->n; i++) snprintf(c->paths[i], AFE_PATH_MAX, "%s", a->bookmarks[i].path);
+    for (int i = 0; i < c->n; i++) snprintf(c->paths[i], AFE_PATH_MAX, "%s", a->bookmarks.items[i].path);
     m->check = afe_job_run_async(a, check_work, check_done, c, "收藏夹");
     if (m->check) m->check->kind = AFE_JOB_LAUNCH;    /* 一闪就完，状态栏不画 */
 }
 
 /* 清单里多了一项、换了一个路径：新来的那几项还不知道在不在，得再看 */
 static void changed(afe_app *a, int index) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     m->check_gen++;
     m->checked &= ~(1ull << index);
     m->exists &= ~(1ull << index);
@@ -90,7 +91,7 @@ static void bits_swap(afe_bmgr *m, int i, int j) {
 }
 
 static bool gone(const afe_app *a, int index) {
-    const afe_bmgr *m = &a->bmgr;
+    const afe_bmgr *m = &a->bookmarks.manager;
     return bit(m->checked, index) && !bit(m->exists, index);
 }
 
@@ -115,14 +116,14 @@ static bool ci_has(const char *hay, const char *needle) {
 
 /* 列出来的那几行。选中的那一项被筛掉了就改选筛出来的第一个 */
 static void refill(afe_app *a) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     m->shown_n = 0;
     bool keep = false;
-    if (m->sel >= a->bookmark_count) m->sel = -1;     /* 别处删掉了（⌘B、侧栏的右键菜单）*/
-    for (int i = 0; i < a->bookmark_count; i++) {
+    if (m->sel >= a->bookmarks.count) m->sel = -1;     /* 别处删掉了（⌘B、侧栏的右键菜单）*/
+    for (int i = 0; i < a->bookmarks.count; i++) {
         char label[AFE_NAME_MAX + 96];
         afe_bookmark_label(a, i, label, sizeof label);
-        if (!ci_has(label, m->search) && !ci_has(a->bookmarks[i].path, m->search)) continue;
+        if (!ci_has(label, m->search) && !ci_has(a->bookmarks.items[i].path, m->search)) continue;
         if (i == m->sel) keep = true;
         m->shown[m->shown_n++] = i;
     }
@@ -130,14 +131,14 @@ static void refill(afe_app *a) {
 }
 
 static void sync_edit(afe_app *a) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     if (m->editing == m->sel) return;
     m->editing = m->sel;
     m->path_err[0] = 0;
     m->edit_name[0] = m->edit_path[0] = 0;
-    if (m->sel >= 0 && m->sel < a->bookmark_count) {
-        snprintf(m->edit_name, sizeof m->edit_name, "%s", a->bookmarks[m->sel].name);
-        snprintf(m->edit_path, sizeof m->edit_path, "%s", a->bookmarks[m->sel].path);
+    if (m->sel >= 0 && m->sel < a->bookmarks.count) {
+        snprintf(m->edit_name, sizeof m->edit_name, "%s", a->bookmarks.items[m->sel].name);
+        snprintf(m->edit_path, sizeof m->edit_path, "%s", a->bookmarks.items[m->sel].path);
     }
 }
 
@@ -150,8 +151,8 @@ static void pretty(char *out, size_t cap, const char *path) {
 
 /* 这条路径是不是侧栏里本来就有的（内置的那几项：个人、桌面……挂着的卷）。是的话把要说的话写好 */
 static bool in_sidebar(afe_app *a, const char *norm, char *msg, size_t cap) {
-    for (int i = 0; i < a->place_count; i++) {
-        if (strcmp(a->places[i].path, norm)) continue;
+    for (int i = 0; i < a->sidebar.place_count; i++) {
+        if (strcmp(a->sidebar.places[i].path, norm)) continue;
         snprintf(msg, cap, "「%s」已经在侧栏里了", afe_path_last(norm));
         return true;
     }
@@ -159,34 +160,34 @@ static bool in_sidebar(afe_app *a, const char *norm, char *msg, size_t cap) {
 }
 
 static void remove_one(afe_app *a, int index) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     /* 看过的结果跟着挪：后面的都往前挪一格 */
     uint64_t checked = 0, exists = 0;
-    for (int i = 0, k = 0; i < a->bookmark_count; i++)
+    for (int i = 0, k = 0; i < a->bookmarks.count; i++)
         if (i != index) { checked |= bit(m->checked, i) << k; exists |= bit(m->exists, i) << k; k++; }
     m->checked = checked;
     m->exists = exists;
     afe_bookmarks_remove(a, index);
     m->check_gen++;                                   /* 正在看的那一趟是照老清单看的，结果不要了 */
     m->recheck = true;
-    if (m->sel == index) m->sel = index < a->bookmark_count ? index : a->bookmark_count - 1;
+    if (m->sel == index) m->sel = index < a->bookmarks.count ? index : a->bookmarks.count - 1;
     else if (m->sel > index) m->sel--;
     m->editing = -1;
     afe_note(a, "已移除", CUI_TONE_INFO);
 }
 
 static void open_folder(afe_app *a, int index) {
-    a->bmgr.open = false;                             /* 进那个文件夹：窗口让开 */
-    afe_defer_go(a, a->bookmarks[index].path);
+    a->bookmarks.manager.open = false;                             /* 进那个文件夹：窗口让开 */
+    afe_defer_go(a, a->bookmarks.items[index].path);
 }
 
 static void picked_apply(afe_app *a) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     char path[AFE_PATH_MAX], norm[AFE_PATH_MAX];
     snprintf(path, sizeof path, "%s", m->picked);
     m->picked[0] = 0;
     int for_i = m->picking_for, index;
-    if (for_i >= a->bookmark_count) for_i = -1;       /* 挑着挑着那一项没了：当新加的算 */
+    if (for_i >= a->bookmarks.count) for_i = -1;       /* 挑着挑着那一项没了：当新加的算 */
     afe_path_normalize(path, norm, sizeof norm);
     if (norm[0] != '/') return;
     index = afe_bookmark_index(a, norm);
@@ -217,7 +218,7 @@ static void picked_apply(afe_app *a) {
         snprintf(m->path_err, sizeof m->path_err, "这个文件夹已经收藏过了");
         return;
     }
-    if (strcmp(norm, a->bookmarks[for_i].path) && in_sidebar(a, norm, m->path_err, sizeof m->path_err)) {
+    if (strcmp(norm, a->bookmarks.items[for_i].path) && in_sidebar(a, norm, m->path_err, sizeof m->path_err)) {
         m->sel = for_i;                                /* 侧栏里本来就有的不收：同一个文件夹在侧栏里列两遍 */
         return;
     }
@@ -231,13 +232,13 @@ static void picked_apply(afe_app *a) {
 /* 系统的选择框挑回来了（native_mac.m 在界面线程上调）*/
 static void picked(afe_app *a, const char *path) {
     if (!path || !*path) return;
-    snprintf(a->bmgr.picked, sizeof a->bmgr.picked, "%s", path);
+    snprintf(a->bookmarks.manager.picked, sizeof a->bookmarks.manager.picked, "%s", path);
 }
 
 static void pick_start(afe_app *a, int for_index) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     m->picking_for = for_index;                       /* 小于 0 是加一个新的；不然是改第几项的路径 */
-    const char *t = a->selftest ? getenv("AFE_SELFTEST_PICK") : NULL;
+    const char *t = a->test.enabled ? getenv("AFE_SELFTEST_PICK") : NULL;
     if (t) {                                          /* 自测：不开真的选择框，照着给的来 */
         const char *bar = strchr(t, PICK_SEP);
         char one[AFE_PATH_MAX];
@@ -256,7 +257,7 @@ static void pick_start(afe_app *a, int for_index) {
 }
 
 void afe_bmgr_open(afe_app *a, int index) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     if (m->open && index < 0) return;
     if (!m->open) {
         m->search[0] = 0;
@@ -265,20 +266,20 @@ void afe_bmgr_open(afe_app *a, int index) {
         m->recheck = true;
         m->del_held = false;
     }
-    if (index >= 0 && index < a->bookmark_count) m->sel = index;
-    else if (m->sel >= a->bookmark_count) m->sel = a->bookmark_count - 1;
+    if (index >= 0 && index < a->bookmarks.count) m->sel = index;
+    else if (m->sel >= a->bookmarks.count) m->sel = a->bookmarks.count - 1;
     m->reveal = m->sel >= 0;
     m->editing = -1;
     m->open = true;
 }
 
 void afe_bmgr_release(afe_app *a) {
-    afe_job_cancel(a->bmgr.check);
-    afe_job_unwatch(a->bmgr.check);
+    afe_job_cancel(a->bookmarks.manager.check);
+    afe_job_unwatch(a->bookmarks.manager.check);
 }
 
 void afe_ui_bookmarks(cui_ctx *ui, afe_app *a) {
-    afe_bmgr *m = &a->bmgr;
+    afe_bmgr *m = &a->bookmarks.manager;
     int i;
     if (!m->open) return;
 
@@ -309,19 +310,19 @@ void afe_ui_bookmarks(cui_ctx *ui, afe_app *a) {
         /* 上面一行：找，加 */
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             (void)cui_search(ui, "bmsearch", m->search, sizeof m->search, .placeholder = "搜索", .width = CUI_FILL);
-            if (a->selftest) m->dbg_search = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_search = cui_get_rect(ui, cui_last_id(ui));
             if (cui_button(ui, "添加…", .icon = CUI_ICON_PLUS)) pick_start(a, -1);
-            if (a->selftest) m->dbg_add = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_add = cui_get_rect(ui, cui_last_id(ui));
         }
 
         /* 清单 */
-        if (a->selftest) for (i = 0; i < AFE_BOOKMARKS_MAX; i++) m->dbg_rows[i] = (cui_rect){ 0, 0, 0, 0 };
+        if (a->test.enabled) for (i = 0; i < AFE_BOOKMARKS_MAX; i++) m->dbg_rows[i] = (cui_rect){ 0, 0, 0, 0 };
         if (m->shown_n > 0) {
             float h = AFE_MIN(LIST_ROWS, (float)m->shown_n) * (m->row_h > 0 ? m->row_h : ROW_H_GUESS);
             cui_scroll(ui, .id = "bmlist", .width = CUI_FILL, .height = CUI_PX(h), .pad = 0) {
                 for (i = 0; i < m->shown_n; i++) {
                     int k = m->shown[i];
-                    const afe_bookmark *b = &a->bookmarks[k];
+                    const afe_bookmark *b = &a->bookmarks.items[k];
                     char label[AFE_NAME_MAX + 96], sub[AFE_PATH_MAX + 8];
                     afe_bookmark_label(a, k, label, sizeof label);
                     pretty(sub, sizeof sub, b->path);
@@ -340,7 +341,7 @@ void afe_ui_bookmarks(cui_ctx *ui, afe_app *a) {
                         m->clicked = now;
                         m->clicked_row = k;
                     }
-                    if (a->selftest) m->dbg_rows[k] = cui_get_rect(ui, cui_last_id(ui));
+                    if (a->test.enabled) m->dbg_rows[k] = cui_get_rect(ui, cui_last_id(ui));
                     if (i == 0 && m->row_h <= 0) m->row_h = cui_get_rect(ui, cui_last_id(ui)).h;
                     if (k == m->sel) {
                         m->row_id = cui_last_id(ui);
@@ -350,16 +351,16 @@ void afe_ui_bookmarks(cui_ctx *ui, afe_app *a) {
                 }
             }
         } else {
-            cui_text(ui, a->bookmark_count ? "没有相符的" : "还没有收藏的文件夹", .size = 13, .color = CUI_COLOR_TEXT_MUTED);
+            cui_text(ui, a->bookmarks.count ? "没有相符的" : "还没有收藏的文件夹", .size = 13, .color = CUI_COLOR_TEXT_MUTED);
         }
 
         /* 选中的那一项的名字：一敲就存 */
         bool none = m->sel < 0;
-        const char *folder = !none ? afe_path_last(a->bookmarks[m->sel].path) : NULL;
+        const char *folder = !none ? afe_path_last(a->bookmarks.items[m->sel].path) : NULL;
         int flags = cui_input(ui, "bmname", m->edit_name, sizeof m->edit_name, .label = "名字", .placeholder = folder,
                               .clearable = !none, .disabled = none);
         if ((flags & CUI_CHANGED) && !none) afe_bookmarks_set_name(a, m->sel, m->edit_name);
-        if (a->selftest) m->dbg_name = cui_get_rect(ui, cui_last_id(ui));
+        if (a->test.enabled) m->dbg_name = cui_get_rect(ui, cui_last_id(ui));
 
         /* 路径：回车才存（敲到一半多半是不对的）；「更改…」重新挑一个文件夹 */
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
@@ -372,34 +373,34 @@ void afe_ui_bookmarks(cui_ctx *ui, afe_app *a) {
                 int other = afe_bookmark_index(a, norm);
                 if (norm[0] != '/') snprintf(m->path_err, sizeof m->path_err, "路径要从 / 或者 ~ 写起");
                 else if (other >= 0 && other != m->sel) snprintf(m->path_err, sizeof m->path_err, "这个文件夹已经收藏过了");
-                else if (strcmp(norm, a->bookmarks[m->sel].path) && in_sidebar(a, norm, m->path_err, sizeof m->path_err)) {}
+                else if (strcmp(norm, a->bookmarks.items[m->sel].path) && in_sidebar(a, norm, m->path_err, sizeof m->path_err)) {}
                 else {
                     if (afe_bookmarks_set_path(a, m->sel, norm)) changed(a, m->sel);
                     snprintf(m->edit_path, sizeof m->edit_path, "%s", norm);   /* 没变的话只把写的样子规范一下 */
                 }
             }
-            if (a->selftest) m->dbg_path = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_path = cui_get_rect(ui, cui_last_id(ui));
             if (cui_button(ui, "更改…", .icon = CUI_ICON_FOLDER_OPEN, .disabled = none)) pick_start(a, m->sel);
-            if (a->selftest) m->dbg_pick = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_pick = cui_get_rect(ui, cui_last_id(ui));
         }
 
         /* 下面一行：删、挪顺序、关 */
         cui_separator(ui);
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             if (cui_button(ui, "移除", .icon = CUI_ICON_MINUS, .variant = CUI_BUTTON_GHOST, .disabled = none)) remove_one(a, m->sel);
-            if (a->selftest) m->dbg_remove = cui_get_rect(ui, cui_last_id(ui));
-            bool top = none || m->sel == 0, bottom = none || m->sel == a->bookmark_count - 1;
+            if (a->test.enabled) m->dbg_remove = cui_get_rect(ui, cui_last_id(ui));
+            bool top = none || m->sel == 0, bottom = none || m->sel == a->bookmarks.count - 1;
             if (cui_button(ui, "上移", .icon = CUI_ICON_ARROW_UP, .variant = CUI_BUTTON_GHOST, .disabled = top)) {
                 if (afe_bookmarks_move(a, m->sel, -1)) { bits_swap(m, m->sel, m->sel - 1); m->sel--; }
             }
-            if (a->selftest) m->dbg_up = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_up = cui_get_rect(ui, cui_last_id(ui));
             if (cui_button(ui, "下移", .icon = CUI_ICON_ARROW_DOWN, .variant = CUI_BUTTON_GHOST, .disabled = bottom)) {
                 if (afe_bookmarks_move(a, m->sel, 1)) { bits_swap(m, m->sel, m->sel + 1); m->sel++; }
             }
-            if (a->selftest) m->dbg_down = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_down = cui_get_rect(ui, cui_last_id(ui));
             cui_spacer(ui);
             if (cui_button(ui, "完成", .variant = CUI_BUTTON_PRIMARY)) m->open = false;
-            if (a->selftest) m->dbg_close = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) m->dbg_close = cui_get_rect(ui, cui_last_id(ui));
         }
     }
     if (!m->open) m->picked[0] = 0;                   /* 关上了：这以后才挑回来的不要了 */

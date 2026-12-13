@@ -46,7 +46,7 @@ static void grid_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
             cui_box(ui, .id = "exec") {
                 cui_badge(ui, "可执行", .size = CUI_SIZE_SM, .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
             }
-            if (a->selftest && a->dbg_exec.h == 0) a->dbg_exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
+            if (a->test.enabled && a->test.exec.h == 0) a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
         }
     }
     cui_card_end(ui);
@@ -69,7 +69,7 @@ static void grid_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
 
 void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的格子就是对的 */
-    a->dbg_exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用，同列表视图）*/
+    a->test.exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用，同列表视图）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     /* 用上一帧的区域宽度定每行列数 */

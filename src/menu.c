@@ -5,7 +5,7 @@
  * 调用），返回这一刻的标题、快捷键、能不能点、有没有打勾；真正的 NSMenu 由 native_mac.m 照着
  * 这份描述建出来。
  *
- * 选中一项时回调 afe_menu_perform：动作记在 afe_app.menu_action 里，下一帧开头才执行
+ * 选中一项时回调 afe_menu_perform：动作记在 afe_app.menu.action 里，下一帧开头才执行
  * （afe_menu_run）。菜单项是在系统派发事件的时候被点的，那会儿界面没在画，直接改状态会改到
  * 一半，所以和别的动作一样留到帧开头。
  *
@@ -19,7 +19,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "native.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -55,7 +56,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
     if (a) {
         afe_pane *p = afe_active(a);
         bool none = p->sel.count == 0;
-        bool clip = a->clip.valid && a->clip.count > 0;
+        bool clip = a->transfers.clip.valid && a->transfers.clip.count > 0;
         bool busy = afe_any_dialog(a);       /* 有对话框开着：都先灰掉，见文件开头的说明 */
 
 #define IT(title, act, key, mods, off, chk) items[n++] = (afe_menu_item){ title, act, key, mods, (off) || busy, chk }
@@ -104,7 +105,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("照片视图", AFE_M_VIEW_PHOTOS, "4", MK_CMD, false, p->view == AFE_VIEW_PHOTOS);
             SEP();
             IT("显示隐藏文件", AFE_M_TOGGLE_HIDDEN, ".", MK_CMD | MK_SHIFT, false, p->show_hidden);
-            IT("显示内存占用", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->show_perf);
+            IT("显示内存占用", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->status.show_perf);
             break;
         case AFE_MENU_GO:
             IT("后退", AFE_M_BACK, "[", MK_CMD, !afe_hist_can_back(p), false);
@@ -126,10 +127,10 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             bool builtin = cur < 0 && afe_sidebar_has(a, p->dir.path);
             IT(cur >= 0 ? "取消收藏当前文件夹" : "收藏当前文件夹", AFE_M_BM_TOGGLE, "b", MK_CMD, builtin, false);
             SEP();
-            if (a->bookmark_count == 0) {
+            if (a->bookmarks.count == 0) {
                 IT("还没有收藏的文件夹", AFE_M_NONE, NULL, 0, true, false);
             }
-            for (int i = 0; i < a->bookmark_count && i < AFE_BOOKMARKS_MAX; i++) {
+            for (int i = 0; i < a->bookmarks.count && i < AFE_BOOKMARKS_MAX; i++) {
                 afe_bookmark_label(a, i, labels[i], sizeof labels[i]);
                 IT(labels[i], AFE_M_BM_FIRST + i, NULL, 0, false, i == cur);
             }
@@ -152,17 +153,17 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
 
 void afe_menu_perform(int action) {
     if (!g_app) return;
-    g_app->menu_action = action;
+    g_app->menu.action = action;
     if (g_app->ui) cui_request_redraw(g_app->ui);    /* 菜单可能改了界面：让下一帧画出来 */
 }
 
 void afe_menu_run(afe_app *a) {
-    int action = a->menu_action;
+    int action = a->menu.action;
     if (!action) return;
-    a->menu_action = 0;
+    a->menu.action = 0;
     afe_pane *p = afe_active(a);
     switch (action) {
-    case AFE_M_ABOUT:      a->dlg_about = true; break;
+    case AFE_M_ABOUT:      a->dialogs.about = true; break;
     case AFE_M_SETTINGS:   afe_settings_open(a); break;
     case AFE_M_NEW_TAB:    afe_new_tab(a); break;
     case AFE_M_NEW_FOLDER: afe_new_folder(a); break;
@@ -175,7 +176,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_TRASH:      afe_trash(a); break;
     case AFE_M_DELETE:     afe_delete(a); break;
     case AFE_M_CLOSE_TAB:                           /* 同访达：关掉开着的标签页；只剩这一张就关窗口（⌘W 从来如此）*/
-        if (a->tab_count > 1) afe_close_tab(a, a->tab_active);
+        if (a->browser.count > 1) afe_close_tab(a, a->browser.active);
         else if (!afe_native_resident_close_last()) cui_app_quit(NULL);   /* 常驻时收进状态栏，程序不退 */
         break;
     case AFE_M_COPY:       afe_clip_copy(a, false); break;
@@ -191,7 +192,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_VIEW_THUMB: afe_set_view(a, AFE_VIEW_THUMB); break;
     case AFE_M_VIEW_PHOTOS: afe_set_view(a, AFE_VIEW_PHOTOS); break;
     case AFE_M_TOGGLE_HIDDEN: afe_toggle_hidden(a); break;
-    case AFE_M_TOGGLE_PERF:   afe_set_show_perf(a, !a->show_perf); break;
+    case AFE_M_TOGGLE_PERF:   afe_set_show_perf(a, !a->status.show_perf); break;
     case AFE_M_BACK:       afe_back(a); break;
     case AFE_M_FORWARD:    afe_forward(a); break;
     case AFE_M_UP:         afe_up(a); break;
@@ -208,10 +209,10 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_RELOAD:     afe_reload(a); break;
     case AFE_M_BM_TOGGLE:  afe_bookmark_toggle(a, p->dir.path); break;
     case AFE_M_BM_MANAGE:  afe_bmgr_open(a, -1); break;
-    case AFE_M_SHORTCUTS:  a->dlg_shortcuts = true; break;
+    case AFE_M_SHORTCUTS:  a->dialogs.shortcuts = true; break;
     default: {
         int i = action - AFE_M_BM_FIRST;            /* 收藏夹里的第几项 */
-        if (i >= 0 && i < a->bookmark_count) afe_defer_go(a, a->bookmarks[i].path);
+        if (i >= 0 && i < a->bookmarks.count) afe_defer_go(a, a->bookmarks.items[i].path);
         break;
     }
     }

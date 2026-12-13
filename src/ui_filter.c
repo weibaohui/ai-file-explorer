@@ -1,5 +1,5 @@
 /* 工具栏筛选弹层：编辑中的条件在点「应用」前不会改变文件列表。 */
-#include "afe.h"
+#include "app.h"
 
 #include <ctype.h>
 #include <errno.h>
@@ -48,9 +48,9 @@ static int date_key(afe_date d) { return d.year * 10000 + d.month * 100 + d.day;
 static const char *validate_filter(afe_filter *f, const afe_app *a) {
     if (f->type == AFE_TYPE_EXTENSION && !parse_extension(f->extension)) return "请输入一个扩展名，例如 jpg";
     if (f->size == AFE_SIZE_CUSTOM &&
-        ((!a->filter_min[0] && !a->filter_max[0]) ||
-         !parse_mb(a->filter_min, 0, &f->min_bytes) ||
-         !parse_mb(a->filter_max, UINT64_MAX, &f->max_bytes) || f->min_bytes > f->max_bytes))
+        ((!a->filter.min[0] && !a->filter.max[0]) ||
+         !parse_mb(a->filter.min, 0, &f->min_bytes) ||
+         !parse_mb(a->filter.max, UINT64_MAX, &f->max_bytes) || f->min_bytes > f->max_bytes))
         return "请输入有效的 MB 整数范围";
     if (f->date == AFE_DATE_CUSTOM &&
         ((!f->start.year && !f->end.year) ||
@@ -60,15 +60,15 @@ static const char *validate_filter(afe_filter *f, const afe_app *a) {
 }
 
 static void open_filter(afe_app *a, const afe_pane *p) {
-    a->filter_uid = p->uid;
-    snprintf(a->filter_path, sizeof a->filter_path, "%s", p->dir.path);
-    a->filter_draft = p->filter;
-    a->filter_min[0] = a->filter_max[0] = '\0';
+    a->filter.uid = p->uid;
+    snprintf(a->filter.path, sizeof a->filter.path, "%s", p->dir.path);
+    a->filter.draft = p->filter;
+    a->filter.min[0] = a->filter.max[0] = '\0';
     if (p->filter.size == AFE_SIZE_CUSTOM) {
         if (p->filter.min_bytes || p->filter.max_bytes == UINT64_MAX)
-            snprintf(a->filter_min, sizeof a->filter_min, "%" PRIu64, p->filter.min_bytes / MB);
+            snprintf(a->filter.min, sizeof a->filter.min, "%" PRIu64, p->filter.min_bytes / MB);
         if (p->filter.max_bytes != UINT64_MAX)
-            snprintf(a->filter_max, sizeof a->filter_max, "%" PRIu64, p->filter.max_bytes / MB);
+            snprintf(a->filter.max, sizeof a->filter.max, "%" PRIu64, p->filter.max_bytes / MB);
     }
 }
 
@@ -79,16 +79,16 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
     bool active = afe_filter_active(&p->filter);
 
     if (cui_icon_button(ui, CUI_ICON_FILTER, .tooltip = active ? "筛选已启用" : "筛选当前文件夹",
-                        .variant = CUI_BUTTON_GHOST, .selected = active || a->filter_open,
+                        .variant = CUI_BUTTON_GHOST, .selected = active || a->filter.open,
                         .color = active ? CUI_COLOR_ACCENT : CUI_COLOR_FOREGROUND)) {
-        if (!a->filter_open) open_filter(a, p);
+        if (!a->filter.open) open_filter(a, p);
         cui_popover_toggle(ui, AFE_FILTER_POPOVER);
     }
     a->title.filter = cui_get_rect(ui, cui_last_id(ui));
-    if (a->filter_open && (a->filter_uid != p->uid || strcmp(a->filter_path, p->dir.path) || afe_any_dialog(a)))
+    if (a->filter.open && (a->filter.uid != p->uid || strcmp(a->filter.path, p->dir.path) || afe_any_dialog(a)))
         cui_popover_close(ui, AFE_FILTER_POPOVER);
     bool apply = false, reset = false, was_open = false;
-    afe_filter *draft = &a->filter_draft;
+    afe_filter *draft = &a->filter.draft;
     afe_filter next;
     cui_popover(ui, AFE_FILTER_POPOVER, .placement = CUI_PLACE_BOTTOM_END, .width = 350, .pad = 14, .gap = 8) {
         was_open = cui_popover_is_open(ui, AFE_FILTER_POPOVER);
@@ -98,7 +98,7 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
             cui_text(ui, "类型", .width = CUI_PX(62));
             if (cui_select(ui, "filter-type", types, AFE_TYPE_EXTENSION + 1, &type, .width = CUI_FILL))
                 draft->type = (afe_filter_type)type;
-            if (a->selftest) a->dbg_filter_type = cui_get_rect(ui, cui_make_id(ui, "filter-type"));
+            if (a->test.enabled) a->test.filter_type = cui_get_rect(ui, cui_make_id(ui, "filter-type"));
         }
         if (draft->type == AFE_TYPE_EXTENSION)
             cui_input(ui, "filter-ext", draft->extension, sizeof draft->extension, .placeholder = "扩展名，例如 jpg",
@@ -112,9 +112,9 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
         }
         if (draft->size == AFE_SIZE_CUSTOM) {
             cui_row(ui, .width = CUI_FILL, .gap = 8) {
-                cui_input(ui, "filter-min", a->filter_min, sizeof a->filter_min,
+                cui_input(ui, "filter-min", a->filter.min, sizeof a->filter.min,
                           .placeholder = "最小", .suffix = "MB", .width = CUI_FILL);
-                cui_input(ui, "filter-max", a->filter_max, sizeof a->filter_max,
+                cui_input(ui, "filter-max", a->filter.max, sizeof a->filter.max,
                           .placeholder = "最大", .suffix = "MB", .width = CUI_FILL);
             }
         }
@@ -144,7 +144,7 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
             reset = cui_button(ui, "重置", .icon = CUI_ICON_ROTATE_CCW, .variant = CUI_BUTTON_GHOST);
             cui_spacer(ui);
             apply = cui_button(ui, "应用", .variant = CUI_BUTTON_PRIMARY, .disabled = error != NULL);
-            if (a->selftest) a->dbg_filter_apply = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) a->test.filter_apply = cui_get_rect(ui, cui_last_id(ui));
         }
     }
     if (reset || apply) {
@@ -155,5 +155,5 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
          * Esc 和点击外面的关闭发生在进入弹层内容之前，不会走到这里。 */
         cui_popover_open(ui, AFE_FILTER_POPOVER);
     }
-    a->filter_open = cui_popover_is_open(ui, AFE_FILTER_POPOVER);
+    a->filter.open = cui_popover_is_open(ui, AFE_FILTER_POPOVER);
 }

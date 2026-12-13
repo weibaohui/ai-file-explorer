@@ -5,6 +5,7 @@
  * 这里不碰任何设置，也不发任何请求
  */
 #include "ai.h"
+#include "../app.h"
 
 void afe_ai_init(afe_app *a) { a->ai = NULL; }
 void afe_ai_release(afe_app *a) { a->ai = NULL; }

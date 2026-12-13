@@ -1,5 +1,5 @@
 /* 列表、卡片、预览和属性面板共用的文件图标与颜色。 */
-#include "afe.h"
+#include "views/views.h"
 
 const char *afe_kind_icon(afe_kind k) {
     switch (k) {

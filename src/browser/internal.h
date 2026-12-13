@@ -1,7 +1,7 @@
 #ifndef AFE_BROWSER_INTERNAL_H
 #define AFE_BROWSER_INTERNAL_H
 
-#include "../afe.h"
+#include "../app.h"
 #include "../alloc.h"
 
 /* 目录条目换代时，先重置选择，再按名字恢复。restore 消费名单。 */

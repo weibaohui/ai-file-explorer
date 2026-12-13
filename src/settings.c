@@ -14,7 +14,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <fcntl.h>
 #include <stdio.h>
@@ -160,18 +160,18 @@ static bool save(const afe_app *a) {
                 " pictures music movies），逗号分隔\n");
     fprintf(fp, "# open.<扩展名> 是这类文件双击打开时用的应用（应用的路径），比如 open.txt = /Applications/TextEdit.app；"
                 "没写的按系统默认的\n");
-    for (int i = 0; i < a->setting_count; i++) fprintf(fp, "%s = %s\n", a->settings[i].key, a->settings[i].value);
+    for (int i = 0; i < a->settings.count; i++) fprintf(fp, "%s = %s\n", a->settings.items[i].key, a->settings.items[i].value);
     return afe_user_data_end(fp, file, tmp);
 }
 
 void afe_settings_load(afe_app *a) {
-    a->setting_count = 0;
+    a->settings.count = 0;
     char file[AFE_PATH_MAX];
     afe_user_data_file("AFE_SETTINGS_FILE", "settings.conf", file, sizeof file);
     FILE *fp = fopen(file, "r");
     if (!fp) return;
     char line[AFE_SET_VALUE_MAX + 64];
-    while (a->setting_count < AFE_SETTINGS_MAX && fgets(line, sizeof line, fp)) {
+    while (a->settings.count < AFE_SETTINGS_MAX && fgets(line, sizeof line, fp)) {
         size_t n = strlen(line);
         if (n == sizeof line - 1 && line[n - 1] != '\n') {
             /* 这一行比缓冲还长（值超长了）：把剩下的也读掉，整行不要 */
@@ -186,46 +186,46 @@ void afe_settings_load(afe_app *a) {
         trim(line);
         trim(value);
         if (!line[0]) continue;
-        if (strlen(line) >= sizeof a->settings[0].key || strlen(value) >= sizeof a->settings[0].value) continue;
-        int at = a->setting_count;              /* 文件里同一项出现两次，以后面的为准 */
-        for (int i = 0; i < a->setting_count; i++)
-            if (!strcmp(a->settings[i].key, line)) { at = i; break; }
-        snprintf(a->settings[at].key, sizeof a->settings[0].key, "%s", line);
-        snprintf(a->settings[at].value, sizeof a->settings[0].value, "%s", value);
-        if (at == a->setting_count) a->setting_count++;
+        if (strlen(line) >= sizeof a->settings.items[0].key || strlen(value) >= sizeof a->settings.items[0].value) continue;
+        int at = a->settings.count;              /* 文件里同一项出现两次，以后面的为准 */
+        for (int i = 0; i < a->settings.count; i++)
+            if (!strcmp(a->settings.items[i].key, line)) { at = i; break; }
+        snprintf(a->settings.items[at].key, sizeof a->settings.items[0].key, "%s", line);
+        snprintf(a->settings.items[at].value, sizeof a->settings.items[0].value, "%s", value);
+        if (at == a->settings.count) a->settings.count++;
     }
     fclose(fp);
 }
 
 const char *afe_settings_get(const afe_app *a, const char *key) {
     if (!key) return "";
-    for (int i = 0; i < a->setting_count; i++)
-        if (!strcmp(a->settings[i].key, key)) return a->settings[i].value;
+    for (int i = 0; i < a->settings.count; i++)
+        if (!strcmp(a->settings.items[i].key, key)) return a->settings.items[i].value;
     return "";
 }
 
 static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
-    if (!key || !*key || strlen(key) >= sizeof a->settings[0].key) return false;
+    if (!key || !*key || strlen(key) >= sizeof a->settings.items[0].key) return false;
     char v[AFE_SET_VALUE_MAX];
     snprintf(v, sizeof v, "%s", value ? value : "");
     trim(v);
-    if (strlen(v) >= sizeof a->settings[0].value) return false;
+    if (strlen(v) >= sizeof a->settings.items[0].value) return false;
 
     int at = -1;
-    for (int i = 0; i < a->setting_count; i++)
-        if (!strcmp(a->settings[i].key, key)) { at = i; break; }
+    for (int i = 0; i < a->settings.count; i++)
+        if (!strcmp(a->settings.items[i].key, key)) { at = i; break; }
 
     if (!v[0]) {                                /* 空值等于删掉这一项（下次按默认值） */
         if (at < 0) return true;                /* 本来就没有，不用存盘 */
-        for (int i = at; i < a->setting_count - 1; i++) a->settings[i] = a->settings[i + 1];
-        a->setting_count--;
+        for (int i = at; i < a->settings.count - 1; i++) a->settings.items[i] = a->settings.items[i + 1];
+        a->settings.count--;
     } else {
         if (at < 0) {
-            if (a->setting_count >= AFE_SETTINGS_MAX) return false;
-            at = a->setting_count++;
-            snprintf(a->settings[at].key, sizeof a->settings[0].key, "%s", key);
+            if (a->settings.count >= AFE_SETTINGS_MAX) return false;
+            at = a->settings.count++;
+            snprintf(a->settings.items[at].key, sizeof a->settings.items[0].key, "%s", key);
         }
-        snprintf(a->settings[at].value, sizeof a->settings[0].value, "%s", v);
+        snprintf(a->settings.items[at].value, sizeof a->settings.items[0].value, "%s", v);
     }
     bool saved = save(a);
     return saved || !require_disk;
@@ -237,11 +237,11 @@ bool afe_settings_set(afe_app *a, const char *key, const char *value) {
 
 bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value) {
     afe_setting saved[AFE_SETTINGS_MAX];
-    memcpy(saved, a->settings, sizeof saved);
-    int count = a->setting_count;
+    memcpy(saved, a->settings.items, sizeof saved);
+    int count = a->settings.count;
     if (set_value(a, key, value, true)) return true;
-    memcpy(a->settings, saved, sizeof saved);
-    a->setting_count = count;
+    memcpy(a->settings.items, saved, sizeof saved);
+    a->settings.count = count;
     return false;
 }
 

@@ -13,7 +13,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -44,13 +44,13 @@ static void name_clean(char *out, size_t cap, const char *in) {
 }
 
 void afe_bookmarks_load(afe_app *a) {
-    a->bookmark_count = 0;
+    a->bookmarks.count = 0;
     char file[AFE_PATH_MAX];
     afe_user_data_file("AFE_BOOKMARKS_FILE", "bookmarks.txt", file, sizeof file);
     FILE *fp = fopen(file, "r");
     if (!fp) return;
     char line[AFE_PATH_MAX + AFE_NAME_MAX + 8];
-    while (a->bookmark_count < AFE_BOOKMARKS_MAX && fgets(line, sizeof line, fp)) {
+    while (a->bookmarks.count < AFE_BOOKMARKS_MAX && fgets(line, sizeof line, fp)) {
         /* 只去掉行尾的换行：路径里的空格是有意义的，不能顺手 trim */
         size_t n = strlen(line);
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
@@ -58,7 +58,7 @@ void afe_bookmarks_load(afe_app *a) {
         char *tab = strchr(line, '\t');
         if (tab) *tab = 0;
         if (!line[0] || line[0] != '/') continue;             /* 空行、注释、不是绝对路径的都跳过 */
-        afe_bookmark *b = &a->bookmarks[a->bookmark_count++];
+        afe_bookmark *b = &a->bookmarks.items[a->bookmarks.count++];
         memset(b, 0, sizeof *b);
         snprintf(b->path, sizeof b->path, "%s", line);
         if (tab) name_clean(b->name, sizeof b->name, tab + 1);
@@ -72,8 +72,8 @@ void afe_bookmarks_save(const afe_app *a) {
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return;
     fprintf(fp, "# FileExplorer 的收藏夹：一行一个文件夹的路径，可以手动增删；路径后面加一个制表符和名字，就是给它起的名字\n");
-    for (int i = 0; i < a->bookmark_count; i++) {
-        const afe_bookmark *b = &a->bookmarks[i];
+    for (int i = 0; i < a->bookmarks.count; i++) {
+        const afe_bookmark *b = &a->bookmarks.items[i];
         if (b->name[0]) fprintf(fp, "%s\t%s\n", b->path, b->name);
         else fprintf(fp, "%s\n", b->path);
     }
@@ -81,30 +81,30 @@ void afe_bookmarks_save(const afe_app *a) {
 }
 
 bool afe_bookmarks_add(afe_app *a, const char *path) {
-    if (!path || !*path || a->bookmark_count >= AFE_BOOKMARKS_MAX) return false;
-    afe_bookmark *b = &a->bookmarks[a->bookmark_count];
+    if (!path || !*path || a->bookmarks.count >= AFE_BOOKMARKS_MAX) return false;
+    afe_bookmark *b = &a->bookmarks.items[a->bookmarks.count];
     memset(b, 0, sizeof *b);
     snprintf(b->path, sizeof b->path, "%s", path);
-    a->bookmark_count++;
+    a->bookmarks.count++;
     return true;
 }
 
 void afe_bookmarks_remove(afe_app *a, int index) {
-    if (index < 0 || index >= a->bookmark_count) return;
-    for (int i = index; i < a->bookmark_count - 1; i++) a->bookmarks[i] = a->bookmarks[i + 1];
-    a->bookmark_count--;
+    if (index < 0 || index >= a->bookmarks.count) return;
+    for (int i = index; i < a->bookmarks.count - 1; i++) a->bookmarks.items[i] = a->bookmarks.items[i + 1];
+    a->bookmarks.count--;
     afe_bookmarks_save(a);
 }
 
 bool afe_sidebar_has(const afe_app *a, const char *path) {
-    for (int i = 0; i < a->bookmark_count; i++) if (!strcmp(a->bookmarks[i].path, path)) return true;
-    for (int i = 0; i < a->place_count; i++) if (!strcmp(a->places[i].path, path)) return true;
+    for (int i = 0; i < a->bookmarks.count; i++) if (!strcmp(a->bookmarks.items[i].path, path)) return true;
+    for (int i = 0; i < a->sidebar.place_count; i++) if (!strcmp(a->sidebar.places[i].path, path)) return true;
     return false;
 }
 
 int afe_bookmark_index(const afe_app *a, const char *path) {
     if (!path) return -1;
-    for (int i = 0; i < a->bookmark_count; i++) if (!strcmp(a->bookmarks[i].path, path)) return i;
+    for (int i = 0; i < a->bookmarks.count; i++) if (!strcmp(a->bookmarks.items[i].path, path)) return i;
     return -1;
 }
 
@@ -115,7 +115,7 @@ const char *afe_bookmark_icon(const char *path) {
 }
 
 void afe_bookmark_label(const afe_app *a, int index, char *buf, size_t cap) {
-    const afe_bookmark *b = &a->bookmarks[index];
+    const afe_bookmark *b = &a->bookmarks.items[index];
     if (b->name[0]) {                                    /* 自己起过名字的就是它 */
         snprintf(buf, cap, "%s", b->name);
         return;
@@ -123,8 +123,8 @@ void afe_bookmark_label(const afe_app *a, int index, char *buf, size_t cap) {
     const char *path = b->path;
     const char *name = afe_path_last(path);
     bool clash = false;
-    for (int i = 0; i < a->bookmark_count && !clash; i++)
-        clash = i != index && !a->bookmarks[i].name[0] && !strcmp(afe_path_last(a->bookmarks[i].path), name);
+    for (int i = 0; i < a->bookmarks.count && !clash; i++)
+        clash = i != index && !a->bookmarks.items[i].name[0] && !strcmp(afe_path_last(a->bookmarks.items[i].path), name);
     char parent[AFE_PATH_MAX];
     if (clash && afe_path_parent(path, parent, sizeof parent))
         snprintf(buf, cap, "%s › %s", afe_path_last(parent), name);
@@ -137,36 +137,36 @@ void afe_bookmark_label(const afe_app *a, int index, char *buf, size_t cap) {
 /* ------------------------------------------------------------------ */
 
 bool afe_bookmarks_set_name(afe_app *a, int index, const char *name) {
-    if (index < 0 || index >= a->bookmark_count) return false;
+    if (index < 0 || index >= a->bookmarks.count) return false;
     char clean[AFE_NAME_MAX];
     name_clean(clean, sizeof clean, name);
-    if (!strcmp(clean, a->bookmarks[index].name)) return false;
-    snprintf(a->bookmarks[index].name, sizeof a->bookmarks[index].name, "%s", clean);
+    if (!strcmp(clean, a->bookmarks.items[index].name)) return false;
+    snprintf(a->bookmarks.items[index].name, sizeof a->bookmarks.items[index].name, "%s", clean);
     afe_bookmarks_save(a);
     return true;
 }
 
 bool afe_bookmarks_set_path(afe_app *a, int index, const char *path) {
     char norm[AFE_PATH_MAX];
-    if (index < 0 || index >= a->bookmark_count || !path) return false;
+    if (index < 0 || index >= a->bookmarks.count || !path) return false;
     afe_path_normalize(path, norm, sizeof norm);        /* 展开 ~、去掉结尾的斜杠 */
     if (norm[0] != '/') return false;                   /* 得是一条完整的路径 */
     int other = afe_bookmark_index(a, norm);
     if (other >= 0 && other != index) return false;     /* 这个文件夹已经收藏过了 */
-    if (!strcmp(norm, a->bookmarks[index].path)) return false;
+    if (!strcmp(norm, a->bookmarks.items[index].path)) return false;
     if (afe_sidebar_has(a, norm)) return false;         /* 侧栏里本来就有的（内置的那几项、挂着的卷）：换成它，侧栏里就列了两遍 */
-    snprintf(a->bookmarks[index].path, sizeof a->bookmarks[index].path, "%s", norm);
+    snprintf(a->bookmarks.items[index].path, sizeof a->bookmarks.items[index].path, "%s", norm);
     afe_bookmarks_save(a);
     return true;
 }
 
 bool afe_bookmarks_move(afe_app *a, int index, int delta) {
     int to = index + delta;
-    if (index < 0 || index >= a->bookmark_count || (delta != -1 && delta != 1)) return false;
-    if (to < 0 || to >= a->bookmark_count) return false;
-    afe_bookmark t = a->bookmarks[index];
-    a->bookmarks[index] = a->bookmarks[to];
-    a->bookmarks[to] = t;
+    if (index < 0 || index >= a->bookmarks.count || (delta != -1 && delta != 1)) return false;
+    if (to < 0 || to >= a->bookmarks.count) return false;
+    afe_bookmark t = a->bookmarks.items[index];
+    a->bookmarks.items[index] = a->bookmarks.items[to];
+    a->bookmarks.items[to] = t;
     afe_bookmarks_save(a);
     return true;
 }
@@ -179,7 +179,7 @@ int afe_bookmarks_add_path(afe_app *a, const char *path) {
     if (afe_bookmark_index(a, norm) >= 0 || afe_sidebar_has(a, norm)) return -1;
     if (!afe_bookmarks_add(a, norm)) return -2;
     afe_bookmarks_save(a);
-    return a->bookmark_count - 1;
+    return a->bookmarks.count - 1;
 }
 
 void afe_bookmark_toggle(afe_app *a, const char *path) {

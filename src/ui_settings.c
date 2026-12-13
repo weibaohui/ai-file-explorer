@@ -2,14 +2,14 @@
  * ui_settings.c —— 设置对话框
  *
  * 改了马上生效、马上存盘，没有"确定"这一步：关掉对话框就是保存了。
- * 这里只管界面；值存在 afe_app.settings 里，怎么读写文件在 settings.c。外观（明暗、主题色）
+ * 这里只管界面；值存在 afe_app.settings.items 里，怎么读写文件在 settings.c。外观（明暗、主题色）
  * 怎么用上去在 theme.c。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 #include "ai/ai.h"
 
 #include <stdio.h>
@@ -18,7 +18,7 @@
 /* 命令框里的内容存进设置：去掉两头的空白；清空了等于回到默认的终端 */
 static void save_command(afe_app *a) {
     char cmd[AFE_SET_VALUE_MAX];
-    snprintf(cmd, sizeof cmd, "%s", a->set_cmd);
+    snprintf(cmd, sizeof cmd, "%s", a->settings.cmd);
     size_t n = strlen(cmd);
     while (n && (cmd[n - 1] == ' ' || cmd[n - 1] == '\t')) cmd[--n] = 0;
     char *v = cmd;
@@ -28,7 +28,7 @@ static void save_command(afe_app *a) {
 
 /* 命令框里当前这一行是哪个终端的默认命令；框空着时按默认的终端算 */
 static int selected_terminal(const afe_app *a) {
-    return afe_terminal_preset_of(a->set_cmd[0] ? a->set_cmd : afe_terminals[0].command);
+    return afe_terminal_preset_of(a->settings.cmd[0] ? a->settings.cmd : afe_terminals[0].command);
 }
 
 /* ------------------------------------------------------------------ */
@@ -68,7 +68,7 @@ static void accent_section(cui_ctx *ui, afe_app *a, int preset) {
             cui_canvas_result r = cui_canvas_ex(ui, id, CUI_PX(28), CUI_PX(28), paint_swatch, &d, sizeof d,
                                                 &(cui_canvas_opts){ .focusable = true });
             cui_tooltip(ui, k_accent_label[i]);
-            if (a->selftest) a->dbg_accent[i] = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) a->test.accent[i] = cui_get_rect(ui, cui_last_id(ui));
             if (r.clicked) afe_theme_set_accent(a, (cui_accent)i);
         }
         cui_text(ui, k_accent_label[cur], .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
@@ -121,15 +121,15 @@ static void palette_editor(cui_ctx *ui, afe_app *a, int preset) {
             edit->draft = color;
             edit->editing = true;
         }
-        if (a->selftest) a->dbg_palette_picker = cui_get_rect(ui, cui_make_id(ui, "theme-color"));
+        if (a->test.enabled) a->test.palette_picker = cui_get_rect(ui, cui_make_id(ui, "theme-color"));
         cui_pop_id(ui);
         if (cui_button(ui, "保存颜色", .disabled = !edit->editing) && afe_theme_set_color(a, edit->slot, &color))
             edit->editing = false;
-        if (a->selftest) a->dbg_palette_save = cui_last_rect(ui);
+        if (a->test.enabled) a->test.palette_save = cui_last_rect(ui);
         if (cui_button(ui, "恢复此项", .disabled = !afe_theme_color_is_custom(a, edit->slot)) &&
             afe_theme_set_color(a, edit->slot, NULL))
             edit->editing = false;
-        if (a->selftest) a->dbg_palette_reset = cui_last_rect(ui);
+        if (a->test.enabled) a->test.palette_reset = cui_last_rect(ui);
     }
 }
 
@@ -139,7 +139,7 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
     static const char *const mode_icons[] = { CUI_ICON_MONITOR, CUI_ICON_SUN, CUI_ICON_MOON };
     int mode = afe_theme_mode(a);
     if (cui_segmented(ui, "thememode", modes, 3, &mode, .icons = mode_icons)) afe_theme_set(a, mode);
-    if (a->selftest) a->dbg_theme_seg = cui_get_rect(ui, cui_last_id(ui));
+    if (a->test.enabled) a->test.theme_seg = cui_get_rect(ui, cui_last_id(ui));
 
     int preset = afe_theme_preset(a);
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
@@ -149,7 +149,7 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
         cui_label(ui, "配色预设");
         if (cui_select(ui, "theme-preset", labels, count, &preset, .width = CUI_PX(160)))
             afe_theme_set_preset(a, preset);
-        if (a->selftest) a->dbg_palette_preset = cui_get_rect(ui, cui_make_id(ui, "theme-preset"));
+        if (a->test.enabled) a->test.palette_preset = cui_get_rect(ui, cui_make_id(ui, "theme-preset"));
         cui_push_disabled(ui, true);
         cui_canvas(ui, "theme-preset-preview", CUI_PX(34), CUI_PX(22), paint_palette_preview, NULL, 0);
         cui_pop_disabled(ui);
@@ -163,21 +163,21 @@ static void general_section(cui_ctx *ui, afe_app *a) {
     cui_label(ui, "通用");
     bool resident = afe_resident_on(a);
     if (cui_checkbox(ui, "常驻系统状态栏", &resident)) afe_set_resident(a, resident);
-    if (a->selftest) { a->dbg_resident = cui_get_rect(ui, cui_last_id(ui)); a->dbg_resident_id = cui_last_id(ui); }
+    if (a->test.enabled) { a->test.resident = cui_get_rect(ui, cui_last_id(ui)); a->test.resident_id = cui_last_id(ui); }
 
     bool anim = afe_anim_on(a);
     if (cui_checkbox(ui, "动画效果", &anim)) afe_set_anim(a, anim);
 
     cui_box(ui, .height = CUI_PX(8));
     cui_label(ui, "状态栏");
-    if (cui_checkbox(ui, "显示内存占用", &a->show_perf)) afe_set_show_perf(a, a->show_perf);
+    if (cui_checkbox(ui, "显示内存占用", &a->status.show_perf)) afe_set_show_perf(a, a->status.show_perf);
 
     cui_box(ui, .height = CUI_PX(8));
     cui_label(ui, "标签页");
     bool restore = afe_session_restore_on(a);
     if (cui_checkbox(ui, "启动时恢复上次的标签页", &restore))
         afe_settings_set(a, "session_restore", restore ? "1" : "0");
-    if (a->selftest) a->dbg_row[4] = cui_get_rect(ui, cui_last_id(ui));   /* 自测要去点它 */
+    if (a->test.enabled) a->test.row[4] = cui_get_rect(ui, cui_last_id(ui));   /* 自测要去点它 */
 }
 
 static void terminal_section(cui_ctx *ui, afe_app *a, afe_pane *p) {
@@ -186,17 +186,17 @@ static void terminal_section(cui_ctx *ui, afe_app *a, afe_pane *p) {
      * 没装的只有"当前选的正是它"时才列出来，免得选了个不存在的却不知道 */
     int sel = selected_terminal(a);
     int picked = -1;
-    if (a->term_scanning && !a->term_found)
+    if (a->terminal.scanning && !a->terminal.found)
         cui_text(ui, "正在找装了哪些终端…", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
     for (int i = 0; i < afe_terminal_count; i++) {
-        bool installed = (a->term_found & (1u << i)) != 0;
+        bool installed = (a->terminal.found & (1u << i)) != 0;
         if (installed) {
             if (cui_radio(ui, afe_terminals[i].label, &sel, i)) picked = i;
             /* 自测用：记下第一个可选的第三方终端的位置，好让合成输入去点它。
-             * 控件的矩形要等下一帧才查得到，所以每帧都更新（dbg_pick 存的是序号加一）*/
-            if (a->selftest && i > 0 && (a->dbg_pick == 0 || a->dbg_pick == i + 1)) {
-                a->dbg_pick = i + 1;
-                a->dbg_row[2] = cui_get_rect(ui, cui_last_id(ui));
+             * 控件的矩形要等下一帧才查得到，所以每帧都更新（test.pick 存的是序号加一）*/
+            if (a->test.enabled && i > 0 && (a->test.pick == 0 || a->test.pick == i + 1)) {
+                a->test.pick = i + 1;
+                a->test.row[2] = cui_get_rect(ui, cui_last_id(ui));
             }
         } else if (i == sel) {
             if (cui_radio(ui, afe_terminals[i].label, &sel, i,
@@ -204,15 +204,15 @@ static void terminal_section(cui_ctx *ui, afe_app *a, afe_pane *p) {
         }
     }
     if (picked >= 0) {
-        snprintf(a->set_cmd, sizeof a->set_cmd, "%s", afe_terminals[picked].command);
+        snprintf(a->settings.cmd, sizeof a->settings.cmd, "%s", afe_terminals[picked].command);
         save_command(a);
     }
 
     /* 命令可以自己改：换成别的程序、加参数都行。改完和哪个终端的默认命令都不一样，
      * 就是自定义命令，上面的小圆点全部空着 */
     char err[128];
-    const char *error = afe_command_check(a->set_cmd, err, sizeof err) ? NULL : err;
-    int flags = cui_input(ui, "termcmd", a->set_cmd, sizeof a->set_cmd,
+    const char *error = afe_command_check(a->settings.cmd, err, sizeof err) ? NULL : err;
+    int flags = cui_input(ui, "termcmd", a->settings.cmd, sizeof a->settings.cmd,
                           .label = "命令", .error = error);
     if (flags & (CUI_CHANGED | CUI_SUBMITTED)) save_command(a);
 
@@ -220,7 +220,7 @@ static void terminal_section(cui_ctx *ui, afe_app *a, afe_pane *p) {
         cui_spacer(ui);
         if (cui_button(ui, "用当前文件夹试一下", .icon = CUI_ICON_PLAY)) {
             save_command(a);
-            afe_launch_command(a, a->set_cmd, p->dir.path, "打开终端", NULL, true);
+            afe_launch_command(a, a->settings.cmd, p->dir.path, "打开终端", NULL, true);
         }
     }
 }
@@ -230,30 +230,30 @@ static void sidebar_section(cui_ctx *ui, afe_app *a) {
     /* 只列这个机器上有的文件夹（和侧栏里出现的条件一样），勾掉的不进侧栏。排成四列，对话框不至于太高 */
     cui_box(ui, .dir = CUI_GRID, .columns = 4, .width = CUI_FILL, .gap = 2) {
         for (int i = 0; i < afe_favorite_count; i++) {
-            if (!(a->favorite_exists & (1u << i))) continue;
+            if (!(a->sidebar.favorite_exists & (1u << i))) continue;
             bool on = afe_favorite_shown(a, i);
             if (cui_checkbox(ui, afe_favorites[i].label, &on)) afe_set_place_hidden(a, i, !on);
-            if (a->selftest && i == AFE_DBG_FAVORITE) a->dbg_row[5] = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled && i == AFE_DBG_FAVORITE) a->test.row[5] = cui_get_rect(ui, cui_last_id(ui));
         }
     }
 }
 
 static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
-    if (cui_list_item(ui, label, .icon = icon, .selected = a->set_tab == tab))
+    if (cui_list_item(ui, label, .icon = icon, .selected = a->settings.tab == tab))
         *next_tab = tab;
-    if (a->selftest && tab >= 0 && tab < 7)
-        a->dbg_set_tab[tab] = cui_get_rect(ui, cui_last_id(ui));
+    if (a->test.enabled && tab >= 0 && tab < 7)
+        a->test.set_tab[tab] = cui_get_rect(ui, cui_last_id(ui));
 }
 
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
-    if (!a->dlg_settings) return;
+    if (!a->dialogs.settings) return;
     afe_pane *p = afe_active(a);
 
-    if (!a->ai && (a->set_tab == AFE_SET_TAB_AI || a->set_tab == AFE_SET_TAB_AI_MENUS))
-        a->set_tab = AFE_SET_TAB_GENERAL;
+    if (!a->ai && (a->settings.tab == AFE_SET_TAB_AI || a->settings.tab == AFE_SET_TAB_AI_MENUS))
+        a->settings.tab = AFE_SET_TAB_GENERAL;
 
-    int next_tab = a->set_tab;
-    cui_dialog(ui, "设置", &a->dlg_settings, .width = 660) {
+    int next_tab = a->settings.tab;
+    cui_dialog(ui, "设置", &a->dialogs.settings, .width = 660) {
         /* 500：AI 那一栏（接口 + 参数 + 测试连接）比 350 高出一大截，挤不下的部分
          * 在窗口上根本看不见、也点不到 */
         cui_row(ui, .width = CUI_FILL, .height = CUI_PX(500), .gap = 12) {
@@ -276,14 +276,14 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
             /* 中间竖向分割线 */
             cui_box(ui, .width = CUI_PX(1), .height = CUI_FILL, .bg = cui_color_of(ui, CUI_COLOR_BORDER));
 
-            if (a->set_scroll_tab != a->set_tab) {
+            if (a->settings.scroll_tab != a->settings.tab) {
                 cui_scroll_to(ui, "setbody", 0);
-                a->set_scroll_tab = a->set_tab;
+                a->settings.scroll_tab = a->settings.tab;
             }
             /* 右侧当前 Tab 内容区（可滚动） */
             cui_scroll(ui, .id = "setbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 4, .fade_edges = true) {
                 cui_column(ui, .width = CUI_FILL, .gap = 6) {
-                    switch (a->set_tab) {
+                    switch (a->settings.tab) {
                     case AFE_SET_TAB_GENERAL:    general_section(ui, a); break;
                     case AFE_SET_TAB_APPEARANCE: appearance_section(ui, a); break;
                     case AFE_SET_TAB_TERMINAL:   terminal_section(ui, a, p); break;
@@ -297,13 +297,13 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
             }
         }
         cui_dialog_footer(ui) {
-            if (cui_button(ui, "好", .variant = CUI_BUTTON_PRIMARY)) a->dlg_settings = false;
+            if (cui_button(ui, "好", .variant = CUI_BUTTON_PRIMARY)) a->dialogs.settings = false;
         }
     }
 
     /* 当前帧的导航和内容共用同一个页签，点击结果留给下一帧。 */
-    if (next_tab != a->set_tab) {
-        a->set_tab = next_tab;
+    if (next_tab != a->settings.tab) {
+        a->settings.tab = next_tab;
         cui_request_redraw(ui);
     }
 }

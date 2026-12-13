@@ -139,6 +139,6 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
 
     if (setup) {
         ai->open = false;
-        a->pend_kind = AFE_PEND_AI_SETTINGS;   /* 菜单收起的这几帧里设置框还没画：留到下一帧开头 */
+        a->pending.kind = AFE_PEND_AI_SETTINGS;   /* 菜单收起的这几帧里设置框还没画：留到下一帧开头 */
     }
 }

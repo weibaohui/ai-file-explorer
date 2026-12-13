@@ -26,7 +26,9 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "ops.h"
+#include "native.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -481,7 +483,7 @@ void afe_quicklook_toggle(afe_app *a) {
     if (item < 0 || item >= p->dir.count) { afe_note(a, "先选中一个项目", CUI_TONE_WARNING); return; }
     q->native = afe_native_ql_supported();
     q->open = true;
-    q->tab = a->tab_active;
+    q->tab = a->browser.active;
     ql_show(a, p, item);
     if (q->native) afe_native_ql_open();      /* 面板亮出来（第一次会创建它，窗口多大归系统管）*/
 }
@@ -502,8 +504,8 @@ void afe_quicklook_release(afe_app *a) {
  * 页不在了面板就没有内容可给，tick 会顺着把它收起来 */
 static afe_pane *ql_native_pane(afe_app *a) {
     afe_ql *q = &a->ql;
-    if (q->tab < 0 || q->tab >= a->tab_count) return NULL;
-    afe_pane *p = &a->tabs[q->tab];
+    if (q->tab < 0 || q->tab >= a->browser.count) return NULL;
+    afe_pane *p = &a->browser.tabs[q->tab];
     /* 页签数组在关页时会往前挪，光看下标可能指到别的页：再对一对路径，不匹配就当不在了。
      * q->path 是目录路径拼上名字：普通目录中间隔着 '/'；根目录 "/" 自己带着尾斜杠，后面直接跟名字 */
     size_t n = strlen(p->dir.path);
@@ -536,8 +538,8 @@ static void ql_native_tick(afe_app *a) {
 void afe_quicklook_native_key(afe_app *a, int key, bool down, int mods) {
     afe_ql *q = &a->ql;
     if (!q->open) return;
-    if (a->dlg_ql_delete) {                  /* 彻底删除的确认框开着：按键归对话框——Esc 取消、回车确认删除，面板先别动 */
-        if (down && key == AFE_QLKEY_ESCAPE) a->dlg_ql_delete = false;
+    if (a->dialogs.ql_delete) {                  /* 彻底删除的确认框开着：按键归对话框——Esc 取消、回车确认删除，面板先别动 */
+        if (down && key == AFE_QLKEY_ESCAPE) a->dialogs.ql_delete = false;
         else if (down && key == AFE_QLKEY_RETURN) afe_quicklook_delete_confirm(a);
         return;
     }
@@ -617,7 +619,7 @@ void afe_quicklook_trash(afe_app *a) {
     if (!afe_op_trash(full, one, sizeof one)) { afe_note(a, one, CUI_TONE_DANGER); return; }
 
     /* 剪贴板里的项目可能刚被挪走了，别再留着（同 afe_trash_confirm）*/
-    if (a->clip.valid && !strcmp(a->clip.dir, p->dir.path)) afe_clip_clear(a);
+    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     char msg[AFE_NAME_MAX + 32];
     snprintf(msg, sizeof msg, "已移到废纸篓：%s", q->name);
     afe_note(a, msg, CUI_TONE_SUCCESS);
@@ -638,7 +640,7 @@ void afe_quicklook_trash(afe_app *a) {
         }
         keep.last_row = row;
     }
-    afe_pane_reload(a, p, a->tab_active, &keep);
+    afe_pane_reload(a, p, a->browser.active, &keep);
     q->resync = true;
     ql_resync(a);
 }
@@ -721,7 +723,7 @@ void afe_quicklook_zoom(afe_app *a, float factor) {
  * 解倒了就会变成 0）。PDF：上面 5% 和下面 5% 里有没有红色（样本每页的顶上有一条红带），
  * 位 0 是上面有、位 1 是下面有。别的情形是 0 */
 static int probe(const afe_app *a, const afe_ql_req *r, bool pdf) {
-    if (!a->selftest || !r->pixels || r->w <= 0 || r->h <= 0) return 0;
+    if (!a->test.enabled || !r->pixels || r->w <= 0 || r->h <= 0) return 0;
     if (!pdf) return r->pixels[1];
     int top = 0, bottom = 0;
     int band = r->h / 20;
@@ -743,7 +745,7 @@ static void ql_done(afe_job *j) {
     afe_app *a = r->a;
     afe_ql *q = &a->ql;
     if (q->job == j) q->job = NULL;
-    if (r->gen == q->gen && q->open) a->dbg_q = probe(a, r, r->type == AFE_QL_PDF);
+    if (r->gen == q->gen && q->open) a->test.q = probe(a, r, r->type == AFE_QL_PDF);
 
     bool stale = !q->open || r->gen != q->gen || strcmp(r->path, q->path) != 0;
     if (!stale && r->want_page > 0) {
@@ -825,7 +827,7 @@ void afe_quicklook_keys(cui_ctx *ui, afe_app *a) {
     if (!q->open) return;
     if (q->native) ql_native_tick(a);   /* 原生面板：先看它那边有没有动静（被它自己关掉了、里面按了方向键）*/
     if (!q->open) return;
-    if (a->dlg_ql_delete) return;   /* 彻底删除的确认框开着：按键都归对话框（Esc、回车 CUI 自己处理），面板先别动 */
+    if (a->dialogs.ql_delete) return;   /* 彻底删除的确认框开着：按键都归对话框（Esc、回车 CUI 自己处理），面板先别动 */
     if (cui_key_pressed(ui, CUI_KEY_SPACE) || cui_key_pressed(ui, CUI_KEY_ESCAPE)) { afe_quicklook_close(a); return; }
     afe_pane *p = afe_active(a);
     ql_resync(a);

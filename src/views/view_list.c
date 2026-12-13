@@ -145,7 +145,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
                 cui_box(ui, .id = "exec") {
                     cui_badge(ui, "可执行", .size = CUI_SIZE_SM, .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
                 }
-                if (a->selftest && a->dbg_exec.h == 0) a->dbg_exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
+                if (a->test.enabled && a->test.exec.h == 0) a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
             }
             if (cols & COL_SIZE)
                 cui_text(ui, size, .size = 12, .tabular = true, .width = CUI_PX(AFE_COL_SIZE_W),
@@ -166,11 +166,11 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
             }
         }
     }
-    /* 只记前两行：dbg_row 后面几格另有用处（见 afe.h）*/
-    if (a->selftest && view_row - first_visible < 2 && view_row - first_visible >= 0) {
+    /* 只记前两行：test.row 后面几格另有用处（见 selftest.h）*/
+    if (a->test.enabled && view_row - first_visible < 2 && view_row - first_visible >= 0) {
         int slot = view_row - first_visible;
-        a->dbg_row[slot] = cui_get_rect(ui, cui_make_id(ui, "row"));
-        if (slot + 1 > a->dbg_row_count) a->dbg_row_count = slot + 1;
+        a->test.row[slot] = cui_get_rect(ui, cui_make_id(ui, "row"));
+        if (slot + 1 > a->test.row_count) a->test.row_count = slot + 1;
     }
     cui_pop_id(ui);
 }
@@ -182,8 +182,8 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
 void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的行就是对的 */
     unsigned cols = list_cols(ui);              /* 表头和行用同一份，列才对得齐 */
-    a->list_cols = cols;
-    a->dbg_exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
+    a->test.list_cols = cols;
+    a->test.exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
     list_header(ui, a, p, cols);
     cui_separator(ui);
 

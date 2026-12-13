@@ -4,7 +4,7 @@
  * 这里只管画。基本信息和大小都由 props.c 在后台线程上读、统计，结果回到界面线程以后才出现在这里；
  * 面板打开、点按钮、每帧重画，界面线程都不读盘。
  */
-#include "afe.h"
+#include "app.h"
 
 #include <errno.h>
 #include <stdio.h>
@@ -99,7 +99,7 @@ static void size_section(cui_ctx *ui, afe_app *a) {
                 cui_text(ui, "还没有统计", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY, .width = CUI_FILL);
             }
         }
-        if (a->selftest) ps->dbg_btn = cui_get_rect(ui, cui_make_id(ui, label));   /* 上一帧的矩形 */
+        if (a->test.enabled) ps->dbg_btn = cui_get_rect(ui, cui_make_id(ui, label));   /* 上一帧的矩形 */
         if (running) {
             if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST)) afe_props_size_stop(a);
         } else if (done) {
@@ -114,7 +114,7 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
     afe_props *ps = &a->props;
     const afe_props_info *in = &ps->info;
     char buf[AFE_PATH_MAX + 64];
-    cui_dialog(ui, "属性", &a->dlg_props, .width = 600) {
+    cui_dialog(ui, "属性", &a->dialogs.props, .width = 600) {
         /* 正文包在滚动容器里（同设置框的正文）：窗口矮的时候对话框被压到只剩屏幕减 48，
          * 行数多的属性装不下，不滚的话底下的行和「计算大小」按钮会画到面板外面去 */
         cui_scroll(ui, .id = "propsbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {

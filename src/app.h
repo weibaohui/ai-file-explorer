@@ -1,0 +1,82 @@
+#ifndef AFE_APP_H
+#define AFE_APP_H
+
+#include "browser/browser.h"
+#include "places.h"
+#include "thumbnails.h"
+#include "transfer.h"
+#include "bookmarks.h"
+#include "settings.h"
+#include "theme.h"
+#include "terminal.h"
+#include "props.h"
+#include "openwith.h"
+#include "quicklook.h"
+#include "input.h"
+#include "status.h"
+#include "menu.h"
+#include "selftest.h"
+#include "views/views.h"
+#include "jobs.h"
+#include <cui/cui_app.h>
+
+typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
+
+struct afe_app {
+    cui_ctx *ui;                      /* 当前帧的上下文，动作里需要用（剪贴板等） */
+    afe_ai *ai;                       /* AI 文件管理（面板、任务、设置里正在编辑的内容）。不带 AI 的构建里是 NULL */
+    cui_app *ca;                      /* CUI 的应用（窗口、事件循环）。「跟着系统换明暗」的开关在它上面，main.c 建好后记下来（theme.c 用）*/
+    afe_job *jobs;                    /* 运行中的后台任务，最新的在最前 */
+    afe_drag drag;                    /* 正在进行的应用内拖动 */
+    afe_marquee mq;                   /* 正在进行的框选 */
+    afe_openwith ow;                  /* 打开方式 */
+    afe_ql ql;                        /* 快速预览 */
+    afe_props props;                  /* 文件夹的「属性」面板 */
+    bool focus_search;
+    bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（views/file_area.c 的 afe_ui_file_area_begin 写）*/
+    /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
+     * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
+    struct { cui_rect row, tools, search, filter, gear; } title;
+    cui_rect filearea;                /* 文件区域上一帧的矩形。native_mac.m 只把这一片里的 ⌃ 点接成加选（afe_in_file_area）*/
+
+    afe_browser_state browser;
+    afe_sidebar_state sidebar;
+    afe_images_state images;
+    afe_transfers_state transfers;
+    afe_bookmarks_state bookmarks;
+    afe_settings_state settings;
+    afe_theme_state theme;
+    afe_terminal_state terminal;
+    afe_pending_state pending;
+    afe_status_state status;
+    afe_menu_state menu;
+    afe_test_state test;
+    afe_filter_state filter;
+    afe_tabbar_state tabbar;
+    afe_dialogs_state dialogs;
+    afe_notice_state notice;
+};
+
+void afe_app_init(afe_app *a, const char *start_path);
+void afe_app_free(afe_app *a);
+
+void afe_new_folder(afe_app *a);
+void afe_new_file(afe_app *a);
+/* 前往文件夹：⌘⇧G 弹出对话框，输入一个路径，在新标签页里打开（见 afe_path_resolve）。
+ * 输入的是文件时，打开它所在的文件夹并选中它；找不到的、不是文件夹也不是文件的，把原因写在对话框里 */
+void afe_goto_open(afe_app *a);
+void afe_goto_submit(afe_app *a);
+void afe_rename(afe_app *a);
+void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
+void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */
+void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
+void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
+void afe_quicklook_delete(afe_app *a);          /* 快速预览里 ⌥⌘⌫：彻底删除正在预览的这一项，先弹确认框 */
+void afe_quicklook_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
+void afe_copy_path(afe_app *a);       /* 把路径当文本拷进系统剪贴板（⌥⌘C）*/
+void afe_reveal(afe_app *a);
+void afe_reveal_path(afe_app *a, const char *path);   /* 在访达中显示指定的路径 */
+void afe_terminal(afe_app *a);        /* 在设置里选定的终端里打开当前文件夹 */
+void afe_note(afe_app *a, const char *msg, cui_tone tone);
+
+#endif /* AFE_APP_H */

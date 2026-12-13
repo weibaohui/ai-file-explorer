@@ -118,7 +118,7 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
                     bool on = pk->enabled;
                     if (cui_switch(ui, "##pack_on", &on, .disabled = !pk->valid) && !afe_pack_set_enabled(a, i, on))
                         afe_note(a, "无法保存 AI 菜单设置，请检查配置文件是否可写或已满", CUI_TONE_WARNING);
-                    if (a->selftest && i < 4)
+                    if (a->test.enabled && i < 4)
                         ai->dbg_pack_sw[i] = cui_get_rect(ui, cui_last_id(ui));
                 }
                 if (!pk->valid) {

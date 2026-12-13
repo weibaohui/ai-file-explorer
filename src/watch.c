@@ -21,7 +21,8 @@
  * 页签目录自己），监听目录被改名、删除、又出现（RootChanged）报的也是页签目录
  * 自己，丢了这一路就漏刷。子文件夹里面的变化报的是更深一层，天然不会误伤上级。
  */
-#include "afe.h"
+#include "app.h"
+#include "native.h"
 
 #ifdef __APPLE__
 
@@ -84,7 +85,7 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
         if (f & kFSEventStreamEventFlagHistoryDone) continue;   /* 开场报告，不是变化 */
         if (f & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) {
             /* 事件丢了来不及说哪里变了：所有页签都当过期，宁多刷不漏刷 */
-            for (int j = 0; j < a->tab_count; j++) a->tabs[j].watch_dirty = true;
+            for (int j = 0; j < a->browser.count; j++) a->browser.tabs[j].watch_dirty = true;
             dirty = true;
             continue;
         }
@@ -122,11 +123,11 @@ void afe_watch_update(afe_app *a) {
     char paths[AFE_MAX_TABS][AFE_PATH_MAX];
     g_tab_n = 0;
     int n = 0;
-    for (int i = 0; i < a->tab_count && g_tab_n < AFE_MAX_TABS; i++) {
-        const char *path = a->tabs[i].dir.path;
+    for (int i = 0; i < a->browser.count && g_tab_n < AFE_MAX_TABS; i++) {
+        const char *path = a->browser.tabs[i].dir.path;
         if (path[0] != '/') continue;
         real_path(path, g_real[g_tab_n], sizeof g_real[0]);
-        g_uid[g_tab_n] = a->tabs[i].uid;
+        g_uid[g_tab_n] = a->browser.tabs[i].uid;
         g_tab_n++;
         bool seen = false;
         for (int k = 0; k < n; k++) if (!strcmp(paths[k], g_real[g_tab_n - 1])) { seen = true; break; }
@@ -164,8 +165,8 @@ void afe_watch_update(afe_app *a) {
 
 /* 每帧调：上一帧里监听报过变动的页签重扫一遍。正在后台读的页签留着记号，读完下一帧再刷 */
 void afe_watch_tick(afe_app *a) {
-    for (int i = 0; i < a->tab_count; i++) {
-        afe_pane *p = &a->tabs[i];
+    for (int i = 0; i < a->browser.count; i++) {
+        afe_pane *p = &a->browser.tabs[i];
         if (!p->watch_dirty || p->loading) continue;
         p->watch_dirty = false;
         g_reloads++;

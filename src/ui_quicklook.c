@@ -17,7 +17,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -146,7 +146,7 @@ static void picture(cui_ctx *ui, afe_app *a, bool pdf) {
     cui_id wheel = cui_make_id(ui, "qlwheel");
     afe_ql_pic pic = { q->tex, q->tex_w, q->tex_h, q->vzoom, q->vcx, q->vcy, wheel, q->tex != 0 };
     cui_canvas_result c = cui_canvas(ui, "qlpic", CUI_FILL, CUI_FILL, paint_picture, &pic, sizeof pic);
-    if (a->selftest) a->dbg_ql = c.rect;
+    if (a->test.enabled) a->test.ql = c.rect;
 
     /* 拖动：按住挪，图片跟着走 */
     cui_vec2 mp = cui_mouse_pos(ui);

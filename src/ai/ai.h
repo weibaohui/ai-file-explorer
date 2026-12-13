@@ -15,7 +15,8 @@
 #ifndef AFE_AI_H
 #define AFE_AI_H
 
-#include "../afe.h"
+#include "../nav.h"
+#include <cui/cui.h>
 
 void afe_ai_init(afe_app *a);                         /* 启动：建 a->ai */
 void afe_ai_release(afe_app *a);                      /* 退出：正在跑的后台任务叫停 */

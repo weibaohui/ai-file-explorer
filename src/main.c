@@ -82,11 +82,11 @@ static void perf_push(afe_app *a, double ms) {
     if (n < PERF_WINDOW) n++;
     double sum = 0, max = 0;
     for (int i = 0; i < n; i++) { sum += win[i]; if (win[i] > max) max = win[i]; }
-    a->frame_ms_avg = sum / n;
-    a->frame_ms_max = max;
+    a->status.frame_ms_avg = sum / n;
+    a->status.frame_ms_max = max;
     /* 头几帧要加载字体、预热缓存，不代表日常使用：稳定期里的峰值另外记一个 */
-    if (a->frames >= 10 && ms > a->frame_ms_max_steady) a->frame_ms_max_steady = ms;
-    a->frames++;
+    if (a->status.frames >= 10 && ms > a->status.frame_ms_max_steady) a->status.frame_ms_max_steady = ms;
+    a->status.frames++;
 }
 
 static void usage(const char *argv0) {
@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
 
     /* 菜单在屏幕顶部的系统菜单栏里（menu.c 描述内容，native_mac.m 建出来）；窗口没有标题栏也归 native_mac.m */
     afe_menu_attach(&app);
-    app.native_menu = afe_native_init(ca, &app);
+    app.menu.native = afe_native_init(ca, &app);
     /* 输入法的候选窗、系统菜单栏里的菜单是 macOS 按应用自己的外观画的：界面的明暗换了，它们也得跟着换。
      * 要排在 afe_native_init 后面——它记下了窗口 */
     afe_native_appearance(follow_system, theme == CUI_THEME_DARK);
@@ -199,8 +199,8 @@ int main(int argc, char **argv) {
             cui_app_set_title(ca, title);
         }
         if (custom_palette) afe_theme_end_palette(&app, base_palette);
-        else if (app.theme_pending) cui_end_frame(ui);
-        if (app.theme_pending) afe_theme_apply(&app);
+        else if (app.theme.pending) cui_end_frame(ui);
+        if (app.theme.pending) afe_theme_apply(&app);
     }
 
     afe_selftest_finish(&app, selftest);

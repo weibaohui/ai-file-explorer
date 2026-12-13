@@ -16,8 +16,8 @@
 #include <stdio.h>
 #include <string.h>
 
-static float thumb_cell_w(const afe_app *a) { return a->thumb_size + 16.0f; }
-static float thumb_cell_h(const afe_app *a) { return a->thumb_size + 40.0f; }
+static float thumb_cell_w(const afe_app *a) { return a->images.thumb_size + 16.0f; }
+static float thumb_cell_h(const afe_app *a) { return a->images.thumb_size + 40.0f; }
 
 static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     int item = p->dir.view[view_row];
@@ -45,7 +45,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
         cui_texture tex = afe_thumb_find(a, e, path, &tw, &th);
         if (tex) {
             afe_thumb_pic pic = { tex, tw, th, dim, 6.0f };
-            cui_canvas(ui, "img", CUI_PX(a->thumb_size), CUI_PX(a->thumb_size), afe_draw_thumb_pic, &pic, sizeof pic);
+            cui_canvas(ui, "img", CUI_PX(a->images.thumb_size), CUI_PX(a->images.thumb_size), afe_draw_thumb_pic, &pic, sizeof pic);
         } else {
             /* 还在解码（或者解不出来）：先画种类图标顶着，解好了下一帧自己换上来 */
             cui_color tint = afe_entry_color(ui, e);
@@ -62,12 +62,12 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
             cui_box(ui, .id = "exec") {
                 cui_badge(ui, "可执行", .size = CUI_SIZE_SM, .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
             }
-            if (a->selftest && a->dbg_exec.h == 0) a->dbg_exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
+            if (a->test.enabled && a->test.exec.h == 0) a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
         }
     }
     cui_card_end(ui);
 
-    if (a->selftest && a->dbg_thumb.w == 0) a->dbg_thumb = cui_get_rect(ui, cui_make_id(ui, "cell"));
+    if (a->test.enabled && a->test.thumb.w == 0) a->test.thumb = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
     bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked);
     /* 鼠标停在上面时的提示：名字（格子里放不下长的名字），再加上种类和权限——格子小，权限只在这儿显示。
@@ -87,8 +87,8 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
 
 void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的格子就是对的 */
-    a->dbg_exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
-    a->dbg_thumb = (cui_rect){0};               /* 头一个格子的矩形也从零开始记 */
+    a->test.exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
+    a->test.thumb = (cui_rect){0};               /* 头一个格子的矩形也从零开始记 */
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float cw = thumb_cell_w(a), ch = thumb_cell_h(a);

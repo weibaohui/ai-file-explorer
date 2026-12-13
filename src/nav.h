@@ -1,0 +1,84 @@
+#ifndef AFE_NAV_H
+#define AFE_NAV_H
+
+#include "base.h"
+
+#define AFE_MAX_TABS        8
+#define AFE_TAB_COLORS      8      /* 标签页颜色可选几种（调色板在 ui_tabs.c）*/
+#define AFE_HIST_MAX       64
+
+/* 目录读取在界面线程上最多占用这么久（毫秒）；超过就丢掉已读的，转给后台线程 */
+#define AFE_SYNC_BUDGET_MS 8.0
+
+typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS, AFE_VIEW_COUNT } afe_view_mode;
+
+typedef struct afe_sel {
+    bool *flags;  int cap;      /* 按条目下标 */
+    int cursor;                 /* 键盘光标所在条目，-1 无 */
+    int anchor;                 /* Shift 范围选择的锚点 */
+    int count;
+    uint64_t bytes;
+} afe_sel;
+
+typedef struct afe_pane {
+    afe_dir dir;
+    afe_sel sel;
+    char hist[AFE_HIST_MAX][AFE_PATH_MAX];
+    int hist_n, hist_pos;
+    afe_sort_key sort;
+    bool sort_desc;
+    afe_view_mode view;
+    bool show_hidden;
+    char query[128];
+    afe_filter filter;
+    unsigned filter_revision;
+    char title[AFE_NAME_MAX];        /* 页签标题（含 "##序号" 身份后缀） */
+    int ctx_row;                     /* 右键菜单所在的视图行，-1 表示没有 */
+    double last_click_t;
+    int last_click_item;
+    bool scroll_to_cursor;
+    bool row_clicked;                /* 本帧是否有行消费了左键点击 */
+    int page_rows;                   /* 列表一屏能放几行（视图每帧更新） */
+    int vis_first, vis_last;         /* 上一帧可见的视图行范围（照片视图：可见条目的平铺序号） */
+    float vis_y;                     /* 照片视图：上一帧第一行画在了内容 y 的哪儿 */
+    int grid_cols;                   /* 图标视图每行列数（上一帧算出的）；照片视图里是 1 */
+    uint32_t *photo_w, *photo_h;     /* 照片视图用：每个文件的像素宽高（后台扫出来的，0 还不知道），按条目下标 */
+    int photo_dims_n;                /* 上面两个数组的长度（读目录时按条目数分配） */
+    float photo_content_h;           /* 照片视图整个瀑布的内容高度（每帧分区算出，框选自动滚动用） */
+    uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
+    uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
+    bool loading;                    /* 后台线程正在读这个目录 */
+    bool watch_dirty;                /* 文件监听报过变动（watch.c），下一帧该重扫一遍 */
+    bool locked;                     /* 锁定：这个标签页不离开自己的文件夹，要去的别处另开标签页 */
+    uint8_t color;                   /* 标签页颜色，0 是没有，1..AFE_TAB_COLORS 是调色板里的序号 */
+} afe_pane;
+
+/* 一组名字：重新读盘前记下选中的项目，读完按名字找回来
+ * （下标在刷新后会对上别的项目，不能靠）。拖动时也用它记拖着哪几项 */
+typedef struct afe_name_list { char **names; int count, last_row; char *cursor; } afe_name_list;
+void afe_names_add(afe_name_list *l, const char *name);
+void afe_names_free(afe_name_list *l);
+
+/* ------------------------------------------------------------------ */
+/* nav.c                                                               */
+/* ------------------------------------------------------------------ */
+void afe_path_join(char *out, size_t cap, const char *dir, const char *name);
+bool afe_path_parent(const char *path, char *out, size_t cap);
+const char *afe_path_last(const char *path);
+void afe_path_normalize(const char *in, char *out, size_t cap);
+
+/* 把用户输入的路径换算成绝对路径，不访问磁盘（「前往文件夹」用）：去掉两头的空白和包在外面的
+ * 一对引号；~ 开头换成个人文件夹；不以 / 开头的按 base 算（./、../、sub 都行）。什么都没输返回 false */
+bool afe_path_resolve(const char *base, const char *in, char *out, size_t cap);
+
+int  afe_path_segments(const char *path, char segs[][96], int max);
+void afe_path_prefix(const char *path, int seg_count, char *out, size_t cap);
+/* 文件名的扩展名从哪里开始（"报告.pdf" 指向 '.'）；没有扩展名返回 NULL */
+const char *afe_name_ext(const char *name);
+void afe_hist_push(afe_pane *p, const char *path);
+bool afe_hist_back(afe_pane *p, char *out, size_t cap);
+bool afe_hist_forward(afe_pane *p, char *out, size_t cap);
+bool afe_hist_can_back(const afe_pane *p);
+bool afe_hist_can_forward(const afe_pane *p);
+
+#endif /* AFE_NAV_H */

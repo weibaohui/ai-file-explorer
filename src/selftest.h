@@ -1,8 +1,85 @@
-/* 自测执行时序。常规启动时场景为 NULL。 */
 #ifndef AFE_SELFTEST_H
 #define AFE_SELFTEST_H
-#include "afe.h"
+
+#include "nav.h"
+#include <cui/cui.h>
+
+typedef struct {
+    cui_rect status_pill;        /* 自测用：状态栏右下角那个内存占用量上一帧的矩形（没画出来就是高为 0）*/
+    /* 自测：记录布局矩形，供合成输入注入用 */
+    bool enabled;
+    bool dumped;                     /* 自测的视图转储已经打过一次 */
+    cui_rect row[6];
+    cui_rect resident;           /* 设置框里的「常驻系统状态栏」勾选框 */
+    cui_id resident_id;          /* 同上的控件编号（自测滚动到它）*/
+    /* 自测用：上一帧的控件矩形，合成输入照着它去点。各格是谁写的、存的是什么：
+     *   [0] [1] 列表的第一、二行      [2] 设置框里第一个第三方的终端
+     *   [3] 标签栏：选色的画布，或右键菜单里的「关闭其他标签页」
+     *   [4] 设置框里的「启动时恢复上次的标签页」
+     *   [5] 设置框里个人收藏那一栏的第 AFE_DBG_FAVORITE 项的勾选框
+     * 一格只能有一个地方写，不然会互相盖掉 */
+    int row_count;
+    int pick;                     /* 自测用：设置框里记下的那个单选项是表里的第几项（矩形在 row[2]），0 没有 */
+    int dump_after;                   /* 自测用：视图转储最早等到第几帧（场景里有稍后发生的动作时用）*/
+    int fg[3];                    /* 自测用：termfg 场景的三个观测值（见 tests/enabled.c）*/
+    bool menu_seen;               /* 自测用：modclick 场景里，这中间右键菜单开过没有 */
+    cui_rect list;                /* 自测用：文件区域上一帧的矩形（空白处右键点在它的空白部分）*/
+    cui_rect menu[3];             /* 自测用：空白处右键菜单里「新建文件夹」「新建文件」「粘贴」上一帧的矩形
+                                       * （高为 0 就是这一帧没画出来。每帧开头清零，见 tests/enabled.c 的 afe_selftest_step）*/
+    int q;                      /* 自测用：快速预览解码结果的抽查值（见 quicklook.c 的 probe）*/
+    cui_rect ql;                /* 自测用：预览面板里那张画面上一帧的矩形（滚轮要打在上面）*/
+    /* 自测用：收藏夹相关的上一帧矩形（ui_favorites.c 写；高为 0 就是这一帧没画出来）。
+     *   [0] 标签页右键菜单里的「跳转到收藏的文件夹」
+     *   [1] 级联菜单里的第一项（级联菜单开没开，看它的高）
+     *   [2] 级联菜单里最后一个收藏的下一行（收藏多了要在里面滚动时是最后一个收藏，平时是「收藏这个文件夹」）
+     *   [3] 级联菜单最底下的「管理收藏夹…」*/
+    cui_rect fav[4];
+    int key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    cui_rect filter_type, filter_apply, sidebar_toggle;
+    cui_rect view_mode[AFE_VIEW_COUNT], view_size, view_slider;
+    int title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
+    cui_rect ctx[5];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」「属性」上一帧的矩形 */
+    int argv;                    /* 自测用：最近一次 afe_launch_argv 带了几个参数 */
+    int launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
+    char args[2][1024];          /* 自测用：头一次、最近一次 afe_launch_argv 的参数表，参数之间用 | 隔开 */
+    cui_rect del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
+    cui_rect thumb;              /* 自测用：缩略图视图里头一个画出来的格子上一帧的矩形 */
+    cui_rect photo;              /* 自测用：照片视图里头一张照片上一帧的矩形 */
+    cui_rect tabcolor_item;      /* 自测用：标签页右键菜单里「颜色…」上一帧的矩形 */
+    int tabcolor;                /* 自测用：挑颜色这一档的状态：1 正在挑，2 选择框开着，4 这次运行里它开出来过 */
+    int props_delay_us;          /* 自测用：属性面板统计大小时每看 128 项睡这么久（把统计拖慢，好在中途叫停）*/
+    double props_cancel_ms;      /* 自测用：叫停那一刻（毫秒，props.c 的时钟）*/
+    double props_scan_start_ms;  /* 自测用：这一趟统计是哪一刻开始的（0 没在算）*/
+    double props_scan_ms;        /* 自测用：这一趟统计从头到尾用了多久 */
+    int props_scan_frames;       /* 自测用：开始时记下已经出了多少帧，收尾时换成那段时间里出的帧数 */
+    double props_scan_peak_ms;   /* 自测用：那段时间里最慢的一帧 */
+    /* 自测用：「打开方式 ›」里各个应用上一帧的矩形和它们是哪个应用（ui_openwith.c 每帧重写）*/
+    int ow_count;
+    struct { cui_rect rect; char path[AFE_PATH_MAX]; } ow[12];
+    cui_rect ow_row;             /* 自测用：右键菜单里「打开方式」那一项上一帧的矩形 */
+    cui_rect ow_other;           /* 自测用：级联菜单里「其他应用…」上一帧的矩形 */
+    cui_rect ow_reset;           /* 自测用：级联菜单里「恢复系统默认」上一帧的矩形 */
+    cui_rect ow_add[3];          /* 自测用：设置框里扩展名输入框、应用下拉框、「添加」上一帧的矩形 */
+    cui_rect ow_rm[2];            /* 自测用：设置框里头两条规则各自的「移除」上一帧的矩形 */
+    char ow_sel_path[AFE_PATH_MAX];   /* 自测用：设置框里下拉框此刻选中的应用是哪个 */
+    char ow_first_path[AFE_PATH_MAX]; /* 自测用：设置框里下拉框的选项里头一个应用是哪个 */
+    bool ow_textedit;            /* 自测用：「打开方式 ›」的列表里有没有系统自带的「文本编辑」（哪台 Mac 上都有）*/
+    cui_rect exec;               /* 自测用：看得见的头一个可执行文件，它那个「可执行」徽标上一帧的矩形
+                                        * （列表视图里徽标在名称列末尾，图标视图里在名字底下。高为 0 就是这一帧没画出来）*/
+    unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
+    cui_rect theme_seg;          /* 自测用：设置框「外观」里那一段选择器上一帧的矩形（ui_settings.c 每帧重写）*/
+    cui_rect accent[CUI_ACCENT_COUNT];   /* 自测用：主题色的色块上一帧的矩形，下标同 cui_accent */
+    cui_rect palette_preset;
+    cui_rect palette_picker;
+    cui_rect palette_save;
+    cui_rect palette_reset;
+    cui_rect set_tab[7];         /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
+    const char *eject_find;       /* 自测用：要找的卷名，侧栏里对上号的才记 */
+    cui_rect eject;               /* 自测用：那个卷行上「推出」按钮上一帧的矩形（本地磁盘不给按钮） */
+    int eject_n;                  /* 自测用：这一帧侧栏上有几个「推出」按钮 */
+} afe_test_state;
 
 void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *scenario, uint64_t frame);
 void afe_selftest_finish(afe_app *a, const char *scenario);
-#endif
+
+#endif /* AFE_SELFTEST_H */

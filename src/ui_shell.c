@@ -6,7 +6,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "native.h"
 #include "ai/ai.h"
 
 #include <stdio.h>
@@ -28,7 +29,7 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
     cui_rect r = a->title.row;
     if (r.w <= 0 || r.h <= 0) return false;
     if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return false;
-    if (a->filter_open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    if (a->filter.open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
     cui_rect in[] = { a->title.tools, a->title.search, a->title.filter, a->title.gear, afe_ai_button_rect(a) };
     for (size_t i = 0; i < sizeof in / sizeof in[0]; i++)
         if (in[i].w > 0 && in[i].h > 0 && x >= in[i].x && x < in[i].x + in[i].w && y >= in[i].y && y < in[i].y + in[i].h)
@@ -41,7 +42,7 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
 bool afe_in_file_area(const afe_app *a, float x, float y) {
     cui_rect r = a->filearea;
     if (r.w <= 0 || r.h <= 0) return false;
-    if (a->filter_open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    if (a->filter.open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
@@ -63,10 +64,10 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
             .gap = 10, .align = CUI_ALIGN_CENTER, .bg = AFE_TITLE_BG) {
         cui_toolbar(ui, "tools", .style = CUI_TOOLBAR_GROUPED) {
             if (cui_toolbar_button(ui, CUI_ICON_PANEL_LEFT,
-                                   .tooltip = a->sidebar_hidden ? "展开侧栏" : "收起侧栏",
-                                   .toggle = &a->sidebar_hidden))
-                afe_settings_set(a, "sidebar_hidden", a->sidebar_hidden ? "1" : "");
-            if (a->selftest) a->dbg_sidebar_toggle = cui_get_rect(ui, cui_last_id(ui));
+                                   .tooltip = a->sidebar.hidden ? "展开侧栏" : "收起侧栏",
+                                   .toggle = &a->sidebar.hidden))
+                afe_settings_set(a, "sidebar_hidden", a->sidebar.hidden ? "1" : "");
+            if (a->test.enabled) a->test.sidebar_toggle = cui_get_rect(ui, cui_last_id(ui));
             cui_toolbar_group(ui) {
                 if (cui_toolbar_button(ui, CUI_ICON_ARROW_LEFT, .tooltip = "后退", .shortcut = K_CMD "[",
                                        .disabled = !afe_hist_can_back(p))) afe_back(a);
@@ -173,28 +174,28 @@ static void status_view_size(cui_ctx *ui, afe_app *a, afe_view_mode view) {
     if (thumb || view == AFE_VIEW_PHOTOS) {
         const char *id = thumb ? "thumb-size" : "photo-size";
         const char *label = thumb ? "缩略图大小" : "照片行高";
-        float *size = thumb ? &a->thumb_size : &a->photo_size;
-        bool *dirty = thumb ? &a->thumb_dirty : &a->photo_dirty;
+        float *size = thumb ? &a->images.thumb_size : &a->images.photo_size;
+        bool *dirty = thumb ? &a->images.thumb_dirty : &a->images.photo_dirty;
         char text[24];
         snprintf(text, sizeof text, "%.0f pt###view-size", *size);
         if (cui_status_bar_item(ui, text, .tooltip = label)) cui_popover_toggle(ui, id);
-        if (a->selftest) a->dbg_view_size = cui_get_rect(ui, cui_make_id(ui, text));
+        if (a->test.enabled) a->test.view_size = cui_get_rect(ui, cui_make_id(ui, text));
         cui_popover(ui, id, .placement = CUI_PLACE_TOP_END, .width = 210) {
             if (cui_slider(ui, label, size, thumb ? AFE_THUMB_MIN : AFE_PHOTO_MIN,
                            thumb ? AFE_THUMB_MAX : AFE_PHOTO_MAX, .width = CUI_FILL)) {
                 *dirty = changing = true;
             }
-            if (a->selftest) a->dbg_view_slider = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) a->test.view_slider = cui_get_rect(ui, cui_last_id(ui));
         }
     }
     if (changing) return;
-    if (a->thumb_dirty) {
-        afe_settings_save_thumb_size(a, a->thumb_size);
-        a->thumb_dirty = false;
+    if (a->images.thumb_dirty) {
+        afe_settings_save_thumb_size(a, a->images.thumb_size);
+        a->images.thumb_dirty = false;
     }
-    if (a->photo_dirty) {
-        afe_settings_save_photo_size(a, a->photo_size);
-        a->photo_dirty = false;
+    if (a->images.photo_dirty) {
+        afe_settings_save_photo_size(a, a->images.photo_size);
+        a->images.photo_dirty = false;
     }
 }
 
@@ -209,7 +210,7 @@ static void status_views(cui_ctx *ui, afe_app *a, afe_pane *p) {
                                 .variant = CUI_BUTTON_GHOST, .selected = selected,
                                 .color = selected ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY))
                 afe_set_view(a, (afe_view_mode)i);
-            if (a->selftest) a->dbg_view_mode[i] = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) a->test.view_mode[i] = cui_get_rect(ui, cui_last_id(ui));
         }
     }
 }
@@ -249,7 +250,7 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 
 void afe_ui_note(cui_ctx *ui, afe_app *a) {
-    if (!a->note_pending) return;
-    a->note_pending = false;
-    cui_toast(ui, a->note, .tone = a->note_tone, .duration = 3.5f);
+    if (!a->notice.pending) return;
+    a->notice.pending = false;
+    cui_toast(ui, a->notice.text, .tone = a->notice.tone, .duration = 3.5f);
 }

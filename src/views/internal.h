@@ -1,7 +1,7 @@
 #ifndef AFE_VIEWS_INTERNAL_H
 #define AFE_VIEWS_INTERNAL_H
 
-#include "../afe.h"
+#include "../app.h"
 
 void afe_ui_list(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p);

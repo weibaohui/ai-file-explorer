@@ -20,7 +20,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "native.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -84,22 +85,22 @@ bool afe_open_rule_set(afe_app *a, const char *ext, const char *app) {
 /* 设置表里的第 i 项是不是一条打开方式的规则（键以 open. 开头，值不为空）*/
 static bool is_rule(const afe_app *a, int i) {
     size_t n = strlen(OW_PREFIX);
-    return a->settings[i].key[n] && !strncmp(a->settings[i].key, OW_PREFIX, n) && a->settings[i].value[0];
+    return a->settings.items[i].key[n] && !strncmp(a->settings.items[i].key, OW_PREFIX, n) && a->settings.items[i].value[0];
 }
 
 int afe_open_rule_count(const afe_app *a) {
     int n = 0;
-    for (int i = 0; i < a->setting_count; i++) if (is_rule(a, i)) n++;
+    for (int i = 0; i < a->settings.count; i++) if (is_rule(a, i)) n++;
     return n;
 }
 
 bool afe_open_rule_at(const afe_app *a, int index, char *ext, size_t extcap, char *app, size_t appcap) {
     int n = 0;
-    for (int i = 0; i < a->setting_count; i++) {
+    for (int i = 0; i < a->settings.count; i++) {
         if (!is_rule(a, i)) continue;
         if (n++ != index) continue;
-        snprintf(ext, extcap, "%s", a->settings[i].key + strlen(OW_PREFIX));
-        snprintf(app, appcap, "%s", a->settings[i].value);
+        snprintf(ext, extcap, "%s", a->settings.items[i].key + strlen(OW_PREFIX));
+        snprintf(app, appcap, "%s", a->settings.items[i].value);
         return true;
     }
     return false;
@@ -292,8 +293,8 @@ void afe_openwith_refresh(afe_app *a) {
 }
 
 void afe_defer_openwith_settings(afe_app *a, const char *ext) {
-    a->pend_kind = AFE_PEND_OPENWITH_SETTINGS;
-    snprintf(a->pend_name, sizeof a->pend_name, "%s", ext ? ext : "");
+    a->pending.kind = AFE_PEND_OPENWITH_SETTINGS;
+    snprintf(a->pending.name, sizeof a->pending.name, "%s", ext ? ext : "");
 }
 
 void afe_openwith_release(afe_app *a) {

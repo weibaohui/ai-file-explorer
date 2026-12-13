@@ -778,8 +778,8 @@ static void skill_done(afe_job *j) {
         afe_note(a, msg, CUI_TONE_SUCCESS);
         /* 生成的 .md 落在源文件的那个文件夹里：哪个页签开着它就刷新哪个（按页签身份找回，
          * 同 jobs.c 后台任务做完同步现场的既有机制），新文件马上出现在列表里 */
-        for (int i = 0; i < a->tab_count; i++) {
-            if (!strncmp(a->tabs[i].dir.path, r->dir, AFE_PATH_MAX)) { afe_pane_reload_uid(a, a->tabs[i].uid); break; }
+        for (int i = 0; i < a->browser.count; i++) {
+            if (!strncmp(a->browser.tabs[i].dir.path, r->dir, AFE_PATH_MAX)) { afe_pane_reload_uid(a, a->browser.tabs[i].uid); break; }
         }
     } else {
         afe_note(a, r->err, CUI_TONE_DANGER);

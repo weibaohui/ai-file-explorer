@@ -1,5 +1,5 @@
 /* 侧栏位置的构建与显示偏好。卷推出后页签如何迁移由 state.c 决定。 */
-#include "afe.h"
+#include "app.h"
 
 #include <dirent.h>
 #include <stdlib.h>
@@ -55,7 +55,7 @@ static bool place_hidden(const afe_app *a, int index) {
 }
 
 bool afe_favorite_shown(const afe_app *a, int index) {
-    return index >= 0 && index < afe_favorite_count && (a->favorite_exists & (1u << index)) != 0 && !place_hidden(a, index);
+    return index >= 0 && index < afe_favorite_count && (a->sidebar.favorite_exists & (1u << index)) != 0 && !place_hidden(a, index);
 }
 
 void afe_set_place_hidden(afe_app *a, int index, bool hidden) {
@@ -104,27 +104,27 @@ static int list_volumes(afe_place *out, int max) {
 }
 
 void afe_places_rebuild(afe_app *a) {
-    a->favorite_exists = 0;
-    a->place_count = 0;
-    for (int i = 0; i < afe_favorite_count && a->place_count < 32; i++) {
+    a->sidebar.favorite_exists = 0;
+    a->sidebar.place_count = 0;
+    for (int i = 0; i < afe_favorite_count && a->sidebar.place_count < 32; i++) {
         char path[AFE_PATH_MAX];
         if (!favorite_path(i, path, sizeof path)) continue;   /* 这个机器上没有这个文件夹 */
-        a->favorite_exists |= 1u << i;
+        a->sidebar.favorite_exists |= 1u << i;
         if (place_hidden(a, i)) continue;                     /* 设置里关掉了 */
-        afe_place *pl = &a->places[a->place_count++];
+        afe_place *pl = &a->sidebar.places[a->sidebar.place_count++];
         snprintf(pl->label, sizeof pl->label, "%s", afe_favorites[i].label);
         snprintf(pl->path, sizeof pl->path, "%s", path);
         pl->icon = afe_favorites[i].icon;
         pl->is_volume = false;
     }
     /* 根目录与挂载卷 */
-    if (a->place_count < 48) {
-        afe_place *pl = &a->places[a->place_count++];
+    if (a->sidebar.place_count < 48) {
+        afe_place *pl = &a->sidebar.places[a->sidebar.place_count++];
         snprintf(pl->label, sizeof pl->label, "Macintosh HD");
         snprintf(pl->path, sizeof pl->path, "/");
         pl->icon = CUI_ICON_SERVER;
         pl->is_volume = true;
     }
     /* /Volumes 下的外置卷 */
-    a->place_count += list_volumes(a->places + a->place_count, 48 - a->place_count);
+    a->sidebar.place_count += list_volumes(a->sidebar.places + a->sidebar.place_count, 48 - a->sidebar.place_count);
 }

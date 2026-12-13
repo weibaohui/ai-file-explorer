@@ -17,7 +17,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "ops.h"
 
 #include <CoreServices/CoreServices.h>
 
@@ -91,18 +92,18 @@ static void scan_work(afe_job *j) {
 
 static void scan_done(afe_job *j) {
     afe_term_scan *s = j->user;
-    s->a->term_found = s->found;
-    s->a->term_scanning = false;
+    s->a->terminal.found = s->found;
+    s->a->terminal.scanning = false;
     free(s);
     free(j);
 }
 
 void afe_terminal_scan(afe_app *a) {
-    if (a->term_scanning) return;               /* 已经在查了，让它查完 */
+    if (a->terminal.scanning) return;               /* 已经在查了，让它查完 */
     afe_term_scan *s = calloc(1, sizeof *s);
     if (!s) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     s->a = a;
-    a->term_scanning = true;
+    a->terminal.scanning = true;
     afe_job *job = afe_job_run(a, scan_work, scan_done, s, "检测终端");
     if (job) job->kind = AFE_JOB_LAUNCH;        /* 状态栏不画 */
 }
@@ -369,8 +370,8 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
     l->success_msg = success_msg;
     /* 自测只记下参数，不真的去启动（开访达、开应用都会在用户屏幕上弹出窗口）。启动和等待那一套
      * 同 afe_launch_command，那边有专门的自测 */
-    if (a->selftest) {
-        char text[sizeof a->dbg_args[0]];
+    if (a->test.enabled) {
+        char text[sizeof a->test.args[0]];
         size_t used = 0;
         text[0] = 0;
         for (int i = 0; i < argc; i++) {             /* 参数之间用 | 隔开；放不下的就不要了 */
@@ -378,10 +379,10 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
             if (n < 0 || (size_t)n >= sizeof text - used) break;
             used += (size_t)n;
         }
-        a->dbg_argv = argc;
-        a->dbg_launches++;
-        if (a->dbg_launches == 1) memcpy(a->dbg_args[0], text, sizeof text);
-        memcpy(a->dbg_args[1], text, sizeof text);
+        a->test.argv = argc;
+        a->test.launches++;
+        if (a->test.launches == 1) memcpy(a->test.args[0], text, sizeof text);
+        memcpy(a->test.args[1], text, sizeof text);
         for (int i = 0; i < argc; i++) free(l->args[i]);
         free(l);
         return;

@@ -120,7 +120,7 @@ static void pane_load(afe_app *a, afe_pane *p, const char *path, int index, afe_
     afe_load_status st = afe_dir_load(&p->dir, path, AFE_SYNC_BUDGET_MS);
     if (st == AFE_LOAD_SLOW) load_async(a, p, select);
     else finish_load(a, p, index, select, true);
-    a->session_dirty |= moved;
+    a->browser.session_dirty |= moved;
 }
 
 static void afe_pane_init(afe_pane *p, const char *path, int index) {
@@ -161,7 +161,7 @@ void afe_pane_create(afe_app *a, afe_pane *p, const char *path, afe_name_list *s
     int index = afe_pane_index(a, p);
     afe_pane_init(p, path, index);
     p->view = afe_folder_view_get(a, path);
-    p->uid = ++a->next_uid;
+    p->uid = ++a->browser.next_uid;
     p->show_hidden = show_hidden;
     pane_load(a, p, p->dir.path, index, select);
     afe_hist_push(p, p->dir.path);
@@ -170,7 +170,7 @@ void afe_pane_create(afe_app *a, afe_pane *p, const char *path, afe_name_list *s
 void afe_pane_create_async(afe_app *a, afe_pane *p, const char *path) {
     afe_pane_init(p, path, afe_pane_index(a, p));
     p->view = afe_folder_view_get(a, path);
-    p->uid = ++a->next_uid;
+    p->uid = ++a->browser.next_uid;
     p->load_gen++;
     load_async(a, p, NULL);                     /* 页签先写着"正在读取" */
     afe_hist_push(p, p->dir.path);
@@ -192,8 +192,8 @@ void afe_go(afe_app *a, const char *path, bool push_history) {
         return;
     }
     /* 锁定的标签页不离开自己的文件夹：要去的地方在它右边新开一个标签页 */
-    if (p->locked && strcmp(norm, p->dir.path) != 0) { afe_tab_insert(a, norm, a->tab_active + 1); return; }
-    pane_load(a, p, norm, a->tab_active, NULL);
+    if (p->locked && strcmp(norm, p->dir.path) != 0) { afe_tab_insert(a, norm, a->browser.active + 1); return; }
+    pane_load(a, p, norm, a->browser.active, NULL);
     if (push_history) afe_hist_push(p, p->dir.path);
 }
 
@@ -221,7 +221,7 @@ void afe_pane_reload(afe_app *a, afe_pane *p, int index, afe_name_list *select) 
     pane_load(a, p, p->dir.path, index, select);
 }
 
-void afe_reload(afe_app *a) { afe_pane_reload(a, afe_active(a), a->tab_active, NULL); }
+void afe_reload(afe_app *a) { afe_pane_reload(a, afe_active(a), a->browser.active, NULL); }
 
 void afe_reload_select(afe_app *a, const char *name) {
     afe_name_list l;
@@ -229,7 +229,7 @@ void afe_reload_select(afe_app *a, const char *name) {
     afe_names_add(&l, name);
     l.last_row = 0;
     if (l.count) l.cursor = xstrdup(l.names[0]);
-    afe_pane_reload(a, afe_active(a), a->tab_active, &l);
+    afe_pane_reload(a, afe_active(a), a->browser.active, &l);
 }
 
 void afe_pane_reload_uid(afe_app *a, uint64_t uid) {
@@ -244,8 +244,8 @@ void afe_pane_reload_uid(afe_app *a, uint64_t uid) {
 void afe_set_view(afe_app *a, afe_view_mode v) {
     afe_pane *p = afe_active(a);
     if (p->view == v) return;
-    for (int i = 0; i < a->tab_count; i++) {
-        afe_pane *tab = &a->tabs[i];
+    for (int i = 0; i < a->browser.count; i++) {
+        afe_pane *tab = &a->browser.tabs[i];
         if (strcmp(tab->dir.path, p->dir.path)) continue;
         tab->view = v;
         tab->scroll_to_cursor = true;
@@ -298,5 +298,5 @@ void afe_refresh_view(afe_app *a) {
 
 /* 卷已经被推出，锁定页签也必须离开，且不新增历史记录。 */
 void afe_pane_leave_volume(afe_app *a, int index) {
-    pane_load(a, &a->tabs[index], "/", index, NULL);
+    pane_load(a, &a->browser.tabs[index], "/", index, NULL);
 }

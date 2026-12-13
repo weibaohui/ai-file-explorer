@@ -19,7 +19,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <ctype.h>
 #include <stdio.h>
@@ -32,7 +32,7 @@
 #define OW_RESET  "恢复系统默认"
 #define OW_EXT_MAX 27       /* 扩展名最长这么多字符（同 openwith.c）*/
 #define OW_INSTALLED_CAP 256
-#define AFE_DBG_OW 12       /* dbg_ow 有几格 */
+#define AFE_DBG_OW 12       /* test.ow 有几格 */
 
 static bool in_rect(cui_rect r, cui_vec2 m) {
     return r.w > 0 && r.h > 0 && m.x >= r.x && m.x < r.x + r.w && m.y >= r.y && m.y < r.y + r.h;
@@ -56,9 +56,9 @@ static const char *app_item(cui_ctx *ui, afe_app *a, const char *label, const ch
     cui_push_id_int(ui, slot);                     /* 编号按位置算：同名的应用（装了两份的）也各是各的 */
     const char *pick = cui_menu_item(ui, label, .checked = checked) ? path : NULL;
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));
-    if (a->selftest && slot < AFE_DBG_OW) {
-        a->dbg_ow[slot].rect = r;
-        snprintf(a->dbg_ow[slot].path, sizeof a->dbg_ow[slot].path, "%s", path);
+    if (a->test.enabled && slot < AFE_DBG_OW) {
+        a->test.ow[slot].rect = r;
+        snprintf(a->test.ow[slot].path, sizeof a->test.ow[slot].path, "%s", path);
     }
     cui_pop_id(ui);
     if (out) *out = r;
@@ -192,16 +192,16 @@ void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     cui_canvas(ui, OW_LABEL, CUI_PX(0), CUI_PX(0), NULL, NULL, 0);    /* 级联菜单的锚点，见文件头 */
     (void)cui_menu_item(ui, OW_LABEL, .icon = CUI_ICON_BOX, .shortcut = "›");
     if (swallow) cui_pop_id(ui);
-    if (a->selftest) {
-        a->dbg_ow_row = row;
-        a->dbg_ow_count = 0;
-        a->dbg_ow_textedit = false;          /* 自测拿系统自带的「文本编辑」当对照：列表里有没有它 */
+    if (a->test.enabled) {
+        a->test.ow_row = row;
+        a->test.ow_count = 0;
+        a->test.ow_textedit = false;          /* 自测拿系统自带的「文本编辑」当对照：列表里有没有它 */
         if (list->stamp) {
-            for (int i = 0; i < n_other && !a->dbg_ow_textedit; i++) a->dbg_ow_textedit = ow_is_textedit(others[i]->path);
-            if (def_path && ow_is_textedit(def_path)) a->dbg_ow_textedit = true;
+            for (int i = 0; i < n_other && !a->test.ow_textedit; i++) a->test.ow_textedit = ow_is_textedit(others[i]->path);
+            if (def_path && ow_is_textedit(def_path)) a->test.ow_textedit = true;
         }
-        a->dbg_ow_other = a->dbg_ow_reset = (cui_rect){ 0, 0, 0, 0 };
-        for (int i = 0; i < AFE_DBG_OW; i++) a->dbg_ow[i].rect = (cui_rect){ 0, 0, 0, 0 };
+        a->test.ow_other = a->test.ow_reset = (cui_rect){ 0, 0, 0, 0 };
+        for (int i = 0; i < AFE_DBG_OW; i++) a->test.ow[i].rect = (cui_rect){ 0, 0, 0, 0 };
     }
 
     /* 级联菜单本身：弹出层的开和关都跟着 a->ow.open。
@@ -230,12 +230,12 @@ void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     if (list->stamp) cui_menu_separator(ui);
     bool other = cui_menu_item(ui, OW_OTHER, .icon = CUI_ICON_SETTINGS);
     box_add(&d.box, cui_get_rect(ui, cui_make_id(ui, OW_OTHER)));
-    if (a->selftest) a->dbg_ow_other = cui_get_rect(ui, cui_make_id(ui, OW_OTHER));
+    if (a->test.enabled) a->test.ow_other = cui_get_rect(ui, cui_make_id(ui, OW_OTHER));
     bool reset = false;
     if (rule) {
         reset = cui_menu_item(ui, OW_RESET, .icon = CUI_ICON_UNDO_2);
         box_add(&d.box, cui_get_rect(ui, cui_make_id(ui, OW_RESET)));
-        if (a->selftest) a->dbg_ow_reset = cui_get_rect(ui, cui_make_id(ui, OW_RESET));
+        if (a->test.enabled) a->test.ow_reset = cui_get_rect(ui, cui_make_id(ui, OW_RESET));
     }
     if (has_ext) {
         /* 两句话差不多长：换来换去级联菜单的宽度不变 */
@@ -247,7 +247,7 @@ void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     a->ow.box = d.box.w > 0 ? (cui_rect){ d.box.x - 8, d.box.y - 6, d.box.w + 16, d.box.h + 12 }
                             : (cui_rect){ 0, 0, 0, 0 };
 
-    if (a->selftest) a->dbg_ow_count = n_other + (def_path ? 1 : 0);
+    if (a->test.enabled) a->test.ow_count = n_other + (def_path ? 1 : 0);
     if (other) {
         a->ow.open = false;
         afe_defer_openwith_settings(a, has_ext ? ext : NULL);
@@ -347,27 +347,27 @@ void afe_ui_openwith_settings(cui_ctx *ui, afe_app *a) {
         if (ruled) a->ow.sel = listed;
         else if (a->ow.sel >= n) a->ow.sel = -1;
     }
-    if (a->selftest) {                              /* 自测要知道下拉框选的是哪个应用、头一个应用是哪个 */
-        if (a->ow.sel >= 0 && a->ow.sel < n) snprintf(a->dbg_ow_sel_path, sizeof a->dbg_ow_sel_path, "%s", paths[a->ow.sel]);
-        else a->dbg_ow_sel_path[0] = 0;
-        snprintf(a->dbg_ow_first_path, sizeof a->dbg_ow_first_path, "%s", n > 0 ? paths[0] : "");
-        for (int i = 0; i < 2; i++) a->dbg_ow_rm[i] = (cui_rect){ 0, 0, 0, 0 };
+    if (a->test.enabled) {                              /* 自测要知道下拉框选的是哪个应用、头一个应用是哪个 */
+        if (a->ow.sel >= 0 && a->ow.sel < n) snprintf(a->test.ow_sel_path, sizeof a->test.ow_sel_path, "%s", paths[a->ow.sel]);
+        else a->test.ow_sel_path[0] = 0;
+        snprintf(a->test.ow_first_path, sizeof a->test.ow_first_path, "%s", n > 0 ? paths[0] : "");
+        for (int i = 0; i < 2; i++) a->test.ow_rm[i] = (cui_rect){ 0, 0, 0, 0 };
     }
 
     /* 两个控件都不带标签，用占位文字：CUI 的输入框和下拉框自带的标签和控件隔得不一样远，放在一起对不齐 */
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         (void)cui_input(ui, "owext", a->ow.ext, sizeof a->ow.ext,
                         .placeholder = "扩展名，比如 txt", .width = CUI_PX(150), .clearable = true);
-        if (a->selftest) a->dbg_ow_add[0] = cui_get_rect(ui, cui_last_id(ui));
+        if (a->test.enabled) a->test.ow_add[0] = cui_get_rect(ui, cui_last_id(ui));
         if (n > 0) {
             (void)cui_select(ui, "owapp", names, n, &a->ow.sel,
                              .searchable = true, .placeholder = "选一个应用（可以打字找）", .width = CUI_FILL);
-            if (a->selftest) a->dbg_ow_add[1] = cui_get_rect(ui, cui_last_id(ui));
+            if (a->test.enabled) a->test.ow_add[1] = cui_get_rect(ui, cui_last_id(ui));
         } else {
             cui_text(ui, a->ow.installed_loading ? "正在找装了哪些应用…" : "没有找到应用", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
         }
         if (cui_button(ui, "添加", .icon = CUI_ICON_PLUS)) add_rule(a, ext, names, paths, n);
-        if (a->selftest) a->dbg_ow_add[2] = cui_get_rect(ui, cui_last_id(ui));
+        if (a->test.enabled) a->test.ow_add[2] = cui_get_rect(ui, cui_last_id(ui));
     }
     if (a->ow.err[0]) cui_text(ui, a->ow.err, .size = 12, .color = CUI_COLOR_DANGER);
 
@@ -385,7 +385,7 @@ void afe_ui_openwith_settings(cui_ctx *ui, afe_app *a) {
                 afe_open_rule_set(a, a->ow.rows[i].ext, NULL);
                 removed = true;
             }
-            if (a->selftest && i < 2) a->dbg_ow_rm[i] = cui_get_rect(ui, cui_make_id(ui, "移除"));
+            if (a->test.enabled && i < 2) a->test.ow_rm[i] = cui_get_rect(ui, cui_make_id(ui, "移除"));
         }
         cui_pop_id(ui);
     }

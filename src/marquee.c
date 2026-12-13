@@ -17,7 +17,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -38,8 +38,8 @@ static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ?
 
 static float row_height(const afe_app *a, const afe_pane *p) {
     if (p->view == AFE_VIEW_LIST) return AFE_ROW_H;
-    if (p->view == AFE_VIEW_THUMB) return a->thumb_size + 40.0f + AFE_GRID_GAP;   /* 同 view_thumb.c 的格子高 */
-    if (p->view == AFE_VIEW_PHOTOS) return a->photo_size + AFE_PHOTO_SLOT_PAD;    /* 同 view_photos.c 的行槽 */
+    if (p->view == AFE_VIEW_THUMB) return a->images.thumb_size + 40.0f + AFE_GRID_GAP;   /* 同 view_thumb.c 的格子高 */
+    if (p->view == AFE_VIEW_PHOTOS) return a->images.photo_size + AFE_PHOTO_SLOT_PAD;    /* 同 view_photos.c 的行槽 */
     return AFE_GRID_ROW_H;
 }
 

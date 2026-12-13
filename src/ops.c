@@ -17,7 +17,9 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "afe.h"
+#include "ops.h"
+#include "jobs.h"
+#include "nav.h"
 
 #if defined(__APPLE__)
 #include <copyfile.h>

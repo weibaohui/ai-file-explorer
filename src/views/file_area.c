@@ -1,5 +1,6 @@
 /* 文件区视图分派、文件项交互与空白处菜单。 */
 #include "internal.h"
+#include "../native.h"
 #include "../ai/ai.h"
 
 #include <errno.h>
@@ -78,15 +79,15 @@ static void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true)) afe_trash(a);
         if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true)) afe_delete(a);
     }
-    if (a->selftest) {
-        a->dbg_ctx[0] = cui_get_rect(ui, cui_make_id(ui, "打开"));
-        a->dbg_ctx[1] = cui_get_rect(ui, cui_make_id(ui, "在访达中显示"));
-        a->dbg_ctx[2] = cui_get_rect(ui, cui_make_id(ui, "重命名"));
-        a->dbg_ctx[3] = cui_get_rect(ui, cui_make_id(ui, "彻底删除…"));
-        a->dbg_ctx[4] = cui_get_rect(ui, cui_make_id(ui, "属性"));
+    if (a->test.enabled) {
+        a->test.ctx[0] = cui_get_rect(ui, cui_make_id(ui, "打开"));
+        a->test.ctx[1] = cui_get_rect(ui, cui_make_id(ui, "在访达中显示"));
+        a->test.ctx[2] = cui_get_rect(ui, cui_make_id(ui, "重命名"));
+        a->test.ctx[3] = cui_get_rect(ui, cui_make_id(ui, "彻底删除…"));
+        a->test.ctx[4] = cui_get_rect(ui, cui_make_id(ui, "属性"));
     }
     cui_context_menu_end(ui);
-    a->menu_open_frame = cui_frame_count(ui);
+    a->menu.open_frame = cui_frame_count(ui);
 }
 
 bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool clicked) {
@@ -114,7 +115,7 @@ bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool 
 
 void afe_ui_file_area_begin(cui_ctx *ui, afe_app *a) {
     a->filearea = cui_get_rect(ui, cui_make_id(ui, "filearea"));                   /* 上一帧的矩形（native_mac.m 要问）*/
-    if (a->selftest) a->dbg_list = a->filearea;                                     /* 自测也要用 */
+    if (a->test.enabled) a->test.list = a->filearea;                                     /* 自测也要用 */
     cui_box_begin(ui, &(cui_box){ .id = "filearea", .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_FILL });
     /* 叠层的最底层：不画任何东西，只求有个控件接住空白处的鼠标。有行、有格子的地方
      * 都被后面画的内容盖着，只有空白处才轮到它成为"鼠标底下的控件" */
@@ -137,21 +138,21 @@ void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p) {
             if (cui_menu_item(ui, "新建文件", .icon = CUI_ICON_FILE, .shortcut = K_OPT K_CMD "N")) afe_new_file(a);
             cui_menu_separator(ui);
             if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V",
-                              .disabled = !a->clip.valid || a->clip.count == 0)) afe_paste(a);
+                              .disabled = !a->transfers.clip.valid || a->transfers.clip.count == 0)) afe_paste(a);
             cui_menu_separator(ui);
             if (cui_menu_item(ui, "在终端中打开", .icon = CUI_ICON_TERMINAL)) afe_terminal_open(a, p->dir.path);
             cui_menu_separator(ui);
             if (cui_menu_item(ui, "刷新", .icon = CUI_ICON_REFRESH_CW, .shortcut = K_CMD "R")) afe_reload(a);
             if (cui_menu_item(ui, "显示隐藏文件", .icon = CUI_ICON_EYE, .shortcut = K_S K_CMD ".", .checked = p->show_hidden))
                 afe_toggle_hidden(a);
-            if (a->selftest) {
-                a->dbg_menu[0] = cui_get_rect(ui, cui_make_id(ui, "新建文件夹"));
-                a->dbg_menu[1] = cui_get_rect(ui, cui_make_id(ui, "新建文件"));
-                a->dbg_menu[2] = cui_get_rect(ui, cui_make_id(ui, "粘贴"));
+            if (a->test.enabled) {
+                a->test.menu[0] = cui_get_rect(ui, cui_make_id(ui, "新建文件夹"));
+                a->test.menu[1] = cui_get_rect(ui, cui_make_id(ui, "新建文件"));
+                a->test.menu[2] = cui_get_rect(ui, cui_make_id(ui, "粘贴"));
             }
         }
         cui_context_menu_end(ui);
-        a->menu_open_frame = cui_frame_count(ui);
+        a->menu.open_frame = cui_frame_count(ui);
     }
     cui_box_end(ui);
 }

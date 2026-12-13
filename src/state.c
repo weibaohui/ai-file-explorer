@@ -22,15 +22,15 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
     afe_theme_palette_load(a);
-    a->sidebar_hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
-    a->thumb_size = afe_settings_thumb_size(a);
-    a->photo_size = afe_settings_photo_size(a);
+    a->sidebar.hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
+    a->images.thumb_size = afe_settings_thumb_size(a);
+    a->images.photo_size = afe_settings_photo_size(a);
     afe_ai_init(a);                   /* AI 文件管理（不带 AI 的构建里什么都不做）*/
-    a->show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
-    a->self_cpu = -1.0f;             /* 小窗里的 CPU 占用还没量过（量满一个整秒才有数）*/
-    a->tab_menu = -1;
-    a->tab_color_uid = 0;
-    a->tab_color_open = false;
+    a->status.show_perf = strcmp(afe_settings_get(a, "show_perf"), "0") != 0;
+    a->status.self_cpu = -1.0f;             /* 小窗里的 CPU 占用还没量过（量满一个整秒才有数）*/
+    a->tabbar.menu = -1;
+    a->tabbar.color_uid = 0;
+    a->tabbar.color_open = false;
     a->ow.sel = -1;                 /* 设置框里打开方式的下拉框：还没选 */
     a->ow.last_count = -1;
     afe_places_rebuild(a);
@@ -41,15 +41,15 @@ void afe_app_init(afe_app *a, const char *start_path) {
      * （和访达一样：原来开着的都留着，不然从终端打开一次，上次的标签页就被冲掉了）*/
     if (afe_session_restore_on(a)) afe_session_restore(a);
     if (start_path && !*start_path) start_path = NULL;
-    if (!start_path && a->tab_count > 0) return;   /* 没指定文件夹，上次的标签页就是全部 */
+    if (!start_path && a->browser.count > 0) return;   /* 没指定文件夹，上次的标签页就是全部 */
     afe_open_start_tab(a, start);
 }
 
 void afe_app_free(afe_app *a) {
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
     afe_session_flush(a);            /* 退出之前把开着的标签页记下来 */
-    for (int i = 0; i < a->tab_count; i++) afe_pane_free(&a->tabs[i]);
-    a->tab_count = 0;
+    for (int i = 0; i < a->browser.count; i++) afe_pane_free(&a->browser.tabs[i]);
+    a->browser.count = 0;
     afe_folder_views_free(a);
     afe_transfers_release(a);
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
@@ -88,14 +88,14 @@ static bool path_on_volume(const char *path, const char *volume) {
 static void eject_done(afe_job *j) {
     afe_eject_req *r = j->user;
     afe_app *a = r->a;
-    a->volume_ejecting = false;
-    a->volume_eject_job = NULL;
+    a->sidebar.volume_ejecting = false;
+    a->sidebar.volume_eject_job = NULL;
     if (r->ok) {
         char msg[AFE_NAME_MAX + 32];
         snprintf(msg, sizeof msg, "已推出：%s", r->label);
         afe_note(a, msg, CUI_TONE_SUCCESS);
-        for (int i = 0; i < a->tab_count; i++)          /* 开在这个卷上的页签：挪回本地磁盘 */
-            if (path_on_volume(a->tabs[i].dir.path, r->path))
+        for (int i = 0; i < a->browser.count; i++)          /* 开在这个卷上的页签：挪回本地磁盘 */
+            if (path_on_volume(a->browser.tabs[i].dir.path, r->path))
                 afe_pane_leave_volume(a, i);
     } else {
         afe_note(a, r->err[0] ? r->err : "推不出来：卷还在被使用", CUI_TONE_WARNING);
@@ -106,22 +106,22 @@ static void eject_done(afe_job *j) {
 }
 
 void afe_volume_eject(afe_app *a, const char *path) {
-    if (!path || !*path || a->volume_ejecting) return;  /* 已经有一个在推：先不接第二次 */
+    if (!path || !*path || a->sidebar.volume_ejecting) return;  /* 已经有一个在推：先不接第二次 */
     if (!strcmp(path, "/")) return;                     /* 本地磁盘推不得，本来也不给按钮 */
     afe_eject_req *r = calloc(1, sizeof *r);
     if (!r) return;
     r->a = a;
     snprintf(r->path, sizeof r->path, "%s", path);
-    for (int i = 0; i < a->place_count; i++)            /* 卷名从位置列表上抄：提示条里报给用户 */
-        if (a->places[i].is_volume && !strcmp(a->places[i].path, path)) {
-            snprintf(r->label, sizeof r->label, "%s", a->places[i].label);
+    for (int i = 0; i < a->sidebar.place_count; i++)            /* 卷名从位置列表上抄：提示条里报给用户 */
+        if (a->sidebar.places[i].is_volume && !strcmp(a->sidebar.places[i].path, path)) {
+            snprintf(r->label, sizeof r->label, "%s", a->sidebar.places[i].label);
             break;
         }
     if (!r->label[0]) snprintf(r->label, sizeof r->label, "%s", afe_path_last(path));
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在推出 %s", r->label);
-    a->volume_eject_job = afe_job_run(a, eject_work, eject_done, r, title);
-    a->volume_ejecting = true;
+    a->sidebar.volume_eject_job = afe_job_run(a, eject_work, eject_done, r, title);
+    a->sidebar.volume_ejecting = true;
 }
 
 void afe_open_item(afe_app *a, int item) {
@@ -174,7 +174,7 @@ void afe_open_selected(afe_app *a) {
     }
     for (int k = 0; k < nd; k++) {
         if (k == 0) afe_open_path(a, dirs[k]);
-        else if (afe_tab_insert(a, dirs[k], a->tab_active + k) < 0) break;
+        else if (afe_tab_insert(a, dirs[k], a->browser.active + k) < 0) break;
     }
     if (skipped) {
         char msg[160];
@@ -197,45 +197,45 @@ void afe_open_path(afe_app *a, const char *path) {
 /* ------------------------------------------------------------------ */
 
 void afe_new_folder(afe_app *a) {
-    snprintf(a->dlg_text, sizeof a->dlg_text, "未命名文件夹");
-    a->dlg_new_folder = true;
+    snprintf(a->dialogs.text, sizeof a->dialogs.text, "未命名文件夹");
+    a->dialogs.new_folder = true;
 }
 
 void afe_new_file(afe_app *a) {
-    snprintf(a->dlg_text, sizeof a->dlg_text, "未命名.txt");
-    a->dlg_new_file = true;
+    snprintf(a->dialogs.text, sizeof a->dialogs.text, "未命名.txt");
+    a->dialogs.new_file = true;
 }
 
 void afe_goto_open(afe_app *a) {
-    a->goto_text[0] = 0;
-    a->goto_err[0] = 0;
-    a->dlg_goto = true;
+    a->dialogs.goto_text[0] = 0;
+    a->dialogs.goto_err[0] = 0;
+    a->dialogs.goto_open = true;
 }
 
 /* 「前往文件夹」里回车：先看这个路径在不在，有问题就写在对话框里、不关 */
 void afe_goto_submit(afe_app *a) {
     char path[AFE_PATH_MAX];
-    a->goto_err[0] = 0;
-    if (!afe_path_resolve(afe_active(a)->dir.path, a->goto_text, path, sizeof path)) {
-        snprintf(a->goto_err, sizeof a->goto_err, "请输入一个路径");
+    a->dialogs.goto_err[0] = 0;
+    if (!afe_path_resolve(afe_active(a)->dir.path, a->dialogs.goto_text, path, sizeof path)) {
+        snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "请输入一个路径");
         return;
     }
     struct stat st;
     if (stat(path, &st) != 0) {
-        if (errno == ENOENT || errno == ENOTDIR) snprintf(a->goto_err, sizeof a->goto_err, "找不到这个路径：%s", path);
-        else snprintf(a->goto_err, sizeof a->goto_err, "打不开这个路径（%s）：%s", strerror(errno), path);
+        if (errno == ENOENT || errno == ENOTDIR) snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "找不到这个路径：%s", path);
+        else snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "打不开这个路径（%s）：%s", strerror(errno), path);
         return;
     }
     bool dir = S_ISDIR(st.st_mode);
     if (!dir && !S_ISREG(st.st_mode)) {
-        snprintf(a->goto_err, sizeof a->goto_err, "它不是文件夹，也不是文件：%s", path);
+        snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "它不是文件夹，也不是文件：%s", path);
         return;
     }
-    if (a->tab_count >= AFE_MAX_TABS) {
-        snprintf(a->goto_err, sizeof a->goto_err, "标签页已满（最多 %d 个），先关掉一个再打开", AFE_MAX_TABS);
+    if (a->browser.count >= AFE_MAX_TABS) {
+        snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "标签页已满（最多 %d 个），先关掉一个再打开", AFE_MAX_TABS);
         return;
     }
-    a->dlg_goto = false;
+    a->dialogs.goto_open = false;
     if (dir) {
         afe_defer_tab_open(a, path, NULL);
         return;
@@ -252,21 +252,21 @@ void afe_rename(afe_app *a) {
         afe_note(a, "先选中一个项目再重命名", CUI_TONE_WARNING);
         return;
     }
-    afe_path_join(a->dlg_target, sizeof a->dlg_target, p->dir.path, afe_entry_name(&p->dir, p->sel.cursor));
-    snprintf(a->dlg_text, sizeof a->dlg_text, "%s", afe_entry_name(&p->dir, p->sel.cursor));
-    a->dlg_rename = true;
+    afe_path_join(a->dialogs.target, sizeof a->dialogs.target, p->dir.path, afe_entry_name(&p->dir, p->sel.cursor));
+    snprintf(a->dialogs.text, sizeof a->dialogs.text, "%s", afe_entry_name(&p->dir, p->sel.cursor));
+    a->dialogs.rename = true;
 }
 
 void afe_trash(afe_app *a) {
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
-    a->dlg_trash = true;
+    a->dialogs.trash = true;
 }
 
 /* 移到废纸篓只是一个 rename，再多的项目也是一瞬间的事，直接在界面线程上做 */
 void afe_trash_confirm(afe_app *a) {
     afe_pane *p = afe_active(a);
-    a->dlg_trash = false;
+    a->dialogs.trash = false;
     int ok = 0, fail = 0;
     char err[256] = "";
     for (int i = 0; i < p->dir.count; i++) {
@@ -277,7 +277,7 @@ void afe_trash_confirm(afe_app *a) {
         else { fail++; if (!err[0]) snprintf(err, sizeof err, "%s", one); }
     }
     /* 剪贴板里的项目可能刚被挪走了，别再留着 */
-    if (a->clip.valid && !strcmp(a->clip.dir, p->dir.path)) afe_clip_clear(a);
+    if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, p->dir.path)) afe_clip_clear(a);
     afe_reload(a);
     char msg[400];
     if (fail) {
@@ -368,7 +368,7 @@ void afe_terminal(afe_app *a) {
 }
 
 void afe_set_show_perf(afe_app *a, bool on) {
-    a->show_perf = on;
+    a->status.show_perf = on;
     afe_settings_set(a, "show_perf", on ? "1" : "0");
 }
 
@@ -396,10 +396,10 @@ void afe_set_anim(afe_app *a, bool on) {
 
 void afe_settings_open(afe_app *a) {
     /* 命令框里放当前生效的那一行：它就是设置里的值，没设过就是默认值 */
-    snprintf(a->set_cmd, sizeof a->set_cmd, "%s", afe_terminal_command(a));
-    a->set_tab = AFE_SET_TAB_GENERAL;
-    a->set_scroll_tab = -1;
-    a->dlg_settings = true;
+    snprintf(a->settings.cmd, sizeof a->settings.cmd, "%s", afe_terminal_command(a));
+    a->settings.tab = AFE_SET_TAB_GENERAL;
+    a->settings.scroll_tab = -1;
+    a->dialogs.settings = true;
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */
     afe_openwith_refresh(a);         /* 打开方式的规则各用哪个应用、还在不在 */
     afe_ai_settings_open(a);         /* AI 那一栏：把存着的值抄进输入框 */
@@ -407,11 +407,11 @@ void afe_settings_open(afe_app *a) {
 
 void afe_note(afe_app *a, const char *msg, cui_tone tone) {
     size_t n = strlen(msg);
-    if (n < sizeof a->note) {
-        memcpy(a->note, msg, n + 1);
+    if (n < sizeof a->notice.text) {
+        memcpy(a->notice.text, msg, n + 1);
     } else {
         /* 太长就截断，但别截在半个字中间：退到最后一个完整的 UTF-8 字符 */
-        n = sizeof a->note - 1;
+        n = sizeof a->notice.text - 1;
         size_t s = n;                           /* 最后一个字符的开头在 s - 1 */
         while (s > 0 && ((unsigned char)msg[s - 1] & 0xC0) == 0x80) s--;
         if (s > 0) {
@@ -419,11 +419,11 @@ void afe_note(afe_app *a, const char *msg, cui_tone tone) {
             size_t len = lead < 0x80 ? 1 : (lead & 0xE0) == 0xC0 ? 2 : (lead & 0xF0) == 0xE0 ? 3 : 4;
             if (s - 1 + len > n) n = s - 1;     /* 这个字没放全，整个去掉 */
         }
-        memcpy(a->note, msg, n);
-        a->note[n] = 0;
+        memcpy(a->notice.text, msg, n);
+        a->notice.text[n] = 0;
     }
-    a->note_tone = tone;
-    a->note_pending = true;
+    a->notice.tone = tone;
+    a->notice.pending = true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -448,7 +448,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
         afe_ui_tabs(ui, a);                      /* 这一步可能新建、关闭、切换标签页 */
         afe_pane *p = afe_active(a);             /* 所以当前页签要在它之后再取，上面任何一步都可能换页签、换目录 */
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH) {
-            if (!a->sidebar_hidden) {
+            if (!a->sidebar.hidden) {
                 afe_ui_sidebar(ui, a);
                 cui_separator(ui);
             }

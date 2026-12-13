@@ -6,6 +6,7 @@
  */
 #include "ai_http.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 bool afe_http_post(const char *url, const char *auth, const char *body, int timeout_s,

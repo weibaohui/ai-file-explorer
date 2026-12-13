@@ -12,14 +12,14 @@
  * 从那以后量一个整秒才有数，读数出来之前界面为它多醒一帧（每次打开最多这一帧）。这是小窗唯一一处
  * 为了取数把界面叫醒——CPU 这个数恰恰是用来看「闲着的时候费不费 CPU」的，不量一下就没有。
  *
- * 小窗用的是 CUI 的弹出层：按 Esc、点别处，CUI 自己会收起来，这里跟着把 a->status_open 改回去
+ * 小窗用的是 CUI 的弹出层：按 Esc、点别处，CUI 自己会收起来，这里跟着把 a->status.open 改回去
  * （同 ui_favorites.c 的级联菜单）。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -51,13 +51,13 @@ static int64_t memory_footprint(void) {
 /* 该问了才问（force：不管上一次是什么时候问的）。mem_bytes 是 0 说明还一次都没问过 */
 static void sample_memory(cui_ctx *ui, afe_app *a, bool force) {
     double now = cui_time(ui);
-    if (!force && a->mem_bytes != 0 && now - a->mem_sampled_at < MEM_SAMPLE_EVERY) return;
-    a->mem_bytes = memory_footprint();
-    a->mem_sampled_at = now;
+    if (!force && a->status.mem_bytes != 0 && now - a->status.mem_sampled_at < MEM_SAMPLE_EVERY) return;
+    a->status.mem_bytes = memory_footprint();
+    a->status.mem_sampled_at = now;
 }
 
 static void memory_text(const afe_app *a, char *out, size_t cap) {
-    if (a->mem_bytes > 0) afe_fmt_size((uint64_t)a->mem_bytes, out, cap);
+    if (a->status.mem_bytes > 0) afe_fmt_size((uint64_t)a->status.mem_bytes, out, cap);
     else snprintf(out, cap, "—");
 }
 
@@ -103,15 +103,15 @@ static void status_row(cui_ctx *ui, const char *label, const char *value) {
 /* 画在状态栏里、靠右的那一头（afe_ui_status_bar 调）。show_perf 关着就只管把小窗收起来 */
 void afe_ui_status(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
-    if (a->selftest) a->dbg_status_pill = (cui_rect){ 0, 0, 0, 0 };
+    if (a->test.enabled) a->test.status_pill = (cui_rect){ 0, 0, 0, 0 };
 
-    if (a->show_perf) {
+    if (a->status.show_perf) {
         char mem[64];
         sample_memory(ui, a, false);
         memory_text(a, mem, sizeof mem);
         float size = pill_text_size(ui);
         cui_text_metrics tm = cui_measure_text(ui, CUI_FONT_BODY, size, mem, (int)strlen(mem));
-        pill_paint d = { "", a->status_pill_hot, a->status_pill_pressed,
+        pill_paint d = { "", a->status.pill_hot, a->status.pill_pressed,
                          cui_focus_visible(ui, cui_make_id(ui, STATUS_PILL)) };
         snprintf(d.text, sizeof d.text, "%s", mem);
         /* focusable：Tab 能走到它上面，回车或空格点它。鼠标在不在上面、按没按下是上一帧的：
@@ -119,32 +119,32 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
         cui_canvas_result r = cui_canvas_ex(ui, STATUS_PILL,
                                             CUI_PX(PILL_PAD + PILL_ICON + PILL_GAP + tm.width + PILL_PAD), CUI_PX(PILL_H),
                                             paint_pill, &d, sizeof d, &(cui_canvas_opts){ .focusable = true });
-        a->status_pill_hot = r.hovered;
-        a->status_pill_pressed = r.pressed;
+        a->status.pill_hot = r.hovered;
+        a->status.pill_pressed = r.pressed;
         if (r.hovered) cui_set_cursor(ui, CUI_CURSOR_HAND);
         /* 小窗开着的时候不弹提示：鼠标还停在胶囊上，提示会盖住小窗的下半截 */
-        if (!a->status_open) cui_tooltip(ui, "内存占用：点开看运行状态");
+        if (!a->status.open) cui_tooltip(ui, "内存占用：点开看运行状态");
         if (r.clicked) {
-            a->status_open = !a->status_open;
+            a->status.open = !a->status.open;
             sample_memory(ui, a, true);           /* 刚点开：现问一次，小窗里的数是此刻的 */
         }
-        if (a->selftest) a->dbg_status_pill = cui_get_rect(ui, cui_last_id(ui));
+        if (a->test.enabled) a->test.status_pill = cui_get_rect(ui, cui_last_id(ui));
     } else {
-        a->status_open = false;                   /* 数都不显示了，小窗也收起来 */
-        a->status_pill_hot = a->status_pill_pressed = false;
+        a->status.open = false;                   /* 数都不显示了，小窗也收起来 */
+        a->status.pill_hot = a->status.pill_pressed = false;
     }
 
-    /* 小窗的开和关都跟着 a->status_open（自测也是改它） */
+    /* 小窗的开和关都跟着 a->status.open（自测也是改它） */
     bool open = cui_popover_is_open(ui, STATUS_POPOVER);
-    if (a->status_open && !open) cui_popover_open(ui, STATUS_POPOVER);
-    if (!a->status_open && open) cui_popover_close(ui, STATUS_POPOVER);
+    if (a->status.open && !open) cui_popover_open(ui, STATUS_POPOVER);
+    if (!a->status.open && open) cui_popover_close(ui, STATUS_POPOVER);
 
-    /* 小窗开着才量 CPU 占用（res.c）。刚打开（点的、还是自测直接改 status_open 都算）的时候重新起算，等它淡入完了
+    /* 小窗开着才量 CPU 占用（res.c）。刚打开（点的、还是自测直接改 status.open 都算）的时候重新起算，等它淡入完了
      * 再量一个整秒；读数出来之前隔这么久补一帧来取 */
-    if (a->status_open) {
+    if (a->status.open) {
         double now = cui_time(ui);
-        if (!a->status_res_started) afe_res_restart(a, now, true);
-        a->status_res_started = true;
+        if (!a->status.res_started) afe_res_restart(a, now, true);
+        a->status.res_started = true;
         afe_res_sample(a, now);
         float wait = afe_res_wait(a, now);
         if (wait > 0.0f) cui_request_wakeup(ui, wait);
@@ -155,7 +155,7 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER) {
             cui_text(ui, "运行状态", .size = 13, .font = CUI_FONT_MEDIUM);
             cui_spacer(ui);
-            if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关掉")) a->status_open = false;
+            if (cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "关掉")) a->status.open = false;
         }
 
         char v[96];
@@ -163,14 +163,14 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
         cui_metric(ui, "内存占用", v, .icon = CUI_ICON_LAYERS);
 
         /* CPU 是点开以后量的一个整秒的平均，100% 算占满一个核；没量出来之前是「—」 */
-        if (a->self_cpu < 0.0f) snprintf(v, sizeof v, "—");
-        else snprintf(v, sizeof v, "%.1f%%", a->self_cpu);
+        if (a->status.self_cpu < 0.0f) snprintf(v, sizeof v, "—");
+        else snprintf(v, sizeof v, "%.1f%%", a->status.self_cpu);
         status_row(ui, "CPU 占用", v);
 
 
         snprintf(v, sizeof v, "%.1f ms", p->dir.load_ms);
         status_row(ui, "读盘耗时", v);
-        snprintf(v, sizeof v, "%.2f ms（最慢 %.2f ms）", a->frame_ms_avg, a->frame_ms_max);
+        snprintf(v, sizeof v, "%.2f ms（最慢 %.2f ms）", a->status.frame_ms_avg, a->status.frame_ms_max);
         status_row(ui, "帧耗时", v);
         if (p->dir.have_space) {
             afe_fmt_size(p->dir.free_bytes, v, sizeof v);
@@ -180,6 +180,6 @@ void afe_ui_status(cui_ctx *ui, afe_app *a) {
 
     /* 画着的时候 CUI 把它收起来了（按了 Esc、点了别处，或者点了右上角的 ×）：跟着改回去。
      * 下一帧起上面就不会再去打开它。收起来了，下次再开的时候 CPU 占用要重新起算 */
-    if (a->status_open && !cui_popover_is_open(ui, STATUS_POPOVER)) a->status_open = false;
-    if (!a->status_open) a->status_res_started = false;
+    if (a->status.open && !cui_popover_is_open(ui, STATUS_POPOVER)) a->status.open = false;
+    if (!a->status.open) a->status.res_started = false;
 }

@@ -12,7 +12,8 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
-#include "afe.h"
+#include "app.h"
+#include "ops.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -112,7 +113,7 @@ static void tabs_drop_dragged(afe_app *a, int after_tab) {
 }
 
 void afe_drag_frame(cui_ctx *ui, afe_app *a) {
-    cui_rect sidebar = a->sidebar_hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+    cui_rect sidebar = a->sidebar.hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
     cui_vec2 m = cui_mouse_pos(ui);
 
     /* 访达拖进来的文件：落在侧栏上就收藏其中的文件夹，落在标签栏上就各开一个标签页
@@ -226,10 +227,10 @@ void afe_drag_overlay(cui_ctx *ui, afe_app *a) {
     if (!internal && !external) return;
     afe_drag_paint d;
     memset(&d, 0, sizeof d);
-    d.sidebar = a->sidebar_hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
-    d.tabs = a->tab_strip;
+    d.sidebar = a->sidebar.hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+    d.tabs = a->tabbar.strip;
     d.tabs.y -= AFE_TAB_ZONE_H;                   /* 色条往上这一段是标签栏 */
-    d.tabs.h += AFE_TAB_ZONE_H + a->tab_strip.h;
+    d.tabs.h += AFE_TAB_ZONE_H + a->tabbar.strip.h;
     cui_vec2 m = cui_mouse_pos(ui);
     d.mx = m.x;
     d.my = m.y;
@@ -242,7 +243,7 @@ void afe_drag_overlay(cui_ctx *ui, afe_app *a) {
     d.on_tabs = d.highlight && !d.on_sidebar;
     if (d.on_tabs) {
         int hit = afe_tab_strip_at(a, m);
-        if (hit >= 0) d.tab = a->tab_rects[hit];
+        if (hit >= 0) d.tab = a->tabbar.rects[hit];
     }
     cui_canvas(ui, "dragoverlay", CUI_FILL, CUI_FILL, paint_overlay, &d, sizeof d);
 }
