@@ -47,6 +47,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
         if (tex) {
             afe_thumb_pic pic = { tex, tw, th, dim, 6.0f };
             img = cui_canvas(ui, "img", CUI_PX(a->images.thumb_size), CUI_PX(a->images.thumb_size), afe_draw_thumb_pic, &pic, sizeof pic);
+            if (a->test.enabled && a->test.thumb_img.w == 0) a->test.thumb_img = img.rect;   /* 解出贴图的头一个格子：记下画布矩形（自测等它就绪）*/
         } else {
             /* 还在解码（或者解不出来）：先画种类图标顶着，解好了下一帧自己换上来 */
             cui_color tint = afe_entry_color(ui, e);
@@ -92,6 +93,7 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_marquee_frame(ui, a, p);                /* 框选进行中的话，先更新选择，这一帧画出来的格子就是对的 */
     a->test.exec = (cui_rect){0};                /* 每帧重新记：看得见的头一个可执行文件的徽标（自测用）*/
     a->test.thumb = (cui_rect){0};               /* 头一个格子的矩形也从零开始记 */
+    a->test.thumb_img = (cui_rect){0};           /* 头一个解出贴图的画布矩形一样（w 为 0 是这一帧还没就绪）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float cw = thumb_cell_w(a), ch = thumb_cell_h(a);

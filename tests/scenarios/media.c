@@ -265,9 +265,16 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_set_view(a, !strcmp(what, "openthumbimg") ? AFE_VIEW_THUMB : AFE_VIEW_PHOTOS);
             afe_set_query(a, "sample");
         }
-        cui_rect cell = !strcmp(what, "openthumbimg") ? a->test.thumb : a->test.photo;
-        selftest_click_rect(ui, cell, frame, 100);
-        selftest_click_rect(ui, cell, frame, 103);
+        /* 贴图解出来才点：没解出来时格子里画的是图标，双击走的还是卡片路径，就测不到画布收点击。
+         * 点在图片画布上（比格子中心准）。等到哪一帧记下来，从那帧起连点两下；等要有上限——
+         * 到 260 帧还没就绪就不点了，launches 和 dbg_imgready 的断言都会失败 */
+        cui_rect img = !strcmp(what, "openthumbimg") ? a->test.thumb_img : a->test.photo_img;
+        if (img.w > 0 && frame < 260 && a->test.img_click_at == 0) a->test.img_click_at = (int)frame;
+        if (a->test.img_click_at > 0) {
+            uint64_t at = (uint64_t)a->test.img_click_at;
+            selftest_click_rect(ui, img, frame, at);
+            selftest_click_rect(ui, img, frame, at + 3);
+        }
     } else if (!strcmp(what, "voleject")) {
         /* 侧栏卷行上的「推出」：selftest.sh 先用 hdiutil 挂了一个小的盘镜像（/Volumes/afevol），
          * 侧栏的「位置」里就有它。点击前记下按钮数，和挂载测试卷时的卷数对照。

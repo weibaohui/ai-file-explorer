@@ -82,6 +82,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
     if (tex) {
         afe_thumb_pic pic = { tex, tw, th, dim, 10.0f };   /* 格子就是按图的比排的：贴图铺满格子 */
         img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
+        if (a->test.enabled && a->test.photo_img.w == 0) a->test.photo_img = img.rect;   /* 解出贴图的第一张：记下画布矩形（自测等它就绪）*/
     } else {
         cui_color tint = afe_entry_color(ui, e);
         if (dim) tint = cui_alpha(tint, 0.45f);
@@ -107,6 +108,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_dim_tick(a);                            /* 尺寸没扫到的交给后台；扫到了下一帧自己重排 */
     a->test.photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
+    a->test.photo_img = (cui_rect){0};           /* 头一张解出贴图的画布矩形一样（w 为 0 是这一帧还没就绪）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
 
     float target = a->images.photo_size;

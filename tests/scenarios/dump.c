@@ -209,6 +209,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
     printf("SET dbg_eject_n=%d\n", a->test.eject_before_click);
+    printf("SET dbg_imgready=%d\n", a->test.img_click_at);   /* 双击图片场景：贴图哪一帧就绪（0=点击窗口内一直没就绪）*/
     printf("SET reveal=%d\n", a->test.argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */

@@ -1458,6 +1458,8 @@ check "$(setting "$out" view)" "2" "视图没变，还是缩略图"
 out=$(run openthumbimg "$SRC" 320)                 # 双击带贴图的格子（真的图片）
 check "$(setting "$out" launches)" "1" "缩略图视图：双击图片把它打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "缩略图视图：双击打开的是点的那张图"
+ready=$(setting "$out" dbg_imgready)
+[ "${ready:-0}" -gt 0 ] && ok "缩略图视图：点击时贴图已就绪，测的是画布收点击" || bad "缩略图视图：点击前贴图一直没就绪（超时没点，没测到画布路径）"
 
 echo "照片视图：⌘4 换过去，图片按原本的长宽比排成瀑布（尺寸后台扫头）；滑块调行高"
 make_src
@@ -1471,6 +1473,8 @@ check "$(setting "$out" photocell)" "240 300" "行高调到 300：所有行等�
 out=$(run openphotoimg "$SRC" 320)                 # 照片视图里双击真的图片
 check "$(setting "$out" launches)" "1" "照片视图：双击图片把它打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击打开的是点的那张图"
+ready=$(setting "$out" dbg_imgready)
+[ "${ready:-0}" -gt 0 ] && ok "照片视图：点击时贴图已就绪，测的是画布收点击" || bad "照片视图：点击前贴图一直没就绪（超时没点，没测到画布路径）"
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。
