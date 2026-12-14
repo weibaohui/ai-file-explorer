@@ -7,7 +7,8 @@
  * 保留最旧的一份，用户在面板上随时能换。
  *
  * 执行 = 操作记录先行（action=trash），逐份对指纹、afe_op_trash（废纸篓里自动起不重名）、
- * 对不上的标出来。没有「撤销」这一步：废纸篓里访达可以放回原处，程序不再倒腾一遍。
+ * 对不上的标出来。没有「撤销」这一步：找回要手动移回原处（访达的「放回原处」靠它自己移入时
+ * 留下的记录，程序移进去的不一定有），程序不再倒腾一遍。
  * 扫描有条目和哈希的上限，超出的明说（结果不完整），不悄悄漏报。
  *
  * 放在重命名这一组里：执行和改名走同一条流水线——操作记录行、指纹、带「在跑的线程」计数的
@@ -58,6 +59,7 @@ typedef struct {
     char root[AFE_PATH_MAX];
     scan_item *items;  int n, cap;
     int walked, hashed;
+    int unverified;                /* 有几份没能核对（扫描后被换掉、读不出来）：结果不算完整，明说 */
     bool partial, stopped, failed;
     char error[256];
     afe_ai_dupe *res;              /* 分组结果在这里攒（后台线程写它自己的这份），收尾并回任务 */
@@ -172,7 +174,9 @@ static bool fd_is_item(int fd, const scan_item *it) {
 /* 流式算一个文件的 SHA-256。打不开、打开的不是记下的那一份、读不了、读到的比记下的多或少，都返回 false */
 static bool file_sha256(const char *path, unsigned char md[CC_SHA256_DIGEST_LENGTH], const volatile int *cancel,
                         const scan_item *it) {
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    /* O_NONBLOCK：路径要是被换成了管道，开着普通方式 open 会一直等对面写过来，取消检查就到不了；
+     * 普通文件不受 O_NONBLOCK 影响。开出来的对指纹核不上就跳过（fd_is_item 里的类型检查）*/
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return false;
     if (!fd_is_item(fd, it)) { close(fd); return false; }
     CC_SHA256_CTX ctx;
@@ -199,7 +203,8 @@ static bool file_sha256(const char *path, unsigned char md[CC_SHA256_DIGEST_LENG
  * 宁可漏报不误报 */
 static bool same_bytes(const char *a, const char *b, uint64_t size, const volatile int *cancel,
                        const scan_item *ia, const scan_item *ib) {
-    int fa = open(a, O_RDONLY | O_CLOEXEC | O_NOFOLLOW), fb = open(b, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fa = open(a, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fb = open(b, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fa < 0 || fb < 0) { if (fa >= 0) close(fa); if (fb >= 0) close(fb); return false; }
     if (!fd_is_item(fa, ia) || !fd_is_item(fb, ib)) { close(fa); close(fb); return false; }
     static __thread unsigned char ba[DUPE_COMPARE_BLOCK], bb[DUPE_COMPARE_BLOCK];
@@ -258,8 +263,10 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
             if (afe_job_cancelled(job)) break;
             if (x->hashed >= DUPE_SCAN_MAX_HASH) { x->partial = true; capped = true; break; }
             x->hashed++;
-            if (!file_sha256(scan_full_path(x, x->items[k].path, full, sizeof full), seg[sn].md, &job->cancel, &x->items[k]))
-                continue;                                  /* 读不了、不是记下的那一份：不进候选 */
+            if (!file_sha256(scan_full_path(x, x->items[k].path, full, sizeof full), seg[sn].md, &job->cancel, &x->items[k])) {
+                x->unverified++;           /* 这一份没法核对（被换掉、读不出）：有没有重复它都不知道，结果不算完整 */
+                continue;                  /* 读不了、不是记下的那一份：不进候选 */
+            }
             seg[sn].it = &x->items[k];
             sn++;
         }
@@ -422,11 +429,13 @@ static void advise_work(afe_job *j) {
         yyjson_arr_foreach(arr, idx, max_idx, v) {
             yyjson_val *gv = yyjson_obj_get(v, "group"), *fv = yyjson_obj_get(v, "file");
             if (!yyjson_is_str(fv)) continue;
-            /* 组号是正整数，解析器记成无符号：先按 64 位看范围、再减一。按 int 读再减一的话，
-             * 最小的那个 int 减一会溢出成一个大正数；大得离谱的也当它没说。没列出来的组它没见过，不听它的 */
+            /* 组号是正整数，解析器记成无符号；先验范围、再减一——按 int 读再减一的话最小的那个 int 会溢出，
+             * 64 位的最小值减一也是未定义行为。没列出来的组它没见过，不听它的 */
             int64_t gi = -1;
-            if (yyjson_is_sint(gv)) gi = yyjson_get_sint(gv) - 1;
-            else if (yyjson_is_uint(gv)) {
+            if (yyjson_is_sint(gv)) {
+                int64_t g = yyjson_get_sint(gv);
+                if (g >= 1 && g <= (int64_t)x->listed) gi = g - 1;
+            } else if (yyjson_is_uint(gv)) {
                 uint64_t gu = yyjson_get_uint(gv);
                 if (gu >= 1 && gu <= (uint64_t)x->listed) gi = (int64_t)(gu - 1);
             }
@@ -446,10 +455,20 @@ static void advise_work(afe_job *j) {
     yyjson_doc_free(doc);
 }
 
+/* 扫描结果不完整时的那句话：到上限的、没能核对的，有哪个说哪个 */
+static void scan_caveat(const afe_ai_dupe *d, char *out, size_t cap) {
+    size_t o = (size_t)snprintf(out, cap, "%s", d->partial_scan ? "（扫描到上限，结果可能不完整）" : "");
+    if (d->unverified_scan && o + 1 < cap)
+        snprintf(out + o, cap - o, "%s（有的文件没能核对，结果可能不完整）", o ? " " : "");
+}
+
 static void advise_done(afe_job *j) {
     advise_ctx *x = j->user;
     afe_app *a = x->a;
     afe_ai *ai = a ? a->ai : NULL;
+    /* 工作函数检查过一次叫停，但用户在那之后、这一回调之前也可能点了「叫停」：
+     * 这时任务不该带着建议进预览，得跟早一点叫停的一个样 */
+    if (x->cancelled || (ai && afe_job_cancelled(j))) x->cancelled = true;
     if (ai && ai->dupe && ai->dupe->seq == x->seq && ai->dupe->state == AFE_DUPE_ANALYZING) {
         afe_ai_dupe *d = ai->dupe;
         if (ai->advise_job == j) ai->advise_job = NULL;
@@ -466,9 +485,11 @@ static void advise_done(afe_job *j) {
             d->ai_advised = x->snapshot->ai_advised;
             d->selected = dupe_count_selected(d);
             d->state = AFE_DUPE_REVIEWING;
-            /* 扫描到上限的提示跟着结果走：有没有建议都不该把它挤掉 */
+            /* 扫描到上限、没能核对的提示跟着结果走：有没有建议都不该把它挤掉 */
+            char caveat[128];
+            scan_caveat(d, caveat, sizeof caveat);
             snprintf(d->message, sizeof d->message, "发现了 %d 组重复%s%s", d->group_n,
-                     d->ai_advised ? "（AI 建议了保留哪份）" : "", d->partial_scan ? "（扫描到上限，结果可能不完整）" : "");
+                     d->ai_advised ? "（AI 建议了保留哪份）" : "", caveat);
         }
     }
     advise_free(x);
@@ -524,10 +545,12 @@ static void scan_done(afe_job *j) {
             d->group_n = x->res ? x->res->group_n : 0;
             for (int i = 0; i < d->group_n; i++) d->group[i] = x->res->group[i];
             d->partial_scan = x->partial || (x->res && x->res->partial_scan);
+            d->unverified_scan = x->unverified > 0;
+            char caveat[128];
+            scan_caveat(d, caveat, sizeof caveat);
             if (d->group_n == 0) {
                 d->state = AFE_DUPE_DONE;
-                snprintf(d->message, sizeof d->message, "没有发现完全重复的文件%s",
-                         d->partial_scan ? "（扫描到上限，结果可能不完整）" : "");
+                snprintf(d->message, sizeof d->message, "没有发现完全重复的文件%s", caveat);
             } else {
                 /* 有结果：先问 AI 每组保留哪份（没启用、摘要装不下、起不了任务都直接进预览，本地默认照旧）*/
                 d->selected = dupe_count_selected(d);
@@ -536,8 +559,7 @@ static void scan_done(afe_job *j) {
                     return;
                 }
                 d->state = AFE_DUPE_REVIEWING;
-                snprintf(d->message, sizeof d->message, "发现了 %d 组重复%s", d->group_n,
-                         d->partial_scan ? "（扫描到上限，结果可能不完整）" : "");
+                snprintf(d->message, sizeof d->message, "发现了 %d 组重复%s", d->group_n, caveat);
             }
         }
     }
@@ -723,7 +745,7 @@ static void dupe_ex_work(afe_job *j) {
         }
         if (fstatat(dfd, it->path, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISREG(st.st_mode)) {
             snprintf(x->error, sizeof x->error, "%.200s 已经不在了，先重新找一遍", it->path);
-            for (int q = 0; q < x->n; q++) x->res[q].status = AFE_AI_S_FAILED;
+            for (int q = 0; q < x->n; q++) { x->res[q].status = AFE_AI_S_FAILED; snprintf(x->res[q].error, sizeof x->res[q].error, "%s", x->error); }
             x->failed = x->n;
             x->skipped = 0;
             close(dfd);
@@ -733,7 +755,7 @@ static void dupe_ex_work(afe_job *j) {
         afe_ai_fp_of(&st, &now);
         if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
             snprintf(x->error, sizeof x->error, "%.200s 变过了，先重新找一遍", it->path);
-            for (int q = 0; q < x->n; q++) x->res[q].status = AFE_AI_S_FAILED;
+            for (int q = 0; q < x->n; q++) { x->res[q].status = AFE_AI_S_FAILED; snprintf(x->res[q].error, sizeof x->res[q].error, "%s", x->error); }
             x->failed = x->n;
             x->skipped = 0;
             close(dfd);
@@ -855,13 +877,16 @@ static void dupe_ex_done(afe_job *j) {
                 snprintf(d->message, sizeof d->message, "%s", x->problem[0] ? x->problem : x->error);
         } else if (x->stopped) {
             d->state = x->ok > 0 ? AFE_DUPE_PARTIAL : AFE_DUPE_CANCELLED;
-            snprintf(d->message, sizeof d->message, "叫停了：清走了 %d 份", x->ok);
+            snprintf(d->message, sizeof d->message, "叫停了：清走了 %d 份%s", x->ok,
+                     x->unsealed ? "；操作记录没有收尾" : "");
         } else if (x->unsealed) {
             d->state = AFE_DUPE_PARTIAL;
             snprintf(d->message, sizeof d->message, "%s", x->problem);
         } else if (x->ok == 0) {
             d->state = AFE_DUPE_FAILED;
-            snprintf(d->message, sizeof d->message, "一份都没有清成。%s", x->n && x->res[0].error[0] ? x->res[0].error : "");
+            /* 整批停下来的时候，让大家停下的那一份写在 x->error 里（res[0] 可能是别的组的跳过原因）*/
+            snprintf(d->message, sizeof d->message, "一份都没有清成。%s",
+                     x->error[0] ? x->error : (x->n ? x->res[0].error : ""));
         } else {
             d->state = (x->failed || x->skipped) ? AFE_DUPE_PARTIAL : AFE_DUPE_DONE;
             snprintf(d->message, sizeof d->message, "清走了 %d 份%s", x->ok,
@@ -986,10 +1011,10 @@ void afe_ai_dupe_begin(afe_app *a, afe_pane *p) {
 void afe_ai_dupe_dump(const afe_ai_dupe *d) {
     if (!d) return;
     static const char *const names[] = { "scanning", "analyzing", "reviewing", "executing", "done", "partial", "failed", "cancelled" };
-    printf("SET ai.dupest=%s groups=%d sel=%d ok=%d failed=%d skipped=%d partial=%d advised=%d msg=%s\n",
+    printf("SET ai.dupest=%s groups=%d sel=%d ok=%d failed=%d skipped=%d partial=%d unver=%d advised=%d msg=%s\n",
            d->state >= 0 && d->state < (int)(sizeof names / sizeof names[0]) ? names[d->state] : "?",
            d->group_n, d->selected, d->ok, d->failed, d->skipped, d->partial_scan ? 1 : 0,
-           d->ai_advised ? 1 : 0, d->message[0] ? d->message : "-");
+           d->unverified_scan ? 1 : 0, d->ai_advised ? 1 : 0, d->message[0] ? d->message : "-");
     printf("SET ai.dupeq=%s\n", d->journal[0] ? d->journal : "-");
     for (int i = 0; i < d->group_n; i++)
         for (int k = 0; k < d->group[i].n; k++) {

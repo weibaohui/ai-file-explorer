@@ -226,6 +226,7 @@ typedef struct afe_ai_dupe {
     afe_dupe_group group[AFE_DUPE_MAX_GROUPS];
     int group_n;
     bool partial_scan;             /* 扫描被上限截断了：结果不完整，明说 */
+    bool unverified_scan;          /* 有文件在扫描时没能核对（被换掉、读不出）：结果也不算完整 */
     bool ai_advised;               /* AI 的保留建议用上了 */
     char message[256];
     int ok, failed, skipped, selected;   /* 执行后的计数 */

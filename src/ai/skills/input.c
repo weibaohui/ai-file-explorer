@@ -201,8 +201,9 @@ bool afe_skill_read_dirlisting(const char *path, char **out, char *err, size_t e
     dirlist_item *items = malloc(sizeof(dirlist_item) * DIRLIST_MAX_ITEMS);
     if (!items) { closedir(d); snprintf(err, errcap, "内存不够，列不了这个文件夹"); return false; }
     int n = 0, total = 0, hidden = 0;
+    bool rderr = false;
     struct dirent *de;
-    while ((de = readdir(d)) != NULL) {
+    while ((errno = 0, de = readdir(d)) != NULL) {   /* 每回都先清 errno：readdir 的「到头了」和「出错了」都返回 NULL */
         if (de->d_name[0] == '.') {                         /* 隐藏项不进清单；数一下有几个（. 和 .. 不算）*/
             if (de->d_name[1] && strcmp(de->d_name, "..")) hidden++;
             continue;
@@ -226,7 +227,13 @@ bool afe_skill_read_dirlisting(const char *path, char **out, char *err, size_t e
         }
         n++;
     }
+    if (errno != 0) rderr = true;                       /* 中途出的错：只列出来一半的清单不能当完整的发出去 */
     closedir(d);
+    if (rderr) {
+        free(items);
+        snprintf(err, errcap, "列不了这个文件夹（%s）", strerror(errno));
+        return false;
+    }
     qsort(items, (size_t)n, sizeof(dirlist_item), dirlist_cmp);
 
     size_t cap = DIRLIST_MAX_BYTES;

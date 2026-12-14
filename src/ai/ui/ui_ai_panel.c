@@ -670,7 +670,7 @@ static void dupe_row(cui_ctx *ui, afe_app *a, int row) {
         else if (m->keep && d->state == AFE_DUPE_REVIEWING)
             cui_text(ui, "保留这一份", .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_MUTED);
         else if (m->status == AFE_AI_S_DONE)
-            cui_text(ui, "已移到废纸篓（访达里可以放回原处）", .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_MUTED);
+            cui_text(ui, "已移到废纸篓（找回要手动移回原处）", .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_MUTED);
     }
     cui_pop_id(ui);
 }
@@ -728,7 +728,7 @@ static void screen_dupe(cui_ctx *ui, afe_app *a) {
             afe_fmt_size(save, sz, sizeof sz);
             snprintf(line, sizeof line, "勾着 %d 份 · 能省 %s", d->selected, sz);
             cui_text(ui, line, .size = 13, .nowrap = true);
-            cui_text(ui, "移到废纸篓，访达里可以放回原处", .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            cui_text(ui, "移到废纸篓，找回要手动移回原处", .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
             snprintf(line, sizeof line, "移到废纸篓（%d）###dupe-confirm", d->selected);
             if (cui_button(ui, line, .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_TRASH_2,
                            .full_width = true, .disabled = d->selected == 0))

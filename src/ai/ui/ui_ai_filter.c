@@ -229,8 +229,12 @@ static void filter_sync_draft(afe_app *a, const afe_filter *f) {
     a->filter.draft = *f;
     a->filter.min[0] = a->filter.max[0] = '\0';
     if (f->size == AFE_SIZE_CUSTOM) {
-        if (f->min_bytes) snprintf(a->filter.min, sizeof a->filter.min, "%llu", (unsigned long long)(f->min_bytes / 1000000u));
-        if (f->max_bytes != UINT64_MAX) snprintf(a->filter.max, sizeof a->filter.max, "%llu", (unsigned long long)(f->max_bytes / 1000000u));
+        /* 和漏斗自己的 open_filter 一个口径：两端都没写它当无效条件。只有上限的（0 到上限），
+         * 下限也要写个「0」进去，别让两个框都空着 */
+        if (f->min_bytes || f->max_bytes == UINT64_MAX)
+            snprintf(a->filter.min, sizeof a->filter.min, "%llu", (unsigned long long)(f->min_bytes / 1000000u));
+        if (f->max_bytes != UINT64_MAX)
+            snprintf(a->filter.max, sizeof a->filter.max, "%llu", (unsigned long long)(f->max_bytes / 1000000u));
     }
 }
 
@@ -347,7 +351,11 @@ void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {
                 afe_ai_filter_ask(a, ai->filter_q);
             ai->dbg_filter_go = cui_get_rect(ui, cui_last_id(ui));
             cui_spacer(ui);
-            bool active = p && afe_filter_active(&p->filter);
+            /* 清除按钮和 afe_ai_filter_clear 的目标得是同一个页签：上次应用条件的那个（还开着），
+             * 关了才退到当前页签。按当前页签亮、却清了别的页签的话，看到的条件清不掉 */
+            afe_pane *tp = ai->filter_pane ? afe_pane_by_uid(a, ai->filter_pane) : NULL;
+            tp = tp ? tp : p;
+            bool active = tp && afe_filter_active(&tp->filter);
             if (cui_button(ui, "清除筛选", .variant = CUI_BUTTON_GHOST, .disabled = !active))
                 afe_ai_filter_clear(a);
         }

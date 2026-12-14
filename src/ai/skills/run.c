@@ -402,7 +402,12 @@ void afe_skill_run(afe_app *a, int i) {
      * 该落成 project.v2.md），不去点 */
     const char *dot = want_dir ? NULL : strrchr(r->name, '.');
     size_t stem_len = dot && dot != r->name ? (size_t)(dot - r->name) : strlen(r->name);
-    if (stem_len >= sizeof r->stem) stem_len = sizeof r->stem - 1;
+    if (stem_len > 255 - 8) {                        /* 卷上一个名字最多 255 字节：给「.md」和撞名的「 99.md」
+                                                      * 留地方，超长的截短（截在字的开头上，不把一个字劈成两半）；
+                                                      * 短名字照旧整个保留（连里面的点一起） */
+        stem_len = 255 - 8;
+        while (stem_len > 0 && ((unsigned char)r->name[stem_len] & 0xc0) == 0x80) stem_len--;
+    }
     memcpy(r->stem, r->name, stem_len); r->stem[stem_len] = 0;
     snprintf(r->prompt, sizeof r->prompt, "%s", ai->catalog.skills[i].prompt);
     snprintf(r->user_tpl, sizeof r->user_tpl, "%s", ai->catalog.skills[i].user_tpl);

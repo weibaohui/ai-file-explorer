@@ -143,10 +143,13 @@ void afe_ui_file_area_end(cui_ctx *ui, afe_app *a, afe_pane *p) {
                 afe_ai_organize_begin(a, p);
             if (!afe_ai_ready(a) || afe_ai_busy(a))
                 cui_tooltip(ui, afe_ai_ready(a) ? "AI 正在改文件，等它做完" : "在设置里启用 AI 功能以后可用");
-            /* 找重复是本地扫描，不用模型：AI 没启用也能用。改名/整理正在动手的时候不开（面板是同一个）*/
+            /* 找重复是本地扫描，不用模型：AI 没启用也能用。改名/整理正在动手的时候不开（面板是同一个）。
+             * 不带 AI 编译的版本里它根本没有实现：整个收起来，别留一个点了没反应的项 */
+#ifdef AFE_ENABLE_AI
             if (cui_menu_item(ui, "查找重复文件…", .icon = CUI_ICON_COPY, .disabled = afe_ai_busy(a)))
                 afe_ai_dupe_begin(a, p);
             if (afe_ai_busy(a)) cui_tooltip(ui, "AI 正在改文件，等它做完");
+#endif
             cui_menu_separator(ui);
             if (cui_menu_item(ui, "粘贴", .icon = CUI_ICON_CLIPBOARD, .shortcut = K_CMD "V",
                               .disabled = !a->transfers.clip.valid || a->transfers.clip.count == 0)) afe_paste(a);

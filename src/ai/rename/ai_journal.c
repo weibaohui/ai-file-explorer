@@ -44,28 +44,40 @@ static const char *status_name(int s) {
     }
 }
 
-static int by_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static int by_saved_time(const void *a, const void *b) {
+    const struct { long t; char name[64]; } *ia = a, *ib = b;
+    return ia->t != ib->t ? (ia->t < ib->t ? -1 : 1) : strcmp(ia->name, ib->name);
+}
 
-/* 记录太多时把最旧的删掉。文件名是「t-< unix 秒 >-<序号>.json」，按名字排就是按时间排 */
-static void prune(const char *dir) {
+/* 记录太多时把最旧的删掉。按文件自己的修改时间排（「谁写得早删谁」），不按文件名排：
+ * 名字里那段 unix 秒只在同一类前缀里递增，改名任务的 t- 和清理任务的 d- 各排各的，
+ * 按名字排的话新写的 d- 会排在所有 t- 前面，一过上限就被删掉——刚写下的记录等于没有。
+ * keep：这一次刚保存的那份，不许动 */
+static void prune(const char *dir, const char *keep) {
     DIR *d = opendir(dir);
     if (!d) return;
-    char (*names)[64] = calloc(1024, sizeof *names);
+    struct { long t; char name[64]; } *names = calloc(1024, sizeof *names);
     int n = 0;
     struct dirent *e;
     if (names) {
         while ((e = readdir(d)) && n < 1024) {
             size_t l = strlen(e->d_name);
             if (l <= 5 || l >= 64 || strcmp(e->d_name + l - 5, ".json")) continue;
-            snprintf(names[n++], sizeof *names, "%s", e->d_name);
+            if (keep && !strcmp(e->d_name, keep)) continue;   /* 本次刚写的这份不在裁剪之列 */
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+            struct stat st;
+            names[n].t = stat(path, &st) == 0 ? (long)st.st_mtime : 0;
+            snprintf(names[n].name, sizeof names[n].name, "%s", e->d_name);
+            n++;
         }
     }
     closedir(d);
     if (!names || n <= AFE_AI_JOURNAL_MAX) { free(names); return; }
-    qsort(names, (size_t)n, sizeof *names, by_name);
+    qsort(names, (size_t)n, sizeof *names, by_saved_time);
     for (int i = 0; i < n - AFE_AI_JOURNAL_MAX; i++) {
         char path[AFE_PATH_MAX];
-        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        snprintf(path, sizeof path, "%s/%s", dir, names[i].name);
         (void)unlink(path);
     }
     free(names);
@@ -148,7 +160,7 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
         SAY("操作记录写不进 %s（%s）", dir, strerror(e));
         return false;
     }
-    prune(dir);
+    prune(dir, afe_path_last(file));
     if (file_out && cap) snprintf(file_out, cap, "%s", file);
     return true;
 }

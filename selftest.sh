@@ -1897,6 +1897,8 @@ else
 
     # 预览出来以后、动手以前：第一组要保留的那一份被别的程序改了。这一组不能再清（清走一份，改过的就成了独一份）：
     # 这一组的记成跳过、写着原因；别的组不受牵连，照清
+    trashcount() { ls "$SANDBOX/home/.Trash" 2>/dev/null | wc -l | tr -d ' '; }   # AFE_ONLY 单跑这一段时前面的趟没跑，按实际的开头数
+    trash_before=$(trashcount)
     make_dupe; ai_settings mock-dupe-keep; mockclear
     printf 'ai.enabled = 0\n' >> "$SANDBOX/settings.conf"
     out=$(airun 'aidupe-keepmod+confirm')
@@ -1905,7 +1907,7 @@ else
     check "$(cat "$AISRC/a.txt")" "被别的程序改过了" "被改过的保留份原样留着"
     check "$(sorted "$AISRC")|$(sorted "$AISRC/sub")" ".apple-hidden a.txt b.txt d.txt sub |a-copy.txt " "第一组的两份都还在，第二组的 c.txt 进了废纸篓"
     unset AFE_TEST_HOME
-    check "$(ls "$SANDBOX/home/.Trash" | wc -l | tr -d ' ')" "7" "这几趟清走的 7 份全在沙盒的废纸篓里，用户真的废纸篓一份都没进"
+    check "$(trashcount)" "$((trash_before + 1))" "这一趟清走的 1 份在沙盒的废纸篓里（前面几趟清走的一共 ${trash_before} 份也在，用户真的废纸篓一份都没进）"
 
     # 分组摘要装不下（路径长、组多）：整组整组地放，放不下的组不列、结尾注明还有几组；列出来的组听 AI 的，
     # 没列出来的用本地默认。拼接的长度以前会越界，这一段盯着它。
