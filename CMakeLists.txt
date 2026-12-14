@@ -180,9 +180,11 @@ target_link_libraries(FileExplorer PRIVATE ${AFE_LIBS})
 target_compile_options(FileExplorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # terminal.c 按 bundle id 查"这个应用装了没"，用的是 LaunchServices（纯 C 接口）；
-# quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）
+# quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）；
+# native_mac.m 查/设「打开文件夹」的默认处理人用 UTType（UniformTypeIdentifiers，macOS 11 起自带）
 if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
+  target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
   # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
   # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），
   # 所以 native_mac.m 在第一次按空格的时候才 dlopen 它

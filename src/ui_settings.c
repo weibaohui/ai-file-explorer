@@ -10,6 +10,7 @@
 #endif
 
 #include "app.h"
+#include "platform/native.h"
 #include "ai/ai.h"
 
 #include <stdio.h>
@@ -178,6 +179,17 @@ static void general_section(cui_ctx *ui, afe_app *a) {
     if (cui_checkbox(ui, "启动时恢复上次的标签页", &restore))
         afe_settings_set(a, "session_restore", restore ? "1" : "0");
     if (a->test.enabled) a->test.row[4] = cui_get_rect(ui, cui_last_id(ui));   /* 自测要去点它 */
+
+    /* 系统级的「打开文件夹」默认处理人：设了之后，open 命令、别的应用的「打开文件夹」这类
+     * 走 LaunchServices 的入口就把路径发进来（原生层用 odoc Apple Event 接住开标签页）。
+     * 访达自己的窗口不归它管，macOS 也改不了那个——所以名字里说的是「打开文件夹」 */
+    cui_box(ui, .height = CUI_PX(8));
+    cui_label(ui, "打开文件夹");
+    bool ours = afe_native_default_folder_app();
+    cui_text(ui, ours ? "现在交给本程序（访达自己的窗口不受影响）" : "现在交给访达",
+             .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+    if (cui_button(ui, ours ? "恢复访达" : "设为默认应用…")) afe_native_set_default_folder_app(!ours);
+    if (a->test.enabled) a->test.set_defaultbtn = cui_get_rect(ui, cui_last_id(ui));
 }
 
 static void terminal_section(cui_ctx *ui, afe_app *a, afe_pane *p) {

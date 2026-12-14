@@ -75,6 +75,10 @@ void afe_new_file(afe_app *a);
  * 输入的是文件时，打开它所在的文件夹并选中它；找不到的、不是文件夹也不是文件的，把原因写在对话框里 */
 void afe_goto_open(afe_app *a);
 void afe_goto_submit(afe_app *a);
+/* 系统送来要打开的路径（设了「打开文件夹的默认应用」之后，LaunchServices 用 odoc Apple Event
+ * 送来；open 命令、别的应用的「打开文件夹」都走这条路）：每个路径开一张新标签页，文件夹直接开，
+ * 文件开它所在的文件夹并选中它（同 ⌘⇧G 的行为）；常驻把窗口收着的时候，先把窗口调出来 */
+void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n);
 void afe_rename(afe_app *a);
 void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
 void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */

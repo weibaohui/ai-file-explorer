@@ -34,6 +34,7 @@
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
  */
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   /* UTType：查/设「打开文件夹」的默认处理人（macOS 11 起自带这个框架） */
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
@@ -292,18 +293,31 @@ static void install_ctrl_click(void) {
     }];
 }
 
-/* 状态栏图标左键切换窗口，右键显示操作菜单。 */
-@interface AfeStatusTarget : NSObject
-@end
-@implementation AfeStatusTarget
-- (void)showWindow:(id)sender {
-    (void)sender;
+/* 把主窗口调出来（收着的、最小化的都算）：状态栏图标的左键、系统发来路径时都走这一下。
+ * 自测里不真的显示（别的场景都躲在 --hidden 后面跑），记一笔给场景去核对 */
+static void show_main_window(void) {
+    if (g_app && g_app->test.enabled) { g_app->test.show_calls++; return; }
     if (!g_window) return;
     set_menu_bar_visible(true);
     if (g_window.isMiniaturized) [g_window deminiaturize:nil];
     [g_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if (g_app && g_app->ui) cui_request_redraw(g_app->ui);    /* 藏了一阵的窗口，回来先画一帧 */
+}
+
+void afe_native_show_window(void) {
+    @autoreleasepool {
+        show_main_window();
+    }
+}
+
+/* 状态栏图标左键切换窗口，右键显示操作菜单。 */
+@interface AfeStatusTarget : NSObject
+@end
+@implementation AfeStatusTarget
+- (void)showWindow:(id)sender {
+    (void)sender;
+    show_main_window();
 }
 - (void)hideWindow:(id)sender {
     (void)sender;
@@ -520,6 +534,108 @@ bool afe_native_window_visible(void) { return g_window.isVisible; }
 /* 自测：常驻时状态栏图标有没有装上。 */
 bool afe_native_test_resident_active(void) { return g_resident && g_status != nil; }
 
+/* ---- 系统级的「打开文件夹」默认处理人 ----
+ *
+ * Info.plist 声明了文件夹类型（CFBundleDocumentTypes）之后，访达的「显示简介 › 打开方式」
+ * 里就有本程序了；设置里把它设成默认（macOS 12+ 用 NSWorkspace 的新 API，系统会弹确认框问
+ * 用户；更老的系统退回 LaunchServices 的老 API），再配合下面的 odoc Apple Event，open 命令
+ * 和别的应用的「打开文件夹」就把路径送到本程序。访达窗口里的双击是访达自己的行为，不走
+ * LaunchServices，改不了——所以这只叫「打开文件夹的默认应用」，不叫「替代访达」。 */
+
+static bool g_selftest_def_ours = false;   /* 自测：不真改系统（改了就动到用户的机器了），记下要设成谁，查询按记录回答 */
+
+/* 系统把「打开这些」发过来（odoc Apple Event）：把路径收出来交给 afe 层。回调在主线程上，
+ * 且在一帧之外（Apple 事件在事件循环里派发），直接调 afe_tab_open 安全——视图里要用
+ * afe_defer_tab_open 是因为正在画那一帧 */
+@interface AfeOpenTarget : NSObject
+@end
+@implementation AfeOpenTarget
+- (void)handleOpenEvent:(NSAppleEventDescriptor *)event {
+    @autoreleasepool {
+        if (!g_app) return;
+        NSAppleEventDescriptor *direct = [event paramDescriptorForKeyword:keyDirectObject];
+        if (!direct) return;
+        NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+        if (direct.descriptorType == typeAEList) {          /* 多个一起发来的是一个列表；单个是一份别名 */
+            for (NSInteger i = 1; i <= direct.numberOfItems; i++) {
+                NSAppleEventDescriptor *d = [direct descriptorAtIndex:i];
+                NSURL *u = d.fileURLValue;                  /* 别名和 fileURL 两种都收得了（系统会自己换算）*/
+                if (u.path) [urls addObject:u];
+            }
+        } else {
+            NSURL *u = direct.fileURLValue;
+            if (u.path) [urls addObject:u];
+        }
+        const char *paths[16];                              /* 一次最多收 16 个：系统一般只发一两个 */
+        int n = 0;
+        for (NSURL *u in urls) {
+            if (n >= 16) break;
+            paths[n++] = u.fileSystemRepresentation;
+        }
+        if (n > 0) afe_open_paths_from_system(g_app, paths, n);
+    }
+}
+@end
+
+void afe_native_register_open_events(void) {
+    @autoreleasepool {
+        static AfeOpenTarget *target = nil;
+        if (target) return;
+        target = [[AfeOpenTarget alloc] init];              /* NSAppleEventManager 持有 target，这里也保一份 */
+        [[NSAppleEventManager sharedAppleEventManager] setEventHandler:target
+            andSelector:@selector(handleOpenEvent:)
+            forEventClass:kCoreEventClass andEventID:kAEOpenDocuments];
+    }
+}
+
+bool afe_native_default_folder_app(void) {
+    @autoreleasepool {
+        if (g_app && g_app->test.enabled) return g_selftest_def_ours;
+        NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+        if (!bid) return false;
+        if (@available(macOS 12.0, *)) {
+            NSURL *app = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenContentType:
+                              [UTType typeWithIdentifier:UTTypeFolder.identifier]];
+            if (!app) return false;
+            NSString *found = [NSBundle bundleWithURL:app].bundleIdentifier;
+            return found && [found isEqualToString:bid];
+        }
+        CFStringRef h = LSCopyDefaultRoleHandlerForContentType(CFSTR("public.folder"), kLSRolesAll);
+        bool ours = h && CFEqual(h, (__bridge CFStringRef)bid);
+        if (h) CFRelease(h);
+        return ours;
+    }
+}
+
+bool afe_native_set_default_folder_app(bool ours) {
+    @autoreleasepool {
+        if (g_app && g_app->test.enabled) {                 /* 自测只记账不动系统 */
+            g_selftest_def_ours = ours;
+            g_app->test.defapp_calls++;
+            snprintf(g_app->test.defapp_last, sizeof g_app->test.defapp_last, "%s", ours ? "ours" : "finder");
+            return true;
+        }
+        NSURL *app = ours ? NSBundle.mainBundle.bundleURL
+                          : [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:@"com.apple.finder"];
+        if (!app) return false;
+        if (@available(macOS 12.0, *)) {
+            NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+            void (^done)(NSError *) = ^(NSError *err) {
+                (void)err;    /* 结果在好几帧之后才回来；失败了也只是没设上，下次用访达的「打开方式」手动改 */
+            };
+            [ws setDefaultApplicationAtURL:app toOpenContentType:[UTType typeWithIdentifier:UTTypeFolder.identifier]
+                                         completionHandler:done];
+            [ws setDefaultApplicationAtURL:app toOpenContentType:[UTType typeWithIdentifier:@"public.directory"]
+                                         completionHandler:done];
+            return true;
+        }
+        CFStringRef bid = (__bridge CFStringRef)NSBundle.mainBundle.bundleIdentifier;
+        OSStatus a = LSSetDefaultRoleHandlerForContentType(CFSTR("public.folder"), kLSRolesAll, bid);
+        OSStatus b = LSSetDefaultRoleHandlerForContentType(CFSTR("public.directory"), kLSRolesAll, bid);
+        return a == noErr && b == noErr;
+    }
+}
+
 /* 系统设置接收用户拖入的 .app 文件 URL。 */
 @interface AfeAccessIcon : NSImageView <NSDraggingSource>
 @property (nonatomic, strong) NSURL *appURL;
@@ -702,6 +818,9 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         hide_title_bar();
         install_title_drag();
         install_ctrl_click();
+        /* 设了「打开文件夹的默认应用」之后，系统用 odoc Apple Event 把路径送进来：在开始
+         * 泵事件之前注册好，冷启动时排在队列头里的那一条也不会丢 */
+        afe_native_register_open_events();
         return true;
     }
 }

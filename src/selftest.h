@@ -35,6 +35,14 @@ typedef struct {
      *   [3] 级联菜单最底下的「管理收藏夹…」*/
     cui_rect fav[4];
     int key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    /* 自测用：「打开文件夹」的默认处理人（ui_settings.c 写矩形；原生层记账，不真的动系统）。
+     * defapp_last 记最后一次要设成谁（ours / finder），sysopen_last 记最近一次系统发来的路径表（| 隔开） */
+    cui_rect set_defaultbtn;     /* 设置框里「设为默认 / 恢复访达」按钮上一帧的矩形（高为 0 是没画出来）*/
+    int defapp_calls;            /* 设默认 / 恢复访达被调了几次 */
+    char defapp_last[8];
+    int sysopen_calls;           /* 系统发来路径开标签（afe_open_paths_from_system）被调了几次 */
+    char sysopen_last[1024];
+    int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
     cui_rect filter_type, filter_apply, sidebar_toggle;
     cui_rect view_mode[AFE_VIEW_COUNT], view_size, view_slider;
     int title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
