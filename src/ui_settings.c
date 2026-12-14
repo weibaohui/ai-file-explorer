@@ -263,6 +263,7 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
     cui_box(ui, .height = CUI_PX(6));
     int flags = cui_input(ui, "usage-window", a->settings.usage_window, sizeof a->settings.usage_window,
                           .label = "夜间窗口（本地时间，支持跨午夜）", .placeholder = "01:30-05:00",
+                          .width = CUI_PX(400),
                           .error = a->settings.usage_window_valid ? NULL : "写成 01:30-05:00 这样");
     bool window_ok = afe_usage_window_valid(a->settings.usage_window);
     a->settings.usage_window_valid = window_ok;
@@ -272,6 +273,7 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
     cui_box(ui, .height = CUI_PX(6));
     flags = cui_input(ui, "usage-stale", a->settings.usage_stale, sizeof a->settings.usage_stale,
                       .label = "超过多少天算过期", .placeholder = "7",
+                      .width = CUI_PX(400),
                       .error = a->settings.usage_days_valid ? NULL : "填 1 到 3650 之间的天数");
     char *end = NULL;
     errno = 0;
