@@ -318,13 +318,16 @@ void afe_sort_click(afe_app *a, afe_sort_key key) {
     p->scroll_to_cursor = true;
 }
 
-void afe_set_filter(afe_app *a, const afe_filter *filter) {
-    afe_pane *p = afe_active(a);
+void afe_pane_set_filter(afe_app *a, afe_pane *p, const afe_filter *filter) {
     p->filter = *filter;
     p->filter_revision++;
     afe_selection_reset(p);
     p->last_click_item = -1;
     afe_pane_rebuild(a, p);
+}
+
+void afe_set_filter(afe_app *a, const afe_filter *filter) {
+    afe_pane_set_filter(a, afe_active(a), filter);
 }
 
 void afe_refresh_view(afe_app *a) {

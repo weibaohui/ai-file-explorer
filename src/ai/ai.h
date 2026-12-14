@@ -27,12 +27,23 @@ void afe_ai_frame(cui_ctx *ui, afe_app *a);
 void afe_ai_toolbar(cui_ctx *ui, afe_app *a);
 /* 行的右键菜单里的「AI 智能操作 ›」和它的级联菜单。在 afe_ui_item_menu 里调 */
 void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item);
+/* 空白处右键菜单里的「AI 整理此文件夹…」：整个文件夹的归组方案（建目录 + 挪位置），不改名字 */
+void afe_ai_organize_begin(afe_app *a, afe_pane *p);
+/* 空白处右键菜单里的「查找重复文件…」：本地扫描找完全重复（不用模型也能用），面板里确认后清走 */
+void afe_ai_dupe_begin(afe_app *a, afe_pane *p);
+/* 搜索框旁边的 ✦ 按钮和它的弹层：一句话 → AI 翻译成筛选条件 → 本地 afe_set_filter 生效 */
+void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p);
+/* AI 功能现在能不能用（开关、地址、模型、密钥都齐了）：菜单灰不灰用它 */
+bool afe_ai_ready(const afe_app *a);
 
 /* 设置框里的「AI」那一栏；设置框刚打开的时候调一次 afe_ai_settings_open，把存着的值抄进输入框 */
 void afe_ai_settings(cui_ctx *ui, afe_app *a);
 void afe_ai_settings_open(afe_app *a);
 /* 标题栏里 AI 按钮上一帧的矩形（没画出来高为 0）：afe_title_blank 判断哪一块不是空白处要用 */
 cui_rect afe_ai_button_rect(const afe_app *a);
+/* 同上，搜索框旁边「AI 筛选」按钮的矩形，和它的弹层开没开（开着时标题栏那一行哪儿都不拖）*/
+cui_rect afe_ai_filter_button_rect(const afe_app *a);
+bool afe_ai_filter_open(const afe_app *a);
 /* 设置框「AI 菜单」那一栏：列出识别到的技能包，开关、打开目录、重新扫描 */
 void afe_ai_menus_settings(cui_ctx *ui, afe_app *a);
 

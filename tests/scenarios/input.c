@@ -1,8 +1,9 @@
 #include "internal.h"
 
 /* 自测：在标题栏那一行上的几个地方各按一下鼠标，记下哪些算空白处（该拖窗口的）。
- * 从低位到高位：红黄绿按钮底下、工具栏上、文件名过滤框上、设置按钮上、过滤框和漏斗按钮之间、
- * 这一行的最右边、这一行的下面（标签栏）、最左边、红黄绿按钮组中央、漏斗按钮上 */
+ * 从低位到高位：红黄绿按钮底下、工具栏上、过滤框上、设置按钮上、过滤框和漏斗按钮之间
+ * （带 AI 的构建里这儿是「AI 筛选」按钮：控件，不该拖）、这一行的最右边、这一行的下面（标签栏）、
+ * 最左边、红黄绿按钮组中央、漏斗按钮上 */
 void selftest_title_hits(afe_app *a) {
     cui_rect r = a->title.row, tools = a->title.tools, s = a->title.search, f = a->title.filter, g = a->title.gear;
     cui_rect lights;

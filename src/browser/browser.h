@@ -74,6 +74,7 @@ void afe_sort_click(afe_app *a, afe_sort_key key);
 void afe_index_tick(afe_app *a);
 void afe_set_query(afe_app *a, const char *q);
 void afe_set_filter(afe_app *a, const afe_filter *filter);
+void afe_pane_set_filter(afe_app *a, afe_pane *p, const afe_filter *filter);   /* 给指定的页签设（后台任务回来时用：不一定是当前页签）*/
 void afe_folder_views_load(afe_app *a);
 void afe_folder_views_free(afe_app *a);
 afe_view_mode afe_folder_view_get(const afe_app *a, const char *path);

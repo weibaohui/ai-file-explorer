@@ -58,6 +58,7 @@ typedef struct afe_skill_req {
     char user_tpl[8192];              /* manifest 的 user：写了就照它渲染，没写走默认拼法 */
     int out_mode;                     /* manifest 的 output：AFE_SKILL_OUT_* */
     bool in_image;                    /* manifest 的 input=image：源文件整个编成 base64 附在请求里 */
+    bool in_dir;                      /* manifest 的 input=dirlisting：选中文件夹，{{dirlisting}} 是目录清单 */
     char *image;                      /* 图片的 data URL（in_image 且读成了才带上，skill_done 放掉）*/
     char *user_msg;                   /* 拼好的 user 消息（output=panel 时存进对话，追问接着用）*/
     afe_ai_result *conv;              /* 对话（跑之前就建好：请求气泡先挂出来）*/
@@ -77,22 +78,39 @@ typedef struct afe_skill_req {
 
 /* 认占位符：name 是 {{ 和 }} 之间的那一段。认得的返回它该换成什么，认不得返回 NULL */
 static const char *skill_var(const char *name, size_t n, const char *filename, const char *ext,
-                             const char *size_txt, const char *content) {
+                             const char *size_txt, const char *content, const char *dirlisting) {
     if (n == 8 && !memcmp(name, "filename", 8)) return filename;
     if (n == 3 && !memcmp(name, "ext", 3)) return ext;
     if (n == 4 && !memcmp(name, "size", 4)) return size_txt;
     if (n == 7 && !memcmp(name, "content", 7)) return content;
+    if (n == 10 && !memcmp(name, "dirlisting", 10)) return dirlisting;
     return NULL;
 }
 
+/* 模板渲染出来会有多长（不含收尾的空字符）：和渲染走同一套认法，每个认得的占位符换成它的值。
+ * 不能靠「文件名、扩展名、大小都短，留一点余量」：模板里把 {{filename}} 写上两遍，再碰上一个
+ * 200 字节的长名字，就写出去了。占位符有多少个、每个换成多长，这儿都算进去 */
+static size_t skill_render_len(const char *tpl, const char *filename, const char *ext,
+                               const char *size_txt, const char *content, const char *dirlisting) {
+    size_t o = strlen(tpl);
+    const char *p = tpl;
+    while ((p = strstr(p, "{{")) != NULL) {
+        const char *e = strstr(p, "}}");
+        if (!e) break;                                   /* 没收口的 {{：到结尾原样保留 */
+        size_t seg = (size_t)(e + 2 - p);
+        const char *v = skill_var(p + 2, seg - 4, filename, ext, size_txt, content, dirlisting);
+        o = o - seg + (v ? strlen(v) : seg);             /* 认得的换成值；认不得的原样留着 */
+        p = e + 2;
+    }
+    return o;
+}
+
 static char *skill_render_user(const char *tpl, const char *filename, const char *ext,
-                               const char *size_txt, const char *content, size_t content_n,
+                               const char *size_txt, const char *content, const char *dirlisting,
                                char *err, size_t errcap) {
-    /* {{content}} 可能写了好几处：先数一遍，按次数给正文留够地方。模板 ≤ 8K、正文 ≤ 256K，
-     * 怎么写都有界；只有内存真的不够才发不出去，明说一声，不悄悄发半条 */
-    size_t runs = 0;
-    for (const char *p = tpl; (p = strstr(p, "{{content}}")) != NULL; p += 11) runs++;
-    size_t cap = strlen(tpl) + runs * content_n + 256;
+    /* 模板 ≤ 8K、正文 ≤ 256K、清单 ≤ 16K，怎么写都有界；只有内存真的不够才发不出去，
+     * 明说一声，不悄悄发半条 */
+    size_t cap = skill_render_len(tpl, filename, ext, size_txt, content, dirlisting) + 1;
     char *out = malloc(cap);
     if (!out) { snprintf(err, errcap, "内存不够，user 消息拼不出来"); return NULL; }
     size_t o = 0;
@@ -104,10 +122,10 @@ static char *skill_render_user(const char *tpl, const char *filename, const char
         memcpy(out + o, p, head); o += head;
         const char *e = strstr(b, "}}");
         if (!e) { size_t n = strlen(b); memcpy(out + o, b, n); o += n; break; }   /* 没收口的 {{：到结尾原样保留 */
-        const char *v = skill_var(b + 2, (size_t)(e - b) - 2, filename, ext, size_txt, content);
-        size_t seg = (size_t)(e + 2 - b);          /* 不认识的占位符原样保留（连 {{ }} 一起）*/
+        size_t seg = (size_t)(e + 2 - b);
+        const char *v = skill_var(b + 2, seg - 4, filename, ext, size_txt, content, dirlisting);
         if (v) { size_t vn = strlen(v); memcpy(out + o, v, vn); o += vn; }
-        else   { memcpy(out + o, b, seg); o += seg; }
+        else   { memcpy(out + o, b, seg); o += seg; }    /* 不认识的占位符原样保留（连 {{ }} 一起）*/
         p = e + 2;
     }
     out[o] = 0;
@@ -121,10 +139,15 @@ static void skill_work(afe_job *j) {
     size_t content_n = 0;
     bool binary = false;
     bool have_text = false;
+    char *dirlisting = NULL;                        /* 文件夹技能的目录清单（{{dirlisting}} 用）*/
 
     char ext[16];
     afe_skill_item_ext(ext, sizeof ext, r->name);
-    if (r->in_image) {
+    if (r->in_dir) {
+        /* 文件夹这一路：清单就是「正文」。读不成（打不开）错误已经在 r->err 里：
+         * 不请求模型、不建文件 */
+        if (!afe_skill_read_dirlisting(r->src, &dirlisting, r->err, sizeof r->err)) return;
+    } else if (r->in_image) {
         /* 图片这一路：没有「正文」的概念，整个文件就是附件。读不成（打不开、太大……）错误
          * 已经在 r->err 里：不请求模型、不建文件 */
         if (!afe_skill_read_image(r->src, ext, &r->image, r->err, sizeof r->err)) return;
@@ -133,11 +156,13 @@ static void skill_work(afe_job *j) {
         if (!have_text && !binary) return;                /* 真的读不了：错误已经在 r->err 里，不请求模型、不建文件 */
     }
 
-    /* 大小：老拼法给默认消息用（历史行为，一个字不动）；{{size}} 用 afe_fmt_size 的原话 */
+    /* 大小：老拼法给默认消息用（历史行为，一个字不动）；{{size}} 用 afe_fmt_size 的原话。
+     * 文件夹的 stat 大小（4096 那种）没有意义：{{size}} 直接给「文件夹」 */
     char size_line[64] = "大小读不出来";
     char size_txt[48] = "读不出来";
     struct stat st;
-    if (stat(r->src, &st) == 0) {
+    if (r->in_dir) snprintf(size_txt, sizeof size_txt, "文件夹");
+    else if (stat(r->src, &st) == 0) {
         char sz[32];
         afe_fmt_size((uint64_t)st.st_size, sz, sizeof sz);
         snprintf(size_line, sizeof size_line, "%s 字节", sz);
@@ -146,13 +171,22 @@ static void skill_work(afe_job *j) {
 
     /* user 消息：写了模板的照模板渲染（认得的占位符换掉，认不得的原样保留）；没写的走老拼法，
      * 一个字都不改。二进制的没有正文，换成一句说明，不装作读过。图片这一路没有正文，
-     * {{content}}（和默认消息里的正文段）都换不成值——图片本身附在请求里，模板只管说话 */
-    const char *body = have_text ? content : SKILL_NO_TEXT;
-    size_t body_n = have_text ? content_n : strlen(SKILL_NO_TEXT);
+     * {{content}}（和默认消息里的正文段）都换不成值——图片本身附在请求里，模板只管说话。
+     * 文件夹的清单算正文：{{content}} 和 {{dirlisting}} 都换成清单 */
+    const char *body = r->in_dir ? dirlisting : have_text ? content : SKILL_NO_TEXT;
+    size_t body_n = r->in_dir ? (dirlisting ? strlen(dirlisting) : 0)
+                              : have_text ? content_n : strlen(SKILL_NO_TEXT);
     char *user = NULL;
     if (r->user_tpl[0]) {
-        user = skill_render_user(r->user_tpl, r->name, ext, size_txt, body, body_n, r->err, sizeof r->err);
-        if (!user) { free(content); return; }    /* err 里已说明，不请求模型、不建文件 */
+        user = skill_render_user(r->user_tpl, r->name, ext, size_txt, body, dirlisting,
+                                 r->err, sizeof r->err);
+        if (!user) { free(content); free(dirlisting); return; }   /* err 里已说明，不请求模型、不建文件 */
+    } else if (r->in_dir) {
+        size_t cap = body_n + sizeof r->name + 256;         /* 文件夹名最长 512 字节：地方按它留足，别把名字截在半个字上 */
+        user = malloc(cap);
+        if (!user) { snprintf(r->err, sizeof r->err, "内存不够，转换没发出去"); free(dirlisting); return; }
+        snprintf(user, cap, "文件夹名：%s\n\n目录清单（名字、种类、大小、修改时间）：\n%s",
+                 r->name, dirlisting ? dirlisting : "");
     } else if (r->in_image) {
         size_t cap = 512;
         user = malloc(cap);
@@ -166,6 +200,7 @@ static void skill_work(afe_job *j) {
                  "文件名：%s\n大小：%s\n\n正文：\n%s",
                  r->name, size_line, body);
     }
+    free(dirlisting);                                 /* 清单已经拼进 user 消息（或根本没用上）*/
 
     char *md = NULL;
     if (r->stream_out) {
@@ -334,11 +369,15 @@ void afe_skill_run(afe_app *a, int i) {
     }
     if (sel < 0 || p->sel.count != 1) { afe_note(a, "先选中一个文件", CUI_TONE_WARNING); return; }
     const afe_entry *e = &p->dir.items[sel];
-    if (e->is_dir || e->is_link) { afe_note(a, "技能只认文件（文件夹和替身不走）", CUI_TONE_WARNING); return; }
+    bool want_dir = ai->catalog.skills[i].dir_input;
+    /* 文件夹技能只要一个文件夹；普通技能只认文件（文件夹和替身不走）*/
+    if (want_dir && !e->is_dir) { afe_note(a, "这个技能要选中一个文件夹", CUI_TONE_WARNING); return; }
+    if (!want_dir && (e->is_dir || e->is_link)) { afe_note(a, "技能只认文件（文件夹和替身不走）", CUI_TONE_WARNING); return; }
 
     char ext[16];
     afe_skill_item_ext(ext, sizeof ext, afe_entry_name(&p->dir, sel));
-    if (!afe_skills_accepts(a, i, ext)) { afe_note(a, "这个技能不适用于这类文件", CUI_TONE_WARNING); return; }
+    /* accept 是给文件用的：文件夹没有有意义的扩展名，文件夹技能不做这道过滤 */
+    if (!want_dir && !afe_skills_accepts(a, i, ext)) { afe_note(a, "这个技能不适用于这类文件", CUI_TONE_WARNING); return; }
     /* input=image 的技能还得是真图片：accept 写漏了在这儿兜底，别把正文那一路糊弄过去 */
     if (ai->catalog.skills[i].in_image && !afe_skill_image_mime(ext)) {
         afe_note(a, "这个技能只认图片（png、jpg、gif、webp、bmp）", CUI_TONE_WARNING); return;
@@ -359,14 +398,22 @@ void afe_skill_run(afe_app *a, int i) {
     afe_path_join(r->src, sizeof r->src, p->dir.path, afe_entry_name(&p->dir, sel));
     afe_path_parent(r->src, r->dir, sizeof r->dir);
     snprintf(r->name, sizeof r->name, "%s", afe_entry_name(&p->dir, sel));
-    const char *dot = strrchr(r->name, '.');
+    /* 落盘的名字拿「去掉扩展名」的那一段当底：文件夹的名字整个都是名字（project.v2 就叫 project.v2，
+     * 该落成 project.v2.md），不去点 */
+    const char *dot = want_dir ? NULL : strrchr(r->name, '.');
     size_t stem_len = dot && dot != r->name ? (size_t)(dot - r->name) : strlen(r->name);
-    if (stem_len >= sizeof r->stem) stem_len = sizeof r->stem - 1;
+    if (stem_len > 255 - 8) {                        /* 卷上一个名字最多 255 字节：给「.md」和撞名的「 99.md」
+                                                      * 留地方，超长的截短（截在字的开头上，不把一个字劈成两半）；
+                                                      * 短名字照旧整个保留（连里面的点一起） */
+        stem_len = 255 - 8;
+        while (stem_len > 0 && ((unsigned char)r->name[stem_len] & 0xc0) == 0x80) stem_len--;
+    }
     memcpy(r->stem, r->name, stem_len); r->stem[stem_len] = 0;
     snprintf(r->prompt, sizeof r->prompt, "%s", ai->catalog.skills[i].prompt);
     snprintf(r->user_tpl, sizeof r->user_tpl, "%s", ai->catalog.skills[i].user_tpl);
     r->out_mode = ai->catalog.skills[i].out_mode;
     r->in_image = ai->catalog.skills[i].in_image;
+    r->in_dir = ai->catalog.skills[i].dir_input;
     r->stream_out = r->out_mode == AFE_SKILL_OUT_PANEL;   /* 面板那一路走流式：回答一段一段到，面板上看得见 */
 
     char title[AFE_NAME_MAX + 32];

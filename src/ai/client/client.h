@@ -12,6 +12,10 @@ bool afe_ai_chat(const afe_ai_cfg *c, const char *system, const char *user, int 
  * 技能的 input=image 走这一个；不带图的一律走 afe_ai_chat */
 bool afe_ai_chat_image(const afe_ai_cfg *c, const char *system, const char *user, const char *image,
                        int max_tokens, const volatile int *cancel, char **text, char *err, size_t errcap);
+/* 同上，带任意多张图片（image_urls 里每项都是一个 data URL）。看图改名一批多张走这一个 */
+bool afe_ai_chat_images(const afe_ai_cfg *c, const char *system, const char *user,
+                        const char *const *image_urls, int n_images,
+                        int max_tokens, const volatile int *cancel, char **text, char *err, size_t errcap);
 /* 「测试连接」：同一次最短的对话。成功时 err 是空的 */
 bool afe_ai_ping(const afe_ai_cfg *c, const volatile int *cancel, char *err, size_t errcap);
 

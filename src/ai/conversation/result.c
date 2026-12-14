@@ -237,6 +237,13 @@ void afe_ai_result_regenerate(afe_app *a) {
     for (int i = 0; i < res->turn_n; i++)
         if (res->turns[i].mine) last_mine = i;
     if (last_mine < 0) return;
+    if (last_mine == 0 && !res->user0) {
+        /* 第一轮的请求压根没有发出去过（文件夹没读成、图片没读成）：user0 连空串都没存下。
+         * 没有原文可重发，硬发的话模型只会收到一句「原话没留下」。让它重新跑一次技能。
+         * 存下了空串的（模板渲染出来就是空的）是真发出去过的，照样能重新生成 */
+        afe_note(a, "第一次的请求没有发出去过，重新生成用不上：请重新运行一次这个技能", CUI_TONE_WARNING);
+        return;
+    }
     if (last_mine + 1 < res->turn_n && !res->turns[last_mine + 1].mine) {
         free(res->turns[last_mine + 1].text);         /* 旧的那条回答不要了 */
         free(res->turns[last_mine + 1].model);

@@ -29,8 +29,9 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
     cui_rect r = a->title.row;
     if (r.w <= 0 || r.h <= 0) return false;
     if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return false;
-    if (a->filter.open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
-    cui_rect in[] = { a->title.tools, a->title.search, a->title.filter, a->title.gear, afe_ai_button_rect(a) };
+    if (a->filter.open || afe_ai_filter_open(a) || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    cui_rect in[] = { a->title.tools, a->title.search, a->title.filter, a->title.gear, afe_ai_button_rect(a),
+                      afe_ai_filter_button_rect(a) };
     for (size_t i = 0; i < sizeof in / sizeof in[0]; i++)
         if (in[i].w > 0 && in[i].h > 0 && x >= in[i].x && x < in[i].x + in[i].w && y >= in[i].y && y < in[i].y + in[i].h)
             return false;
@@ -42,7 +43,7 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
 bool afe_in_file_area(const afe_app *a, float x, float y) {
     cui_rect r = a->filearea;
     if (r.w <= 0 || r.h <= 0) return false;
-    if (a->filter.open || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
+    if (a->filter.open || afe_ai_filter_open(a) || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
     return x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
 }
 
@@ -84,11 +85,20 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
         }
         cui_spacer(ui);
         afe_ai_toolbar(ui, a);                   /* AI 面板的开关（不带 AI 的构建里什么都不画）*/
+        /* 窄窗口里过滤框让一让：右边这一串（AI 按钮、过滤框、AI 筛选、漏斗、设置）加起来 760 多点，
+         * 最窄的窗口（760）里放不下会把设置按钮挤出右缘。宽度跟着上一帧这一行的宽度走，最窄 150 */
+        float search_w = 220.0f;
+        if (a->title.row.w > 0) {
+            search_w = a->title.row.w - 640.0f;
+            if (search_w < 150.0f) search_w = 150.0f;
+            if (search_w > 220.0f) search_w = 220.0f;
+        }
         int flags = cui_search(ui, "search", p->query, sizeof p->query,
-                               .placeholder = "过滤文件名", .width = CUI_PX(220),
+                               .placeholder = "过滤文件名", .width = CUI_PX(search_w),
                                .clearable = true, .autofocus = a->focus_search);
         if (flags & CUI_CHANGED) afe_set_query(a, p->query);
         if (flags & CUI_FOCUSED) a->focus_search = false;
+        afe_ai_filter_toolbar(ui, a, p);         /* ✦ 一句话筛选（不带 AI 的构建里什么都不画）*/
         afe_ui_filter(ui, a, p);
         cui_box(ui, .id = "gear", .dir = CUI_STACK) {      /* 套一层：拖窗口的判断和自测都要知道它占哪儿 */
             if (cui_icon_button(ui, CUI_ICON_SETTINGS, .tooltip = "设置", .shortcut = K_CMD ",")) afe_settings_open(a);
@@ -132,6 +142,7 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (j->kind == AFE_JOB_LOAD && afe_job_cancelled(j)) continue;
         if (j->kind == AFE_JOB_INDEX || j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK || j->kind == AFE_JOB_PROPS) continue;   /* 启动终端、读预览、读属性这类一闪而过的事，不用画 */
         if (j->kind == AFE_JOB_AI) continue;                   /* AI 的进度画在它自己的面板里 */
+        if (j->kind == AFE_JOB_DUPE) continue;                 /* 找重复的扫描也一样：进度和取消都在清理面板里 */
         if (j->kind == AFE_JOB_LOAD) {
             cui_status_bar_text(ui, j->title, .icon = CUI_ICON_FOLDER);
             continue;

@@ -75,9 +75,6 @@ void afe_ai_model_picker(cui_ctx *ui, afe_app *a, const char *id, bool ghost) {
 /* ------------------------------------------------------------------ */
 /* 没有任务                                                             */
 /* ------------------------------------------------------------------ */
-/* ------------------------------------------------------------------ */
-/* 没有任务                                                             */
-/* ------------------------------------------------------------------ */
 static void screen_hint(cui_ctx *ui, afe_app *a) {
     cui_card(ui, .width = CUI_FILL, .pad = 12) {
         cui_label(ui, "智能重命名");
@@ -123,23 +120,31 @@ static void screen_created(cui_ctx *ui, afe_app *a) {
     (void)afe_ai_url_check(c.url, host, sizeof host, NULL, 0);
 
     cui_card(ui, .width = CUI_FILL, .pad = 12) {
-        cui_label(ui, "智能重命名");
+        cui_label(ui, t->kind == AFE_AI_TASK_ORGANIZE ? "AI 整理此文件夹" : "智能重命名");
         snprintf(line, sizeof line, "%d 项 · 发往 %s · %s", t->n, host[0] ? host : "?", c.model);
         cui_text(ui, line, .size = 13, .nowrap = true);
     }
 
-    cui_label(ui, "命名策略");
-    int sel = ai->opt_strategy;
-    (void)cui_radio(ui, "项目名称 + 文档类型 + 版本号", &sel, AFE_AI_STRAT_PROJECT);
-    (void)cui_radio(ui, "日期 + 文档名称 + 版本号", &sel, AFE_AI_STRAT_DATE);
-    (void)cui_radio(ui, "简洁语义命名", &sel, AFE_AI_STRAT_PLAIN);
-    if (sel != ai->opt_strategy) { ai->opt_strategy = sel; ai->err[0] = 0; }
-    if (ai->opt_strategy == AFE_AI_STRAT_PROJECT)
-        (void)cui_input(ui, "aiproj", ai->opt_project, sizeof ai->opt_project, .label = "项目名称", .placeholder = "文件夹名");
+    if (t->kind != AFE_AI_TASK_ORGANIZE) {
+        cui_label(ui, "命名策略");
+        int sel = ai->opt_strategy;
+        (void)cui_radio(ui, "项目名称 + 文档类型 + 版本号", &sel, AFE_AI_STRAT_PROJECT);
+        (void)cui_radio(ui, "日期 + 文档名称 + 版本号", &sel, AFE_AI_STRAT_DATE);
+        (void)cui_radio(ui, "简洁语义命名", &sel, AFE_AI_STRAT_PLAIN);
+        if (sel != ai->opt_strategy) { ai->opt_strategy = sel; ai->err[0] = 0; }
+        if (ai->opt_strategy == AFE_AI_STRAT_PROJECT)
+            (void)cui_input(ui, "aiproj", ai->opt_project, sizeof ai->opt_project, .label = "项目名称", .placeholder = "文件夹名");
+    }
     bool txt = ai->opt_text;
     (void)cui_checkbox(ui, "附带文本文件的开头", &txt, .description = "只读 txt、md、csv，每个 1 KB");
     ai->opt_text = txt;
     ai->dbg_text = cui_get_rect(ui, cui_last_id(ui));
+    if (t->kind != AFE_AI_TASK_ORGANIZE && afe_ai_vision(a)) {   /* 整理不看图；设置里关了图片识别也不出这一项 */
+        bool img = ai->opt_images;
+        (void)cui_checkbox(ui, "附带图片内容", &img, .description = "图片文件整个发给模型看（一批最多 10 项）");
+        ai->opt_images = img;
+        ai->dbg_images = cui_get_rect(ui, cui_last_id(ui));
+    }
 
     if (cui_button(ui, "开始分析", .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_SPARKLES, .full_width = true))
         afe_ai_task_start(a);
@@ -164,7 +169,7 @@ static void screen_analyzing(cui_ctx *ui, afe_app *a) {
     cui_agent_status(ui, "正在分析", .status = CUI_TASK_RUNNING, .seconds = afe_ai_task_an_seconds(t));
 
     cui_card(ui, .width = CUI_FILL, .pad = 12) {
-        cui_label(ui, "智能重命名");
+        cui_label(ui, t->kind == AFE_AI_TASK_ORGANIZE ? "AI 整理此文件夹" : "智能重命名");
         snprintf(line, sizeof line, "%d 项 · 发往 %s · %s", t->n, host[0] ? host : "?", c.model);
         cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
     }
@@ -221,24 +226,38 @@ static void plan_row(cui_ctx *ui, afe_app *a, int i) {
     bool bad = op->conflict != AFE_AI_C_NONE;
     cui_push_id_int(ui, i);
     cui_column(ui, .width = CUI_FILL, .gap = 4, .pad_top = 8, .clip = true) {
-        bool on = op->selected;
-        bool changed = cui_checkbox(ui, op->from, &on, .disabled = bad || op->status == AFE_AI_S_DONE);
-        if (i == 0) ai->dbg_chk0 = cui_last_id(ui);        /* 自测：记下这两个控件的编号，下面按上一帧的布局取矩形 */
-        if (changed) afe_ai_task_toggle(a, i, on);
-        char draft[sizeof op->to];
-        snprintf(draft, sizeof draft, "%s", op->to);
-        int flags = cui_input(ui, "ainew", draft, sizeof draft, .size = CUI_SIZE_SM);
-        if (flags & CUI_CHANGED) afe_ai_task_edited(a, i, draft);
-        if (flags & (CUI_BLURRED | CUI_SUBMITTED)) afe_ai_task_blur(a, i);
-        if (i == 0) {
-            ai->dbg_edit = cui_get_rect(ui, cui_last_id(ui));
-            ai->dbg_chk = cui_get_rect(ui, ai->dbg_chk0);
+        if (ai->task->kind == AFE_AI_TASK_ORGANIZE) {
+            /* 整理的方案没有名字可改：勾/去勾就够了。mkdir 一行、move 一行 */
+            char label[AFE_NAME_MAX * 2 + 24];
+            if (op->action == AFE_AI_A_MKDIR)
+                snprintf(label, sizeof label, "新建文件夹「%s」", op->to);
+            else
+                snprintf(label, sizeof label, "%s → %s/", op->from, op->target_dir);
+            bool on = op->selected;
+            bool changed = cui_checkbox(ui, label, &on, .disabled = bad || op->status == AFE_AI_S_DONE);
+            if (i == 0) ai->dbg_chk0 = cui_last_id(ui);
+            if (changed) afe_ai_task_toggle(a, i, on);
+            if (i == 0) ai->dbg_chk = cui_get_rect(ui, ai->dbg_chk0);
+        } else {
+            bool on = op->selected;
+            bool changed = cui_checkbox(ui, op->from, &on, .disabled = bad || op->status == AFE_AI_S_DONE);
+            if (i == 0) ai->dbg_chk0 = cui_last_id(ui);        /* 自测：记下这两个控件的编号，下面按上一帧的布局取矩形 */
+            if (changed) afe_ai_task_toggle(a, i, on);
+            char draft[sizeof op->to];
+            snprintf(draft, sizeof draft, "%s", op->to);
+            int flags = cui_input(ui, "ainew", draft, sizeof draft, .size = CUI_SIZE_SM);
+            if (flags & CUI_CHANGED) afe_ai_task_edited(a, i, draft);
+            if (flags & (CUI_BLURRED | CUI_SUBMITTED)) afe_ai_task_blur(a, i);
+            if (i == 0) {
+                ai->dbg_edit = cui_get_rect(ui, cui_last_id(ui));
+                ai->dbg_chk = cui_get_rect(ui, ai->dbg_chk0);
+            }
+            bad = op->conflict != AFE_AI_C_NONE;
+            /* 新旧名字的对比：划掉的是原名，亮出来的是建议的名字。名字没变（模型觉得不用改）
+             * 就不画这一块。diff 每帧重算，但对一两行的文本来说便宜 */
+            if (strcmp(op->from, op->to))
+                (void)cui_diff_view(ui, "aidiff", op->from, op->to, .mode = CUI_DIFF_INLINE, .context = 0, .size = 11);
         }
-        bad = op->conflict != AFE_AI_C_NONE;
-        /* 新旧名字的对比：划掉的是原名，亮出来的是建议的名字。名字没变（模型觉得不用改）
-         * 就不画这一块。diff 每帧重算，但对一两行的文本来说便宜 */
-        if (strcmp(op->from, op->to))
-            (void)cui_diff_view(ui, "aidiff", op->from, op->to, .mode = CUI_DIFF_INLINE, .context = 0, .size = 11);
         /* 「名字不变」不算出了问题（模型觉得这个文件不用改），不写成警告的颜色 */
         cui_text(ui, bad ? op->why : op->reason, .size = 12, .nowrap = true,
                  .color = !bad ? CUI_COLOR_TEXT_MUTED : op->conflict == AFE_AI_C_SAME ? CUI_COLOR_TEXT_SECONDARY : CUI_COLOR_WARNING);
@@ -319,7 +338,7 @@ static void footer_review(cui_ctx *ui, afe_app *a) {
             ai->dbg_reset = cui_get_rect(ui, cui_make_id(ui, "重置"));
         }
         /* 鼠标按下时输入框失焦，补扩展名可能改变勾选数。按下与松开必须命中同一按钮。 */
-        snprintf(line, sizeof line, "确认重命名（%d）###confirm-rename", sel);
+        snprintf(line, sizeof line, t->kind == AFE_AI_TASK_ORGANIZE ? "确认整理（%d）###confirm-rename" : "确认重命名（%d）###confirm-rename", sel);
         if (cui_button(ui, line, .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_CHECK, .full_width = true, .disabled = sel == 0))
             afe_ai_task_confirm(a);
         ai->dbg_confirm = cui_get_rect(ui, cui_last_id(ui));
@@ -337,16 +356,17 @@ static void screen_executing(cui_ctx *ui, afe_app *a) {
     int done = 0, total = 0;
     if (ai->job) afe_job_read(ai->job, NULL, NULL, &done, &total, NULL);
 
-    cui_agent_status(ui, t->message[0] ? t->message : "正在改名", .status = CUI_TASK_RUNNING,
+    bool org = t->kind == AFE_AI_TASK_ORGANIZE;           /* 文案跟着任务种类走：整理任务里不出现「改名」*/
+    cui_agent_status(ui, t->message[0] ? t->message : org ? "正在整理" : "正在改名", .status = CUI_TASK_RUNNING,
                      .seconds = afe_ai_task_ex_seconds(t));
     snprintf(line, sizeof line, "%d / %d 项", done, total);
     cui_plan_step steps[3] = {
-        { .title = "写操作记录", .detail = "先记下来，改坏了能撤销", .status = CUI_TASK_DONE },
-        { .title = "逐项改名", .detail = line, .status = CUI_TASK_RUNNING },
+        { .title = "写操作记录", .detail = "先记下来，做错了能撤销", .status = CUI_TASK_DONE },
+        { .title = org ? "逐项整理" : "逐项改名", .detail = line, .status = CUI_TASK_RUNNING },
         { .title = "刷新文件夹", .status = CUI_TASK_PENDING },
     };
     cui_agent_plan(ui, "aiexplan", steps, 3, .title = "执行步骤");
-    cui_tool_call(ui, "airenex", "批量改名", .icon = CUI_ICON_PENCIL, .detail = line, .status = CUI_TASK_RUNNING);
+    cui_tool_call(ui, "airenex", org ? "批量整理" : "批量改名", .icon = CUI_ICON_PENCIL, .detail = line, .status = CUI_TASK_RUNNING);
 
     if (cui_button(ui, "叫停", .icon = CUI_ICON_X, .full_width = true)) afe_ai_task_cancel(a);
     ai->dbg_cancel = cui_get_rect(ui, cui_make_id(ui, "叫停"));
@@ -357,11 +377,12 @@ static void screen_executing(cui_ctx *ui, afe_app *a) {
 /* ------------------------------------------------------------------ */
 static void strip_result(cui_ctx *ui, afe_app *a) {
     const afe_ai_task *t = a->ai->task;
-    const char *title = "改好了";
+    bool org = t->kind == AFE_AI_TASK_ORGANIZE;
+    const char *title = org ? "整理好了" : "改好了";
     cui_tone tone = CUI_TONE_SUCCESS;
-    if (t->state == AFE_AI_RECOVERY) { title = "改到一半停下了"; tone = CUI_TONE_DANGER; }
-    else if (t->state == AFE_AI_PARTIAL) { title = "改了一部分"; tone = CUI_TONE_WARNING; }
-    else if (t->ok == 0) title = "都改回去了";
+    if (t->state == AFE_AI_RECOVERY) { title = org ? "做到一半停下了" : "改到一半停下了"; tone = CUI_TONE_DANGER; }
+    else if (t->state == AFE_AI_PARTIAL) { title = org ? "整理了一部分" : "改了一部分"; tone = CUI_TONE_WARNING; }
+    else if (t->ok == 0) title = org ? "都还原了" : "都改回去了";
     cui_alert(ui, title, .description = t->message, .tone = tone);
 }
 
@@ -373,8 +394,9 @@ static void footer_result(cui_ctx *ui, afe_app *a) {
     cui_row(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .pad_bottom = 12, .gap = 8) {
         if (cui_button(ui, "完成", .variant = CUI_BUTTON_GHOST, .full_width = true)) afe_ai_task_dismiss(a);
         if (done) {
-            if (cui_button(ui, "撤销改名", .icon = CUI_ICON_ROTATE_CCW, .full_width = true)) afe_ai_task_undo(a);
-            a->ai->dbg_undo = cui_get_rect(ui, cui_make_id(ui, "撤销改名"));
+            const char *undo = t->kind == AFE_AI_TASK_ORGANIZE ? "撤销整理" : "撤销改名";
+            if (cui_button(ui, undo, .icon = CUI_ICON_ROTATE_CCW, .full_width = true)) afe_ai_task_undo(a);
+            a->ai->dbg_undo = cui_get_rect(ui, cui_make_id(ui, undo));
         }
         a->ai->dbg_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
     }
@@ -607,6 +629,126 @@ static void panel_splitter(cui_ctx *ui, afe_app *a) {
         }
     }
 }
+/* ------------------------------------------------------------------ */
+/* 重复文件清理：dupe.c 的几屏                                          */
+/* ------------------------------------------------------------------ */
+#define DUPE_ROW_H 44.0f
+
+static void dupe_row(cui_ctx *ui, afe_app *a, int row) {
+    afe_ai *ai = a->ai;
+    afe_ai_dupe *d = ai->dupe;
+    int g = afe_ai_dupe_row_group(d, row), k = afe_ai_dupe_row_member(d, row);
+    if (g < 0) return;
+    const afe_dupe_group *grp = &d->group[g];
+    if (k < 0) {
+        /* 组头：第几组、几份、能省多少 */
+        char sz[32], line[160];
+        afe_fmt_size(grp->save_bytes, sz, sizeof sz);
+        snprintf(line, sizeof line, "第 %d 组 · %d 份相同 · 勾上的能省 %s", g + 1, grp->n, sz);
+        cui_text(ui, line, .size = 13, .font = CUI_FONT_MEDIUM, .color = CUI_COLOR_ACCENT, .nowrap = true);
+        return;
+    }
+    const afe_dupe_member *m = &grp->member[k];
+    cui_push_id_int(ui, row);
+    cui_column(ui, .width = CUI_FILL, .gap = 2, .clip = true) {
+        char sz[32];
+        afe_fmt_size(m->size, sz, sizeof sz);
+        char label[1100];
+        snprintf(label, sizeof label, "%s", m->path);
+        bool keep = m->keep;
+        bool changed = cui_checkbox(ui, label, &keep,
+                                    .disabled = d->state != AFE_DUPE_REVIEWING || m->status == AFE_AI_S_DONE,
+                                    .description = sz);
+        /* 自测点「换保留份」要点的那个框：第一个未保留的成员（点保留中的那个没有意义）*/
+        if (!m->keep && d->dbg_chk.w <= 0) {
+            d->dbg_chk0 = cui_last_id(ui);
+            d->dbg_chk = cui_get_rect(ui, d->dbg_chk0);
+        }
+        if (changed && d->state == AFE_DUPE_REVIEWING) afe_ai_dupe_toggle_keep(a, row);
+        if (m->error[0])
+            cui_text(ui, m->error, .size = 12, .nowrap = true, .color = CUI_COLOR_WARNING);
+        else if (m->keep && d->state == AFE_DUPE_REVIEWING)
+            cui_text(ui, "保留这一份", .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_MUTED);
+        else if (m->status == AFE_AI_S_DONE)
+            cui_text(ui, "已移到废纸篓（找回要手动移回原处）", .size = 12, .nowrap = true, .color = CUI_COLOR_TEXT_MUTED);
+    }
+    cui_pop_id(ui);
+}
+
+static void screen_dupe(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    afe_ai_dupe *d = ai->dupe;
+    d->dbg_chk = (cui_rect){ 0, 0, 0, 0 };                /* 每帧重新记（虚拟列表里画到哪个才算哪个）*/
+    bool working = d->state == AFE_DUPE_SCANNING || d->state == AFE_DUPE_ANALYZING || d->state == AFE_DUPE_EXECUTING;
+    if (working) {
+        cui_agent_status(ui,
+                         d->state == AFE_DUPE_SCANNING ? "正在查找重复文件"
+                         : d->state == AFE_DUPE_ANALYZING ? "AI 正在建议保留哪份"
+                                                          : "正在清理重复文件",
+                         .status = CUI_TASK_RUNNING,
+                         .seconds = afe_ai_dupe_seconds(d));
+        if (ai->dupe_job) {
+            int items;
+            afe_job_read(ai->dupe_job, NULL, NULL, &items, NULL, NULL);
+            char line[128];
+            snprintf(line, sizeof line, "看过 %d 项", items);
+            cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        }
+        cui_spacer(ui);
+        if (cui_button(ui, "叫停", .variant = CUI_BUTTON_GHOST, .full_width = true)) afe_ai_dupe_cancel(a);
+        ai->dbg_cancel = cui_get_rect(ui, cui_make_id(ui, "叫停"));
+        return;
+    }
+
+    /* 结果与选择：组头 + 成员，行高一致 */
+    bool reviewing = d->state == AFE_DUPE_REVIEWING;
+    if (d->message[0])
+        cui_box(ui, .width = CUI_FILL, .pad_x = 14, .pad_top = 8) {
+            cui_text(ui, d->message, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        }
+    if (d->group_n > 0) {
+        int rows = afe_ai_dupe_rows(d);
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 12) {
+            int first, last;
+            cui_virtual_list(ui, "aidupes", rows, DUPE_ROW_H, CUI_FILL, &first, &last) {
+                for (int i = first; i < last; i++) dupe_row(ui, a, i);
+            }
+        }
+    } else cui_spacer(ui);
+
+    cui_separator(ui);
+    cui_column(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .pad_bottom = 12, .gap = 8) {
+        if (reviewing) {
+            char line[128], sz[32];
+            /* 可省的大小按「每组留一份、其余清走」算：勾上的加起来 */
+            uint64_t save = 0;
+            for (int i = 0; i < d->group_n; i++)
+                for (int k = 0; k < d->group[i].n; k++)
+                    if (d->group[i].member[k].selected) save += d->group[i].member[k].size;
+            afe_fmt_size(save, sz, sizeof sz);
+            snprintf(line, sizeof line, "勾着 %d 份 · 能省 %s", d->selected, sz);
+            cui_text(ui, line, .size = 13, .nowrap = true);
+            cui_text(ui, "移到废纸篓，找回要手动移回原处", .size = 12, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            snprintf(line, sizeof line, "移到废纸篓（%d）###dupe-confirm", d->selected);
+            if (cui_button(ui, line, .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_TRASH_2,
+                           .full_width = true, .disabled = d->selected == 0))
+                afe_ai_dupe_confirm(a);
+            ai->dbg_confirm = cui_get_rect(ui, cui_last_id(ui));   /* ### 的标签：编号在画完它以后才知道 */
+            ai->dbg_chk = d->dbg_chk;
+        } else {
+            if (d->journal[0]) {
+                char line[128];
+                snprintf(line, sizeof line, "操作记录：%d 份清走了", d->ok);
+                cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            }
+            if (cui_button(ui, "完成", .variant = CUI_BUTTON_PRIMARY, .full_width = true))
+                afe_ai_dupe_dismiss(a);
+            ai->dbg_done = cui_get_rect(ui, cui_make_id(ui, "完成"));
+        }
+        if (ai->err[0]) cui_text(ui, ai->err, .size = 12, .color = CUI_COLOR_DANGER);
+    }
+}
+
 void afe_ai_panel(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
     const afe_ai_task *t = ai->task;
@@ -625,11 +767,14 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
         panel_splitter(ui, a);                     /* 左缘的宽度把手：按住左右拖 */
         cui_column(ui, .id = "aipanel", .width = CUI_PX(w), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
         panel_header(ui, a,
-                     t ? "智能重命名" : ai->result ? ai->result->skill : ai->skill_job ? ai->live_skill : "AI 智能操作",
-                     state == AFE_AI_EXECUTING);
+                     ai->dupe ? "查找重复文件" : t ? (t->kind == AFE_AI_TASK_ORGANIZE ? "AI 整理此文件夹" : "智能重命名")
+                     : ai->result ? ai->result->skill : ai->skill_job ? ai->live_skill : "AI 智能操作",
+                     state == AFE_AI_EXECUTING || (ai->dupe && (ai->dupe->state == AFE_DUPE_EXECUTING)));
         cui_separator(ui);
 
-        if (listing) {
+        if (ai->dupe) {
+            screen_dupe(ui, a);                    /* 重复文件清理：开着时面板整个是它的 */
+        } else if (listing) {
             if (state == AFE_AI_REVIEWING) strip_review(ui, a);
             else strip_result(ui, a);
             cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 12) {

@@ -44,28 +44,40 @@ static const char *status_name(int s) {
     }
 }
 
-static int by_name(const void *a, const void *b) { return strcmp((const char *)a, (const char *)b); }
+static int by_saved_time(const void *a, const void *b) {
+    const struct { long t; char name[64]; } *ia = a, *ib = b;
+    return ia->t != ib->t ? (ia->t < ib->t ? -1 : 1) : strcmp(ia->name, ib->name);
+}
 
-/* 记录太多时把最旧的删掉。文件名是「t-< unix 秒 >-<序号>.json」，按名字排就是按时间排 */
-static void prune(const char *dir) {
+/* 记录太多时把最旧的删掉。按文件自己的修改时间排（「谁写得早删谁」），不按文件名排：
+ * 名字里那段 unix 秒只在同一类前缀里递增，改名任务的 t- 和清理任务的 d- 各排各的，
+ * 按名字排的话新写的 d- 会排在所有 t- 前面，一过上限就被删掉——刚写下的记录等于没有。
+ * keep：这一次刚保存的那份，不许动 */
+static void prune(const char *dir, const char *keep) {
     DIR *d = opendir(dir);
     if (!d) return;
-    char (*names)[64] = calloc(1024, sizeof *names);
+    struct { long t; char name[64]; } *names = calloc(1024, sizeof *names);
     int n = 0;
     struct dirent *e;
     if (names) {
         while ((e = readdir(d)) && n < 1024) {
             size_t l = strlen(e->d_name);
             if (l <= 5 || l >= 64 || strcmp(e->d_name + l - 5, ".json")) continue;
-            snprintf(names[n++], sizeof *names, "%s", e->d_name);
+            if (keep && !strcmp(e->d_name, keep)) continue;   /* 本次刚写的这份不在裁剪之列 */
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+            struct stat st;
+            names[n].t = stat(path, &st) == 0 ? (long)st.st_mtime : 0;
+            snprintf(names[n].name, sizeof names[n].name, "%s", e->d_name);
+            n++;
         }
     }
     closedir(d);
     if (!names || n <= AFE_AI_JOURNAL_MAX) { free(names); return; }
-    qsort(names, (size_t)n, sizeof *names, by_name);
+    qsort(names, (size_t)n, sizeof *names, by_saved_time);
     for (int i = 0; i < n - AFE_AI_JOURNAL_MAX; i++) {
         char path[AFE_PATH_MAX];
-        snprintf(path, sizeof path, "%s/%s", dir, names[i]);
+        snprintf(path, sizeof path, "%s/%s", dir, names[i].name);
         (void)unlink(path);
     }
     free(names);
@@ -96,34 +108,40 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
     yyjson_mut_doc *md = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *jroot = yyjson_mut_obj(md), *ops = yyjson_mut_arr(md);
     yyjson_mut_doc_set_root(md, jroot);
+    yyjson_mut_obj_add_int(md, jroot, "v", 1);            /* 记录格式的版本：以后加字段好认 */
     yyjson_mut_obj_add_str(md, jroot, "id", id);
     yyjson_mut_obj_add_str(md, jroot, "root", root);
     yyjson_mut_obj_add_str(md, jroot, "state", state);
     yyjson_mut_obj_add_int(md, jroot, "time", (int64_t)time(NULL));
-    for (int i = 0; i < n && md && jroot && ops; i++) {
+    bool whole = true;                                   /* 每一行都得整个记上：少一行的记录等于那一项没有记录，
+                                                          * 拿它去核对磁盘就是错的 */
+    for (int i = 0; i < n && whole && md && jroot && ops; i++) {
         const afe_ai_row *r = &rows[i];
         yyjson_mut_val *o = yyjson_mut_obj(md);
-        if (!o) break;
+        if (!o) { whole = false; break; }
+        yyjson_mut_obj_add_str(md, o, "action", afe_ai_op_action_name(r->action));
         yyjson_mut_obj_add_str(md, o, "from", r->from);
         yyjson_mut_obj_add_str(md, o, "to", r->to);
         yyjson_mut_obj_add_str(md, o, "reason", r->reason ? r->reason : "");
         if (r->have_fp) {
             yyjson_mut_val *fp = yyjson_mut_obj(md);
-            yyjson_mut_obj_add_int(md, fp, "dev", (int64_t)r->fp.dev);
-            yyjson_mut_obj_add_uint(md, fp, "ino", (uint64_t)r->fp.ino);
-            yyjson_mut_obj_add_int(md, fp, "size", (int64_t)r->fp.size);
-            yyjson_mut_obj_add_int(md, fp, "mtime_s", r->fp.mtime_s);
-            yyjson_mut_obj_add_int(md, fp, "mtime_ns", (int64_t)r->fp.mtime_ns);
-            yyjson_mut_obj_add_val(md, o, "fp", fp);
+            if (fp) {
+                yyjson_mut_obj_add_int(md, fp, "dev", (int64_t)r->fp.dev);
+                yyjson_mut_obj_add_uint(md, fp, "ino", (uint64_t)r->fp.ino);
+                yyjson_mut_obj_add_int(md, fp, "size", (int64_t)r->fp.size);
+                yyjson_mut_obj_add_int(md, fp, "mtime_s", r->fp.mtime_s);
+                yyjson_mut_obj_add_int(md, fp, "mtime_ns", (int64_t)r->fp.mtime_ns);
+                yyjson_mut_obj_add_val(md, o, "fp", fp);
+            }
         }
         yyjson_mut_obj_add_str(md, o, "status", status_name(r->status));
         yyjson_mut_obj_add_str(md, o, "error", r->error ? r->error : "");
-        yyjson_mut_arr_append(ops, o);
+        if (!yyjson_mut_arr_append(ops, o)) whole = false;
     }
-    if (md && jroot && ops) yyjson_mut_obj_add_val(md, jroot, "ops", ops);
-    char *json = md ? yyjson_mut_write(md, YYJSON_WRITE_PRETTY, NULL) : NULL;
+    if (md && jroot && ops && whole) yyjson_mut_obj_add_val(md, jroot, "ops", ops);
+    char *json = md && whole ? yyjson_mut_write(md, YYJSON_WRITE_PRETTY, NULL) : NULL;
     yyjson_mut_doc_free(md);
-    if (!json) { SAY("内存不够，写不出操作记录"); return false; }
+    if (!json) { SAY("内存不够，写不出完整的操作记录"); return false; }
 
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     snprintf(file, sizeof file, "%s/%s.json", dir, id);
@@ -142,7 +160,7 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
         SAY("操作记录写不进 %s（%s）", dir, strerror(e));
         return false;
     }
-    prune(dir);
+    prune(dir, afe_path_last(file));
     if (file_out && cap) snprintf(file_out, cap, "%s", file);
     return true;
 }

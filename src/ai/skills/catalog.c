@@ -172,6 +172,7 @@ static bool load_single_skill(afe_skill_catalog *ai, const char *sub, const char
     sk->top = yyjson_is_str(pos) && !strcmp(yyjson_get_str(pos), "top");
     yyjson_val *inp = yyjson_obj_get(root, "input");
     sk->in_image = yyjson_is_str(inp) && !strcmp(yyjson_get_str(inp), "image");
+    sk->dir_input = yyjson_is_str(inp) && !strcmp(yyjson_get_str(inp), "dirlisting");
     yyjson_val *utpl = yyjson_obj_get(root, "user");
     if (yyjson_is_str(utpl)) {                    /* 只认字符串：空串等于没写，照旧用默认消息 */
         snprintf(sk->user_tpl, sizeof sk->user_tpl, "%s", yyjson_get_str(utpl));

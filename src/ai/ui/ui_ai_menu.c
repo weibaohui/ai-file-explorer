@@ -88,6 +88,7 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
 
     /* 这一帧只读已发布的技能快照。 */
     bool one_file = p->sel.count == 1 && !p->dir.items[item].is_dir && !p->dir.items[item].is_link;
+    bool one_dir = p->sel.count == 1 && p->dir.items[item].is_dir && !p->dir.items[item].is_link;
     const char *iname = afe_entry_name(&p->dir, item);
     bool seen = false;                            /* 这一帧画没画过「智能重命名」这一项（转储 ai.menuitem）*/
     int shown = 0;
@@ -108,9 +109,11 @@ void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
                 if (!seen) { ai->dbg_item = r; seen = true; }
                 if (rp) { ai->open = false; afe_skill_run(a, i); }
             } else {
-                /* 一段话的技能：只对选中的单个文件显示（按扩展名适用）。设置里关了图片
-                 * 识别（ai.vision）的话，input=image 的技能整个不出现 */
-                if (!one_file || !afe_skills_accept_name(a, i, iname)) continue;
+                /* 一段话的技能：普通技能只对选中的单个文件显示（按扩展名适用）；文件夹技能
+                 * （input=dirlisting）只对选中的单个文件夹显示。设置里关了图片识别
+                 * （ai.vision）的话，input=image 的技能整个不出现 */
+                bool dir_skill = ai->catalog.skills[i].dir_input;
+                if (dir_skill ? !one_dir : (!one_file || !afe_skills_accept_name(a, i, iname))) continue;
                 if (ai->catalog.skills[i].in_image && !afe_ai_vision(a)) continue;
                 bool sk_pick = cui_menu_item(ui, afe_skills_name(a, i), .icon = CUI_ICON_SPARKLES, .disabled = why != NULL);
                 r = cui_get_rect(ui, cui_make_id(ui, afe_skills_name(a, i)));
