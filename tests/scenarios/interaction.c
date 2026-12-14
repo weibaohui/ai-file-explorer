@@ -74,9 +74,9 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         cui_vec2 to = { area.x + area.w * 0.5f, row0.y + 3 * AFE_ROW_H + AFE_ROW_H * 0.5f };
         uint64_t up = 140;
         if (grid) {                                                /* 终点：第一排的第三个格子 */
-            from = (cui_vec2){ area.x + area.w - 40.0f, area.y + 10.0f + AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f };
-            to = (cui_vec2){ area.x + 10.0f + 2 * (AFE_GRID_CELL_W + AFE_GRID_GAP) + AFE_GRID_CELL_W * 0.5f,
-                             area.y + 10.0f + AFE_GRID_CELL_H * 0.5f };
+            from = (cui_vec2){ area.x + area.w - 40.0f, area.y + AFE_VIEW_MARGIN + AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f };
+            to = (cui_vec2){ area.x + AFE_VIEW_MARGIN + 2 * (AFE_GRID_CELL_W + AFE_GRID_GAP) + AFE_GRID_CELL_W * 0.5f,
+                             area.y + AFE_VIEW_MARGIN + AFE_GRID_CELL_H * 0.5f };
         }
         if (scroll) {                                              /* 大目录：从左边的留白按下去，拖到文件区域下面，列表自己往下滚 */
             from = (cui_vec2){ area.x + 3.0f, area.y + area.h - 60.0f };

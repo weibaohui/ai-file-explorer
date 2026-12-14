@@ -8,6 +8,16 @@ void afe_ui_grid(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p);
 
+/* 图标、缩略图、照片视图共用的格子：不画卡片边框，只留空白；
+ * 选中时一层强调色底 + 一圈单线。begin 之后画内容，最后调用 end。 */
+typedef struct {
+    cui_rect rect;
+    bool clicked, selected;
+} afe_view_cell;
+
+afe_view_cell afe_view_cell_begin(cui_ctx *ui, float w, float h, bool selected);
+void afe_view_cell_end(cui_ctx *ui, afe_view_cell cell);
+
 /* 紧跟行按钮或卡片调用，返回菜单绘制前的悬停状态，供提示使用。 */
 bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool clicked);
 

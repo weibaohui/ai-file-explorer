@@ -68,14 +68,8 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
     afe_path_join(path, sizeof path, p->dir.path, name);
 
     cui_push_id_int(ui, view_row);
-    bool clicked = cui_card_begin(ui, &(cui_card_opts){
-        .id = "cell", .hoverable = true, .selected = selected,
-        .width = CUI_PX(image ? photo_aspect(p, view_row) * h : h * 0.8f),
-        .height = CUI_PX(h),
-        /* card 把 pad 的 0 当作"用默认的 24"：照片要贴边，给个极小值才是真的零 */
-        .pad = 0, .pad_x = 0.001f, .pad_y = 0.001f, .gap = 0.001f,
-        .align = CUI_ALIGN_CENTER,
-    });
+    float cw = image ? photo_aspect(p, view_row) * h : h * 0.8f;
+    afe_view_cell cell = afe_view_cell_begin(ui, cw, h, selected);
     int tw = 0, th = 0;
     cui_canvas_result img = {0};
     cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;
@@ -88,13 +82,13 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
         if (dim) tint = cui_alpha(tint, 0.45f);
         cui_icon(ui, afe_entry_icon(e), 36, tint);
     }
-    cui_card_end(ui);
+    afe_view_cell_end(ui, cell);
 
     if (a->test.enabled && a->test.photo.w == 0) a->test.photo = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
-    /* 解出贴图的格子，整块都是 canvas（交互控件，压在卡片上面）：点在照片上的那一下是它收的，
-     * 卡片收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
-    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked || img.clicked);
+    /* 解出贴图的格子，整块都是 canvas（交互控件，压在格子上面）：点在照片上的那一下是它收的，
+     * 格子收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
+    bool hovered = afe_ui_item_input(ui, a, p, view_row, cell.clicked || img.clicked);
     if (hovered) {
         char tip[AFE_NAME_MAX + 64];
         snprintf(tip, sizeof tip, "%s · %s", name, afe_kind_label((afe_kind)e->kind));
@@ -117,7 +111,7 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
 
     /* 分区一遍：行数、内容总高、光标那一行的位置 */
     cui_rect area = cui_get_rect(ui, cui_make_id(ui, "filearea"));
-    float inner_w = (area.w > 0 ? area.w : 800.0f) - AFE_PHOTO_GAP * 2.0f;
+    float inner_w = (area.w > 0 ? area.w : 800.0f) - AFE_VIEW_MARGIN * 2.0f;
     if (inner_w < 60.0f) inner_w = 60.0f;
     p->grid_cols = 1;                           /* 框选的首末换算直接用条目序号 */
 
@@ -137,16 +131,16 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     p->photo_content_h = content_h;
 
     if (p->scroll_to_cursor && cursor_y >= 0) {
-        float view_h = area.h > 0 ? area.h - AFE_PHOTO_GAP * 2.0f : 600.0f;
-        if (cursor_y < p->vis_y || p->vis_y <= 0) cui_scroll_to(ui, "photorows", cursor_y - AFE_PHOTO_GAP);
+        float view_h = area.h > 0 ? area.h - AFE_VIEW_MARGIN * 2.0f : 600.0f;
+        if (cursor_y < p->vis_y || p->vis_y <= 0) cui_scroll_to(ui, "photorows", cursor_y - AFE_VIEW_MARGIN);
         else if (cursor_y + slot > p->vis_y + view_h) cui_scroll_to(ui, "photorows", cursor_y + slot - view_h);
         p->scroll_to_cursor = false;
     }
 
     afe_ui_file_area_begin(ui, a);
-    /* 外面只垫一圈和缝隙同宽的留空（cui_virtual_list 自己就是滚动容器：再包一层 cui_scroll
+    /* 外面垫一圈和访达画廊视图同宽的外边距（cui_virtual_list 自己就是滚动容器：再包一层 cui_scroll
      * 会嵌套两层滚动还共用同一个 id，滚轮就被外层吃掉了） */
-    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = AFE_PHOTO_GAP) {
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = AFE_VIEW_MARGIN) {
         int first, last;
         cui_virtual_list(ui, "photorows", rows, slot, CUI_FILL, &first, &last) {
             /* 从头顺着分行走到可见的那几行（分区确定，行号对得上） */

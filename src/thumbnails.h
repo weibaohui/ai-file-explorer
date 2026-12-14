@@ -9,8 +9,8 @@
 #define AFE_PHOTO_MIN      96.0f    /* 目标行高最小多大（pt） */
 #define AFE_PHOTO_MAX      400.0f
 #define AFE_PHOTO_DEFAULT  180.0f
-#define AFE_PHOTO_SLOT_PAD 4.0f     /* 行槽 = 目标行高 + 这条缝：纵缝和横缝一样宽，四周留空同值 */
-#define AFE_PHOTO_GAP      4.0f     /* 照片之间留的缝（分行时算进行高里） */
+#define AFE_PHOTO_SLOT_PAD 8.0f     /* 行槽 = 目标行高 + 这条缝：纵缝和横缝一样宽，四周留空同值 */
+#define AFE_PHOTO_GAP      8.0f     /* 照片之间留的缝（分行时算进行高里），对齐访达画廊缩略图间距 */
 
 /* 缩略图（thumbnails.c、view_thumb.c）：图片和 PDF 的第一页解码成贴图，格子大小可调 */
 #define AFE_THUMB_MIN     64.0f     /* 格子最小多大（边长，pt） */
