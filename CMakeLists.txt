@@ -67,6 +67,7 @@ set(AFE_SOURCES
   tests/scenarios/selection.c
   tests/scenarios/media.c
   tests/scenarios/appearance.c
+  tests/scenarios/usage.c
   src/state.c
   src/input.c
   src/browser/selection.c
@@ -96,6 +97,8 @@ set(AFE_SOURCES
   src/terminal.c
   src/openwith.c
   src/props.c
+  src/usage.c
+  src/ui_usage.c
   src/res.c
   src/session.c
   src/folder_views.c
@@ -187,6 +190,7 @@ target_compile_options(FileExplorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 # native_mac.m 查/设「打开文件夹」的默认处理人用 UTType（UniformTypeIdentifiers，macOS 11 起自带）
 if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
+  target_link_libraries(FileExplorer PRIVATE "-framework IOKit")
   target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
   # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
   # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），

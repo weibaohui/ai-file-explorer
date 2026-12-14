@@ -117,6 +117,8 @@ run() {
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
     AFE_SKILLS_DIR=$SANDBOX/skills \
+    AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
+    AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
@@ -126,6 +128,7 @@ tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标�
 ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
+usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "$3"; }   # 空间分析那几行
 one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
 # 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
 # 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
@@ -596,10 +599,79 @@ check "$(setting "$out" tasks_restart)" "1|1" "已结束的读目录任务能重
 check "$(setting "$out" tasks_caps | grep -o 'LOAD:[^;]*')" "LOAD:list,stop,restart" "读目录：能停止、能重跑，不给暂停"
 check "$(setting "$out" tasks_caps | grep -o 'AI:[^;]*')" "AI:list,stop" "AI 请求：只给停止，不给暂停和重跑"
 check "$(setting "$out" tasks_caps | grep -o 'SCAN:[^;]*')" "SCAN:list,stop" "只读扫描：只给停止"
+check "$(setting "$out" tasks_caps | grep -o 'USAGE:[^;]*')" "USAGE:list,pause,stop" "空间分析：能暂停、能停止"
 hist_n=$(echo "$out" | grep -c '^HIST ')
 [ "$hist_n" -ge 4 ] && ok "历史里留了 $hist_n 条：三个探针任务 + 重跑的目录读取" || bad "历史里只有 $hist_n 条，至少该有 4 条"
 echo "    $SHOTS/tasks.png"
-
+echo "闲时磁盘占用：后台按目录记索引，没变过的目录靠 mtime 整棵跳过；面板按大小排前排"
+# 夹具：整盘范围指到这个沙盒根（AFE_USAGE_ROOT），窗口设成「现在」，电源和用户活动门限由
+# AFE_USAGE_POWER=1、AFE_USAGE_IDLE_SEC=0 定住。第一遍建立索引，第二遍应当一次 opendir 都不做。
+USAGE_ROOT=$SANDBOX/usage-root
+rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx" "$SANDBOX/usage.txt"
+mkdir -p "$USAGE_ROOT/dirA" "$USAGE_ROOT/dirB"
+head -c 100000 /dev/zero > "$USAGE_ROOT/big.bin"
+head -c 50000  /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+printf 'abc'   > "$USAGE_ROOT/small.txt"
+printf 'hello' > "$USAGE_ROOT/dirA/b.txt"
+head -c 20000  /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+usage_bytes() { find "$1" -type f -exec stat -f %z {} + 2>/dev/null | awk '{s+=$1} END{print s+0}'; }
+usage_disk()  { find "$1" -type f -exec stat -f %b {} + 2>/dev/null | awk '{s+=$1*512} END{print s+0}'; }
+want_bytes=$(usage_bytes "$USAGE_ROOT")
+want_disk=$(usage_disk "$USAGE_ROOT")
+baseline() {
+    local saved=$ONLY
+    ONLY=
+    run usage "$USAGE_ROOT" 200
+    ONLY=$saved
+}
+usage_baseline_on() {
+    local scen
+    for scen in usage usage_baseline usageinc usagedelta usagepanel usagemanual; do
+        only_on "$scen" && return 0
+    done
+    return 1
+}
+if usage_baseline_on; then
+    out=$(baseline)
+    rm -f "$SKIPF"
+    check "$(setting "$out" usage_scans)" "1" "第一遍：后台扫完了一次"
+    check "$(usagef "$out" scan 4)" "1" "这一遍走完了（不是窗口结束/用户操作打断的）"
+    check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" \
+          "1|$want_bytes|$want_disk" "meta 记下了覆盖范围：$want_bytes 字节、磁盘占用 $want_disk"
+    open1=$(usagef "$out" scan 1)
+    open1=${open1:-0}
+    [ "$open1" -gt 0 ] && ok "第一遍 opendir 了 $open1 个目录" || bad "第一遍一次 opendir 都没做"
+fi
+out=$(run usage_baseline "$USAGE_ROOT" 200)
+out=$(run usageinc "$USAGE_ROOT" 160)
+check "$(setting "$out" usage_scans)|$(usagef "$out" scan 1)|$(usagef "$out" scan 2)" "1|0|1" \
+      "第二遍什么都没变：一次 opendir 都不做，整棵子树直接命中"
+check "$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" "$want_bytes|$want_disk" "跳过以后总量还是原来的"
+printf 'new' > "$USAGE_ROOT/new.txt"
+want_bytes2=$(usage_bytes "$USAGE_ROOT")
+want_disk2=$(usage_disk "$USAGE_ROOT")
+out=$(run usagedelta "$USAGE_ROOT" 180)
+check "$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" "$want_bytes2|$want_disk2" \
+      "根目录 mtime 变了：只重扫根，总量跟着新文件长大"
+check "$(usagef "$out" scan 1)|$(usagef "$out" scan 2)" "1|2" "根进去了，两个没变的子文件夹照样跳过"
+out=$(run usagepanel "$USAGE_ROOT" 220)
+check "$(usagef "$out" panel 1)|$(usagef "$out" panel 3)|$(usagef "$out" panel 4)" "1|2|5" \
+      "空间分析面板：默认直接看整盘的下一层，五项目录/文件都列出来了"
+check "$(usagef "$out" top 1)" "big.bin" "排在第一的是最大的那个文件"
+check "$(usagef "$out" meta_view 5)" "0" "数据是新鲜的，面板不报过期"
+printf '%s/dirA\t重点A\n' "$USAGE_ROOT" > "$SANDBOX/usage.txt"
+out=$(run usagepanel "$USAGE_ROOT" 220)
+check "$(usagef "$out" panel 2)|$(usagef "$out" panel 4)" "0|2" "有重点对象时默认停在监控对象这一层：一个对象加整盘"
+rm -f "$SANDBOX/settings.conf"
+printf 'usage.enabled=1\nusage.window=23:59-23:58\n' > "$SANDBOX/settings.conf"
+out=$(run usagemanual "$USAGE_ROOT" 160)
+check "$(usagef "$out" manual_cancel 1)|$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|1|1" \
+      "手动重新分析不会被刚发生的点击或窗口外状态取消，能自己走完"
+out=$(run settab7 "$USAGE_ROOT" 240)
+check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
+rm -f "$SANDBOX/usage.txt"
+echo "    $SHOTS/usage.png"
+rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src
 out=$(run drag "$SRC")                             # 把第一行的 sub 文件夹拖到侧栏上
@@ -831,8 +903,12 @@ lsnames() { ls -A "$1" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }   # 一个�
 # 同 run，只是家目录换成上面那个假的，三个文件不给环境变量（给的是空的）：程序就按默认的位置去找。
 # 不指定文件夹启动，为的是看上次的标签页恢复得对不对
 datarun() {
-    HOME=$FAKEHOME AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
-    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= CUI_SCREENSHOT_FRAMES=${2:-90} \
+    if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+    rm -f "$SKIPF"
+    HOME=$FAKEHOME AFE_MIGRATION_SELFTEST=1 AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
+    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf \
+    AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx AFE_USAGE_ROOT=$SANDBOX/usage-root \
+    CUI_SCREENSHOT_FRAMES=${2:-90} \
     "$APP" --hidden --shot "$SHOTS/${3:-$1}.png" 2>/dev/null | sed -n '/^VIEW/,$p'
 }
 echo "  上一版的位置 ~/.ai-file-explorer/：整个目录搬过来（一个文件都不落）"

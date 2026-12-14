@@ -50,6 +50,7 @@ typedef struct {
     afe_job *goto_job;
     bool goto_open;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
     bool props;                  /* 「属性」面板（ui_props.c）*/
+    bool usage;                  /* 「空间分析」面板（ui_usage.c）*/
     char goto_text[AFE_PATH_MAX];    /* 里面正在输入的路径 */
     char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
     char text[AFE_NAME_MAX];

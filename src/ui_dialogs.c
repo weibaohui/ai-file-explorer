@@ -213,6 +213,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dialogs.about)      dialog_about(ui, a);
     if (a->dialogs.props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
     if (a->tasks.open)          afe_ui_tasks_dialog(ui, a);    /* ui_tasks.c */
+    if (a->dialogs.usage)      afe_ui_usage_dialog(ui, a);    /* ui_usage.c */
     afe_ui_bookmarks(ui, a);            /* 「收藏夹」管理窗口（ui_bookmarks.c；没开就什么都不画）*/
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */
     afe_props_frame(ui, a);               /* 属性面板已经关了的话，它的后台任务这一帧就收掉 */

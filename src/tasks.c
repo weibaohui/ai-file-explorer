@@ -33,11 +33,13 @@ const char *afe_task_kind_name(afe_job_kind kind) {
     case AFE_JOB_INDEX: return "INDEX";
     case AFE_JOB_DUPE: return "DUPE";
     case AFE_JOB_SCAN: return "SCAN";
+    case AFE_JOB_USAGE: return "USAGE";
     }
     return "?";
 }
 
 const char *afe_task_queue_label(afe_job_kind kind) {
+    if (kind == AFE_JOB_USAGE) return "空间分析";
     return kind_is_nav(kind) ? "导航" : kind_is_ai(kind) ? "AI" : "磁盘";
 }
 
@@ -45,7 +47,7 @@ bool afe_tasks_listed(afe_job_kind kind) {
     switch (kind) {
     case AFE_JOB_LOAD: case AFE_JOB_TRANSFER: case AFE_JOB_DELETE: case AFE_JOB_PROPS:
     case AFE_JOB_AI: case AFE_JOB_PREFLIGHT: case AFE_JOB_INDEX: case AFE_JOB_DUPE:
-    case AFE_JOB_SCAN:
+    case AFE_JOB_SCAN: case AFE_JOB_USAGE:
         return true;
     default:
         return false;                 /* 启动终端、快速预览、缩略图解码这类一闪而过的不进列表 */
@@ -54,7 +56,7 @@ bool afe_tasks_listed(afe_job_kind kind) {
 
 bool afe_tasks_can_pause(afe_job_kind kind) {
     switch (kind) {
-    case AFE_JOB_PROPS: case AFE_JOB_DUPE:
+    case AFE_JOB_PROPS: case AFE_JOB_DUPE: case AFE_JOB_USAGE:
     case AFE_JOB_PREFLIGHT: case AFE_JOB_TRANSFER: case AFE_JOB_DELETE:
         return true;
     default:
@@ -230,5 +232,5 @@ void afe_tasks_dump(const afe_app *a) {
     }
     printf("SET tasks_caps=LOAD:list,stop,restart;INDEX:list,stop,restart;PROPS:list,pause,stop,restart;"
            "DUPE:list,pause,stop,restart;AI:list,stop;PREFLIGHT:list,pause,stop;TRANSFER:list,pause,stop;"
-           "DELETE:list,pause,stop;SCAN:list,stop\n");
+           "DELETE:list,pause,stop;SCAN:list,stop;USAGE:list,pause,stop\n");
 }

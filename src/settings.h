@@ -54,7 +54,8 @@ typedef enum {
     AFE_SET_TAB_OPENWITH,             /* 打开方式 */
     AFE_SET_TAB_SIDEBAR,              /* 侧栏的个人收藏 */
     AFE_SET_TAB_AI,                   /* AI 接口（不带 AI 的构建没有这一栏）*/
-    AFE_SET_TAB_AI_MENUS              /* AI 菜单：技能包（不带 AI 的构建没有这一栏）*/
+    AFE_SET_TAB_AI_MENUS,             /* AI 菜单：技能包（不带 AI 的构建没有这一栏）*/
+    AFE_SET_TAB_USAGE                 /* 空间分析：闲时磁盘占用 */
 } afe_settings_tab;
 void afe_settings_open_tab(afe_app *a, afe_settings_tab tab);
 

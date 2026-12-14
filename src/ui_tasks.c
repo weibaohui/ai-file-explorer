@@ -19,6 +19,7 @@ typedef struct { const afe_job *j; int rank; } task_row;
 static int group_of(afe_job_kind kind) {
     if (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) return 0;
     if (kind == AFE_JOB_AI) return 1;
+    if (kind == AFE_JOB_USAGE) return 3;
     return 2;
 }
 
@@ -71,6 +72,7 @@ static const char *kind_icon(afe_job_kind kind) {
     case AFE_JOB_AI: return CUI_ICON_SPARKLES;
     case AFE_JOB_PREFLIGHT: return CUI_ICON_CIRCLE_ALERT;
     case AFE_JOB_SCAN: return CUI_ICON_ACTIVITY;
+    case AFE_JOB_USAGE: return CUI_ICON_LAYOUT_DASHBOARD;
     default: return CUI_ICON_ACTIVITY;
     }
 }
@@ -251,7 +253,7 @@ void afe_ui_tasks_dialog(cui_ctx *ui, afe_app *a) {
             cui_column(ui, .width = CUI_FILL, .gap = 10) {
                 summary_row(ui, rows, n);
                 if (n == 0) cui_text(ui, "现在没有后台任务", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
-                for (int g = 0; g < 3; g++) {
+                for (int g = 0; g < 4; g++) {
                     bool any = false;
                     for (int i = 0; i < n; i++) if (group_of(rows[i].j->kind) == g) { any = true; break; }
                     if (!any) continue;

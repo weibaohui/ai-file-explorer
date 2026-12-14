@@ -36,6 +36,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_places_rebuild(a);
     afe_folder_views_load(a);
     afe_bookmarks_load(a);           /* 上次拖到侧栏里的文件夹 */
+    afe_usage_init(a);               /* 闲时占用索引：监控对象和默认根的 meta */
 
     /* 上次开着的标签页原样恢复。启动时指定了要打开哪个文件夹的话，再在后面给它开一个
      * （和访达一样：原来开着的都留着，不然从终端打开一次，上次的标签页就被冲掉了）*/
@@ -60,6 +61,7 @@ void afe_app_free(afe_app *a) {
     afe_props_release(a);            /* 属性面板的后台任务 */
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
+    afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -491,6 +493,7 @@ void afe_note(afe_app *a, const char *msg, cui_tone tone) {
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     const double start = afe_diagnostics() ? afe_now_ms() : 0;
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
+    afe_usage_tick(ui, a);                       /* 夜间窗口、电源、用户活动门限和续跑 */
     afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
