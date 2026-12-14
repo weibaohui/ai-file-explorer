@@ -30,3 +30,13 @@ bool afe_native_eject_volume(const char *path, char *err, size_t errcap) {
     if (err && errcap) snprintf(err, errcap, "这个平台还不支持推出卷");
     return false;
 }
+
+/* 系统级的窗口调出和「打开文件夹」默认处理人：别的平台没有这件事（没有 LaunchServices，
+ * 也没有系统发来的打开事件），明说做不了，不装作成功 */
+void afe_native_show_window(void) {}
+void afe_native_register_open_events(void) {}
+bool afe_native_default_folder_app(void) { return false; }
+bool afe_native_set_default_folder_app(bool ours) {
+    (void)ours;
+    return false;
+}

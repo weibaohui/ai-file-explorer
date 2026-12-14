@@ -5,6 +5,27 @@
 	<!-- pack.sh 把 __VERSION__ 换成构建版本（tag 构建用 tag 号，其余用 CMakeLists 里的版本） -->
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
+	<!-- 能打开的文档类型：文件夹本身（public.folder）和当文档用的文件夹（public.directory）。
+	     设了「打开文件夹的默认应用」（设置里的开关）之后，open 命令、别的应用的「打开文件夹」
+	     这类走 LaunchServices 的入口才认得出本程序、把路径发过来（原生层用 odoc Apple Event
+	     接住开标签页，见 native_mac.m）。访达窗口里双击文件夹是访达自己的行为，不走这里，
+	     macOS 也改不了那个 -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>Folder</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Default</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.folder</string>
+				<string>public.directory</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>FileExplorer</string>
 	<key>CFBundleIconFile</key>

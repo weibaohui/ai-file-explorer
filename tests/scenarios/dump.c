@@ -87,6 +87,15 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
+    /* 「打开文件夹」的默认处理人（defapp、sysopen 场景）：现在系统把它交给谁（自测那头按记账
+     * 回答，不真的查每台机器不一样的 LaunchServices）、设默认 / 恢复被调了几次和最后一次要设成谁、
+     * 系统发来路径开标签被调了几次和最近一次的路径表（| 隔开）、调出主窗口被要了几次（自测里
+     * 不真的显示）。dbg_defappbtn 是设置框里那个按钮上一帧的矩形 */
+    printf("SET defapp=%s\n", afe_native_default_folder_app() ? "ours" : "finder");
+    printf("SET defset=%d %s\n", a->test.defapp_calls, a->test.defapp_last[0] ? a->test.defapp_last : "-");
+    printf("SET sysopen=%d %s\n", a->test.sysopen_calls, a->test.sysopen_last[0] ? a->test.sysopen_last : "-");
+    printf("SET showreq=%d\n", a->test.show_calls);
+    if (a->test.set_defaultbtn.w > 0) print_rect("dbg_defappbtn", a->test.set_defaultbtn);
     printf("SET pane_loading=%d\n", p->loading);
     printf("SET watch=%ld\n", afe_watch_reload_count());   /* 文件监听（别的程序动文件夹）触发过几次重扫 */
     if (a->test.resident.w > 0) print_rect("dbg_resident", a->test.resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
