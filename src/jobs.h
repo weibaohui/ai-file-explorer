@@ -11,8 +11,8 @@ struct cui_ctx;
 typedef void (*afe_job_work)(afe_job *j);   /* 在工作线程里跑：只碰磁盘和 j 上的计数，不碰界面状态 */
 typedef void (*afe_job_done)(afe_job *j);   /* 界面线程接收或释放 user，返回后由 jobs.c 释放 j */
 
-typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT, AFE_JOB_INDEX, AFE_JOB_DUPE } afe_job_kind;
-/* LAUNCH、QUICKLOOK、PROPS、AI、INDEX、DUPE：状态栏不画（一闪而过，或者进度画在别处）*/
+typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK, AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT, AFE_JOB_INDEX, AFE_JOB_DUPE, AFE_JOB_USAGE } afe_job_kind;
+/* LAUNCH、QUICKLOOK、PROPS、AI、INDEX、DUPE、USAGE：状态栏不画（一闪而过，或者进度画在别处）*/
 
 struct afe_job {
     afe_job_kind kind;                     /* AFE_JOB_*：状态栏据此决定画读取提示还是进度条 */
