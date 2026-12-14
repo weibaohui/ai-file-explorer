@@ -81,6 +81,7 @@ set(AFE_SOURCES
   src/ui_entry.c
   src/views/file_area.c
   src/views/view_list.c
+  src/views/view_style.c
   src/views/view_grid.c
   src/views/view_thumb.c
   src/views/view_photos.c
