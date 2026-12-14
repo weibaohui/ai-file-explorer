@@ -69,7 +69,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 
     cui_push_id_int(ui, view_row);
     float cw = image ? photo_aspect(p, view_row) * h : h * 0.8f;
-    afe_view_cell cell = afe_view_cell_begin(ui, cw, h, selected);
+    afe_view_cell cell = afe_view_cell_begin(ui, cw, h, selected, true);
     int tw = 0, th = 0;
     cui_canvas_result img = {0};
     cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;

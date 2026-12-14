@@ -26,7 +26,7 @@ static void grid_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     bool cut = afe_clip_cut_item(a, p, name);
 
     cui_push_id_int(ui, view_row);
-    afe_view_cell cell = afe_view_cell_begin(ui, AFE_GRID_CELL_W, AFE_GRID_CELL_H, selected);
+    afe_view_cell cell = afe_view_cell_begin(ui, AFE_GRID_CELL_W, AFE_GRID_CELL_H, selected, false);
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         cui_color tint = afe_entry_color(ui, e);

@@ -33,7 +33,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     afe_path_join(path, sizeof path, p->dir.path, name);
 
     cui_push_id_int(ui, view_row);
-    afe_view_cell cell = afe_view_cell_begin(ui, cw, ch, selected);
+    afe_view_cell cell = afe_view_cell_begin(ui, cw, ch, selected, false);
     cui_canvas_result img = {0};
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {

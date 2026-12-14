@@ -9,7 +9,7 @@
  */
 #include "internal.h"
 
-afe_view_cell afe_view_cell_begin(cui_ctx *ui, float w, float h, bool selected) {
+afe_view_cell afe_view_cell_begin(cui_ctx *ui, float w, float h, bool selected, bool outline) {
     cui_color bg = CUI_TRANSPARENT;
     if (selected) bg = cui_alpha(cui_color_of(ui, CUI_COLOR_ACCENT), 0.16f);
 
@@ -20,17 +20,14 @@ afe_view_cell afe_view_cell_begin(cui_ctx *ui, float w, float h, bool selected) 
         .radius = 6, .bg = bg,
     });
     cui_canvas_result hit = cui_canvas(ui, "hit", CUI_FILL, CUI_FILL, NULL, NULL, 0);
-    return (afe_view_cell){ .rect = hit.rect, .clicked = hit.clicked, .selected = selected };
+    return (afe_view_cell){ .clicked = hit.clicked, .selected = selected, .outline = outline };
 }
 
 void afe_view_cell_end(cui_ctx *ui, afe_view_cell cell) {
-    /* 选中的项目在内容上面再描一圈单线。照片铺满格子时底下的选中底色看不见，
-     * 这圈线就是它的选中提示（和访达画廊视图里选中的缩略图一样） */
-    if (cell.selected && cell.rect.w > 1 && cell.rect.h > 1) {
-        cui_rect r = { cell.rect.x + 0.75f, cell.rect.y + 0.75f,
-                       cell.rect.w - 1.5f, cell.rect.h - 1.5f };
-        cui_draw_rect_border(ui, r, CUI_CORNERS(6), CUI_TRANSPARENT,
-                             cui_color_of(ui, CUI_COLOR_ACCENT), 1.5f);
-    }
+    /* 照片铺满格子时底下的选中底色看不见，最后在内容上面盖一圈单线；
+     * 图标和缩略图视图只留底色（和访达图标视图的选中效果一样） */
+    if (cell.selected && cell.outline)
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .radius = 6,
+                .border = 1.5f, .border_color = CUI_COLOR_ACCENT) {}
     cui_box_end(ui);
 }
