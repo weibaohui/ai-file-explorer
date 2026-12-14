@@ -609,15 +609,24 @@ baseline() {
     run usage "$USAGE_ROOT" 200
     ONLY=$saved
 }
-out=$(baseline)
-rm -f "$SKIPF"
-check "$(setting "$out" usage_scans)" "1" "第一遍：后台扫完了一次"
-check "$(usagef "$out" scan 4)" "1" "这一遍走完了（不是窗口结束/用户操作打断的）"
-check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" \
-      "1|$want_bytes|$want_disk" "meta 记下了覆盖范围：$want_bytes 字节、磁盘占用 $want_disk"
-open1=$(usagef "$out" scan 1)
-open1=${open1:-0}
-[ "$open1" -gt 0 ] && ok "第一遍 opendir 了 $open1 个目录" || bad "第一遍一次 opendir 都没做"
+usage_baseline_on() {
+    local scen
+    for scen in usage usage_baseline usageinc usagedelta usagepanel usagemanual; do
+        only_on "$scen" && return 0
+    done
+    return 1
+}
+if usage_baseline_on; then
+    out=$(baseline)
+    rm -f "$SKIPF"
+    check "$(setting "$out" usage_scans)" "1" "第一遍：后台扫完了一次"
+    check "$(usagef "$out" scan 4)" "1" "这一遍走完了（不是窗口结束/用户操作打断的）"
+    check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" \
+          "1|$want_bytes|$want_disk" "meta 记下了覆盖范围：$want_bytes 字节、磁盘占用 $want_disk"
+    open1=$(usagef "$out" scan 1)
+    open1=${open1:-0}
+    [ "$open1" -gt 0 ] && ok "第一遍 opendir 了 $open1 个目录" || bad "第一遍一次 opendir 都没做"
+fi
 out=$(run usage_baseline "$USAGE_ROOT" 200)
 out=$(run usageinc "$USAGE_ROOT" 160)
 check "$(setting "$out" usage_scans)|$(usagef "$out" scan 1)|$(usagef "$out" scan 2)" "1|0|1" \

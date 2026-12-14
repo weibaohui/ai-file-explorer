@@ -1121,7 +1121,7 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     r->db_owned = false;
     a->usage.want_view = false;
     a->usage.view_state = 1;
-    usage_apply_request(a, level, path);
+    usage_apply_request(a, level, r->path);
     if (!usage_submit(a, r, "正在读取占用索引")) {
         a->usage.view_state = 3;
     }
