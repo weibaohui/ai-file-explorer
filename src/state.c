@@ -15,6 +15,7 @@
 
 void afe_app_init(afe_app *a, const char *start_path) {
     memset(a, 0, sizeof *a);
+    afe_tasks_init(a);                /* 任务历史：jobs.c 释放任务前把结果抄进来 */
     char start[AFE_PATH_MAX];
     afe_path_normalize(start_path && *start_path ? start_path : getenv("HOME"), start, sizeof start);
 
@@ -46,6 +47,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 }
 
 void afe_app_free(afe_app *a) {
+    afe_jobs_cancel_all(a);          /* 暂停中的工作线程也醒来收手，退出不会被它卡住 */
     afe_job_detach(&a->dialogs.goto_job);
     afe_job_detach(&a->sidebar.scan_job);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
@@ -317,7 +319,7 @@ void afe_goto_submit(afe_app *a) {
     }
     if (r) {
         r->a = a;
-        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_LOAD, goto_work, goto_done, r, "正在检查路径");
+        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_SCAN, goto_work, goto_done, r, "正在检查路径");
     }
     if (!a->dialogs.goto_job) {
         free(r);

@@ -123,7 +123,8 @@ static void check_work(afe_job *j) {
         snprintf(t->error, sizeof t->error, "内存不足，无法检查同名项目");
         return;
     }
-    for (int i = 0; i < t->count && !afe_job_cancelled(j); i++) {
+    for (int i = 0; i < t->count; i++) {
+        if (!afe_job_pause_point(j)) break;
         char dst[AFE_PATH_MAX];
         struct stat st;
         afe_path_join(dst, sizeof dst, t->dst_dir, t->names[i]);
@@ -160,14 +161,14 @@ static void transfer_work(afe_job *j) {
     uint64_t bytes = 0;
     int items = 0;
     for (int i = 0; i < t->count; i++) {
-        if (afe_job_cancelled(j)) break;
+        if (!afe_job_pause_point(j)) break;
         afe_path_join(src, sizeof src, t->src_dir, t->names[i]);
         afe_op_measure(src, j, &bytes, &items);
     }
     afe_job_set_total(j, t->move && !cross ? 0 : bytes, cross ? items * 2 : items);
 
     for (int i = 0; i < t->count; i++) {
-        if (afe_job_cancelled(j)) break;
+        if (!afe_job_pause_point(j)) break;
         afe_path_join(src, sizeof src, t->src_dir, t->names[i]);
         snprintf(name, sizeof name, "%s", t->names[i]);
         afe_path_join(dst, sizeof dst, t->dst_dir, name);
@@ -234,6 +235,7 @@ static void transfer_done(afe_job *j) {
         snprintf(msg, sizeof msg, "已%s %d 项%s", t->move ? "移动" : "拷贝", t->ok, skipped);
     }
     afe_note(a, msg, t->failed ? CUI_TONE_DANGER : afe_job_cancelled(j) ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
+    if (t->failed) afe_job_fail(j);
 
     transfer_free(t);
 }
@@ -248,6 +250,9 @@ static void transfer_launch(afe_app *a, afe_transfer *t) {
         afe_note(a, "无法启动传输，请稍后重试", CUI_TONE_DANGER);
         return;
     }
+    char detail[192];
+    snprintf(detail, sizeof detail, "%s：%s", t->move ? "移动到" : "拷贝到", t->dst_dir);
+    afe_job_set_detail(job, detail);
     if (t->move && t->clip_revision == a->transfers.clip_revision) afe_clip_clear(a);
 }
 
@@ -298,6 +303,9 @@ void afe_paste(afe_app *a) {
         afe_note(a, "无法检查同名项目，请稍后重试", CUI_TONE_DANGER);
         return;
     }
+    char detail[192];
+    snprintf(detail, sizeof detail, "检查同名：%s", t->dst_dir);
+    afe_job_set_detail(job, detail);
 }
 
 void afe_paste_resolve(afe_app *a, afe_conflict_policy policy) {

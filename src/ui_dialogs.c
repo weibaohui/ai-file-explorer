@@ -163,6 +163,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, "F2", "重命名");
                 shortcut_row(ui, K_CMD "⌫ / " K_OPT K_CMD "⌫", "移到废纸篓 / 彻底删除");
                 shortcut_row(ui, K_CMD "I", "显示或隐藏内存占用");
+                shortcut_row(ui, K_OPT K_CMD "T", "任务管理器：查看、暂停或停止后台任务");
                 shortcut_row(ui, K_CMD ",", "设置（比如用哪个终端）");
             }
         }
@@ -211,6 +212,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dialogs.shortcuts)  dialog_shortcuts(ui, a);
     if (a->dialogs.about)      dialog_about(ui, a);
     if (a->dialogs.props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
+    if (a->tasks.open)          afe_ui_tasks_dialog(ui, a);    /* ui_tasks.c */
     if (a->dialogs.usage)      afe_ui_usage_dialog(ui, a);    /* ui_usage.c */
     afe_ui_bookmarks(ui, a);            /* 「收藏夹」管理窗口（ui_bookmarks.c；没开就什么都不画）*/
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */

@@ -13,6 +13,7 @@ static selftest_scenario *const scenarios[] = {
     selftest_interaction,
     selftest_openwith,
     selftest_properties,
+    selftest_tasks,
     selftest_watch,
     selftest_selection,
     selftest_media,

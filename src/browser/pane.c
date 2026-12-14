@@ -147,6 +147,9 @@ static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list 
         afe_names_free(&r->select);
         free(r);
         afe_note(a, "无法启动目录读取任务", CUI_TONE_DANGER);
+    } else {
+        afe_job_set_detail(p->load_job, path);
+        afe_job_set_target(p->load_job, p->uid, path);
     }
 }
 
@@ -186,6 +189,7 @@ static void photo_dims_alloc(afe_pane *p) {
     p->photo_w = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_w) : NULL;
     p->photo_h = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_h) : NULL;
     p->photo_scan = 0;
+    p->photo_stopped = false;
     p->photo_dims_n = p->dir.count;
 }
 

@@ -132,8 +132,12 @@ static void places_work(afe_job *j) {
 static void places_done(afe_job *j) {
     places_request *r = j->user;
     afe_app *a = r->app;
-    if (a->sidebar.scan_job == j) {
+    bool mine = a->sidebar.scan_job == j;
+    if (mine) {
         a->sidebar.scan_job = NULL;
+    }
+    /* 用户在任务管理器里停止的扫描不覆盖已有侧栏；原来的 detach 路径会先清槽位，不会走到这里。*/
+    if (mine && !afe_job_cancelled(j)) {
         a->sidebar.favorite_exists = r->exists;
         int at = 0, n = 0;
         for (int i = 0; i < afe_favorite_count; i++) {
@@ -152,7 +156,7 @@ void afe_places_rebuild(afe_app *a) {
     places_request *r = calloc(1, sizeof *r);
     if (r) {
         r->app = a;
-        a->sidebar.scan_job = afe_job_run(a, AFE_JOB_LAUNCH, places_work, places_done, r, "读取侧栏位置");
+        a->sidebar.scan_job = afe_job_run(a, AFE_JOB_SCAN, places_work, places_done, r, "读取侧栏位置");
     }
     if (!a->sidebar.scan_job) { free(r); afe_note(a, "无法读取侧栏位置", CUI_TONE_WARNING); }
 }

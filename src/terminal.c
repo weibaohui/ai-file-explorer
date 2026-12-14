@@ -87,13 +87,15 @@ typedef struct afe_term_scan { afe_app *a; unsigned found; } afe_term_scan;
 
 static void scan_work(afe_job *j) {
     afe_term_scan *s = j->user;
-    for (int i = 0; i < afe_terminal_count && i < 32; i++)
+    for (int i = 0; i < afe_terminal_count && i < 32; i++) {
+        if (afe_job_cancelled(j)) break;
         if (bundle_installed(afe_terminals[i].bundle)) s->found |= 1u << i;
+    }
 }
 
 static void scan_done(afe_job *j) {
     afe_term_scan *s = j->user;
-    s->a->terminal.found = s->found;
+    if (!afe_job_cancelled(j)) s->a->terminal.found = s->found;
     s->a->terminal.scanning = false;
     free(s);
 }
@@ -104,7 +106,7 @@ void afe_terminal_scan(afe_app *a) {
     if (!s) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     s->a = a;
     a->terminal.scanning = true;
-    if (!afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, s, "检测终端")) { a->terminal.scanning = false; free(s); }
+    if (!afe_job_run(a, AFE_JOB_SCAN, scan_work, scan_done, s, "检测终端")) { a->terminal.scanning = false; free(s); }
 }
 
 /* ------------------------------------------------------------------ */

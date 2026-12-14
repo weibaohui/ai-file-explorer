@@ -142,7 +142,7 @@ perm() {
 selfcpu() { echo "$1" | sed -n 's/^SET self=//p'; }             # 「运行状态」小窗里本程序自己的 CPU 占用：百分数乘了 10（-10 是还没量出来）
 pct()    { echo "$(( $1 / 10 )).$(( ${1#-} % 10 ))"; }                           # 乘了 10 的百分数写成小数
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
-selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP ' | tr '\n' ' '; }
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP \|^TASK \|^HIST ' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
@@ -588,6 +588,21 @@ run propsrun "$BIG" 150 >/dev/null                          # 只为截图：统
 echo "    $SHOTS/propsrun.png"
 make_src                                                    # 把没权限的文件夹、替身清掉，下面从干净的开始
 
+echo "任务管理器：列出后台任务，暂停 / 继续 / 停止 / 重新开始"
+out=$(run tasks "$SRC" 520)                                  # 自己起 3 个任务：暂停、继续、停止、重读目录
+check "$(setting "$out" tasks_rows_start)|$(setting "$out" tasks_dialog)" "3|1" "面板打开，三个后台任务都在列表里"
+check "$(setting "$out" tasks_paused)" "1|1|1" "暂停请求被接受、在检查点停住，停住以后进度不再走"
+check "$(setting "$out" tasks_second_pause)" "0" "同一队列第二个暂停被拒绝"
+check "$(setting "$out" tasks_resumed)" "1" "继续以后从原位置接着跑"
+check "$(setting "$out" tasks_stopped_hist)" "1" "停止的任务进了历史，结果是已停止"
+check "$(setting "$out" tasks_restart)" "1|1" "已结束的读目录任务能重新开始，点完又出现在列表里"
+check "$(setting "$out" tasks_caps | grep -o 'LOAD:[^;]*')" "LOAD:list,stop,restart" "读目录：能停止、能重跑，不给暂停"
+check "$(setting "$out" tasks_caps | grep -o 'AI:[^;]*')" "AI:list,stop" "AI 请求：只给停止，不给暂停和重跑"
+check "$(setting "$out" tasks_caps | grep -o 'SCAN:[^;]*')" "SCAN:list,stop" "只读扫描：只给停止"
+check "$(setting "$out" tasks_caps | grep -o 'USAGE:[^;]*')" "USAGE:list,pause,stop" "空间分析：能暂停、能停止"
+hist_n=$(echo "$out" | grep -c '^HIST ')
+[ "$hist_n" -ge 4 ] && ok "历史里留了 $hist_n 条：三个探针任务 + 重跑的目录读取" || bad "历史里只有 $hist_n 条，至少该有 4 条"
+echo "    $SHOTS/tasks.png"
 echo "闲时磁盘占用：后台按目录记索引，没变过的目录靠 mtime 整棵跳过；面板按大小排前排"
 # 夹具：整盘范围指到这个沙盒根（AFE_USAGE_ROOT），窗口设成「现在」，电源和用户活动门限由
 # AFE_USAGE_POWER=1、AFE_USAGE_IDLE_SEC=0 定住。第一遍建立索引，第二遍应当一次 opendir 都不做。
@@ -657,7 +672,6 @@ check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，�
 rm -f "$SANDBOX/usage.txt"
 echo "    $SHOTS/usage.png"
 rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
-
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src
 out=$(run drag "$SRC")                             # 把第一行的 sub 文件夹拖到侧栏上

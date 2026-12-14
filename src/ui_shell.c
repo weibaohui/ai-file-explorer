@@ -149,6 +149,10 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
             continue;
         }
         if (++shown > 2) continue;                    /* 同时跑很多个时只画前两个 */
+        if (j->kind == AFE_JOB_SCAN) {                /* 只读扫描没有字节进度：只报标题，别套“统计大小” */
+            cui_status_bar_text(ui, j->title, .icon = CUI_ICON_ACTIVITY);
+            continue;
+        }
         uint64_t done_b = 0, total_b = 0;
         int done_i = 0, total_i = 0;
         bool measured = false;
@@ -176,6 +180,14 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (cui_status_bar_item(ui, "取消", .icon = CUI_ICON_X,
                                 .tooltip = "取消这个任务（已经做完的部分会保留）"))
             afe_job_cancel(j);
+    }
+    int active = afe_tasks_active_count(a), paused = afe_tasks_paused_count(a);
+    if (active > 2 || paused > 0) {
+        char label[64];
+        snprintf(label, sizeof label, "%d 个任务", active);
+        if (cui_status_bar_item(ui, label, .icon = CUI_ICON_ACTIVITY,
+                                .tooltip = "打开任务管理器（" K_OPT K_CMD "T）"))
+            afe_tasks_open(a);
     }
 }
 
