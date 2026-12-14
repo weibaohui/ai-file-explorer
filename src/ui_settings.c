@@ -253,16 +253,12 @@ static void sidebar_section(cui_ctx *ui, afe_app *a) {
 }
 
 static void usage_section(cui_ctx *ui, afe_app *a) {
-    cui_label(ui, "空间分析");
     bool enabled = afe_usage_enabled(a);
     if (cui_checkbox(ui, "闲时统计磁盘占用", &enabled)) afe_usage_set_enabled(a, enabled);
-    cui_text(ui, "功能默认关闭。打开以后只在接电源、夜间窗口内、用户闲着的时候在后台慢慢扫；"
-                 "窗口外不动磁盘。重点监控对象在「文件 → 空间分析…」里添加。",
-             .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
 
     cui_box(ui, .height = CUI_PX(6));
     int flags = cui_input(ui, "usage-window", a->settings.usage_window, sizeof a->settings.usage_window,
-                          .label = "夜间窗口（本地时间，支持跨午夜）", .placeholder = "01:30-05:00",
+                          .label = "夜间窗口", .placeholder = "01:30-05:00",
                           .width = CUI_PX(400),
                           .error = a->settings.usage_window_valid ? NULL : "写成 01:30-05:00 这样");
     bool window_ok = afe_usage_window_valid(a->settings.usage_window);
@@ -272,7 +268,7 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
 
     cui_box(ui, .height = CUI_PX(6));
     flags = cui_input(ui, "usage-stale", a->settings.usage_stale, sizeof a->settings.usage_stale,
-                      .label = "超过多少天算过期", .placeholder = "7",
+                      .label = "过期天数", .placeholder = "7",
                       .width = CUI_PX(400),
                       .error = a->settings.usage_days_valid ? NULL : "填 1 到 3650 之间的天数");
     char *end = NULL;
@@ -282,21 +278,6 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
     a->settings.usage_days_valid = days_ok;
     if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && days_ok) afe_usage_set_stale_days(a, (int)days);
 
-    cui_box(ui, .height = CUI_PX(6));
-    char root[AFE_PATH_MAX];
-    afe_usage_root_path(a, root, sizeof root);
-    cui_text(ui, "默认统计范围：整盘（外置卷、网络卷不算；要盯的话在面板里加成重点对象）",
-             .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
-    if (strcmp(root, "/") != 0) {
-        char line[AFE_PATH_MAX + 32];
-        snprintf(line, sizeof line, "自测/覆盖范围：%s", root);
-        cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
-    }
-    if (a->usage.monitor_count > 0) {
-        char line[64];
-        snprintf(line, sizeof line, "重点监控对象：%d 个", a->usage.monitor_count);
-        cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-    }
 }
 
 static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
