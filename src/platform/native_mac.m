@@ -72,6 +72,14 @@ static void hide_resident_window(void) {
     set_menu_bar_visible(false);
 }
 
+/* 身份跟着主窗口走（文件头的注释）：窗口开着（或最小化挂在程序坞里）就是普通应用，收起来
+ * 才算 accessory。开/收窗口的每条路各自调 set_menu_bar_visible；AppKit 自己藏应用的那一条
+ * （⌘H）由 afe_native_init 里装着的隐藏/取消隐藏观察者走到这里来补 */
+static void sync_policy_to_window(void) {
+    if (!NSApp) return;
+    set_menu_bar_visible(!g_resident || g_window.isVisible || g_window.isMiniaturized);
+}
+
 /* menu.c 的修饰键 ↔ NSEvent 的标志 */
 static NSEventModifierFlags mac_mods(unsigned m) {
     NSEventModifierFlags f = 0;
@@ -488,7 +496,7 @@ void afe_native_set_resident(bool on) {
     @autoreleasepool {
         if (!NSApp) return;
         g_resident = on;
-        set_menu_bar_visible(!on || g_window.isVisible || g_window.isMiniaturized);
+        sync_policy_to_window();
         if (on && !g_status) {
             g_status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
             NSStatusBarButton *b = g_status.button;
@@ -690,6 +698,17 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         g_window = (__bridge NSWindow *)cui_app_native_window(ca);
         g_view = g_window.contentView;
         g_app = a;
+        /* 应用的身份跟着窗口走，开/收窗口的每条路各自调了 sync。应用菜单栏里系统标准的
+         * 「隐藏」（⌘H，@selector(hide:)）不在这几条路里：AppKit 直接把整个应用藏掉，窗口
+         * 没了身份却不会跟着换——藏起来以后程序坞图标还挂着，和「收起来才算 accessory」
+         * 对不上。盯住 AppKit 的这对通知在这里补一次同步，再显示出来（unhide:、状态栏图标
+         * 的「打开」）时换回 Regular。非常驻时 sync 只会把策略按回 Regular，回调等于空转。
+         * 观察者装一次随进程活到头，跟标题拖拽、⌃ 点那两个监视器一样不用摘 */
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:NSApplicationDidHideNotification object:NSApp queue:nil
+                    usingBlock:^(NSNotification *n) { (void)n; sync_policy_to_window(); }];
+        [nc addObserverForName:NSApplicationDidUnhideNotification object:NSApp queue:nil
+                    usingBlock:^(NSNotification *n) { (void)n; sync_policy_to_window(); }];
         install_menu_bar();
         /* CUI 给窗口设了它自己的代理（windowShouldClose = 退出）。常驻模式要在这一下之前
          * 拦住：换成我们的代理挡在前面，别的代理方法原样转过去。挂在窗口上保住代理 */
@@ -985,6 +1004,26 @@ void afe_native_test_ctrl_click(float x, float y, bool down, bool right) {
 
 /* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
 int afe_native_test_ctrl_taken(void) { return g_ctrl_taken; }
+
+/* 自测：应用此刻的身份（0 Regular 1 Accessory 2 Prohibited；问不到是 -1）。⌘H 场景用它看
+ * 隐藏/取消隐藏观察者有没有把身份跟着窗口换过去 */
+int afe_native_activation_policy(void) { return NSApp ? (int)NSApp.activationPolicy : -1; }
+
+/* 自测：走系统菜单「隐藏」（⌘H）同一条 sendAction 入路把应用藏起来 */
+void afe_native_test_hide_app(void) {
+    @autoreleasepool { [NSApp sendAction:@selector(hide:) to:nil from:nil]; }
+}
+
+/* 自测：再显示出来（unhide:，和别的应用的「显示全部」同一个动作）*/
+void afe_native_test_unhide_app(void) {
+    @autoreleasepool { [NSApp sendAction:@selector(unhide:) to:nil from:nil]; }
+}
+
+/* 自测：状态栏图标左键的「打开」（AfeStatusTarget showWindow:）同一条路，窗口开起来、
+ * 身份换回 Regular。没有状态栏图标（不常驻）时不动 */
+void afe_native_test_status_show(void) {
+    @autoreleasepool { if (g_status_target) [g_status_target showWindow:nil]; }
+}
 
 int afe_native_test_key(const char *key, unsigned mods) {
     @autoreleasepool {

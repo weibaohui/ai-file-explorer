@@ -27,6 +27,10 @@ void afe_native_set_resident(bool on);                        /* 开或关（加
 bool afe_native_resident_close_last(void);                    /* ⌘W 关到最后一页：常驻时把窗口收起来返回 true（别退出），不常驻返回 false */
 bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
 bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
+int  afe_native_activation_policy(void);                      /* 自测：应用此刻的身份（0 Regular 1 Accessory 2 Prohibited）*/
+void afe_native_test_status_show(void);                       /* 自测：状态栏图标左键「打开」同一条路把窗口开起来 */
+void afe_native_test_hide_app(void);                          /* 自测：走系统菜单「隐藏」（⌘H）同一条 sendAction 入路藏应用 */
+void afe_native_test_unhide_app(void);                        /* 自测：再显示出来（unhide:）*/
 bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导 */
 
 /* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */

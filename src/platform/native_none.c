@@ -30,3 +30,9 @@ bool afe_native_eject_volume(const char *path, char *err, size_t errcap) {
     if (err && errcap) snprintf(err, errcap, "这个平台还不支持推出卷");
     return false;
 }
+
+/* 自测钩子的空实现（接口在 native.h，⌘H 场景用）：不是 macOS 就说不上身份，返回 -1 */
+int afe_native_activation_policy(void) { return -1; }
+void afe_native_test_status_show(void) {}
+void afe_native_test_hide_app(void) {}
+void afe_native_test_unhide_app(void) {}

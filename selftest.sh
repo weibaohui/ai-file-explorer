@@ -1286,6 +1286,19 @@ grep -Eq '^statusbar *= *1$' "$SANDBOX/settings.conf" && ok "存盘了（沙盒�
                                                       || bad "没存盘：沙盒的 settings.conf 里没有 statusbar = 1"
 echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
 
+# ⌘H（应用菜单里系统标准的「隐藏」）：AppKit 直接藏应用，不走上面收窗口的路，身份要靠
+# 隐藏/取消隐藏的观察者补同步。转储看 SET policy（0 Regular 1 Accessory）和 winshown。
+# 场景先用状态栏图标把窗口开起来（隐藏模式下窗口本来不显示，转而全透明不在屏幕上闪），
+# 再走菜单项同一条 sendAction 入路藏、unhide: 显。机器忙时 app 收不到激活，hide 可能不动：
+# 失败先单独重跑一次再下结论
+echo "⌘H 藏应用：身份跟着窗口换（藏了 accessory、显了 Regular），不走这两条路的话程序坞图标会挂着"
+echo 'statusbar=1' > "$SANDBOX/settings.conf"
+out=$(run cmdh "$SRC" 300)
+check "$(setting "$out" policy)|$(setting "$out" winshown)" "1|0" "⌘H 藏应用：身份换成 accessory，窗口藏起来了"
+out=$(run cmdhshow "$SRC" 300)
+check "$(setting "$out" policy)|$(setting "$out" winshown)" "0|1" "⌘H 藏了再显示（unhide:）：身份换回 Regular，窗口回来了"
+echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
+
 echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"
 out=$(run titlehit "$SRC" 160)                              # 原生按钮组的尺寸随 macOS 版本和窗口样式变化
 lights=$(setting "$out" lights)

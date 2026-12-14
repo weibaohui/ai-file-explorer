@@ -12,6 +12,20 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                                                    * 内容系的，合成鼠标点击对不上面板，所以不走点击 */
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
         if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
+    } else if (!strcmp(what, "cmdh")) {           /* 常驻 + ⌘H（系统菜单「隐藏」，和菜单项同一条 sendAction 入路）：
+                                                   * AppKit 直接把应用藏掉，不走我们收窗口的路——DidHide
+                                                   * 观察者补同步，身份换成 accessory。先用状态栏图标把
+                                                   * 窗口开起来（隐藏模式下窗口本来不显示；随即全透明，
+                                                   * 不在屏幕上闪）*/
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
+        if (frame == 80) afe_native_test_hide_app();
+    } else if (!strcmp(what, "cmdhshow")) {       /* ⌘H 藏了以后再显示出来（unhide:，和别的应用的
+                                                   * 「显示全部」同一个动作）：DidUnhide 观察者把身份换回 Regular */
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
+        if (frame == 80) afe_native_test_hide_app();
+        if (frame == 110) afe_native_test_unhide_app();
     } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
         if (frame == 5) a->test.dump_after = 120;
         if (frame == 60) selftest_title_hits(a);
