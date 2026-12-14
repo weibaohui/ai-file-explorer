@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
@@ -104,6 +105,7 @@ typedef struct {
 
     bool finished, stopped, failed, too_big;
     bool too_big_done;
+    bool worker_done;
     bool orphaned;
     int err;
     uint64_t bytes, disk;
@@ -902,7 +904,8 @@ static void view_roots(usage_req *r) {
         total += row->disk;
         n++;
     }
-    const char *root = r->root;
+    char root[AFE_PATH_MAX];
+    usage_root(r->a, root, sizeof root);
     if (n < AFE_USAGE_ROWS_MAX) {
         afe_usage_row *row = &r->rows[n++];
         snprintf(row->name, sizeof row->name, "整盘");
@@ -1008,6 +1011,7 @@ static void usage_job_work(afe_job *j) {
     usage_req *r = j->user;
     if (r->kind == 1) scan_run(r, j);
     else view_run(r);
+    __atomic_store_n(&r->worker_done, true, __ATOMIC_RELEASE);
 }
 
 static void usage_start_view(afe_app *a, int level, const char *path);
@@ -1081,17 +1085,15 @@ static void usage_request_view(afe_app *a, int level, const char *path) {
     a->usage.want_view = true;
 }
 
-static void usage_stage_view(afe_app *a, int level, const char *path) {
-    snprintf(a->usage.old_path, sizeof a->usage.old_path, "%s", path ? path : "");
-    a->usage.old_level = level;
+static void usage_stage_view(afe_app *a) {
     a->usage.view_state = 1;
     a->usage.row_count = 0;
     a->usage.sel = -1;
 }
 
-static void usage_apply_staged(afe_app *a) {
-    snprintf(a->usage.path, sizeof a->usage.path, "%s", a->usage.old_path);
-    a->usage.level = a->usage.old_level;
+static void usage_apply_request(afe_app *a, int level, const char *path) {
+    snprintf(a->usage.path, sizeof a->usage.path, "%s", path ? path : "");
+    a->usage.level = level;
 }
 
 static void usage_start_view(afe_app *a, int level, const char *path) {
@@ -1101,7 +1103,7 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     }
     if (a->usage.job) {
         usage_request_view(a, level, path);
-        usage_stage_view(a, level, path);
+        usage_stage_view(a);
         return;
     }
     usage_req *r = calloc(1, sizeof *r);
@@ -1110,7 +1112,8 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     r->gen = ++a->usage.gen;
     r->level = level;
     r->stale_days = afe_usage_stale_days(a);
-    snprintf(r->root, sizeof r->root, "%s", a->usage.root);
+    if (level == 0) usage_root(a, r->root, sizeof r->root);
+    else snprintf(r->root, sizeof r->root, "%s", a->usage.root);
     r->monitor_count = AFE_MIN(a->usage.monitor_count, AFE_USAGE_MONITORS_MAX);
     memcpy(r->monitors, a->usage.monitors, (size_t)r->monitor_count * sizeof r->monitors[0]);
     snprintf(r->path, sizeof r->path, "%s", path ? path : r->root);
@@ -1118,7 +1121,7 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     r->db_owned = false;
     a->usage.want_view = false;
     a->usage.view_state = 1;
-    usage_apply_staged(a);
+    usage_apply_request(a, level, path);
     if (!usage_submit(a, r, "正在读取占用索引")) {
         a->usage.view_state = 3;
     }
@@ -1365,8 +1368,15 @@ void afe_usage_release(afe_app *a) {
         usage_req *r = a->usage.job->user;
         if (r) r->orphaned = true;
         afe_job_detach(&a->usage.job);
-        db_free(a->usage.db);
+        while (!__atomic_load_n(&r->worker_done, __ATOMIC_ACQUIRE)) usleep(1000);
+        if (r->db_owned && r->db) {
+            db_free(r->db);
+            r->db = NULL;
+        } else {
+            db_free(a->usage.db);
+        }
         a->usage.db = NULL;
+        free(r);
     }
     a->usage.job_kind = 0;
     if (!running) {
@@ -1407,7 +1417,11 @@ void afe_usage_stop(afe_app *a) {
 }
 
 void afe_usage_refresh_view(afe_app *a) {
-    if (a->usage.view_state == 1) return;
+    if (a->usage.view_state == 1) {
+        usage_request_view(a, a->usage.level, a->usage.path);
+        usage_stage_view(a);
+        return;
+    }
     usage_start_view(a, a->usage.level, a->usage.path);
 }
 

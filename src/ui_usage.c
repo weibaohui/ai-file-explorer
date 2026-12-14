@@ -153,6 +153,7 @@ void afe_ui_usage_dialog(cui_ctx *ui, afe_app *a) {
                                    .icon = CUI_ICON_CHEVRON_LEFT)) afe_usage_up(a);
                     if (cui_button(ui, "监控对象", .variant = CUI_BUTTON_GHOST)) {
                         u->level = 0;
+                        afe_usage_root_path(a, u->path, sizeof u->path);
                         u->sel = 0;
                         afe_usage_refresh_view(a);
                     }

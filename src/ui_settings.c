@@ -16,6 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <errno.h>
 
 /* 命令框里的内容存进设置：去掉两头的空白；清空了等于回到默认的终端 */
 static void save_command(afe_app *a) {
@@ -272,11 +273,12 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
     flags = cui_input(ui, "usage-stale", a->settings.usage_stale, sizeof a->settings.usage_stale,
                       .label = "超过多少天算过期", .placeholder = "7",
                       .error = a->settings.usage_days_valid ? NULL : "填 1 到 3650 之间的天数");
-    int days = atoi(a->settings.usage_stale);
-    bool days_ok = days >= 1 && days <= 3650;
+    char *end = NULL;
+    errno = 0;
+    long days = strtol(a->settings.usage_stale, &end, 10);
+    bool days_ok = errno == 0 && end && end != a->settings.usage_stale && !*end && days >= 1 && days <= 3650;
     a->settings.usage_days_valid = days_ok;
-    if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && days_ok)
-        afe_usage_set_stale_days(a, days);
+    if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && days_ok) afe_usage_set_stale_days(a, (int)days);
 
     cui_box(ui, .height = CUI_PX(6));
     char root[AFE_PATH_MAX];

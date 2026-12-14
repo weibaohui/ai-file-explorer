@@ -603,7 +603,14 @@ usage_bytes() { find "$1" -type f -exec stat -f %z {} + 2>/dev/null | awk '{s+=$
 usage_disk()  { find "$1" -type f -exec stat -f %b {} + 2>/dev/null | awk '{s+=$1*512} END{print s+0}'; }
 want_bytes=$(usage_bytes "$USAGE_ROOT")
 want_disk=$(usage_disk "$USAGE_ROOT")
-out=$(run usage "$USAGE_ROOT" 200)
+baseline() {
+    local saved=$ONLY
+    ONLY=
+    run usage "$USAGE_ROOT" 200
+    ONLY=$saved
+}
+out=$(baseline)
+rm -f "$SKIPF"
 check "$(setting "$out" usage_scans)" "1" "第一遍：后台扫完了一次"
 check "$(usagef "$out" scan 4)" "1" "这一遍走完了（不是窗口结束/用户操作打断的）"
 check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" \
@@ -873,8 +880,12 @@ lsnames() { ls -A "$1" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }   # 一个�
 # 同 run，只是家目录换成上面那个假的，三个文件不给环境变量（给的是空的）：程序就按默认的位置去找。
 # 不指定文件夹启动，为的是看上次的标签页恢复得对不对
 datarun() {
-    HOME=$FAKEHOME AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
-    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= CUI_SCREENSHOT_FRAMES=${2:-90} \
+    if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+    rm -f "$SKIPF"
+    HOME=$FAKEHOME AFE_MIGRATION_SELFTEST=1 AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
+    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf \
+    AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx AFE_USAGE_ROOT=$SANDBOX/usage-root \
+    CUI_SCREENSHOT_FRAMES=${2:-90} \
     "$APP" --hidden --shot "$SHOTS/${3:-$1}.png" 2>/dev/null | sed -n '/^VIEW/,$p'
 }
 echo "  上一版的位置 ~/.ai-file-explorer/：整个目录搬过来（一个文件都不落）"
