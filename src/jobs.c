@@ -35,6 +35,7 @@ typedef struct {
 static job_queue disk = { .ready = PTHREAD_COND_INITIALIZER, .limit = 4 };
 static job_queue navigation = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
 static job_queue models = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
+static job_queue usage = { .ready = PTHREAD_COND_INITIALIZER, .limit = 1 };
 
 static pthread_once_t diag_once = PTHREAD_ONCE_INIT;
 static bool diagnostics;
@@ -89,7 +90,9 @@ afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_d
     j->queued_at = afe_diagnostics() ? afe_now_ms() : 0;
     snprintf(j->title, sizeof j->title, "%s", title ? title : "");
 
-    job_queue *q = (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) ? &navigation : kind == AFE_JOB_AI ? &models : &disk;
+    job_queue *q = (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) ? &navigation
+                  : kind == AFE_JOB_AI ? &models
+                  : kind == AFE_JOB_USAGE ? &usage : &disk;
     pthread_mutex_lock(&g_lock);
     if (q->pending >= 64) {
         pthread_mutex_unlock(&g_lock);

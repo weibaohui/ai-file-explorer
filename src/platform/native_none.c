@@ -15,6 +15,9 @@ bool afe_native_clipboard_set(const char *text) {
     return false;
 }
 
+/* 别的平台没有 IOPS：按接电源算（同 native_mac.m 查不到时的保守做法）*/
+bool afe_native_on_power(void) { return true; }
+
 /* 原生快速预览面板（macOS 的 QLPreviewPanel）：别的平台没有，一调就返回失败——
  * afe_quicklook_toggle 看到不支持就走自绘面板（ui_quicklook.c），按键照旧归 afe_quicklook_keys */
 bool afe_native_ql_supported(void) { return false; }

@@ -35,6 +35,8 @@
  */
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   /* UTType：查/设「打开文件夹」的默认处理人（macOS 11 起自带这个框架） */
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
@@ -1030,6 +1032,17 @@ bool afe_native_clipboard_set(const char *text) {
         /* 正文不是合法的 UTF-8 时 stringWithUTF8String 给 nil，setString 就返回 NO：照实报失败 */
         return [pb setString:[NSString stringWithUTF8String:text] forType:NSPasteboardTypeString] == YES;
     }
+}
+
+/* 现在是不是接在电源上。IOPS 的接口很便宜（查系统里的一个摘要），在后台线程上调也没问题。
+ * 取不到供电类型时按「接电源」算：宁可少扫一会儿，也不要因为查不到就把功能停掉 */
+bool afe_native_on_power(void) {
+    CFTypeRef info = IOPSCopyPowerSourcesInfo();
+    if (!info) return true;
+    CFStringRef type = IOPSGetProvidingPowerSourceType(info);
+    bool ac = !type || CFStringCompare(type, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo;
+    CFRelease(info);
+    return ac;
 }
 
 /* 推出一个挂载卷（侧栏卷行上的「推出」）：NSWorkspace 一步完成卸载和弹出，

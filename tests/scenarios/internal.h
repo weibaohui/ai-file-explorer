@@ -47,5 +47,6 @@ selftest_scenario selftest_watch;
 selftest_scenario selftest_selection;
 selftest_scenario selftest_media;
 selftest_scenario selftest_appearance;
+selftest_scenario selftest_usage;
 
 #endif

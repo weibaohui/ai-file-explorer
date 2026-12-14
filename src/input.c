@@ -16,7 +16,7 @@
 bool afe_any_dialog(const afe_app *a) {
     return a->dialogs.new_folder || a->dialogs.new_file || a->dialogs.rename || a->dialogs.trash || a->dialogs.delete ||
            a->dialogs.ql_delete || a->dialogs.conflict || a->dialogs.shortcuts || a->dialogs.about || a->dialogs.settings ||
-           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->bookmarks.manager.open;
+           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->dialogs.usage || a->bookmarks.manager.open;
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {
@@ -214,6 +214,7 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
 
 
 void afe_input_frame(cui_ctx *ui, afe_app *a) {
+    afe_usage_input(ui, a);
     drain_pending(a);
     afe_drag_frame(ui, a);
     afe_handle_shortcuts(ui, a);

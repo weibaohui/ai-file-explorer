@@ -104,6 +104,8 @@ static void usage(const char *argv0) {
            "  AFE_SETTINGS_FILE  设置的存盘位置（和收藏夹在同一个文件夹里，叫 settings.conf）\n"
            "  AFE_PALETTE_FILE   自定义配色的存盘位置（默认 theme-colors.conf）\n"
            "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
+           "  AFE_USAGE_DIR      闲时占用索引的目录（默认在 ~/.FileExplorer/usage/）\n"
+           "  AFE_USAGE_LIST     重点监控对象列表的存盘位置（默认 usage.txt）\n"
            "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"
            "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时按设置里「外观」选的，没设置过就跟着系统）\n",
            argv0);
@@ -127,7 +129,8 @@ int main(int argc, char **argv) {
     /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页和配色指到写不了的地方，
      * 免得哪个场景忘了把环境变量指到沙盒，就把测试数据写进用户真的文件 */
     if (shot || getenv("AFE_SELFTEST")) {
-        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE"};
+        static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE",
+                                            "AFE_USAGE_LIST", "AFE_USAGE_DIR"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
             if (!getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
         const char *palette_file = getenv("AFE_PALETTE_FILE");

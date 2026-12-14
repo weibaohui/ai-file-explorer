@@ -13,6 +13,8 @@ typedef struct {
     afe_setting items[AFE_SETTINGS_MAX];
     int count;
     char cmd[AFE_SET_VALUE_MAX];  /* 设置框里正在编辑的终端命令 */
+    char usage_window[32];        /* 设置框里正在编辑的闲时窗口 */
+    char usage_stale[16];         /* 设置框里正在编辑的过期天数 */
     int scroll_tab;               /* 内容滚动区上次显示的页签，-1 表示刚打开设置 */
     int tab;                      /* 设置框左边竖向标签：AFE_SET_TAB_* */
 } afe_settings_state;
@@ -54,7 +56,8 @@ typedef enum {
     AFE_SET_TAB_OPENWITH,             /* 打开方式 */
     AFE_SET_TAB_SIDEBAR,              /* 侧栏的个人收藏 */
     AFE_SET_TAB_AI,                   /* AI 接口（不带 AI 的构建没有这一栏）*/
-    AFE_SET_TAB_AI_MENUS              /* AI 菜单：技能包（不带 AI 的构建没有这一栏）*/
+    AFE_SET_TAB_AI_MENUS,             /* AI 菜单：技能包（不带 AI 的构建没有这一栏）*/
+    AFE_SET_TAB_USAGE                 /* 空间分析：闲时磁盘占用 */
 } afe_settings_tab;
 void afe_settings_open_tab(afe_app *a, afe_settings_tab tab);
 

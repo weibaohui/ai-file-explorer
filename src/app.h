@@ -18,6 +18,7 @@
 #include "selftest.h"
 #include "views/views.h"
 #include "jobs.h"
+#include "usage.h"
 #include <cui/cui_app.h>
 
 typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
@@ -62,6 +63,7 @@ struct afe_app {
     afe_tabbar_state tabbar;
     afe_dialogs_state dialogs;
     afe_notice_state notice;
+    afe_usage usage;                  /* 闲时磁盘占用索引（usage.c） */
 };
 
 void afe_app_init(afe_app *a, const char *start_path);

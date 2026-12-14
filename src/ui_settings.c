@@ -14,6 +14,7 @@
 #include "ai/ai.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 /* 命令框里的内容存进设置：去掉两头的空白；清空了等于回到默认的终端 */
@@ -250,10 +251,52 @@ static void sidebar_section(cui_ctx *ui, afe_app *a) {
     }
 }
 
+static void usage_section(cui_ctx *ui, afe_app *a) {
+    cui_label(ui, "空间分析");
+    bool enabled = afe_usage_enabled(a);
+    if (cui_checkbox(ui, "闲时统计磁盘占用", &enabled)) afe_usage_set_enabled(a, enabled);
+    cui_text(ui, "功能默认关闭。打开以后只在接电源、夜间窗口内、用户闲着的时候在后台慢慢扫；"
+                 "窗口外不动磁盘。重点监控对象在「文件 → 空间分析…」里添加。",
+             .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
+
+    cui_box(ui, .height = CUI_PX(6));
+    bool window_ok = afe_usage_window_valid(a->settings.usage_window);
+    int flags = cui_input(ui, "usage-window", a->settings.usage_window, sizeof a->settings.usage_window,
+                          .label = "夜间窗口（本地时间，支持跨午夜）", .placeholder = "01:30-05:00",
+                          .error = window_ok ? NULL : "写成 01:30-05:00 这样");
+    if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && window_ok)
+        afe_usage_set_window(a, a->settings.usage_window);
+
+    cui_box(ui, .height = CUI_PX(6));
+    int days = atoi(a->settings.usage_stale);
+    bool days_ok = days >= 1 && days <= 3650;
+    flags = cui_input(ui, "usage-stale", a->settings.usage_stale, sizeof a->settings.usage_stale,
+                      .label = "超过多少天算过期", .placeholder = "7",
+                      .error = days_ok ? NULL : "填 1 到 3650 之间的天数");
+    if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && days_ok)
+        afe_usage_set_stale_days(a, days);
+
+    cui_box(ui, .height = CUI_PX(6));
+    char root[AFE_PATH_MAX];
+    afe_usage_root_path(a, root, sizeof root);
+    cui_text(ui, "默认统计范围：整盘（外置卷、网络卷不算；要盯的话在面板里加成重点对象）",
+             .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
+    if (strcmp(root, "/") != 0) {
+        char line[AFE_PATH_MAX + 32];
+        snprintf(line, sizeof line, "自测/覆盖范围：%s", root);
+        cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
+    }
+    if (a->usage.monitor_count > 0) {
+        char line[64];
+        snprintf(line, sizeof line, "重点监控对象：%d 个", a->usage.monitor_count);
+        cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+    }
+}
+
 static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
     if (cui_list_item(ui, label, .icon = icon, .selected = a->settings.tab == tab))
         *next_tab = tab;
-    if (a->test.enabled && tab >= 0 && tab < 7)
+    if (a->test.enabled && tab >= 0 && tab < 8)
         a->test.set_tab[tab] = cui_get_rect(ui, cui_last_id(ui));
 }
 
@@ -276,6 +319,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_TERMINAL,   "终端",     CUI_ICON_TERMINAL);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_OPENWITH,   "打开方式", CUI_ICON_EXTERNAL_LINK);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_SIDEBAR,    "侧栏",     CUI_ICON_PANEL_LEFT);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_USAGE,      "空间分析", CUI_ICON_CHART_BAR);
                 if (a->ai) {
                     cui_box(ui, .height = CUI_PX(4));
                     cui_separator(ui);
@@ -301,6 +345,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                     case AFE_SET_TAB_TERMINAL:   terminal_section(ui, a, p); break;
                     case AFE_SET_TAB_OPENWITH:   afe_ui_openwith_settings(ui, a); break;
                     case AFE_SET_TAB_SIDEBAR:    sidebar_section(ui, a); break;
+                    case AFE_SET_TAB_USAGE:      usage_section(ui, a); break;
                     case AFE_SET_TAB_AI:         afe_ai_settings(ui, a); break;
                     case AFE_SET_TAB_AI_MENUS:   afe_ai_menus_settings(ui, a); break;
                     default:                     general_section(ui, a); break;
