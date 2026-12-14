@@ -14,9 +14,9 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
     } else if (!strcmp(what, "cmdh")) {           /* 常驻 + ⌘H（系统菜单「隐藏」，和菜单项同一条 sendAction 入路）：
                                                    * AppKit 直接把应用藏掉，不走我们收窗口的路——DidHide
-                                                   * 观察者补同步，身份换成 accessory。先用状态栏图标把
-                                                   * 窗口开起来（隐藏模式下窗口本来不显示；随即全透明，
-                                                   * 不在屏幕上闪）*/
+                                                   * 观察者补同步，身份换成 accessory。先用测试钩子照状态栏
+                                                   * 「打开」的真实步骤把窗口开起来（自测接管的 show_main_window
+                                                   * 只记账不真显示；随即全透明，不在屏幕上闪）*/
         if (frame == 5) a->test.dump_after = 150;
         if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
         if (frame == 80) afe_native_test_hide_app();
@@ -28,6 +28,23 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 100) { a->test.cmdh_mid[0] = afe_native_activation_policy();
                             a->test.cmdh_mid[1] = afe_native_window_visible(); }   /* 藏住没有，unhide 前记下来 */
         if (frame == 110) afe_native_test_unhide_app();
+    } else if (!strcmp(what, "defapp")) {         /* 设置里「打开文件夹」的默认处理人：走和按钮同一个入口，
+                                                   * 自测那头只记账不真的改系统（原生层记下要设成谁，查询按记录回答）。
+                                                   * 设置框按时间淡入，先等它稳；截图里应该有那一行和按钮 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
+        if (frame == 100) afe_native_set_default_folder_app(true);    /* 设成自己 */
+        if (frame == 120) afe_native_set_default_folder_app(false);   /* 再恢复访达 */
+    } else if (!strcmp(what, "sysopen")) {        /* 系统送来的路径（设了默认处理人之后 LaunchServices 用 odoc
+                                                   * Apple Event 送进来的那条路）：文件夹开新标签页，文件开
+                                                   * 它所在的文件夹并选中它；窗口收着的话先把窗口调出来 */
+        if (frame == 5) a->test.dump_after = 170;
+        if (frame == 100) {
+            char folder[AFE_PATH_MAX], file[AFE_PATH_MAX];
+            snprintf(folder, sizeof folder, "%s/sub", paths->in);
+            snprintf(file, sizeof file, "%s/a.txt", paths->in);
+            const char *list[2] = { folder, file };   /* 一个文件夹（$SRC/sub）、一个文件（$SRC/a.txt：开 $SRC 并选中它）*/
+            afe_open_paths_from_system(a, list, 2);
+        }
     } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
         if (frame == 5) a->test.dump_after = 120;
         if (frame == 60) selftest_title_hits(a);

@@ -265,6 +265,45 @@ static void goto_done(afe_job *j) {
     free(r);
 }
 
+/* 系统送来要打开的路径（设了「打开文件夹的默认应用」之后，LaunchServices 用 odoc Apple Event
+ * 送来）：每个路径开一张新标签页，文件夹直接开，文件开它所在的文件夹并选中它（同 ⌘⇧G 的
+ * 行为）。常驻把窗口收着的时候先把窗口调出来。从 Apple Event 的回调里进来，不在一帧里面，
+ * 直接调 afe_tab_open 安全——视图里要用 afe_defer_tab_open 是因为正在画那一帧 */
+void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n) {
+    bool full = false;
+    for (int i = 0; i < n; i++) {
+        const char *path = paths[i];
+        if (!path || !*path) continue;
+        struct stat st;
+        if (stat(path, &st) != 0) continue;     /* 系统给的一般都在；不在了（刚被删掉）就别开个空标签 */
+        if (a->browser.count >= AFE_MAX_TABS) { full = true; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            afe_tab_open(a, path, NULL);
+        } else {                                /* 是文件：开它所在的文件夹，选中它（同访达）*/
+            char parent[AFE_PATH_MAX];
+            if (!afe_path_parent(path, parent, sizeof parent)) snprintf(parent, sizeof parent, "/");
+            afe_tab_open(a, parent, afe_path_last(path));
+        }
+    }
+    if (full) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "标签页已满（最多 %d 个），先关掉一个再打开", AFE_MAX_TABS);
+        afe_note(a, msg, CUI_TONE_WARNING);
+    }
+    afe_native_show_window();
+    if (a->test.enabled) {
+        a->test.sysopen_calls++;
+        char joined[sizeof a->test.sysopen_last];
+        joined[0] = 0;
+        for (int i = 0; i < n && paths[i] && *paths[i]; i++) {
+            if (joined[0]) strncat(joined, "|", sizeof joined - strlen(joined) - 1);
+            strncat(joined, paths[i], sizeof joined - strlen(joined) - 1);
+        }
+        snprintf(a->test.sysopen_last, sizeof a->test.sysopen_last, "%s", joined);
+    }
+}
+
+
 void afe_goto_submit(afe_app *a) {
     afe_job_detach(&a->dialogs.goto_job);
     a->dialogs.goto_err[0] = 0;

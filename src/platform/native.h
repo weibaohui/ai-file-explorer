@@ -28,10 +28,18 @@ bool afe_native_resident_close_last(void);                    /* ⌘W 关到最�
 bool afe_native_window_visible(void);                         /* 窗口这会儿显示着没有（自测的转储用）*/
 bool afe_native_test_resident_active(void);                   /* 自测：常驻的原生这头换过去了没有 */
 int  afe_native_activation_policy(void);                      /* 自测：应用此刻的身份（0 Regular 1 Accessory 2 Prohibited）*/
-void afe_native_test_status_show(void);                       /* 自测：状态栏图标左键「打开」同一条路把窗口开起来 */
+void afe_native_test_status_show(void);                       /* 自测：照状态栏「打开」的真实开窗步骤把窗口亮出来（不走自测接管的 show_main_window）*/
 void afe_native_test_hide_app(void);                          /* 自测：走系统菜单「隐藏」（⌘H）同一条 sendAction 入路藏应用 */
 void afe_native_test_unhide_app(void);                        /* 自测：再显示出来（unhide:）*/
 bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导 */
+void afe_native_show_window(void);                            /* 把主窗口调出来（收着的、最小化的都算）：状态栏图标左键和系统发来路径时都用它 */
+
+/* 系统级的「打开文件夹」默认处理人（macOS 是 LaunchServices；别的平台一律不支持）。
+ * 只有走 LaunchServices 的入口会跟着变：open 命令、别的应用的「打开文件夹」、Spotlight 的
+ * 「打开」。访达窗口里双击文件夹、Dock 的访达图标、「在访达中显示」都还是访达，改不了 */
+void afe_native_register_open_events(void);   /* 注册系统打开事件（odoc Apple Event）：路径到了就调 afe_open_paths_from_system */
+bool afe_native_default_folder_app(void);     /* 现在的默认处理人是不是本程序（查不到也返回 false）*/
+bool afe_native_set_default_folder_app(bool ours);   /* 设成自己（true）或恢复访达（false）。系统可能弹确认框问用户，结果不在这里等 */
 
 /* 用系统的选择框挑一个文件夹（贴在窗口上的一张表单，程序照常走帧）。挑好了在界面线程上调 done；取消就不调 */
 void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path));

@@ -1299,6 +1299,23 @@ out=$(run cmdhshow "$SRC" 300)
 check "$(setting "$out" cmdh_mid)|$(setting "$out" policy)|$(setting "$out" winshown)" "1|0|0|1" "⌘H 藏了再显示（unhide:）：同一进程里藏住时确实是 accessory+窗口收起，显示后换回 Regular"
 echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
 
+# 「打开文件夹」的默认处理人：设置里设成自己、再恢复访达。自测里原生那头只记账（g_selftest_def_ours），
+# 不真的调 NSWorkspace / LaunchServices——那会动到这台机器真的默认关联；查询也按记账回答，
+# 不查真的 LaunchServices（每台机器上的答案不一样，场景要确定性）。走到的是和按钮同一个入口
+echo "打开文件夹的默认处理人：设置里设成本程序又恢复访达（自测只记账，不动系统）"
+out=$(run defapp "$SRC" 400)
+check "$(setting "$out" defset)" "2 finder" "设成自己再恢复访达：调了两次，最后一次是恢复"
+check "$(setting "$out" defapp)" "finder" "恢复之后查询说是访达"
+check "$(echo "$out" | grep -c '^SET dbg_defappbtn')" "1" "设置框里的「设为默认 / 恢复访达」按钮画出来了"
+
+# 系统送来的路径（设了默认处理人之后，LaunchServices 用 odoc Apple Event 送到 afe_open_paths_from_system
+# 的那条路；自测里直接调这个入口）：文件夹开新标签页，文件开它所在的文件夹并选中它，调出主窗口
+echo "系统送来的路径：文件夹开新标签页，文件开所在文件夹并选中，窗口收着先调出来"
+out=$(run sysopen "$SRC" 400)
+check "$(setting "$out" sysopen)" "1 ${SRC}/sub|${SRC}/a.txt" "文件夹和文件一起送来：一次调用，两个路径都记下了"
+check "$(tabs "$out")" "TAB 0 0 0 0 ${SRC} TAB 1 0 0 0 ${SRC}/sub TAB 2 1 0 0 ${SRC} " "起始页 + 文件夹 + 文件所在文件夹（新开的在最后且选中）三张标签页"
+check "$(setting "$out" showreq)" "1" "调出主窗口的请求发出去了（自测里不真的显示）"
+
 echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"
 out=$(run titlehit "$SRC" 160)                              # 原生按钮组的尺寸随 macOS 版本和窗口样式变化
 lights=$(setting "$out" lights)
