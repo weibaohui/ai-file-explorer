@@ -16,7 +16,7 @@
 bool afe_any_dialog(const afe_app *a) {
     return a->dialogs.new_folder || a->dialogs.new_file || a->dialogs.rename || a->dialogs.trash || a->dialogs.delete ||
            a->dialogs.ql_delete || a->dialogs.conflict || a->dialogs.shortcuts || a->dialogs.about || a->dialogs.settings ||
-           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->bookmarks.manager.open;
+           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->bookmarks.manager.open || a->tasks.open;
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {
@@ -168,6 +168,7 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_3))           { afe_set_view(a, AFE_VIEW_THUMB); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_4))           { afe_set_view(a, AFE_VIEW_PHOTOS); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_A))           { afe_select_all(a); return; }
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T)) { afe_tasks_toggle(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_T))           { afe_new_tab(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W))           { afe_close_tab(a, a->browser.active); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_N) ||

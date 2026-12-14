@@ -45,6 +45,7 @@ void afe_defer_open_selected(afe_app *a); /* 同上，留到下一帧开头（�
 /* 刷新一个页签。select 为 NULL 时尽量保住原来的选中项；不为 NULL 时读完后改选这些名字
  * （函数接管数组，调用后别再用）*/
 void afe_pane_reload(afe_app *a, afe_pane *p, afe_name_list *select);
+void afe_pane_rebuild_uid(afe_app *a, uint64_t uid);       /* 按页签身份重建视图索引（任务管理器重跑 INDEX）*/
 void afe_reload_select(afe_app *a, const char *name);       /* 刷新当前页签并选中这个名字 */
 void afe_pane_reload_uid(afe_app *a, uint64_t uid);         /* 后台任务做完后同步现场 */
 /* 同一路径可打开多次，返回标签栏里第一个匹配项。 */

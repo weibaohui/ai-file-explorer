@@ -585,6 +585,21 @@ run propsrun "$BIG" 150 >/dev/null                          # 只为截图：统
 echo "    $SHOTS/propsrun.png"
 make_src                                                    # 把没权限的文件夹、替身清掉，下面从干净的开始
 
+echo "任务管理器：列出后台任务，暂停 / 继续 / 停止 / 重新开始"
+out=$(run tasks "$SRC" 520)                                  # 自己起 3 个任务：暂停、继续、停止、重读目录
+check "$(setting "$out" tasks_rows_start)|$(setting "$out" tasks_dialog)" "3|1" "面板打开，三个后台任务都在列表里"
+check "$(setting "$out" tasks_paused)" "1|1|1" "暂停请求被接受、在检查点停住，停住以后进度不再走"
+check "$(setting "$out" tasks_second_pause)" "0" "同一队列第二个暂停被拒绝"
+check "$(setting "$out" tasks_resumed)" "1" "继续以后从原位置接着跑"
+check "$(setting "$out" tasks_stopped_hist)" "1" "停止的任务进了历史，结果是已停止"
+check "$(setting "$out" tasks_restart)" "1|1" "已结束的读目录任务能重新开始，点完又出现在列表里"
+check "$(setting "$out" tasks_caps | grep -o 'LOAD:[^;]*')" "LOAD:list,stop,restart" "读目录：能停止、能重跑，不给暂停"
+check "$(setting "$out" tasks_caps | grep -o 'AI:[^;]*')" "AI:list,stop" "AI 请求：只给停止，不给暂停和重跑"
+check "$(setting "$out" tasks_caps | grep -o 'SCAN:[^;]*')" "SCAN:list,stop" "只读扫描：只给停止"
+hist_n=$(echo "$out" | grep -c '^HIST ')
+[ "$hist_n" -ge 4 ] && ok "历史里留了 $hist_n 条：三个探针任务 + 重跑的目录读取" || bad "历史里只有 $hist_n 条，至少该有 4 条"
+echo "    $SHOTS/tasks.png"
+
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src
 out=$(run drag "$SRC")                             # 把第一行的 sub 文件夹拖到侧栏上

@@ -176,6 +176,14 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
                                 .tooltip = "取消这个任务（已经做完的部分会保留）"))
             afe_job_cancel(j);
     }
+    int active = afe_tasks_active_count(a), paused = afe_tasks_paused_count(a);
+    if (active > 2 || paused > 0) {
+        char label[64];
+        snprintf(label, sizeof label, "%d 个任务", active);
+        if (cui_status_bar_item(ui, label, .icon = CUI_ICON_ACTIVITY,
+                                .tooltip = "打开任务管理器（" K_OPT K_CMD "T）"))
+            afe_tasks_open(a);
+    }
 }
 
 static void status_view_size(cui_ctx *ui, afe_app *a, afe_view_mode view) {

@@ -147,6 +147,9 @@ static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list 
         afe_names_free(&r->select);
         free(r);
         afe_note(a, "无法启动目录读取任务", CUI_TONE_DANGER);
+    } else {
+        afe_job_set_detail(p->load_job, path);
+        afe_job_set_target(p->load_job, p->uid, path);
     }
 }
 

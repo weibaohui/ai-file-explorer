@@ -147,7 +147,7 @@ static void submit_drop(afe_app *a, bool sidebar, int hit, const char **paths, i
             r->paths = a->drag.names;
             a->drag.names = (afe_name_list){0};
         }
-        if (afe_job_run(a, AFE_JOB_LOAD, drop_work, drop_done, r, "正在检查拖入的文件夹")) return;
+        if (afe_job_run(a, AFE_JOB_SCAN, drop_work, drop_done, r, "正在检查拖入的文件夹")) return;
         drop_free(r);
     }
     afe_note(a, "无法检查拖入的文件夹", CUI_TONE_DANGER);

@@ -104,7 +104,7 @@ void afe_terminal_scan(afe_app *a) {
     if (!s) { fprintf(stderr, "afe: out of memory\n"); abort(); }
     s->a = a;
     a->terminal.scanning = true;
-    if (!afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, s, "检测终端")) { a->terminal.scanning = false; free(s); }
+    if (!afe_job_run(a, AFE_JOB_SCAN, scan_work, scan_done, s, "检测终端")) { a->terminal.scanning = false; free(s); }
 }
 
 /* ------------------------------------------------------------------ */

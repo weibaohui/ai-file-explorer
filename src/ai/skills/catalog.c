@@ -371,7 +371,7 @@ void afe_skills_refresh(afe_app *a, bool manual) {
     scan_req *r = calloc(1, sizeof *r);
     if (r) {
         r->a = a;
-        ai->scan_job = afe_job_run(a, AFE_JOB_LAUNCH, scan_work, scan_done, r, "扫描技能");
+                ai->scan_job = afe_job_run(a, AFE_JOB_SCAN, scan_work, scan_done, r, "扫描技能");
     }
     if (!ai->scan_job) {
         free(r);

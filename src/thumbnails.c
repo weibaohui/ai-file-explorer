@@ -228,7 +228,7 @@ void afe_dim_tick(afe_app *a) {
         r->next++;
     }
     if (!r->count) { p->photo_scan = r->next; free(r); return; }
-    a->images.dim_job = afe_job_run(a, AFE_JOB_QUICKLOOK, dim_work, dim_done, r, "正在读取图片尺寸");
+    a->images.dim_job = afe_job_run(a, AFE_JOB_SCAN, dim_work, dim_done, r, "正在读取图片尺寸");
     if (!a->images.dim_job) { free(r); return; }
 }
 

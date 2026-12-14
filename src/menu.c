@@ -106,6 +106,8 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             SEP();
             IT("显示隐藏文件", AFE_M_TOGGLE_HIDDEN, ".", MK_CMD | MK_SHIFT, false, p->show_hidden);
             IT("显示内存占用", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->status.show_perf);
+            SEP();
+            IT("任务管理器…", AFE_M_TASKS, "t", MK_CMD | MK_ALT, false, false);
             break;
         case AFE_MENU_GO:
             IT("后退", AFE_M_BACK, "[", MK_CMD, !afe_hist_can_back(p), false);
@@ -193,6 +195,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_VIEW_PHOTOS: afe_set_view(a, AFE_VIEW_PHOTOS); break;
     case AFE_M_TOGGLE_HIDDEN: afe_toggle_hidden(a); break;
     case AFE_M_TOGGLE_PERF:   afe_set_show_perf(a, !a->status.show_perf); break;
+    case AFE_M_TASKS:         afe_tasks_toggle(a); break;
     case AFE_M_BACK:       afe_back(a); break;
     case AFE_M_FORWARD:    afe_forward(a); break;
     case AFE_M_UP:         afe_up(a); break;

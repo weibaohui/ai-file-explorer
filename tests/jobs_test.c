@@ -66,6 +66,42 @@ static void navigate(afe_job *j) {
     CHECK(!pthread_equal(main_thread, pthread_self()));
 }
 
+/* 暂停测试：工作函数每次检查点前加一，done 在界面线程上记一笔。 */
+typedef struct {
+    volatile int steps, stop, done;
+} pause_probe;
+
+static void probe_work(afe_job *j) {
+    pause_probe *p = j->user;
+    CHECK(!pthread_equal(main_thread, pthread_self()));
+    while (!p->stop && afe_job_pause_point(j)) {
+        p->steps++;
+        nanosleep(&(struct timespec){0, 2000000}, NULL);
+    }
+}
+
+static void probe_done(afe_job *j) {
+    pause_probe *p = j->user;
+    CHECK(pthread_equal(main_thread, pthread_self()));
+    p->done = 1;
+}
+
+static int records, last_outcome;
+static void record(const afe_job *j, int outcome) {
+    CHECK(pthread_equal(main_thread, pthread_self()));
+    CHECK(j && j->kind == AFE_JOB_TRANSFER);
+    records++;
+    last_outcome = outcome;
+}
+
+static void wait_state(afe_job *j, int state) {
+    for (int i = 0; i < 5000 && afe_job_state_of(j) != state; i++) {
+        afe_jobs_poll(NULL, &app);
+        if (afe_job_state_of(j) != state) nanosleep(&(struct timespec){0, 1000000}, NULL);
+    }
+    CHECK(afe_job_state_of(j) == state);
+}
+
 static void poll_until(int *counter, int target) {
     for (int i = 0; i < 5000 && *counter < target; i++) {
         afe_jobs_poll(NULL, &app);
@@ -118,6 +154,59 @@ int main(void) {
     __atomic_store_n(&gate, 1, __ATOMIC_RELEASE);
     poll_until(&drained, 68);
     CHECK(!app.jobs);
+
+    /* 暂停：到检查点停住，进度不再走；继续后接着跑。暂停中的任务不再申请唤醒。*/
+    afe_jobs_set_recorder(record);
+    pause_probe p1 = {0}, p2 = {0}, p3 = {0};
+    afe_job *j1 = afe_job_run(&app, AFE_JOB_TRANSFER, probe_work, probe_done, &p1, "pause");
+    CHECK(j1);
+    wait_state(j1, AFE_JOB_STATE_RUNNING);
+    CHECK(afe_job_pause(j1));
+    wait_state(j1, AFE_JOB_STATE_PAUSED);
+    int frozen = p1.steps;
+    CHECK(frozen > 0);
+    int wakes_before = wakes;
+    for (int i = 0; i < 20; i++) {
+        afe_jobs_poll(NULL, &app);
+        nanosleep(&(struct timespec){0, 2000000}, NULL);
+    }
+    CHECK(p1.steps == frozen);                 /* 工作线程真的睡在检查点上 */
+    CHECK(!afe_jobs_waiting(&app));            /* 暂停任务不参与 60fps 唤醒 */
+    CHECK(wakes == wakes_before);
+
+    /* 同一队列第二个暂停请求被拒绝；第二个任务本身照常运行。*/
+    afe_job *j2 = afe_job_run(&app, AFE_JOB_TRANSFER, probe_work, probe_done, &p2, "second pause");
+    CHECK(j2);
+    wait_state(j2, AFE_JOB_STATE_RUNNING);
+    CHECK(!afe_job_pause(j2));
+    p2.stop = 1;
+    poll_until((int *)&p2.done, 1);
+    CHECK(!app.jobs || j1);
+
+    int before_resume = p1.steps;
+    afe_job_resume(j1);
+    CHECK(wakes > wakes_before);                /* 继续时补一次唤醒 */
+    for (int i = 0; i < 5000 && p1.steps <= before_resume + 1; i++) {
+        afe_jobs_poll(NULL, &app);
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+    }
+    CHECK(p1.steps > before_resume + 1);        /* 从原位置继续 */
+    p1.stop = 1;
+    poll_until((int *)&p1.done, 1);
+    CHECK(records == 2 && last_outcome == AFE_JOB_OK);   /* 第二个任务和继续后的第一个都完成了 */
+
+    /* 暂停中取消：工作线程立刻收手，done 照常执行，历史记成已停止。*/
+    afe_job *j3 = afe_job_run(&app, AFE_JOB_TRANSFER, probe_work, probe_done, &p3, "cancel paused");
+    CHECK(j3);
+    wait_state(j3, AFE_JOB_STATE_RUNNING);
+    CHECK(afe_job_pause(j3));
+    wait_state(j3, AFE_JOB_STATE_PAUSED);
+    int steps3 = p3.steps;
+    afe_job_cancel(j3);
+    poll_until((int *)&p3.done, 1);
+    CHECK(p3.steps == steps3);                  /* 取消以后没有再多走一步 */
+    CHECK(records == 3 && last_outcome == AFE_JOB_CANCELLED);
+    CHECK(!app.jobs && !afe_jobs_waiting(&app));
     puts("jobs: OK");
     return 0;
 }

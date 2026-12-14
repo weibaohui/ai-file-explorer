@@ -62,6 +62,7 @@ set(AFE_SOURCES
   tests/scenarios/interaction.c
   tests/scenarios/openwith.c
   tests/scenarios/properties.c
+  tests/scenarios/tasks.c
   tests/scenarios/watch.c
   tests/scenarios/selection.c
   tests/scenarios/media.c
@@ -86,6 +87,7 @@ set(AFE_SOURCES
   src/ops.c
   src/watch.c
   src/jobs.c
+  src/tasks.c
   src/bookmarks.c
   src/settings.c
   src/user_data.c
@@ -110,6 +112,7 @@ set(AFE_SOURCES
   src/ui_bookmarks.c
   src/ui_openwith.c
   src/ui_props.c
+  src/ui_tasks.c
   src/ui_dialogs.c
   src/ui_settings.c
   src/menu.c

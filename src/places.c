@@ -152,7 +152,7 @@ void afe_places_rebuild(afe_app *a) {
     places_request *r = calloc(1, sizeof *r);
     if (r) {
         r->app = a;
-        a->sidebar.scan_job = afe_job_run(a, AFE_JOB_LAUNCH, places_work, places_done, r, "读取侧栏位置");
+        a->sidebar.scan_job = afe_job_run(a, AFE_JOB_SCAN, places_work, places_done, r, "读取侧栏位置");
     }
     if (!a->sidebar.scan_job) { free(r); afe_note(a, "无法读取侧栏位置", CUI_TONE_WARNING); }
 }

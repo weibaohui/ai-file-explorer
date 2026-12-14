@@ -21,6 +21,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("JOB %s | %llu / %llu 字节 | %d / %d 项 | %s\n", j->title,
                (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
     }
+    afe_tasks_dump(a);             /* SET tasks… / TASK / HIST 行：任务管理器的快照和历史 */
     for (int i = 0; i < a->bookmarks.count; i++) printf("BM %s\n", a->bookmarks.items[i].path);
     for (int i = 0; i < a->bookmarks.count; i++) printf("BMN %d %s\n", i, a->bookmarks.items[i].name);   /* 自己起的名字，没起的是空的 */
     /* 收藏夹的管理窗口（bmgr* 场景）：开没开、选中的是第几个、列出来的是第几个（按顺序，空格隔开）、

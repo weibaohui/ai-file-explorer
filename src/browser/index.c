@@ -66,6 +66,9 @@ void afe_pane_rebuild(afe_app *a, afe_pane *p) {
         afe_dir_free(&r->dir);
         free(r);
         afe_note(a, "无法更新目录视图，请稍后重试", CUI_TONE_WARNING);
+    } else {
+        afe_job_set_detail(p->index_job, p->dir.path);
+        afe_job_set_target(p->index_job, p->uid, p->dir.path);
     }
 }
 
@@ -76,6 +79,11 @@ void afe_set_query(afe_app *a, const char *q) {
     afe_job_detach(&p->index_job);
     p->index_due = afe_now_ms() + SEARCH_DELAY_MS;
     if (a->ui) cui_request_wakeup(a->ui, SEARCH_DELAY_MS / 1000.0f);
+}
+
+void afe_pane_rebuild_uid(afe_app *a, uint64_t uid) {
+    afe_pane *p = afe_pane_by_uid(a, uid);
+    if (p) afe_pane_rebuild(a, p);
 }
 
 void afe_index_tick(afe_app *a) {
