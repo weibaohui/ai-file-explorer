@@ -928,7 +928,7 @@ static void view_roots(usage_req *r) {
     r->view_state = 2;
 }
 
-static void view_dir(usage_req *r) {
+static void view_dir(usage_req *r, afe_job *j) {
     usage_rec *self = db_find(r->db, r->path);
     uint64_t total_disk = self ? self->disk : 0;
     uint64_t total_bytes = self ? self->bytes : 0;
@@ -938,6 +938,12 @@ static void view_dir(usage_req *r) {
     if (!dp) { r->view_state = 3; r->err = errno; return; }
     struct dirent *de;
     while ((de = readdir(dp)) != NULL && n < (int)(sizeof tmp / sizeof tmp[0])) {
+        if ((n & 63) == 0 && !afe_job_pause_point(j)) {
+            r->view_state = 3;
+            r->err = ECANCELED;
+            closedir(dp);
+            return;
+        }
         if (is_dot(de->d_name)) continue;
         char full[AFE_PATH_MAX];
         if ((size_t)snprintf(full, sizeof full, "%s/%s", r->path, de->d_name) >= sizeof full) continue;
@@ -989,16 +995,20 @@ static bool view_reconcile(usage_req *r) {
     return diff * 100 > base * 5;
 }
 
-static void view_run(usage_req *r) {
+static void view_run(usage_req *r, afe_job *j) {
+    if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     if (!r->db) { r->db = db_new(); r->db_owned = true; }
     if (!r->db) { r->view_state = 3; r->err = ENOMEM; return; }
     char file[AFE_PATH_MAX];
     idx_path(r->root, file, sizeof file);
+    if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     if (!r->db->loaded) db_load(r->db, file);
+    if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     meta_load(r->root, &r->meta);
     r->meta.stale = !r->meta.present || now_sec() - r->meta.last_complete > (int64_t)r->stale_days * 86400;
     if (r->level == 0) view_roots(r);
-    else view_dir(r);
+    else view_dir(r, j);
+    if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     r->recon_stale = view_reconcile(r);
     if (r->recon_stale) r->meta.stale = true;
 }
@@ -1010,7 +1020,7 @@ static void view_run(usage_req *r) {
 static void usage_job_work(afe_job *j) {
     usage_req *r = j->user;
     if (r->kind == 1) scan_run(r, j);
-    else view_run(r);
+    else view_run(r, j);
     __atomic_store_n(&r->worker_done, true, __ATOMIC_RELEASE);
 }
 
@@ -1049,14 +1059,18 @@ static void usage_done(afe_job *j) {
             a->usage.roster_index++;
         if (a->dialogs.usage) usage_start_view(a, a->usage.level, a->usage.path);
     } else if (r->gen == a->usage.gen) {
-        a->usage.view_state = r->view_state;
-        a->usage.row_count = r->row_count;
-        a->usage.total_bytes = r->total_bytes;
-        a->usage.total_disk = r->total_disk;
-        a->usage.view_meta = r->meta;
-        a->usage.recon_stale = r->recon_stale;
-        memcpy(a->usage.rows, r->rows, (size_t)r->row_count * sizeof r->rows[0]);
-        if (a->usage.sel >= r->row_count) a->usage.sel = r->row_count ? 0 : -1;
+        if (!afe_job_cancelled(j)) {
+            a->usage.view_state = r->view_state;
+            a->usage.row_count = r->row_count;
+            a->usage.total_bytes = r->total_bytes;
+            a->usage.total_disk = r->total_disk;
+            a->usage.view_meta = r->meta;
+            a->usage.recon_stale = r->recon_stale;
+            memcpy(a->usage.rows, r->rows, (size_t)r->row_count * sizeof r->rows[0]);
+            if (a->usage.sel >= r->row_count) a->usage.sel = r->row_count ? 0 : -1;
+        } else if (a->usage.view_state == 1) {
+            a->usage.view_state = 0;
+        }
     }
     if (a->usage.want_view) usage_start_view(a, a->usage.want_level, a->usage.want_path);
     free(r);

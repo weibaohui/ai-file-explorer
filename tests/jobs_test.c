@@ -24,7 +24,8 @@ int afe_test_create(pthread_t *thread, const pthread_attr_t *attr, void *(*work)
 
 /* 记录调度请求，不需要启动窗口或事件循环。 */
 void cui_request_wakeup(cui_ctx *ui, float seconds) {
-    CHECK(!ui && seconds > 0);
+    CHECK(seconds > 0);
+    (void)ui;
     wakes++;
 }
 
@@ -161,9 +162,13 @@ int main(void) {
     afe_job *j1 = afe_job_run(&app, AFE_JOB_TRANSFER, probe_work, probe_done, &p1, "pause");
     CHECK(j1);
     wait_state(j1, AFE_JOB_STATE_RUNNING);
+    /* RUNNING 在 work 之前就置上了：等第一项进度真的产生，暂停后的 frozen 才有意义。*/
+    for (int i = 0; i < 5000 && !__atomic_load_n(&p1.steps, __ATOMIC_ACQUIRE); i++)
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
+    CHECK(__atomic_load_n(&p1.steps, __ATOMIC_ACQUIRE) > 0);
     CHECK(afe_job_pause(j1));
     wait_state(j1, AFE_JOB_STATE_PAUSED);
-    int frozen = p1.steps;
+    int frozen = __atomic_load_n(&p1.steps, __ATOMIC_ACQUIRE);
     CHECK(frozen > 0);
     int wakes_before = wakes;
     for (int i = 0; i < 20; i++) {
@@ -184,8 +189,11 @@ int main(void) {
     CHECK(!app.jobs || j1);
 
     int before_resume = p1.steps;
+    int wakes_before_resume = wakes;
+    app.ui = (cui_ctx *)&app;                 /* resume 会补一次唤醒：给一个非空 UI 让桩函数看到这次调用 */
     afe_job_resume(j1);
-    CHECK(wakes > wakes_before);                /* 继续时补一次唤醒 */
+    CHECK(wakes == wakes_before_resume + 1);   /* 继续时补一次唤醒 */
+    app.ui = NULL;
     for (int i = 0; i < 5000 && p1.steps <= before_resume + 1; i++) {
         afe_jobs_poll(NULL, &app);
         nanosleep(&(struct timespec){0, 1000000}, NULL);

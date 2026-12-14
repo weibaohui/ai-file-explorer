@@ -46,7 +46,7 @@ static void check_done(afe_job *j) {
     afe_bmgr_check *c = j->user;
     afe_bmgr *m = &c->a->bookmarks.manager;
     if (m->check == j) m->check = NULL;
-    if (c->gen == m->check_gen) {                     /* 看的这会儿清单又变了：这一份对不上号，不要了 */
+    if (c->gen == m->check_gen && !afe_job_cancelled(j)) {   /* 清单变了或被用户停止：这一份不要了 */
         m->exists = c->exists;
         m->checked = c->n >= AFE_BOOKMARKS_MAX ? ~0ull : ((1ull << c->n) - 1);
     }

@@ -149,6 +149,10 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
             continue;
         }
         if (++shown > 2) continue;                    /* 同时跑很多个时只画前两个 */
+        if (j->kind == AFE_JOB_SCAN) {                /* 只读扫描没有字节进度：只报标题，别套“统计大小” */
+            cui_status_bar_text(ui, j->title, .icon = CUI_ICON_ACTIVITY);
+            continue;
+        }
         uint64_t done_b = 0, total_b = 0;
         int done_i = 0, total_i = 0;
         bool measured = false;

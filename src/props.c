@@ -65,8 +65,10 @@ static bool is_dot(const char *name) { return name[0] == '.' && (name[1] == 0 ||
 static void info_work(afe_job *j) {
     afe_props_req *r = j->user;
     afe_props_info *in = &r->info;
+    if (!afe_job_pause_point(j)) return;
     struct stat st;
     if (lstat(r->path, &st) != 0) { in->err = errno; return; }
+    if (!afe_job_pause_point(j)) return;
     in->is_link = S_ISLNK(st.st_mode);
     if (in->is_link) {
         ssize_t n = readlink(r->path, in->target, sizeof in->target - 1);
@@ -101,10 +103,12 @@ static void info_work(afe_job *j) {
     struct passwd pw, *pw_res = NULL;
     struct group gr, *gr_res = NULL;
     char buf[4096];
+    if (!afe_job_pause_point(j)) return;
     if (getpwuid_r(st.st_uid, &pw, buf, sizeof buf, &pw_res) == 0 && pw_res && pw.pw_name && *pw.pw_name)
         snprintf(in->owner, sizeof in->owner, "%s", pw.pw_name);
     else
         snprintf(in->owner, sizeof in->owner, "%u", (unsigned)st.st_uid);
+    if (!afe_job_pause_point(j)) return;
     if (getgrgid_r(st.st_gid, &gr, buf, sizeof buf, &gr_res) == 0 && gr_res && gr.gr_name && *gr.gr_name)
         snprintf(in->group, sizeof in->group, "%s", gr.gr_name);
     else
@@ -116,7 +120,9 @@ static void info_work(afe_job *j) {
         DIR *dp = opendir(r->path);
         if (dp) {
             int n = 0;
-            while (readdir(dp) != NULL) n++;
+            while (readdir(dp) != NULL) {
+                if ((++n & 255) == 0 && !afe_job_pause_point(j)) { closedir(dp); return; }
+            }
             closedir(dp);
             in->direct = n > 2 ? n - 2 : 0;
         }
@@ -220,12 +226,20 @@ static void info_done(afe_job *j) {
     afe_props *ps = &a->props;
     bool mine = ps->info_job == j;
     if (mine) ps->info_job = NULL;
+    if (r->info.err) afe_job_fail(j);
     if (mine && r->gen == ps->gen) {                  /* 面板还开着才是要用的结果 */
-        ps->info = r->info;
-        ps->state = r->info.err ? AFE_PROPS_FAILED : AFE_PROPS_READY;
-        if (ps->state == AFE_PROPS_READY && ps->auto_size) {
+        if (afe_job_cancelled(j)) {
+            ps->state = AFE_PROPS_FAILED;
+            ps->info.err = ECANCELED;
+        } else {
+            ps->info = r->info;
+            ps->state = r->info.err ? AFE_PROPS_FAILED : AFE_PROPS_READY;
+        }
+        if (ps->auto_size) {
             ps->auto_size = false;
-            if (r->info.is_dir) afe_props_size_start(a);   /* 任务管理器「重新开始」：读完目录接着算大小 */
+            /* 停止信息读取后不要再自动起统计；正常读完目录才接着算大小。*/
+            if (!afe_job_cancelled(j) && ps->state == AFE_PROPS_READY && r->info.is_dir)
+                afe_props_size_start(a);
         }
     }
     free(r);

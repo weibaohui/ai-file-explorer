@@ -101,6 +101,13 @@ static void size_section(cui_ctx *ui, afe_app *a) {
         }
         if (a->test.enabled) ps->dbg_btn = cui_get_rect(ui, cui_make_id(ui, label));   /* 上一帧的矩形 */
         if (running) {
+            bool paused = ps->size_job && afe_job_paused(ps->size_job);
+            if (ps->size_job && cui_button(ui, paused ? "继续" : "暂停", .variant = CUI_BUTTON_GHOST,
+                                           .icon = paused ? CUI_ICON_PLAY : CUI_ICON_PAUSE)) {
+                if (paused) afe_tasks_resume(a, ps->size_job);
+                else if (!afe_tasks_pause(a, ps->size_job))
+                    afe_note(a, "该队列已有暂停任务，先继续或停止它再暂停这个", CUI_TONE_WARNING);
+            }
             if (cui_button(ui, label, .variant = CUI_BUTTON_GHOST)) afe_props_size_stop(a);
         } else if (done) {
             if (cui_button(ui, label)) afe_props_size_start(a);
@@ -133,6 +140,7 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                 } else if (ps->state == AFE_PROPS_FAILED) {
                     const char *why = in->err == ENOENT ? "它已经不在了"
                                     : in->err == EACCES ? "没有权限"
+                                    : in->err == ECANCELED ? "已停止"
                                     : in->err == EAGAIN ? "系统这会儿起不了新的线程" : strerror(in->err);
                     char msg[256];
                     snprintf(msg, sizeof msg, "读不到它：%s", why);

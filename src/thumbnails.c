@@ -184,6 +184,11 @@ static void dim_done(afe_job *j) {
     afe_app *a = r->a;
     if (a->images.dim_job == j) a->images.dim_job = NULL;
     afe_pane *p = afe_pane_by_uid(a, r->uid);
+    /* 用户从任务管理器停止的：记住这份快照不要再自动排下一批。换目录/换页签时的 detach
+     * 也会取消任务，但那不是用户的意思（foreground 已置位），不能记成停止。*/
+    if (afe_job_cancelled(j) && !__atomic_load_n(&j->foreground, __ATOMIC_RELAXED) &&
+        p && p->load_gen == r->gen)
+        p->photo_stopped = true;
     if (!afe_job_cancelled(j) && p && p->load_gen == r->gen && p->photo_w && p->photo_h) {
         for (int i = 0; i < r->count; i++) {
             dim_entry *e = &r->entries[i];
@@ -212,7 +217,7 @@ void afe_dim_tick(afe_app *a) {
         if (p->view == AFE_VIEW_PHOTOS && p->uid == r->uid && p->load_gen == r->gen) return;
         afe_job_detach(&a->images.dim_job);
     }
-    if (p->view != AFE_VIEW_PHOTOS || p->loading || !p->photo_w || !p->photo_h ||
+    if (p->view != AFE_VIEW_PHOTOS || p->loading || p->photo_stopped || !p->photo_w || !p->photo_h ||
         p->photo_scan >= p->dir.count) return;
     afe_dim_req *r = calloc(1, sizeof *r);
     if (!r) return;

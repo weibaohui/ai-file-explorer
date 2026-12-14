@@ -132,8 +132,12 @@ static void places_work(afe_job *j) {
 static void places_done(afe_job *j) {
     places_request *r = j->user;
     afe_app *a = r->app;
-    if (a->sidebar.scan_job == j) {
+    bool mine = a->sidebar.scan_job == j;
+    if (mine) {
         a->sidebar.scan_job = NULL;
+    }
+    /* 用户在任务管理器里停止的扫描不覆盖已有侧栏；原来的 detach 路径会先清槽位，不会走到这里。*/
+    if (mine && !afe_job_cancelled(j)) {
         a->sidebar.favorite_exists = r->exists;
         int at = 0, n = 0;
         for (int i = 0; i < afe_favorite_count; i++) {

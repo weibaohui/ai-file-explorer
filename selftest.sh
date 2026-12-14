@@ -142,7 +142,7 @@ perm() {
 selfcpu() { echo "$1" | sed -n 's/^SET self=//p'; }             # 「运行状态」小窗里本程序自己的 CPU 占用：百分数乘了 10（-10 是还没量出来）
 pct()    { echo "$(( $1 / 10 )).$(( ${1#-} % 10 ))"; }                           # 乘了 10 的百分数写成小数
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
-selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP ' | tr '\n' ' '; }
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP \|^TASK \|^HIST ' | tr '\n' ' '; }
 sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {

@@ -8,11 +8,14 @@
  */
 #include "app.h"
 #include "monotonic.h"
+#include "ops.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define TASK_ROWS_MAX 256
+#define TASK_GROUPS   4
 
 typedef struct { const afe_job *j; int rank; } task_row;
 
@@ -96,7 +99,7 @@ static void summary_row(cui_ctx *ui, const task_row *rows, int n) {
         else busy++;
         if (afe_job_paused(j)) paused++;
     }
-    int seen[3] = {0, 0, 0};
+    int seen[TASK_GROUPS] = {0};
     for (int i = 0; i < n; i++) {
         int g = group_of(rows[i].j->kind);
         if (seen[g]++) continue;
@@ -137,6 +140,7 @@ static void active_row(cui_ctx *ui, afe_app *a, const afe_job *j) {
     double started = j->started_at > 0 ? j->started_at : j->queued_at;
     fmt_duration(afe_now_ms() - started, elapsed, sizeof elapsed);
 
+    cui_push_id_int(ui, (int)j->seq);
     cui_card(ui, .width = CUI_FILL, .pad = 10, .muted = true) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
             cui_icon(ui, kind_icon(j->kind), 16, CUI_COLOR_TEXT_SECONDARY);
@@ -192,6 +196,7 @@ static void active_row(cui_ctx *ui, afe_app *a, const afe_job *j) {
             }
         }
     }
+    cui_pop_id(ui);
 }
 
 static const char *restart_why(const afe_app *a, const afe_task_record *r) {
@@ -199,14 +204,18 @@ static const char *restart_why(const afe_app *a, const afe_task_record *r) {
     case AFE_JOB_LOAD:
     case AFE_JOB_INDEX: return "那个页签已经关了";
     case AFE_JOB_PROPS: return "原来的路径已经不在了";
-    case AFE_JOB_DUPE: return a->ai ? "现在没有打开那个文件夹的页签" : "这个版本没有启用 AI";
+    case AFE_JOB_DUPE:
+        if (!a->ai) return "这个版本没有启用 AI";
+        if (!r->target_path[0] || !afe_op_exists(r->target_path)) return "原来的路径已经不在了";
+        return "现在没有打开那个文件夹的页签";
     default: return NULL;
     }
 }
 
-static void history_row(cui_ctx *ui, afe_app *a, const afe_task_record *r) {
+static void history_row(cui_ctx *ui, afe_app *a, const afe_task_record *r, int key) {
     char elapsed[64], line[256];
     fmt_duration(r->ended_at - r->started_at, elapsed, sizeof elapsed);
+    cui_push_id_int(ui, -(key + 1));
     cui_card(ui, .width = CUI_FILL, .pad = 10, .muted = true) {
         cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 8) {
             cui_icon(ui, kind_icon(r->kind), 16, CUI_COLOR_TEXT_MUTED);
@@ -234,6 +243,7 @@ static void history_row(cui_ctx *ui, afe_app *a, const afe_task_record *r) {
             break;
         }
     }
+    cui_pop_id(ui);
 }
 
 void afe_ui_tasks_dialog(cui_ctx *ui, afe_app *a) {
@@ -253,7 +263,7 @@ void afe_ui_tasks_dialog(cui_ctx *ui, afe_app *a) {
             cui_column(ui, .width = CUI_FILL, .gap = 10) {
                 summary_row(ui, rows, n);
                 if (n == 0) cui_text(ui, "现在没有后台任务", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
-                for (int g = 0; g < 4; g++) {
+                for (int g = 0; g < TASK_GROUPS; g++) {
                     bool any = false;
                     for (int i = 0; i < n; i++) if (group_of(rows[i].j->kind) == g) { any = true; break; }
                     if (!any) continue;
@@ -269,7 +279,7 @@ void afe_ui_tasks_dialog(cui_ctx *ui, afe_app *a) {
                              .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
                     for (int k = 0; k < a->tasks.hist_count; k++) {
                         const afe_task_record *r = afe_tasks_history_at(a, k);
-                        if (r) history_row(ui, a, r);
+                        if (r) history_row(ui, a, r, k);
                     }
                 }
             }

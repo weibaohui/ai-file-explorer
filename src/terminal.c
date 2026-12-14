@@ -87,13 +87,15 @@ typedef struct afe_term_scan { afe_app *a; unsigned found; } afe_term_scan;
 
 static void scan_work(afe_job *j) {
     afe_term_scan *s = j->user;
-    for (int i = 0; i < afe_terminal_count && i < 32; i++)
+    for (int i = 0; i < afe_terminal_count && i < 32; i++) {
+        if (afe_job_cancelled(j)) break;
         if (bundle_installed(afe_terminals[i].bundle)) s->found |= 1u << i;
+    }
 }
 
 static void scan_done(afe_job *j) {
     afe_term_scan *s = j->user;
-    s->a->terminal.found = s->found;
+    if (!afe_job_cancelled(j)) s->a->terminal.found = s->found;
     s->a->terminal.scanning = false;
     free(s);
 }

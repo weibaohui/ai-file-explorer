@@ -194,6 +194,7 @@ bool afe_job_pause(afe_job *j) {
     q->paused++;
     __atomic_store_n(&j->paused, 1, __ATOMIC_RELAXED);
     pthread_mutex_unlock(&g_lock);
+    if (j->app && j->app->ui) cui_request_wakeup(j->app->ui, 0.05f);   /* 工作线程到检查点后要重画成「暂停中」*/
     if (afe_diagnostics()) fprintf(stderr, "afe job=%d pause requested\n", j->kind);
     return true;
 }
@@ -281,7 +282,8 @@ static double next_wake(const afe_app *a) {
     for (afe_job *j = a->jobs; j; j = j->app_next) {
         if (__atomic_load_n(&j->foreground, __ATOMIC_RELAXED)) continue;
         int state = __atomic_load_n(&j->state, __ATOMIC_RELAXED);
-        if (state == AFE_JOB_STATE_PAUSED || state == AFE_JOB_STATE_DONE) continue;
+        /* DONE 还要让界面再跑一帧来摘完成链；只跳过真正暂停住的任务。*/
+        if (state == AFE_JOB_STATE_PAUSED) continue;
         double w = j->wake_ms > 0 ? (double)j->wake_ms / 1000.0 : (double)WAKE_INTERVAL;
         if (best < 0.0 || w < best) best = w;
     }

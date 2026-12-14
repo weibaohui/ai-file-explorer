@@ -80,7 +80,8 @@ bool afe_tasks_can_restart(const afe_app *a, const afe_task_record *r) {
         return r->target_path[0] && afe_op_exists(r->target_path);
     case AFE_JOB_DUPE:
 #ifdef AFE_ENABLE_AI
-        return a->ai && r->target_path[0] && afe_pane_by_path((afe_app *)a, r->target_path) != NULL;
+        return a->ai && r->target_path[0] && afe_op_exists(r->target_path) &&
+               afe_pane_by_path((afe_app *)a, r->target_path) != NULL;
 #else
         (void)a;
         return false;

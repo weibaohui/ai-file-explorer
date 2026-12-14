@@ -189,6 +189,7 @@ static void photo_dims_alloc(afe_pane *p) {
     p->photo_w = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_w) : NULL;
     p->photo_h = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_h) : NULL;
     p->photo_scan = 0;
+    p->photo_stopped = false;
     p->photo_dims_n = p->dir.count;
 }
 
