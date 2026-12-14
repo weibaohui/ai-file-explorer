@@ -454,10 +454,6 @@ void afe_settings_open(afe_app *a) { afe_settings_open_tab(a, AFE_SET_TAB_GENERA
 void afe_settings_open_tab(afe_app *a, afe_settings_tab tab) {
     /* 命令框里放当前生效的那一行：它就是设置里的值，没设过就是默认值 */
     snprintf(a->settings.cmd, sizeof a->settings.cmd, "%s", afe_terminal_command(a));
-    snprintf(a->settings.usage_window, sizeof a->settings.usage_window, "%s", afe_usage_window_text(a));
-    a->settings.usage_window_valid = true;
-    snprintf(a->settings.usage_stale, sizeof a->settings.usage_stale, "%d", afe_usage_stale_days(a));
-    a->settings.usage_days_valid = true;
     if (!a->ai && (tab == AFE_SET_TAB_AI || tab == AFE_SET_TAB_AI_MENUS)) tab = AFE_SET_TAB_GENERAL;
     a->settings.tab = tab;
     a->settings.scroll_tab = -1;

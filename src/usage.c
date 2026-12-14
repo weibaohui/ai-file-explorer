@@ -1245,6 +1245,10 @@ bool afe_usage_window_valid(const char *text) {
     return parse_window(text, &s, &e);
 }
 
+bool afe_usage_window_times(const afe_app *a, int *start_min, int *end_min) {
+    return parse_window(afe_usage_window_text(a), start_min, end_min);
+}
+
 bool afe_usage_set_window(afe_app *a, const char *text) {
     if (!afe_usage_window_valid(text)) return false;
     bool ok = afe_settings_set(a, "usage.window", text);

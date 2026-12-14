@@ -88,6 +88,7 @@ void afe_usage_root_path(const afe_app *a, char *out, size_t cap);
 bool afe_usage_set_enabled(afe_app *a, bool on);
 const char *afe_usage_window_text(const afe_app *a);
 bool afe_usage_window_valid(const char *text);
+bool afe_usage_window_times(const afe_app *a, int *start_min, int *end_min);
 bool afe_usage_set_window(afe_app *a, const char *text);
 int  afe_usage_stale_days(const afe_app *a);
 bool afe_usage_set_stale_days(afe_app *a, int days);

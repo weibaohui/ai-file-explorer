@@ -16,7 +16,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <errno.h>
 
 /* 命令框里的内容存进设置：去掉两头的空白；清空了等于回到默认的终端 */
 static void save_command(afe_app *a) {
@@ -257,27 +256,27 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
     if (cui_checkbox(ui, "闲时统计磁盘占用", &enabled)) afe_usage_set_enabled(a, enabled);
 
     cui_box(ui, .height = CUI_PX(6));
-    int flags = cui_input(ui, "usage-window", a->settings.usage_window, sizeof a->settings.usage_window,
-                          .label = "夜间窗口", .placeholder = "01:30-05:00",
-                          .width = CUI_PX(400),
-                          .error = a->settings.usage_window_valid ? NULL : "写成 01:30-05:00 这样");
-    bool window_ok = afe_usage_window_valid(a->settings.usage_window);
-    a->settings.usage_window_valid = window_ok;
-    if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && window_ok)
-        afe_usage_set_window(a, a->settings.usage_window);
+    int start = 90, end = 300;
+    if (!afe_usage_window_times(a, &start, &end)) { start = 90; end = 300; }
+    int sh = start / 60, sm = start % 60, eh = end / 60, em = end % 60;
+    bool window_changed = false;
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
+        window_changed |= cui_time_picker(ui, "usage-start", &sh, &sm,
+                                         .label = "开始", .minute_step = 1, .width = CUI_PX(150));
+        window_changed |= cui_time_picker(ui, "usage-end", &eh, &em,
+                                         .label = "结束", .minute_step = 1, .width = CUI_PX(150));
+    }
+    if (window_changed) {
+        char text[32];
+        snprintf(text, sizeof text, "%02d:%02d-%02d:%02d", sh, sm, eh, em);
+        afe_usage_set_window(a, text);
+    }
 
     cui_box(ui, .height = CUI_PX(6));
-    flags = cui_input(ui, "usage-stale", a->settings.usage_stale, sizeof a->settings.usage_stale,
-                      .label = "过期天数", .placeholder = "7",
-                      .width = CUI_PX(400),
-                      .error = a->settings.usage_days_valid ? NULL : "填 1 到 3650 之间的天数");
-    char *end = NULL;
-    errno = 0;
-    long days = strtol(a->settings.usage_stale, &end, 10);
-    bool days_ok = errno == 0 && end && end != a->settings.usage_stale && !*end && days >= 1 && days <= 3650;
-    a->settings.usage_days_valid = days_ok;
-    if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && days_ok) afe_usage_set_stale_days(a, (int)days);
-
+    double days = afe_usage_stale_days(a);
+    if (cui_number(ui, "usage-stale", &days, 1, 3650,
+                   .label = "过期天数", .step = 1, .decimals = 0, .width = CUI_PX(160)))
+        afe_usage_set_stale_days(a, (int)(days + 0.5));
 }
 
 static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
