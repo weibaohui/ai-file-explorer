@@ -44,6 +44,8 @@ typedef struct {
     bool want_view;               /* 有任务在跑时点了下钻/重新打开：等它完了再看 */
     int want_level;
     char want_path[AFE_PATH_MAX];
+    char old_path[AFE_PATH_MAX];  /* 下一个视图还没到：先冻住旧内容和旧选择 */
+    int old_level;
 
     int level;                    /* 0 监控对象这一层，1 在某个根里面下钻 */
     char root[AFE_PATH_MAX];      /* 当前看的是哪个对象（根） */

@@ -20,6 +20,7 @@
 #include "app.h"
 #include "monotonic.h"
 #include "platform/native.h"
+#include "platform/idle.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -95,11 +96,15 @@ typedef struct {
     char root[AFE_PATH_MAX];
     char path[AFE_PATH_MAX];
     int level;
+    int monitor_count;
+    afe_usage_monitor monitors[AFE_USAGE_MONITORS_MAX];
     afe_usage_db *db;
     bool db_owned;
     afe_usage_meta meta;
 
     bool finished, stopped, failed, too_big;
+    bool too_big_done;
+    bool orphaned;
     int err;
     uint64_t bytes, disk;
     uint32_t files, dirs, unreadable;
@@ -188,14 +193,27 @@ static int usage_idle_sec(void) {
     return 30;
 }
 
+static int64_t usage_idle_ms(const afe_app *a) {
+    double system_idle = afe_native_system_idle_sec();
+    if (system_idle >= 0) return (int64_t)(system_idle * 1000.0);
+    return (int64_t)now_ms() - __atomic_load_n(&a->usage.last_input_ms, __ATOMIC_RELAXED);
+}
+
 static bool parse_hhmm(const char *s, int *min) {
-    int h = 0, m = 0;
+    int h = 0, m = 0, digits = 0;
     while (*s == ' ') s++;
     if (*s < '0' || *s > '9') return false;
-    while (*s >= '0' && *s <= '9') h = h * 10 + (*s++ - '0');
+    while (*s >= '0' && *s <= '9') {
+        if (++digits > 2) return false;
+        h = h * 10 + (*s++ - '0');
+    }
     if (*s++ != ':') return false;
     if (*s < '0' || *s > '9') return false;
-    while (*s >= '0' && *s <= '9') m = m * 10 + (*s++ - '0');
+    digits = 0;
+    while (*s >= '0' && *s <= '9') {
+        if (++digits > 2) return false;
+        m = m * 10 + (*s++ - '0');
+    }
     while (*s == ' ') s++;
     if (*s || h > 23 || m > 59) return false;
     *min = h * 60 + m;
@@ -294,11 +312,11 @@ static void meta_load(const char *root, afe_usage_meta *m) {
     m->present = m->last_complete > 0;
 }
 
-static void meta_save(const char *root, const afe_usage_meta *m) {
+static bool meta_save(const char *root, afe_usage_meta *m) {
     char path[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 16];
     meta_path(root, path, sizeof path);
     FILE *fp = afe_user_data_begin(path, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) return false;
     fprintf(fp, "version=%d\n", USAGE_VERSION);
     fprintf(fp, "root=%s\n", root);
     fprintf(fp, "last_complete=%lld\n", (long long)m->last_complete);
@@ -310,7 +328,9 @@ static void meta_save(const char *root, const afe_usage_meta *m) {
     fprintf(fp, "space_total=%llu\n", (unsigned long long)m->space_total);
     fprintf(fp, "space_free=%llu\n", (unsigned long long)m->space_free);
     fprintf(fp, "incomplete=%d\n", m->incomplete ? 1 : 0);
-    (void)afe_user_data_end(fp, path, tmp);
+    if (!afe_user_data_end(fp, path, tmp)) return false;
+    m->present = true;
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -359,9 +379,9 @@ static uint32_t db_put_path(afe_usage_db *db, const char *path) {
     return off;
 }
 
-static void db_rehash(afe_usage_db *db, int cap) {
+static bool db_rehash(afe_usage_db *db, int cap) {
     int *slots = calloc((size_t)cap, sizeof *slots);
-    if (!slots) return;
+    if (!slots) return false;
     for (int i = 0; i < db->count; i++) {
         if (db->rec[i].dead) continue;
         int at = (int)(hash_path(rec_path(db, &db->rec[i])) & (uint64_t)(cap - 1));
@@ -371,6 +391,7 @@ static void db_rehash(afe_usage_db *db, int cap) {
     free(db->slots);
     db->slots = slots;
     db->slot_cap = cap;
+    return true;
 }
 
 static usage_rec *db_find(afe_usage_db *db, const char *path) {
@@ -389,10 +410,10 @@ static usage_rec *db_find(afe_usage_db *db, const char *path) {
 static usage_rec *db_set(afe_usage_db *db, const char *path, int64_t mtime, uint64_t bytes,
                          uint64_t disk, uint32_t files, uint32_t dirs, uint8_t flags) {
     if (!db) return NULL;
-    if (!db->slot_cap) db_rehash(db, 1024);
+    if (!db->slot_cap && !db_rehash(db, 1024)) return NULL;
     usage_rec *r = db_find(db, path);
     if (!r) {
-        if (db->count * 2 >= db->slot_cap) db_rehash(db, db->slot_cap * 2);
+        if (db->count * 2 >= db->slot_cap && !db_rehash(db, db->slot_cap * 2)) return NULL;
         if (db->count >= db->cap) {
             int cap = db->cap ? db->cap * 2 : 1024;
             usage_rec *p = realloc(db->rec, (size_t)cap * sizeof *p);
@@ -467,10 +488,10 @@ static void db_load(afe_usage_db *db, const char *file) {
     fclose(fp);
 }
 
-static void db_compact(afe_usage_db *db, const char *file) {
+static bool db_compact(afe_usage_db *db, const char *file) {
     char tmp[AFE_PATH_MAX + 16];
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) return false;
     for (int i = 0; i < db->count; i++) {
         usage_rec *r = &db->rec[i];
         if (r->dead) continue;
@@ -480,7 +501,7 @@ static void db_compact(afe_usage_db *db, const char *file) {
                 (unsigned long long)r->bytes, (unsigned long long)r->disk, r->files, r->dirs,
                 r->flags == REC_COMPLETE ? REC_COMPLETE : REC_PARTIAL);
     }
-    (void)afe_user_data_end(fp, file, tmp);
+    return afe_user_data_end(fp, file, tmp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -541,7 +562,7 @@ static void scan_write(usage_scan *c, const char *path, int64_t mtime, uint64_t 
         c->stopped = true;
         return;
     }
-    db_set(c->db, path, mtime, bytes, disk, files, dirs, flags);
+    if (!db_set(c->db, path, mtime, bytes, disk, files, dirs, flags)) r->failed = true;
     if (!c->out) return;
     if (strchr(path, '\t') || strchr(path, '\n')) { r->unreadable++; return; }
     fprintf(c->out, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)mtime,
@@ -554,11 +575,18 @@ static void scan_write(usage_scan *c, const char *path, int64_t mtime, uint64_t 
 }
 
 static void scan_invalidate(usage_scan *c, const char *path) {
+    usage_req *r = c->r;
     if (!c->db || !db_find(c->db, path)) return;
     db_kill(c->db, path);
     if (!c->out) return;
     fprintf(c->out, "I\t%s\n", path);
+    if (ferror(c->out)) {
+        r->failed = true;
+        c->stopped = true;
+        return;
+    }
     fflush(c->out);                         /* 作废先落盘：崩了以后父目录一定要再进 */
+    if (ferror(c->out)) { r->failed = true; c->stopped = true; }
 }
 
 static void scan_flush(usage_scan *c, bool force) {
@@ -579,6 +607,13 @@ static void scan_progress(usage_scan *c) {
     }
 }
 
+static bool scan_limits_ok(usage_scan *c);
+static void scan_prepare(usage_scan *c) {
+    usage_req *r = c->r;
+    errno = 0;
+    if (!scan_limits_ok(c)) r->stopped = true;
+}
+
 static bool scan_limits_ok(usage_scan *c) {
     usage_req *r = c->r;
     if (afe_job_cancelled(c->j)) { snprintf(r->why, sizeof r->why, "cancelled"); return false; }
@@ -591,7 +626,7 @@ static bool scan_limits_ok(usage_scan *c) {
     }
     if (!usage_power_ok()) { snprintf(r->why, sizeof r->why, "battery"); return false; }
     if (r->idle_sec > 0) {
-        int64_t idle = (int64_t)now_ms() - __atomic_load_n(&r->a->usage.last_input_ms, __ATOMIC_RELAXED);
+        int64_t idle = usage_idle_ms(r->a);
         if (idle < (int64_t)r->idle_sec * 1000) { snprintf(r->why, sizeof r->why, "user"); return false; }
     }
     return true;
@@ -623,8 +658,13 @@ static void scan_walk(usage_scan *c, int64_t root_mtime) {
     c->stack[0] = (usage_frame){ .dp = dp, .len = strlen(c->path), .mtime = root_mtime };
     while (c->top >= 0) {
         usage_frame *f = &c->stack[c->top];
+        errno = 0;
         struct dirent *de = readdir(f->dp);
-        if (!de) { frame_finish(c); continue; }
+        if (!de) {
+            if (errno != 0) f->incomplete = true;
+            frame_finish(c);
+            continue;
+        }
         if (is_dot(de->d_name)) continue;
         /* 默认范围是整盘：外置卷、网络卷都挂在 /Volumes 下面，默认不跟进去；
          * 用户要盯的话，把那个卷加成重点对象（这时 root 不是 /，照常扫） */
@@ -737,6 +777,8 @@ static void scan_run(usage_req *r, afe_job *j) {
     c.j = j;
     if (!r->db) { r->db = db_new(); r->db_owned = true; }
     if (!r->db) { r->failed = true; r->err = ENOMEM; goto out; }
+    scan_prepare(&c);
+    if (r->stopped) goto out;
     if (!r->db->loaded) {
         char file[AFE_PATH_MAX];
         idx_path(r->root, file, sizeof file);
@@ -784,7 +826,7 @@ static void scan_run(usage_req *r, afe_job *j) {
             /* 全量重扫从这一趟开始算：先记下 last_full 再截断。万一中途退出，下次不会又从头
              * 截一遍，而是照常从根重走、复用已经写完的子目录记录 */
             r->meta.last_full = now_sec();
-            meta_save(r->root, &r->meta);
+            if (!meta_save(r->root, &r->meta)) r->failed = true;
             db_reset(c.db);
         }
         c.last_flush = now_ms();
@@ -801,11 +843,12 @@ out:
     if (r->too_big) r->stopped = true;
     if (r->too_big) {
         r->meta.incomplete = true;
-        if (r->meta.last_complete > 0) meta_save(r->root, &r->meta);
+        if (r->meta.last_complete > 0 && !meta_save(r->root, &r->meta)) r->failed = true;
     }
     r->records = c.db ? db_live_count(c.db) : 0;
     r->scan_ms = now_ms() - t0;
     ino_free(&c.inos);
+    bool compacted = false;
     if (r->finished) {
         int64_t previous_full = r->meta.last_full;
         r->meta.last_complete = now_sec();
@@ -821,11 +864,10 @@ out:
             r->meta.space_free = (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize;
         }
         r->meta.incomplete = r->unreadable > 0;
-        r->meta.present = true;
         char file[AFE_PATH_MAX];
         idx_path(r->root, file, sizeof file);
-        db_compact(c.db, file);
-        meta_save(r->root, &r->meta);
+        compacted = db_compact(c.db, file);
+        if (!compacted || !meta_save(r->root, &r->meta)) r->failed = true;
     }
 }
 
@@ -841,12 +883,11 @@ static int row_cmp(const void *a, const void *b) {
 }
 
 static void view_roots(usage_req *r) {
-    afe_app *a = r->a;
     uint64_t total = 0;
     int n = 0;
-    for (int i = 0; i < a->usage.monitor_count && n < AFE_USAGE_ROWS_MAX; i++) {
+    for (int i = 0; i < r->monitor_count && n < AFE_USAGE_ROWS_MAX; i++) {
         afe_usage_row *row = &r->rows[n];
-        const afe_usage_monitor *m = &a->usage.monitors[i];
+        const afe_usage_monitor *m = &r->monitors[i];
         snprintf(row->name, sizeof row->name, "%s", m->name[0] ? m->name : afe_path_last(m->path));
         snprintf(row->path, sizeof row->path, "%s", m->path);
         row->is_dir = true;
@@ -861,8 +902,7 @@ static void view_roots(usage_req *r) {
         total += row->disk;
         n++;
     }
-    char root[AFE_PATH_MAX];
-    usage_root(a, root, sizeof root);
+    const char *root = r->root;
     if (n < AFE_USAGE_ROWS_MAX) {
         afe_usage_row *row = &r->rows[n++];
         snprintf(row->name, sizeof row->name, "整盘");
@@ -978,23 +1018,31 @@ static void usage_done(afe_job *j) {
     afe_app *a = r->a;
     if (a->usage.job == j) a->usage.job = NULL;
     a->usage.job_kind = 0;
-    if (r->db_owned && r->db) {
+    if (r->db_owned && r->db && r->orphaned) {
+        db_free(r->db);
+        r->db = NULL;
+    } else if (r->db_owned && r->db) {
         db_free(a->usage.db);
         a->usage.db = r->db;
+    }
+    if (r->orphaned) {
+        free(r);
+        return;
     }
     if (r->kind == 1) {
         a->usage.dbg_open_calls = r->open_calls;
         a->usage.dbg_skip_calls = r->skip_calls;
         a->usage.dbg_records = r->records;
         a->usage.dbg_finished = r->finished ? 1 : 0;
+        if (r->too_big) r->too_big_done = true;
         if (r->finished) {
             a->usage.dbg_scans++;
             char def[AFE_PATH_MAX];
             usage_root(a, def, sizeof def);
             if (!strcmp(def, r->root)) a->usage.meta = r->meta;
-            if (!r->manual) a->usage.roster_index++;
         }
-        if (!r->finished && r->failed && !r->manual) a->usage.roster_index++;
+        if (!r->manual && ((r->finished && !r->too_big) || r->failed || r->too_big_done))
+            a->usage.roster_index++;
         if (a->dialogs.usage) usage_start_view(a, a->usage.level, a->usage.path);
     } else if (r->gen == a->usage.gen) {
         a->usage.view_state = r->view_state;
@@ -1023,10 +1071,27 @@ static bool usage_submit(afe_app *a, usage_req *r, const char *title) {
     return true;
 }
 
+static bool monitor_path_allowed(const char *path) {
+    return path && *path && !strchr(path, '\t') && !strchr(path, '\n') && !strchr(path, '\r');
+}
+
 static void usage_request_view(afe_app *a, int level, const char *path) {
     snprintf(a->usage.want_path, sizeof a->usage.want_path, "%s", path ? path : "");
     a->usage.want_level = level;
     a->usage.want_view = true;
+}
+
+static void usage_stage_view(afe_app *a, int level, const char *path) {
+    snprintf(a->usage.old_path, sizeof a->usage.old_path, "%s", path ? path : "");
+    a->usage.old_level = level;
+    a->usage.view_state = 1;
+    a->usage.row_count = 0;
+    a->usage.sel = -1;
+}
+
+static void usage_apply_staged(afe_app *a) {
+    snprintf(a->usage.path, sizeof a->usage.path, "%s", a->usage.old_path);
+    a->usage.level = a->usage.old_level;
 }
 
 static void usage_start_view(afe_app *a, int level, const char *path) {
@@ -1036,6 +1101,7 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     }
     if (a->usage.job) {
         usage_request_view(a, level, path);
+        usage_stage_view(a, level, path);
         return;
     }
     usage_req *r = calloc(1, sizeof *r);
@@ -1044,12 +1110,15 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     r->gen = ++a->usage.gen;
     r->level = level;
     r->stale_days = afe_usage_stale_days(a);
-    usage_root(a, r->root, sizeof r->root);
+    snprintf(r->root, sizeof r->root, "%s", a->usage.root);
+    r->monitor_count = AFE_MIN(a->usage.monitor_count, AFE_USAGE_MONITORS_MAX);
+    memcpy(r->monitors, a->usage.monitors, (size_t)r->monitor_count * sizeof r->monitors[0]);
     snprintf(r->path, sizeof r->path, "%s", path ? path : r->root);
     r->db = a->usage.db;
     r->db_owned = false;
     a->usage.want_view = false;
     a->usage.view_state = 1;
+    usage_apply_staged(a);
     if (!usage_submit(a, r, "正在读取占用索引")) {
         a->usage.view_state = 3;
     }
@@ -1074,7 +1143,7 @@ static void usage_start_scan(afe_app *a, const char *root, bool manual) {
     size_t n = strlen(r->root);
     while (n > 1 && r->root[n - 1] == '/') r->root[--n] = 0;
     meta_load(r->root, &r->meta);
-    r->force_full = !r->meta.last_full || now_sec() - r->meta.last_full > USAGE_FULL_RESCAN_SEC;
+    r->force_full = manual || !r->meta.last_full || now_sec() - r->meta.last_full > USAGE_FULL_RESCAN_SEC;
     if (r->force_full) r->meta.last_full = 0;
     r->db = a->usage.db;
     r->db_owned = false;
@@ -1110,18 +1179,18 @@ static void monitors_load(afe_app *a) {
     fclose(fp);
 }
 
-static void monitors_save(afe_app *a) {
+static bool monitors_save(afe_app *a) {
     char file[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 16];
     usage_list_path(file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) return false;
     fprintf(fp, "# 重点监控的路径，一行一个；制表符后可以跟显示名（同 bookmarks.txt）\n");
     for (int i = 0; i < a->usage.monitor_count; i++) {
         const afe_usage_monitor *m = &a->usage.monitors[i];
         if (m->name[0] && strcmp(m->name, afe_path_last(m->path))) fprintf(fp, "%s\t%s\n", m->path, m->name);
         else fprintf(fp, "%s\n", m->path);
     }
-    (void)afe_user_data_end(fp, file, tmp);
+    return afe_user_data_end(fp, file, tmp);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1247,7 +1316,7 @@ void afe_usage_tick(cui_ctx *ui, afe_app *a) {
         bool manual = req && req->kind == 1 && req->manual;
         if (a->usage.job_kind == 1 && !manual && !a->usage.job->foreground) {
             int idle_sec = usage_idle_sec();
-            int64_t idle = (int64_t)now_ms() - __atomic_load_n(&a->usage.last_input_ms, __ATOMIC_RELAXED);
+            int64_t idle = usage_idle_ms(a);
             bool allow = true;
             if (!inside || (idle_sec > 0 && idle < (int64_t)idle_sec * 1000)) allow = false;
             if (!allow) afe_job_cancel(a->usage.job);
@@ -1268,7 +1337,7 @@ void afe_usage_tick(cui_ctx *ui, afe_app *a) {
         return;
     }
     int idle_sec = usage_idle_sec();
-    int64_t idle = (int64_t)now_ms() - __atomic_load_n(&a->usage.last_input_ms, __ATOMIC_RELAXED);
+    int64_t idle = usage_idle_ms(a);
     if (idle_sec > 0 && idle < (int64_t)idle_sec * 1000) {
         int wait = (int)(((int64_t)idle_sec * 1000 - idle) / 1000);
         cui_request_wakeup(ui, (float)AFE_MAX(wait, 1));
@@ -1292,7 +1361,13 @@ void afe_usage_tick(cui_ctx *ui, afe_app *a) {
 
 void afe_usage_release(afe_app *a) {
     bool running = a->usage.job != NULL;
-    if (running) afe_job_detach(&a->usage.job);
+    if (running) {
+        usage_req *r = a->usage.job->user;
+        if (r) r->orphaned = true;
+        afe_job_detach(&a->usage.job);
+        db_free(a->usage.db);
+        a->usage.db = NULL;
+    }
     a->usage.job_kind = 0;
     if (!running) {
         db_free(a->usage.db);
@@ -1332,10 +1407,12 @@ void afe_usage_stop(afe_app *a) {
 }
 
 void afe_usage_refresh_view(afe_app *a) {
+    if (a->usage.view_state == 1) return;
     usage_start_view(a, a->usage.level, a->usage.path);
 }
 
 void afe_usage_drill(afe_app *a, int row) {
+    if (a->usage.view_state == 1) return;
     if (row < 0 || row >= a->usage.row_count) return;
     afe_usage_row *r = &a->usage.rows[row];
     a->usage.sel = row;
@@ -1352,6 +1429,7 @@ void afe_usage_drill(afe_app *a, int row) {
 }
 
 void afe_usage_up(afe_app *a) {
+    if (a->usage.view_state == 1) return;
     if (a->usage.level == 0) return;
     if (!strcmp(a->usage.path, a->usage.root)) {
         a->usage.level = 0;
@@ -1400,6 +1478,10 @@ void afe_usage_reveal_selected(afe_app *a) {
 void afe_usage_add_current(afe_app *a) {
     const char *path = afe_active(a)->dir.path;
     if (!path || path[0] != '/') return;
+    if (!monitor_path_allowed(path)) {
+        afe_note(a, "这个路径包含换行或制表符，不能加成重点监控对象", CUI_TONE_WARNING);
+        return;
+    }
     for (int i = 0; i < a->usage.monitor_count; i++)
         if (!strcmp(a->usage.monitors[i].path, path)) return;
     if (a->usage.monitor_count >= AFE_USAGE_MONITORS_MAX) {
@@ -1409,7 +1491,11 @@ void afe_usage_add_current(afe_app *a) {
     afe_usage_monitor *m = &a->usage.monitors[a->usage.monitor_count++];
     snprintf(m->path, sizeof m->path, "%s", path);
     snprintf(m->name, sizeof m->name, "%s", afe_path_last(path));
-    monitors_save(a);
+    if (!monitors_save(a)) {
+        a->usage.monitor_count--;
+        afe_note(a, "重点监控对象没有保存下来，请重试", CUI_TONE_WARNING);
+        return;
+    }
     a->usage.roster_index = 0;
     a->usage.was_inside = false;
     if (a->dialogs.usage) usage_start_view(a, a->usage.level, a->usage.path);
@@ -1417,16 +1503,26 @@ void afe_usage_add_current(afe_app *a) {
 
 void afe_usage_remove_monitor(afe_app *a, int index) {
     if (index < 0 || index >= a->usage.monitor_count) return;
+    afe_usage_monitor removed = a->usage.monitors[index];
+    int previous_count = a->usage.monitor_count;
     memmove(&a->usage.monitors[index], &a->usage.monitors[index + 1],
             (size_t)(a->usage.monitor_count - index - 1) * sizeof a->usage.monitors[0]);
     a->usage.monitor_count--;
-    monitors_save(a);
+    if (!monitors_save(a)) {
+        memmove(&a->usage.monitors[index + 1], &a->usage.monitors[index],
+                (size_t)(previous_count - index - 1) * sizeof a->usage.monitors[0]);
+        a->usage.monitors[index] = removed;
+        a->usage.monitor_count = previous_count;
+        afe_note(a, "重点监控对象没有保存下来，请重试", CUI_TONE_WARNING);
+        return;
+    }
     a->usage.roster_index = 0;
     a->usage.was_inside = false;
     if (a->dialogs.usage) {
         a->usage.level = 0;
         usage_root(a, a->usage.root, sizeof a->usage.root);
         snprintf(a->usage.path, sizeof a->usage.path, "%s", a->usage.root);
+        a->usage.sel = 0;
         usage_start_view(a, 0, a->usage.path);
     }
 }

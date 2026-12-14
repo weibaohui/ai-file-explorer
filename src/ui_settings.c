@@ -260,19 +260,21 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
              .size = 12, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL);
 
     cui_box(ui, .height = CUI_PX(6));
-    bool window_ok = afe_usage_window_valid(a->settings.usage_window);
     int flags = cui_input(ui, "usage-window", a->settings.usage_window, sizeof a->settings.usage_window,
                           .label = "夜间窗口（本地时间，支持跨午夜）", .placeholder = "01:30-05:00",
-                          .error = window_ok ? NULL : "写成 01:30-05:00 这样");
+                          .error = a->settings.usage_window_valid ? NULL : "写成 01:30-05:00 这样");
+    bool window_ok = afe_usage_window_valid(a->settings.usage_window);
+    a->settings.usage_window_valid = window_ok;
     if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && window_ok)
         afe_usage_set_window(a, a->settings.usage_window);
 
     cui_box(ui, .height = CUI_PX(6));
-    int days = atoi(a->settings.usage_stale);
-    bool days_ok = days >= 1 && days <= 3650;
     flags = cui_input(ui, "usage-stale", a->settings.usage_stale, sizeof a->settings.usage_stale,
                       .label = "超过多少天算过期", .placeholder = "7",
-                      .error = days_ok ? NULL : "填 1 到 3650 之间的天数");
+                      .error = a->settings.usage_days_valid ? NULL : "填 1 到 3650 之间的天数");
+    int days = atoi(a->settings.usage_stale);
+    bool days_ok = days >= 1 && days <= 3650;
+    a->settings.usage_days_valid = days_ok;
     if ((flags & (CUI_CHANGED | CUI_SUBMITTED)) && days_ok)
         afe_usage_set_stale_days(a, days);
 

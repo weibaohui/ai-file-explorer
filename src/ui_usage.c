@@ -114,7 +114,7 @@ static void draw_row(cui_ctx *ui, afe_app *a, int i) {
     snprintf(id, sizeof id, "usage-row-%d", i);
     bool clicked = cui_card_begin(ui, &(cui_card_opts){
         .id = id, .width = CUI_FILL, .pad = 8, .hoverable = true, .selected = i == u->sel,
-        .muted = u->level == 0 && i == a->usage.monitor_count,
+        .muted = u->level == 0 && i == u->row_count - 1,
     });
     cui_row(ui, .width = CUI_FILL, .gap = 10, .align = CUI_ALIGN_CENTER) {
         cui_icon(ui, row_icon(r), 22, r->is_dir ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY);
@@ -127,15 +127,12 @@ static void draw_row(cui_ctx *ui, afe_app *a, int i) {
             }
             cui_progress(ui, p, .height = 4, .tone = CUI_TONE_ACCENT);
         }
-        bool remove = false;
         if (u->level == 0 && i < a->usage.monitor_count) {
-            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = "不再重点监控")) remove = true;
+            if (cui_icon_button(ui, CUI_ICON_CHEVRON_RIGHT, .tooltip = "看里面")) afe_usage_drill(a, i);
+            int index = i;
+            if (cui_icon_button(ui, CUI_ICON_X, .tooltip = "不再重点监控")) afe_usage_remove_monitor(a, index);
         } else if (r->is_dir) {
             if (cui_icon_button(ui, CUI_ICON_CHEVRON_RIGHT, .tooltip = "看里面")) afe_usage_drill(a, i);
-        }
-        if (remove) {
-            clicked = false;
-            afe_usage_remove_monitor(a, i);
         }
     }
     cui_card_end(ui);
@@ -144,6 +141,7 @@ static void draw_row(cui_ctx *ui, afe_app *a, int i) {
 
 void afe_ui_usage_dialog(cui_ctx *ui, afe_app *a) {
     afe_usage *u = &a->usage;
+    bool busy = u->view_state == 1;
     cui_dialog(ui, "空间分析", &a->dialogs.usage, .width = 720) {
         cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 8) {
             status_section(ui, a);
@@ -171,6 +169,7 @@ void afe_ui_usage_dialog(cui_ctx *ui, afe_app *a) {
                 }
             }
 
+            cui_push_disabled(ui, busy);
             if (u->view_state == 1) {
                 cui_text(ui, "正在读取索引…", .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
             } else if (u->view_state == 3) {
@@ -187,16 +186,19 @@ void afe_ui_usage_dialog(cui_ctx *ui, afe_app *a) {
                     }
                 }
             }
+            cui_pop_disabled(ui);
         }
         cui_dialog_footer(ui) {
-            if (cui_button(ui, "在访达中显示", .disabled = u->sel < 0))
+            bool old_selection = u->view_state == 1;
+            if (cui_button(ui, "在访达中显示", .disabled = old_selection || u->sel < 0))
                 afe_usage_reveal_selected(a);
-            if (cui_button(ui, "在当前页签打开", .disabled = u->sel < 0))
+            if (cui_button(ui, "在当前页签打开", .disabled = old_selection || u->sel < 0))
                 afe_usage_open_selected(a);
             cui_spacer(ui);
             if (u->job && u->job_kind == 1) {
                 if (cui_button(ui, "停止", .variant = CUI_BUTTON_SECONDARY)) afe_usage_stop(a);
-            } else if (cui_button(ui, u->view_meta.present ? "重新分析" : "现在开始")) {
+            } else if (cui_button(ui, u->view_meta.present ? "重新分析" : "现在开始",
+                                  .disabled = !afe_usage_enabled(a))) {
                 afe_usage_reanalyze(a);
             }
             if (cui_button(ui, "关闭", .variant = CUI_BUTTON_PRIMARY)) a->dialogs.usage = false;

@@ -1034,15 +1034,23 @@ bool afe_native_clipboard_set(const char *text) {
     }
 }
 
-/* 现在是不是接在电源上。IOPS 的接口很便宜（查系统里的一个摘要），在后台线程上调也没问题。
- * 取不到供电类型时按「接电源」算：宁可少扫一会儿，也不要因为查不到就把功能停掉 */
+/* 现在是不是确定接在电源上。IOPS 的接口很便宜（查系统里的一个摘要），在后台线程上调也没问题。
+ * 取不到供电类型时不要把「不知道」当「接电源」：闲时扫描先等下一次查询，免得电池上误跑 */
 bool afe_native_on_power(void) {
     CFTypeRef info = IOPSCopyPowerSourcesInfo();
-    if (!info) return true;
+    if (!info) return false;
     CFStringRef type = IOPSGetProvidingPowerSourceType(info);
-    bool ac = !type || CFStringCompare(type, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo;
+    bool ac = type && CFStringCompare(type, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo;
     CFRelease(info);
     return ac;
+}
+
+/* 用系统输入状态判断空闲：用户在别的应用里打字、动鼠标也能暂停后台扫描。
+ * 查不到时返回负数，调用方退回本应用自己记录的活动时间 */
+double afe_native_system_idle_sec(void) {
+    CFTimeInterval idle = CGEventSourceSecondsSinceLastEventType(
+        kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+    return idle >= 0 ? idle : -1;
 }
 
 /* 推出一个挂载卷（侧栏卷行上的「推出」）：NSWorkspace 一步完成卸载和弹出，

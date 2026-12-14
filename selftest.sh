@@ -611,6 +611,7 @@ check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" 
 open1=$(usagef "$out" scan 1)
 open1=${open1:-0}
 [ "$open1" -gt 0 ] && ok "第一遍 opendir 了 $open1 个目录" || bad "第一遍一次 opendir 都没做"
+out=$(run usage_baseline "$USAGE_ROOT" 200)
 out=$(run usageinc "$USAGE_ROOT" 160)
 check "$(setting "$out" usage_scans)|$(usagef "$out" scan 1)|$(usagef "$out" scan 2)" "1|0|1" \
       "第二遍什么都没变：一次 opendir 都不做，整棵子树直接命中"
@@ -630,6 +631,8 @@ check "$(usagef "$out" meta_view 5)" "0" "数据是新鲜的，面板不报过�
 printf '%s/dirA\t重点A\n' "$USAGE_ROOT" > "$SANDBOX/usage.txt"
 out=$(run usagepanel "$USAGE_ROOT" 220)
 check "$(usagef "$out" panel 2)|$(usagef "$out" panel 4)" "0|2" "有重点对象时默认停在监控对象这一层：一个对象加整盘"
+rm -f "$SANDBOX/settings.conf"
+printf 'usage.enabled=1\nusage.window=23:59-23:58\n' > "$SANDBOX/settings.conf"
 out=$(run usagemanual "$USAGE_ROOT" 160)
 check "$(usagef "$out" manual_cancel 1)|$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|1|1" \
       "手动重新分析不会被刚发生的点击或窗口外状态取消，能自己走完"

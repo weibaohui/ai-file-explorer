@@ -19,7 +19,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                      start / 60, start % 60, end / 60, end % 60);
             afe_settings_set(a, "usage.window", win);
         } else {
-            afe_settings_set(a, "usage.window", "00:00-23:59");
+            afe_settings_set(a, "usage.window", "00:00-00:00");
         }
         afe_settings_set(a, "usage.stale_days", "7");
         if (panel) afe_usage_open(a);

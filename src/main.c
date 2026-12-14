@@ -128,11 +128,12 @@ int main(int argc, char **argv) {
 
     /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页和配色指到写不了的地方，
      * 免得哪个场景忘了把环境变量指到沙盒，就把测试数据写进用户真的文件 */
-    if (shot || getenv("AFE_SELFTEST")) {
+    const char *screenshot = getenv("CUI_SCREENSHOT");
+    if (shot || (screenshot && *screenshot) || getenv("AFE_SELFTEST")) {
         static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE",
-                                            "AFE_USAGE_LIST", "AFE_USAGE_DIR"};
+                                            "AFE_USAGE_LIST", "AFE_USAGE_DIR", "AFE_USAGE_ROOT"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
-            if (!getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
+            if (!getenv(files[i]) || !*getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
         const char *palette_file = getenv("AFE_PALETTE_FILE");
         if (!palette_file || !*palette_file) setenv("AFE_PALETTE_FILE", "/dev/null/afe-selftest", 1);
     }

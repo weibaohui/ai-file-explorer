@@ -47,7 +47,7 @@ void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *pat
 /* 把一段文本放进系统剪贴板（技能的回答 output=clipboard 时用；skills/run.c 在界面线程上调）。
  * 放进去了返回 true */
 bool afe_native_clipboard_set(const char *text);
-/* 现在是不是接在电源上（闲时磁盘统计只在接电源时跑）。查不到时返回 true，宁可少跑也不要误判成电池 */
+/* 现在是不是确定接在电源上（闲时磁盘统计只在确定接电时跑）。查不到时返回 false，先等下一次查询 */
 bool afe_native_on_power(void);
 /* 推出一个挂载卷（NSWorkspace 的卸载+弹出，慢操作，放到后台线程上调）：成功返回 true，
  * 失败把系统给的原因写进 err（卷还在被使用之类的） */

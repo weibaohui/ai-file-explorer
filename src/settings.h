@@ -15,6 +15,8 @@ typedef struct {
     char cmd[AFE_SET_VALUE_MAX];  /* 设置框里正在编辑的终端命令 */
     char usage_window[32];        /* 设置框里正在编辑的闲时窗口 */
     char usage_stale[16];         /* 设置框里正在编辑的过期天数 */
+    bool usage_window_valid;
+    bool usage_days_valid;
     int scroll_tab;               /* 内容滚动区上次显示的页签，-1 表示刚打开设置 */
     int tab;                      /* 设置框左边竖向标签：AFE_SET_TAB_* */
 } afe_settings_state;
