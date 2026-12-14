@@ -1,0 +1,153 @@
+#include "internal.h"
+
+static int column_find_item(const afe_dir *d, const char *name) {
+    for (int i = 0; i < d->count; i++)
+        if (!strcmp(afe_entry_name(d, i), name)) return i;
+    return -1;
+}
+
+bool selftest_columns(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
+    const char *in = paths->in;
+    bool in_src = paths->in_src;
+
+    if (!strcmp(what, "columnview")) {
+        if (frame == 5) {
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+            a->test.dump_after = 80;
+        }
+    } else if (!strcmp(what, "columnkey")) {
+        if (frame == 5) a->test.dump_after = 80;
+        if (frame == 10) cui_input_key(ui, CUI_KEY_5, true, CUI_MOD_PRIMARY);
+        if (frame == 11) cui_input_key(ui, CUI_KEY_5, false, 0);
+    } else if (!strcmp(what, "columnnav")) {
+        static bool armed;
+        static int stage = -1, at = -1;
+        static char sub[AFE_PATH_MAX], deep[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            at = -1;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            snprintf(deep, sizeof deep, "%s/sub/deeper", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (armed && stage == 0) {
+            if (frame >= 50 && p->view == AFE_VIEW_COLUMNS && !p->loading &&
+                !strcmp(p->dir.path, in) && p->dir.view_count > 0 && a->test.row_count > 0) {
+                if (at < 0) at = (int)frame;
+                selftest_click_item(ui, a, frame, (uint64_t)at, 0, false, 0);
+            }
+            if (!p->loading && !strcmp(p->dir.path, sub)) {
+                stage = 1;
+                at = -1;
+            }
+        } else if (armed && stage == 1) {
+            if (!p->loading && !strcmp(p->dir.path, sub) && p->dir.view_count > 0 &&
+                a->test.row_count > 0 && !strcmp(afe_entry_name(&p->dir, p->dir.view[0]), "deeper")) {
+                if (at < 0) at = (int)frame;
+                selftest_click_item(ui, a, frame, (uint64_t)at, 0, false, 0);
+            }
+            if (!p->loading && !strcmp(p->dir.path, deep)) {
+                stage = 2;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else if (!strcmp(what, "columnleft")) {
+        static bool armed;
+        static int stage = -1;
+        static char sub[AFE_PATH_MAX], deep[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            snprintf(deep, sizeof deep, "%s/sub/deeper", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (armed && !p->loading) {
+            if (stage == 0 && p->view == AFE_VIEW_COLUMNS && !strcmp(p->dir.path, in) && p->dir.view_count > 0) {
+                afe_columns_open_item(a, p->dir.view[0]);
+                stage = 1;
+            } else if (stage == 1 && !strcmp(p->dir.path, sub) && p->dir.view_count > 0) {
+                afe_columns_open_item(a, p->dir.view[0]);
+                stage = 2;
+            } else if (stage == 2 && !strcmp(p->dir.path, deep) && p->col_count >= 2) {
+                int item = column_find_item(&p->cols[0].dir, "sub");
+                if (item >= 0) {
+                    afe_columns_activate(a, 0, item);
+                    stage = 3;
+                }
+            } else if (stage == 3 && !strcmp(p->dir.path, sub) && p->col_count >= 1) {
+                int item = column_find_item(&p->cols[0].dir, "a.txt");
+                if (item >= 0) {
+                    afe_columns_activate(a, 0, item);
+                    stage = 4;
+                    a->test.dump_after = (int)frame + 2;
+                }
+            }
+        }
+    } else if (!strcmp(what, "columnback")) {
+        static bool armed;
+        static int stage = -1;
+        static char sub[AFE_PATH_MAX], deep[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            snprintf(deep, sizeof deep, "%s/sub/deeper", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (armed && !p->loading) {
+            if (stage == 0 && p->view == AFE_VIEW_COLUMNS && !strcmp(p->dir.path, in) && p->dir.view_count > 0) {
+                afe_columns_open_item(a, p->dir.view[0]);
+                stage = 1;
+            } else if (stage == 1 && !strcmp(p->dir.path, sub) && p->dir.view_count > 0) {
+                afe_columns_open_item(a, p->dir.view[0]);
+                stage = 2;
+            } else if (stage == 2 && !strcmp(p->dir.path, deep)) {
+                afe_up(a);
+                stage = 3;
+            } else if (stage == 3 && !strcmp(p->dir.path, sub)) {
+                stage = 4;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else if (!strcmp(what, "columnleftdir")) {
+        static bool armed;
+        static int stage = -1;
+        static char sub[AFE_PATH_MAX], deep[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            snprintf(deep, sizeof deep, "%s/sub/deeper", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (armed && !p->loading) {
+            if (stage == 0 && p->view == AFE_VIEW_COLUMNS && !strcmp(p->dir.path, in) && p->dir.view_count > 0) {
+                afe_columns_open_item(a, p->dir.view[0]);
+                stage = 1;
+            } else if (stage == 1 && !strcmp(p->dir.path, sub) && p->dir.view_count > 0) {
+                afe_columns_open_item(a, p->dir.view[0]);
+                stage = 2;
+            } else if (stage == 2 && !strcmp(p->dir.path, deep) && p->col_count >= 2) {
+                int item = column_find_item(&p->cols[0].dir, "sub");
+                if (item >= 0) {
+                    afe_columns_activate(a, 0, item);
+                    stage = 3;
+                }
+            } else if (stage == 3 && !strcmp(p->dir.path, sub)) {
+                stage = 4;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else return false;
+    return true;
+}

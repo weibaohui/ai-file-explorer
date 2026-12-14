@@ -148,7 +148,8 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_OPT K_CMD "⌫", "快速预览的面板里：正在看的这一项彻底删除（弹确认框）");
                 shortcut_row(ui, K_OPT "空格", "选中 / 取消选中光标所在的项目");
                 shortcut_row(ui, K_CMD "A / Esc", "全选 / 取消选择");
-                shortcut_row(ui, K_CMD "1 / " K_CMD "2", "列表视图 / 图标视图");
+                shortcut_row(ui, K_CMD "1 / " K_CMD "2 / " K_CMD "3 / " K_CMD "4 / " K_CMD "5",
+                             "列表 / 图标 / 缩略图 / 照片 / 多栏视图");
                 shortcut_row(ui, K_S K_CMD ".", "显示或隐藏隐藏文件");
                 shortcut_row(ui, K_CMD "F", "过滤当前文件夹");
                 shortcut_row(ui, K_CMD "R / F5", "重新读取目录");

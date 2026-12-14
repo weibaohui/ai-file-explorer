@@ -63,6 +63,7 @@ enum {
     AFE_PEND_OPENWITH_SETTINGS,    /* 打开设置框，让「打开方式」那一栏的扩展名先填好：pending.name 是扩展名（空的不填）*/
     AFE_PEND_AI_SETTINGS,          /* 打开设置框，切到「AI」那一栏（右键菜单里的「AI 设置…」）*/
     AFE_PEND_BMGR,                 /* 打开「收藏夹」管理窗口：pending.item 是先选中的那一个，-1 不选 */
+    AFE_PEND_COLUMN_ACTIVATE,      /* 多栏视图里点左边某一栏的条目：pending.column 第几栏，pending.item 哪一项 */
 };
 
 typedef struct {
@@ -70,6 +71,7 @@ typedef struct {
      * （会释放正在遍历的条目表和视图索引），统一留到下一帧开头执行 */
     int kind;
     int item;
+    int column;
     afe_sort_key key;
     char path[AFE_PATH_MAX];
     char name[AFE_NAME_MAX];    /* 跟路径配套的一个名字（AFE_PEND_TAB_OPEN：到了以后要选中的那一项）*/
@@ -105,6 +107,8 @@ void afe_defer_bookmark_toggle(afe_app *a, const char *path);
 /* 让第 tab 个标签页去某个文件夹（先切到它）。右键菜单里用：菜单收起的这几帧里标签页数组还会被画 */
 void afe_defer_tab_go(afe_app *a, int tab, const char *path);
 void afe_defer_tab_open(afe_app *a, const char *path, const char *select_name);   /* 新开标签页，同上 */
+/* 多栏视图左栏点了一项：等这一帧画完再换目录/展开下一栏 */
+void afe_defer_column_activate(afe_app *a, int column, int item);
 
 /* 框选（marquee.c）。视图每帧的开头调 afe_marquee_frame，结尾调 afe_file_area_mouse */
 void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p);   /* 矩形跟着鼠标走、算选中项；拖出可见范围就自动滚动 */

@@ -104,6 +104,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("图标视图", AFE_M_VIEW_GRID, "2", MK_CMD, false, p->view == AFE_VIEW_GRID);
             IT("缩略图", AFE_M_VIEW_THUMB, "3", MK_CMD, false, p->view == AFE_VIEW_THUMB);
             IT("照片视图", AFE_M_VIEW_PHOTOS, "4", MK_CMD, false, p->view == AFE_VIEW_PHOTOS);
+            IT("多栏视图", AFE_M_VIEW_COLUMNS, "5", MK_CMD, false, p->view == AFE_VIEW_COLUMNS);
             SEP();
             IT("显示隐藏文件", AFE_M_TOGGLE_HIDDEN, ".", MK_CMD | MK_SHIFT, false, p->show_hidden);
             IT("显示内存占用", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->status.show_perf);
@@ -195,6 +196,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_VIEW_GRID:  afe_set_view(a, AFE_VIEW_GRID); break;
     case AFE_M_VIEW_THUMB: afe_set_view(a, AFE_VIEW_THUMB); break;
     case AFE_M_VIEW_PHOTOS: afe_set_view(a, AFE_VIEW_PHOTOS); break;
+    case AFE_M_VIEW_COLUMNS: afe_set_view(a, AFE_VIEW_COLUMNS); break;
     case AFE_M_TOGGLE_HIDDEN: afe_toggle_hidden(a); break;
     case AFE_M_TOGGLE_PERF:   afe_set_show_perf(a, !a->status.show_perf); break;
     case AFE_M_TASKS:         afe_tasks_toggle(a); break;

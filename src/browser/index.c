@@ -20,6 +20,13 @@ static void fix_cursor(afe_pane *p) {
         p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
 }
 
+static void columns_rebuild_views(afe_pane *p, afe_sort_key sort, bool desc, const char *query,
+                                  bool hidden, const afe_filter *filter) {
+    if (p->view != AFE_VIEW_COLUMNS) return;
+    for (int i = 0; i < p->col_count; i++)
+        afe_dir_rebuild_view(&p->cols[i].dir, sort, desc, query, hidden, filter);
+}
+
 static void index_work(afe_job *j) {
     index_request *r = j->user;
     if (!afe_job_cancelled(j))
@@ -42,6 +49,7 @@ static void index_done(afe_job *j) {
             p->ctx_row = -1;
             p->scroll_to_cursor = true;
             fix_cursor(p);
+            columns_rebuild_views(p, r->sort, r->desc, r->query, r->hidden, &r->filter);
         }
     }
     afe_dir_free(&r->dir);
@@ -51,6 +59,7 @@ static void index_done(afe_job *j) {
 void afe_pane_rebuild(afe_app *a, afe_pane *p) {
     afe_job_detach(&p->index_job);
     p->index_due = 0;
+    columns_rebuild_views(p, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
     if (p->dir.count < BACKGROUND_THRESHOLD) {
         afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
         fix_cursor(p);

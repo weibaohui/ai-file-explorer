@@ -701,6 +701,28 @@ check "$(selected "$out")" "deeper inner.txt " "缩略图视图双击也能打�
 out=$(run openphoto "$SRC" 200)                    # 照片视图里双击头一张
 check "$(selected "$out")" "deeper inner.txt " "照片视图双击也能打开"
 
+echo "多栏视图：访达式逐级展开，左栏与返回"
+make_src
+out=$(run columnview "$SRC" 120)
+check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" "4|0|$SRC" \
+      "多栏视图：初始只有当前目录一栏"
+out=$(run columnkey "$SRC" 120)
+check "$(setting "$out" view)" "4" "⌘5 切到多栏视图"
+out=$(run columnnav "$SRC" 300)
+check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" \
+      "4|2|$SRC|$SRC/sub|$SRC/sub/deeper" "单击文件夹逐级展开下一栏"
+check "$(selected "$out")" "deep.txt " "最右栏显示当前目录内容"
+out=$(run columnleftdir "$SRC" 300)
+check "$(setting "$out" col_count)|$(setting "$out" col_trail)" "1|$SRC|$SRC/sub" \
+      "点左栏的文件夹：截断右边并切到那个文件夹"
+out=$(run columnleft "$SRC" 300)
+check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" "4|0|$SRC" \
+      "点左栏的文件：收起右侧各栏并回到那个目录"
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "a.txt " "选中的是点的那一项"
+out=$(run columnback "$SRC" 300)
+check "$(setting "$out" col_count)|$(setting "$out" col_trail)" "1|$SRC|$SRC/sub" \
+      "返回上级后右侧栏收拢，左边各栏保留"
+
 echo "设置：用哪个终端、存盘（自测用 touch 代替，不会真的打开终端）"
 make_src
 out=$(run termscan "$SRC")                                  # 装了哪些终端

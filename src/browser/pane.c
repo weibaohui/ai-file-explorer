@@ -33,6 +33,10 @@ typedef struct afe_load_req {
     char watch_path[AFE_PATH_MAX];
     load_mode mode;
     int history_pos;
+    bool moved;                    /* 发起时目标是不是换了目录 */
+    bool columns_nav;              /* 这次读取是多栏视图里点开某一栏 */
+    int column_from;               /* -1 当前目录；>= 0 左边第几栏 */
+    int column_item;               /* 来源目录里的条目 */
     afe_dir dir;                   /* 工作线程填好的目录 */
     afe_sort_key sort;  bool desc; /* 发起时的视图参数：等的时候用户可能改了排序或过滤 */
     char query[128];  bool show_hidden;
@@ -49,6 +53,31 @@ static void load_work(afe_job *j) {
 }
 
 static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
+static void columns_push_current(afe_pane *p, int lead_item);
+
+static void columns_clear(afe_pane *p) {
+    for (int i = 0; i < p->col_count; i++) {
+        afe_dir_free(&p->cols[i].dir);
+        memset(&p->cols[i], 0, sizeof p->cols[i]);
+    }
+    p->col_count = 0;
+    p->columns_pending = false;
+    p->column_from = -1;
+    p->column_item = -1;
+    p->column_target[0] = 0;
+}
+
+static void columns_sync_after_load(afe_pane *p, const char *path) {
+    int found = -1;
+    for (int i = 0; i < p->col_count; i++)
+        if (!strcmp(p->cols[i].dir.path, path)) { found = i; break; }
+    if (found < 0) { columns_clear(p); return; }
+    for (int i = found; i < p->col_count; i++) {
+        afe_dir_free(&p->cols[i].dir);
+        memset(&p->cols[i], 0, sizeof p->cols[i]);
+    }
+    p->col_count = found;
+}
 
 /* 新目录可能已取代尚未返回的旧请求。 */
 static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *select, bool rebuild) {
@@ -63,6 +92,8 @@ static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *selec
 
 static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                        load_mode mode);
+static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+                          load_mode mode, int column_from, int column_item);
 
 static void load_done(afe_job *j) {
     afe_load_req *r = j->user;
@@ -72,6 +103,8 @@ static void load_done(afe_job *j) {
     if (current) {
         p->load_job = NULL;
         p->loading = false;
+        p->columns_pending = false;
+        p->column_target[0] = 0;
     }
     if (current && !afe_job_cancelled(j) && r->mode == LOAD_START && r->dir.err && strcmp(r->dir.path, "/")) {
         load_async(a, p, "/", NULL, LOAD_ROOT);
@@ -80,10 +113,12 @@ static void load_done(afe_job *j) {
         char msg[AFE_PATH_MAX + 64];
         snprintf(msg, sizeof msg, "无法打开 %s：%s", r->dir.path, strerror(r->dir.err));
         afe_note(a, msg, CUI_TONE_WARNING);
+        p->column_from = -1;
+        p->column_item = -1;
     } else if (current && !afe_job_cancelled(j)) {
-        bool moved = strcmp(p->dir.path, r->dir.path) != 0;
+        bool moved = r->moved;
         if (moved) {
-            p->view = afe_folder_view_get(a, r->dir.path);
+            p->view = p->view == AFE_VIEW_COLUMNS ? AFE_VIEW_COLUMNS : afe_folder_view_get(a, r->dir.path);
             p->filter = (afe_filter){0};
             p->filter_revision++;
             p->watch_dirty = false;
@@ -98,6 +133,31 @@ static void load_done(afe_job *j) {
         snprintf(p->watch_path, sizeof p->watch_path, "%s", r->watch_path);
         afe_job_detach(&p->index_job);
         p->index_due = 0;
+        if (p->view == AFE_VIEW_COLUMNS) {
+            if (r->columns_nav) {
+                if (r->column_from < 0) {
+                    int lead = r->column_item >= 0 && r->column_item < p->dir.count ? r->column_item : -1;
+                    columns_push_current(p, lead);
+                } else if (r->column_from < p->col_count) {
+                    int from = r->column_from;
+                    for (int i = from + 1; i < p->col_count; i++) {
+                        afe_dir_free(&p->cols[i].dir);
+                        memset(&p->cols[i], 0, sizeof p->cols[i]);
+                    }
+                    p->col_count = from + 1;
+                    p->cols[from].lead_item =
+                        r->column_item >= 0 && r->column_item < p->cols[from].dir.count ? r->column_item : -1;
+                    p->cols[from].reveal = true;
+                }
+                p->last_click_item = -1;
+                p->column_from = -1;
+                p->column_item = -1;
+            } else if (moved) {
+                columns_sync_after_load(p, r->dir.path);
+            }
+        } else {
+            columns_clear(p);
+        }
         afe_dir_free(&p->dir);
         p->dir = r->dir;
         memset(&r->dir, 0, sizeof r->dir);         /* 目录的所有权交给了页签 */
@@ -114,6 +174,11 @@ static void load_done(afe_job *j) {
 /* 保留旧目录到结果提交，失败时用户仍可操作原目录。 */
 static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                        load_mode mode) {
+    load_async_ex(a, p, path, select, mode, -2, -1);
+}
+
+static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+                          load_mode mode, int column_from, int column_item) {
     afe_job_detach(&p->index_job);
     p->index_due = 0;
     afe_job_detach(&p->load_job);
@@ -130,7 +195,16 @@ static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list 
     r->sort = p->sort;
     r->desc = p->sort_desc;
     r->show_hidden = p->show_hidden;
-    bool moved = strcmp(path, p->dir.path) != 0;
+    r->columns_nav = column_from != -2;
+    r->column_from = column_from;
+    r->column_item = column_item;
+    bool moved = r->columns_nav || strcmp(path, p->dir.path) != 0;
+    r->moved = moved;
+    p->columns_pending = r->columns_nav;
+    p->column_from = r->columns_nav ? column_from : -1;
+    p->column_item = r->columns_nav ? column_item : -1;
+    if (r->columns_nav) snprintf(p->column_target, sizeof p->column_target, "%s", path);
+    else p->column_target[0] = 0;
     if (!moved) r->filter = p->filter;
     r->filter_revision = p->filter_revision + moved;
     snprintf(r->query, sizeof r->query, "%s", p->query);
@@ -144,6 +218,10 @@ static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list 
     p->load_job = afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
     if (!p->load_job) {
         p->loading = false;
+        p->columns_pending = false;
+        p->column_from = -1;
+        p->column_item = -1;
+        p->column_target[0] = 0;
         afe_names_free(&r->select);
         free(r);
         afe_note(a, "无法启动目录读取任务", CUI_TONE_DANGER);
@@ -159,6 +237,8 @@ static void afe_pane_init(afe_pane *p, const char *path, int index) {
     p->sort = AFE_SORT_NAME;
     p->view = AFE_VIEW_LIST;
     p->ctx_row = -1;
+    p->column_from = -1;
+    p->column_item = -1;
     p->sel.cursor = p->sel.anchor = -1;
     p->grid_cols = 1;
     p->page_rows = 20;
@@ -171,6 +251,7 @@ void afe_pane_free(afe_pane *p) {
     p->index_due = 0;
     afe_job_detach(&p->load_job);
     p->loading = false;
+    columns_clear(p);
     afe_dir_free(&p->dir);
     free(p->sel.flags);
     p->sel.flags = NULL;
@@ -295,10 +376,95 @@ void afe_set_view(afe_app *a, afe_view_mode v) {
     for (int i = 0; i < a->browser.count; i++) {
         afe_pane *tab = &a->browser.tabs[i];
         if (strcmp(tab->dir.path, p->dir.path)) continue;
+        if (tab->view == AFE_VIEW_COLUMNS && v != AFE_VIEW_COLUMNS) columns_clear(tab);
         tab->view = v;
         tab->scroll_to_cursor = true;
     }
+    if (v == AFE_VIEW_COLUMNS) afe_marquee_abort(a);
     afe_folder_view_save(a, p->dir.path, v);
+}
+
+static void columns_push_current(afe_pane *p, int lead_item) {
+    if (p->col_count >= AFE_COLUMN_MAX) {
+        afe_dir_free(&p->cols[0].dir);
+        memmove(p->cols, p->cols + 1, (size_t)(AFE_COLUMN_MAX - 1) * sizeof p->cols[0]);
+        p->col_count = AFE_COLUMN_MAX - 1;
+    }
+    p->cols[p->col_count].dir = p->dir;
+    p->cols[p->col_count].lead_item = lead_item;
+    p->cols[p->col_count].reveal = true;
+    p->col_count++;
+    memset(&p->dir, 0, sizeof p->dir);
+}
+
+void afe_columns_open_item(afe_app *a, int item) {
+    afe_pane *p = afe_active(a);
+    if (p->view != AFE_VIEW_COLUMNS || p->loading || item < 0 || item >= p->dir.count ||
+        !p->dir.items[item].is_dir) return;
+    char full[AFE_PATH_MAX];
+    afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
+    if (p->locked) {
+        afe_tab_insert(a, full, a->browser.active + 1);
+        return;
+    }
+    load_async_ex(a, p, full, NULL, LOAD_NAVIGATE, -1, item);
+}
+
+static void columns_activate_file(afe_app *a, afe_pane *p, int column, int item) {
+    afe_job_detach(&p->index_job);
+    p->index_due = 0;
+    p->load_gen++;
+    afe_thumb_queue_clear(a);
+    for (int i = column + 1; i < p->col_count; i++) {
+        afe_dir_free(&p->cols[i].dir);
+        memset(&p->cols[i], 0, sizeof p->cols[i]);
+    }
+    afe_dir_free(&p->dir);
+    p->dir = p->cols[column].dir;
+    memset(&p->cols[column], 0, sizeof p->cols[column]);
+    p->col_count = column;
+    p->columns_pending = false;
+    p->column_from = -1;
+    p->column_item = -1;
+    p->column_target[0] = 0;
+    p->loading = false;
+    p->ctx_row = -1;
+    p->scroll_to_cursor = true;
+    p->filter = (afe_filter){0};
+    p->filter_revision++;
+    p->watch_dirty = false;
+    afe_watch_resolve(p->dir.path, p->watch_path, sizeof p->watch_path);
+    afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
+    afe_selection_reset(p);
+    photo_dims_alloc(p);
+    afe_pane_refresh_title(p, afe_pane_index(a, p));
+    afe_hist_push(p, p->dir.path);
+    p->last_click_item = -1;
+    afe_select_only(a, item);
+    a->browser.session_dirty = true;
+}
+
+void afe_columns_activate(afe_app *a, int column, int item) {
+    afe_pane *p = afe_active(a);
+    if (p->view != AFE_VIEW_COLUMNS || p->loading || column < 0 || column >= p->col_count) return;
+    afe_dir *d = &p->cols[column].dir;
+    if (item < 0 || item >= d->count) return;
+    char full[AFE_PATH_MAX];
+    afe_path_join(full, sizeof full, d->path, afe_entry_name(d, item));
+    if (!d->items[item].is_dir) {
+        if (p->locked) {
+            afe_tab_open(a, d->path, afe_entry_name(d, item));
+            return;
+        }
+        columns_activate_file(a, p, column, item);
+        return;
+    }
+    if (!strcmp(full, p->dir.path)) return;
+    if (p->locked) {
+        afe_tab_insert(a, full, a->browser.active + 1);
+        return;
+    }
+    load_async_ex(a, p, full, NULL, LOAD_NAVIGATE, column, item);
 }
 
 void afe_toggle_hidden(afe_app *a) {

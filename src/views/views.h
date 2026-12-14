@@ -17,6 +17,7 @@
 #define AFE_GRID_CELL_H 108.0f
 #define AFE_GRID_GAP     10.0f
 #define AFE_GRID_ROW_H  (AFE_GRID_CELL_H + AFE_GRID_GAP)
+#define AFE_COLUMN_W    240.0f   /* 多栏视图每栏宽度（窗口不够宽时只画得下最后几栏）*/
 
 /* 三个非列表视图共用的外边距：对齐访达图标 / 分栏 / 画廊视图约 16–18pt 的留白。
  * 格子之间的缝隙用 AFE_GRID_GAP（照片视图用 AFE_PHOTO_GAP），不再让两张卡片

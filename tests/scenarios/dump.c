@@ -142,7 +142,11 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
     printf("SET fav=%s\n", fav);
     printf("SET blankmenu=%d\n", a->test.menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
-    printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图，2 缩略图 */
+    printf("SET view=%d\n", (int)p->view);                      /* 0 列表，1 图标，2 缩略图，3 照片，4 多栏 */
+    printf("SET col_count=%d\n", p->col_count);
+    printf("SET col_trail=");
+    for (int i = 0; i < p->col_count; i++) printf("%s|", p->cols[i].dir.path);
+    printf("%s\n", p->dir.path);
     printf("SET thumb=%d %d\n", a->images.count, a->images.queued);       /* 缓存里几张、还排着几张 */
     printf("SET thumbcell=%.0f %.0f\n", a->test.thumb.w, a->test.thumb.h);   /* 缩略图视图头一个格子的大小 */
     {
