@@ -9,7 +9,8 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p);
 
 /* 图标、缩略图、照片视图共用的格子：不画卡片边框，只留空白；
- * 选中时一层强调色底 + 一圈单线。begin 之后画内容，最后调用 end。 */
+ * 选中时铺一层强调色底，照片视图另加一圈单线（底色被贴图盖住）。
+ * begin 之后画内容，最后调用 end。 */
 typedef struct {
     bool clicked, selected, outline;
 } afe_view_cell;
