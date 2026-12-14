@@ -25,6 +25,8 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         if (frame == 5) a->test.dump_after = 150;
         if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
         if (frame == 80) afe_native_test_hide_app();
+        if (frame == 100) { a->test.cmdh_mid[0] = afe_native_activation_policy();
+                            a->test.cmdh_mid[1] = afe_native_window_visible(); }   /* 藏住没有，unhide 前记下来 */
         if (frame == 110) afe_native_test_unhide_app();
     } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
         if (frame == 5) a->test.dump_after = 120;

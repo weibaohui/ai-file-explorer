@@ -1296,7 +1296,7 @@ echo 'statusbar=1' > "$SANDBOX/settings.conf"
 out=$(run cmdh "$SRC" 300)
 check "$(setting "$out" policy)|$(setting "$out" winshown)" "1|0" "⌘H 藏应用：身份换成 accessory，窗口藏起来了"
 out=$(run cmdhshow "$SRC" 300)
-check "$(setting "$out" policy)|$(setting "$out" winshown)" "0|1" "⌘H 藏了再显示（unhide:）：身份换回 Regular，窗口回来了"
+check "$(setting "$out" cmdh_mid)|$(setting "$out" policy)|$(setting "$out" winshown)" "1|0|0|1" "⌘H 藏了再显示（unhide:）：同一进程里藏住时确实是 accessory+窗口收起，显示后换回 Regular"
 echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
 
 echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"

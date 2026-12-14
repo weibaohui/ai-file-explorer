@@ -88,6 +88,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
     printf("SET policy=%d\n", afe_native_activation_policy());   /* 应用此刻的身份：0 Regular 1 Accessory（cmdh 场景要看）*/
+    printf("SET cmdh_mid=%d|%d\n", a->test.cmdh_mid[0], a->test.cmdh_mid[1]);   /* cmdhshow：unhide 前那一刻（证明本进程里 hide 生效过）*/
     printf("SET pane_loading=%d\n", p->loading);
     printf("SET watch=%ld\n", afe_watch_reload_count());   /* 文件监听（别的程序动文件夹）触发过几次重扫 */
     if (a->test.resident.w > 0) print_rect("dbg_resident", a->test.resident);   /* 设置框里的「常驻系统状态栏」勾选框 */

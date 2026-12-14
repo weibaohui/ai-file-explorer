@@ -35,6 +35,8 @@ typedef struct {
      *   [3] 级联菜单最底下的「管理收藏夹…」*/
     cui_rect fav[4];
     int key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    int cmdh_mid[2];             /* 自测用：cmdhshow 场景在 unhide 之前那一刻记下的 policy 和 winshown——
+                                  * 一起断言才证明这次进程里 hide 真的生效了（不然末态碰巧也是同一个值）*/
     cui_rect filter_type, filter_apply, sidebar_toggle;
     cui_rect view_mode[AFE_VIEW_COUNT], view_size, view_slider;
     int title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
