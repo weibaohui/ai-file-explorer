@@ -87,6 +87,8 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
+    printf("SET policy=%d\n", afe_native_activation_policy());   /* 应用此刻的身份：0 Regular 1 Accessory（cmdh 场景要看）*/
+    printf("SET cmdh_mid=%d|%d\n", a->test.cmdh_mid[0], a->test.cmdh_mid[1]);   /* cmdhshow：unhide 前那一刻（证明本进程里 hide 生效过）*/
     /* 「打开文件夹」的默认处理人（defapp、sysopen 场景）：现在系统把它交给谁（自测那头按记账
      * 回答，不真的查每台机器不一样的 LaunchServices）、设默认 / 恢复被调了几次和最后一次要设成谁、
      * 系统发来路径开标签被调了几次和最近一次的路径表（| 隔开）、调出主窗口被要了几次（自测里

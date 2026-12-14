@@ -31,6 +31,12 @@ bool afe_native_eject_volume(const char *path, char *err, size_t errcap) {
     return false;
 }
 
+/* 自测钩子的空实现（接口在 native.h，⌘H 场景用）：不是 macOS 就说不上身份，返回 -1 */
+int afe_native_activation_policy(void) { return -1; }
+void afe_native_test_status_show(void) {}
+void afe_native_test_hide_app(void) {}
+void afe_native_test_unhide_app(void) {}
+
 /* 系统级的窗口调出和「打开文件夹」默认处理人：别的平台没有这件事（没有 LaunchServices，
  * 也没有系统发来的打开事件），明说做不了，不装作成功 */
 void afe_native_show_window(void) {}

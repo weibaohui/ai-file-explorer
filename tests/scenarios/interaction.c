@@ -12,6 +12,22 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                                                    * 内容系的，合成鼠标点击对不上面板，所以不走点击 */
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
         if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
+    } else if (!strcmp(what, "cmdh")) {           /* 常驻 + ⌘H（系统菜单「隐藏」，和菜单项同一条 sendAction 入路）：
+                                                   * AppKit 直接把应用藏掉，不走我们收窗口的路——DidHide
+                                                   * 观察者补同步，身份换成 accessory。先用测试钩子照状态栏
+                                                   * 「打开」的真实步骤把窗口开起来（自测接管的 show_main_window
+                                                   * 只记账不真显示；随即全透明，不在屏幕上闪）*/
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
+        if (frame == 80) afe_native_test_hide_app();
+    } else if (!strcmp(what, "cmdhshow")) {       /* ⌘H 藏了以后再显示出来（unhide:，和别的应用的
+                                                   * 「显示全部」同一个动作）：DidUnhide 观察者把身份换回 Regular */
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
+        if (frame == 80) afe_native_test_hide_app();
+        if (frame == 100) { a->test.cmdh_mid[0] = afe_native_activation_policy();
+                            a->test.cmdh_mid[1] = afe_native_window_visible(); }   /* 藏住没有，unhide 前记下来 */
+        if (frame == 110) afe_native_test_unhide_app();
     } else if (!strcmp(what, "defapp")) {         /* 设置里「打开文件夹」的默认处理人：走和按钮同一个入口，
                                                    * 自测那头只记账不真的改系统（原生层记下要设成谁，查询按记录回答）。
                                                    * 设置框按时间淡入，先等它稳；截图里应该有那一行和按钮 */
