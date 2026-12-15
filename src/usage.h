@@ -9,6 +9,35 @@
 
 #define AFE_USAGE_MONITORS_MAX 32
 #define AFE_USAGE_ROWS_MAX     16
+#define AFE_USAGE_TREE_MAX     1024
+#define AFE_USAGE_TREE_DEPTH   4
+#define AFE_USAGE_TREE_FANOUT  64
+#define AFE_USAGE_PICK_MAX     64
+#define AFE_USAGE_COL_MAX      8
+
+typedef enum {
+    AFE_USAGE_CAT_ALL = 0,
+    AFE_USAGE_CAT_VIDEO,
+    AFE_USAGE_CAT_ARCHIVE,
+    AFE_USAGE_CAT_SYSTEM,
+    AFE_USAGE_CAT_DOCS,
+    AFE_USAGE_CAT_CACHE,
+    AFE_USAGE_CAT_OTHER,
+    AFE_USAGE_CAT_COUNT
+} afe_usage_cat;
+
+enum { AFE_USAGE_VIEW_TREEMAP = 0, AFE_USAGE_VIEW_COLUMNS };
+
+enum {
+    AFE_USAGE_CHECK_TREE_DEPTH = 1 << 0,
+    AFE_USAGE_CHECK_TREEMAP = 1 << 1,
+    AFE_USAGE_CHECK_PROTECTED = 1 << 2,
+    AFE_USAGE_CHECK_CATEGORIES = 1 << 3,
+    AFE_USAGE_CHECK_SEARCH = 1 << 4,
+    AFE_USAGE_CHECK_PICKS = 1 << 5,
+    AFE_USAGE_CHECK_DRILL = 1 << 6,
+    AFE_USAGE_CHECK_COLUMNS = 1 << 7,
+};
 
 typedef struct {
     char path[AFE_PATH_MAX];
@@ -21,6 +50,25 @@ typedef struct {
     uint64_t bytes, disk;
     bool is_dir, incomplete;
 } afe_usage_row;
+
+/* 当前目录的树（按体积优先展开，最多 AFE_USAGE_TREE_MAX 个节点、AFE_USAGE_TREE_DEPTH 层）。
+ * 节点按先父后子存在数组里，父子/兄弟用下标串起来；路径不逐节点存，按 parent 链拼出来。 */
+typedef struct {
+    uint32_t parent, first_child, next_sibling;
+    uint64_t bytes, disk;
+    uint64_t match_bytes, match_disk;
+    uint32_t files, dirs, match_files;
+    int64_t mtime;
+    uint8_t is_dir, category, cat_override, self_match, visible, incomplete, protected_path, removed, picked, depth;
+    char name[AFE_NAME_MAX];
+} afe_usage_node;
+
+typedef struct {
+    char *path;
+    char name[AFE_NAME_MAX];
+    uint64_t bytes, disk;
+    bool is_dir, protected_path;
+} afe_usage_pick;
 
 typedef struct {
     bool present;                 /* 读到过 meta 文件 */
@@ -76,6 +124,44 @@ typedef struct {
     int dbg_records;              /* 索引里有多少条目录记录 */
     int dbg_finished;             /* 最近一次扫描是不是走完了 */
     int dbg_manual_cancel;        /* 自测：手动扫描刚启动时有没有被 tick 取消 */
+
+    /* 空间分析工作区：当前目录的树、选择、过滤、视图和暂存篮 */
+    afe_usage_node *tree;
+    int tree_count;
+    int tree_depth;
+    bool tree_incomplete;
+    char tree_root[AFE_PATH_MAX];  /* 这棵树的根路径（节点 0）：通常就是 root，旧面板下钻时可能是子目录 */
+    uint64_t tree_seq;            /* 每换一棵树加一，界面据此重置展开状态 */
+    int sel_node;                 /* 选中的树节点，-1 没有 */
+    int tree_cursor;              /* 树表的键盘游标（afe 节点下标），-1 没有 */
+    int hover_node;               /* 树图上鼠标底下的节点，-1 没有 */
+    int reveal_node;              /* 下一帧把树表滚到这一行（从树图点过来时用） */
+    int ctx_node;                 /* 右键菜单正在说的节点，-1 没有 */
+    bool expanded[AFE_USAGE_TREE_MAX];
+    int view_mode;                /* AFE_USAGE_VIEW_TREEMAP / AFE_USAGE_VIEW_COLUMNS */
+    int filter;                   /* afe_usage_cat */
+    char search[128];             /* 按名字过滤当前树 */
+    float split_ratio;            /* 树表占左边的比例 */
+    int col_stack[AFE_USAGE_COL_MAX];   /* 分栏视图每一列的目录节点 */
+    int col_count;
+    afe_usage_pick picks[AFE_USAGE_PICK_MAX];
+    int pick_count;
+    uint64_t pick_bytes, pick_disk;
+    bool pick_list_open;          /* 「查看清单」对话框 */
+    bool pick_confirm_open;       /* 「移到废纸篓」确认框 */
+    bool trashing;                /* 正在后台移到废纸篓 */
+    double last_click_time;
+    int last_click_node;
+    int dbg_tree_nodes;
+    int dbg_tree_depth;
+    int dbg_tree_match;
+    int dbg_filter_match;
+    int dbg_search_match;
+    int dbg_protected_blocked;
+    int dbg_treemap_tiles;
+    int dbg_trash_ok, dbg_trash_failed;
+    int dbg_workspace_checks;
+    uint64_t space_total, space_free;
 } afe_usage;
 
 void afe_usage_init(afe_app *a);                  /* 启动时：读监控对象和默认根的 meta */
@@ -105,6 +191,24 @@ void afe_usage_reveal_selected(afe_app *a);
 void afe_usage_add_current(afe_app *a);                   /* 把当前页签的文件夹加成重点对象 */
 void afe_usage_remove_monitor(afe_app *a, int index);
 void afe_usage_refresh_view(afe_app *a);
+
+/* 空间分析工作区 */
+bool afe_usage_node_path(const afe_app *a, int node, char *out, size_t cap);
+bool afe_usage_path_protected(const char *path);
+void afe_usage_select_node(afe_app *a, int node);
+void afe_usage_drill_node(afe_app *a, int node);
+void afe_usage_set_root(afe_app *a, const char *path);
+void afe_usage_toggle_expand(afe_app *a, int node);
+void afe_usage_set_filter(afe_app *a, int filter);
+void afe_usage_set_view_mode(afe_app *a, int mode);
+void afe_usage_col_choose(afe_app *a, int col, int node);
+void afe_usage_recompute_filter(afe_app *a);
+bool afe_usage_node_picked(const afe_app *a, int node);
+void afe_usage_pick_toggle(afe_app *a, int node);
+void afe_usage_pick_remove(afe_app *a, int index);
+void afe_usage_trash_picks(afe_app *a);
+void afe_usage_reveal_node(afe_app *a, int node);
+void afe_usage_open_node(afe_app *a, int node);
 
 void afe_ui_usage_dialog(cui_ctx *ui, afe_app *a);
 

@@ -19,6 +19,8 @@
 
 #include "app.h"
 #include "monotonic.h"
+#include "nav.h"
+#include "ops.h"
 #include "platform/native.h"
 #include "platform/idle.h"
 
@@ -65,6 +67,7 @@ struct afe_usage_db {
     int *slots;                   /* 存记录下标 + 1，0 是空槽 */
     int slot_cap;
     bool loaded;
+    char root[AFE_PATH_MAX];      /* 这份索引是哪个根的：换根时先清空再读 */
 };
 
 typedef struct {
@@ -119,6 +122,10 @@ typedef struct {
     afe_usage_row rows[AFE_USAGE_ROWS_MAX];
     uint64_t total_bytes, total_disk;
     bool recon_stale;
+    afe_usage_node *tree;
+    int tree_count, tree_depth;
+    bool tree_incomplete;
+    uint64_t space_total, space_free;
 } usage_req;
 
 typedef struct {
@@ -490,6 +497,17 @@ static void db_load(afe_usage_db *db, const char *file) {
     fclose(fp);
 }
 
+/* 一份 db 同一时间只代表一个根：换根先清空，免得把上一个卷的记录混进来。 */
+static void db_use_root(afe_usage_db *db, const char *root) {
+    if (!db) return;
+    if (db->loaded && !strcmp(db->root, root)) return;
+    db_reset(db);
+    snprintf(db->root, sizeof db->root, "%s", root);
+    char file[AFE_PATH_MAX];
+    idx_path(root, file, sizeof file);
+    db_load(db, file);
+}
+
 static bool db_compact(afe_usage_db *db, const char *file) {
     char tmp[AFE_PATH_MAX + 16];
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
@@ -781,11 +799,7 @@ static void scan_run(usage_req *r, afe_job *j) {
     if (!r->db) { r->failed = true; r->err = ENOMEM; goto out; }
     scan_prepare(&c);
     if (r->stopped) goto out;
-    if (!r->db->loaded) {
-        char file[AFE_PATH_MAX];
-        idx_path(r->root, file, sizeof file);
-        db_load(r->db, file);
-    }
+    db_use_root(r->db, r->root);
     c.db = r->db;
     snprintf(c.path, sizeof c.path, "%s", r->root);
     size_t n = strlen(c.path);
@@ -877,11 +891,407 @@ out:
 /* 视图                                                                */
 /* ------------------------------------------------------------------ */
 
-static int row_cmp(const void *a, const void *b) {
-    const afe_usage_row *x = a, *y = b;
-    if (x->disk != y->disk) return x->disk < y->disk ? 1 : -1;
-    if (x->bytes != y->bytes) return x->bytes < y->bytes ? 1 : -1;
-    return strcmp(x->name, y->name);
+/* ---- 文件类型分类和系统保护 ---------------------------------------- */
+
+static char lower_ascii(char c) {
+    return c >= 'A' && c <= 'Z' ? (char)(c - 'A' + 'a') : c;
+}
+
+static bool ci_equal(const char *a, const char *b) {
+    while (*a && *b) {
+        if (lower_ascii(*a) != lower_ascii(*b)) return false;
+        a++;
+        b++;
+    }
+    return *a == 0 && *b == 0;
+}
+
+static bool ci_contains(const char *hay, const char *needle) {
+    if (!needle || !*needle) return true;
+    size_t n = strlen(needle);
+    for (const char *p = hay; *p; p++) {
+        size_t i = 0;
+        while (i < n && p[i] && lower_ascii(p[i]) == lower_ascii(needle[i])) i++;
+        if (i == n) return true;
+    }
+    return false;
+}
+
+static bool has_component_ci(const char *path, const char *name) {
+    const char *p = path;
+    size_t n = strlen(name);
+    while (*p) {
+        while (*p == '/') p++;
+        const char *s = p;
+        while (*p && *p != '/') p++;
+        if ((size_t)(p - s) == n) {
+            size_t i = 0;
+            while (i < n && lower_ascii(s[i]) == lower_ascii(name[i])) i++;
+            if (i == n) return true;
+        }
+    }
+    return false;
+}
+
+static bool has_suffix_ci(const char *s, const char *suffix) {
+    size_t sl = strlen(s), xl = strlen(suffix);
+    if (xl > sl) return false;
+    const char *p = s + sl - xl;
+    for (size_t i = 0; i < xl; i++)
+        if (lower_ascii(p[i]) != lower_ascii(suffix[i])) return false;
+    return true;
+}
+
+static bool ext_in(const char *ext, const char *const *list, size_t n) {
+    if (!ext) return false;
+    for (size_t i = 0; i < n; i++) if (ci_equal(ext, list[i])) return true;
+    return false;
+}
+
+static uint8_t classify_file(const char *name, mode_t mode) {
+    if (S_ISREG(mode) && (mode & 0111)) return AFE_USAGE_CAT_SYSTEM;
+    const char *dot = afe_name_ext(name);
+    if (!dot || !dot[1]) return AFE_USAGE_CAT_OTHER;
+    const char *ext = dot + 1;
+    static const char *const video[] = { "mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "wmv", "mpg", "mpeg", "ts", "3gp",
+                                         "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff", "svg",
+                                         "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus" };
+    static const char *const archive[] = { "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "dmg", "iso", "img",
+                                           "pkg", "xip", "cab", "tbz", "tbz2", "txz" };
+    static const char *const system[] = { "app", "framework", "bundle", "kext", "plugin", "dylib", "so", "a", "o", "obj",
+                                          "plist", "dll", "exe", "sys", "ko", "pkg" };
+    static const char *const docs[] = { "txt", "md", "markdown", "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx",
+                                        "pages", "numbers", "key", "rtf", "csv", "c", "h", "m", "mm", "cc", "cpp", "hpp",
+                                        "py", "js", "ts", "jsx", "tsx", "json", "xml", "yaml", "yml", "toml", "html", "css",
+                                        "scss", "sh", "bash", "zsh", "go", "rs", "java", "rb", "php", "sql", "swift", "kt",
+                                        "vue", "svelte", "lua", "pl" };
+    static const char *const cache[] = { "tmp", "cache", "log", "pyc", "pyo" };
+    if (ext_in(ext, video, sizeof video / sizeof video[0])) return AFE_USAGE_CAT_VIDEO;
+    if (ext_in(ext, archive, sizeof archive / sizeof archive[0])) return AFE_USAGE_CAT_ARCHIVE;
+    if (ext_in(ext, system, sizeof system / sizeof system[0])) return AFE_USAGE_CAT_SYSTEM;
+    if (ext_in(ext, docs, sizeof docs / sizeof docs[0])) return AFE_USAGE_CAT_DOCS;
+    if (ext_in(ext, cache, sizeof cache / sizeof cache[0])) return AFE_USAGE_CAT_CACHE;
+    return AFE_USAGE_CAT_OTHER;
+}
+
+static bool path_is_cache(const char *path) {
+    static const char *const names[] = { "Caches", ".cache", "cache", "node_modules", "DerivedData",
+                                         ".gradle", "__pycache__", ".pytest_cache", ".next", ".turbo" };
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; i++)
+        if (has_component_ci(path, names[i])) return true;
+    return false;
+}
+
+/* 目录自己带的类别（不是从子项推出来的）：系统受保护目录、应用包、开发/系统缓存。 */
+static uint8_t classify_dir_override(const char *path, const char *name, bool protected) {
+    if (protected) return AFE_USAGE_CAT_SYSTEM;
+    if (has_suffix_ci(name, ".app") || has_suffix_ci(name, ".framework") ||
+        has_suffix_ci(name, ".bundle") || has_suffix_ci(name, ".kext") ||
+        has_suffix_ci(name, ".plugin")) return AFE_USAGE_CAT_SYSTEM;
+    if (path_is_cache(path)) return AFE_USAGE_CAT_CACHE;
+    return 255;
+}
+
+bool afe_usage_path_protected(const char *path) {
+    if (!path || path[0] != '/') return true;
+    if (!strcmp(path, "/")) return true;
+    static const char *const roots[] = { "/System", "/Library", "/Applications", "/usr", "/bin", "/sbin",
+                                         "/private", "/dev", "/cores", "/opt" };
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+        size_t n = strlen(roots[i]);
+        if (!strncmp(path, roots[i], n) && (path[n] == 0 || path[n] == '/')) return true;
+    }
+    if (!strcmp(path, "/Volumes")) return true;
+    if (!strncmp(path, "/Volumes/", 9)) {
+        const char *rest = path + 9;
+        if (*rest && !strchr(rest, '/')) return true;          /* 卷的根本身不能删 */
+    }
+    if (path[1] == '.') return true;                           /* 根目录下的隐藏系统项 */
+    if (has_component_ci(path, ".Trash")) return true;
+    return false;
+}
+
+/* ---- 当前目录的树 --------------------------------------------------- */
+
+typedef struct {
+    char name[AFE_NAME_MAX];
+    uint64_t bytes, disk;
+    uint32_t files, dirs;
+    int64_t mtime;
+    uint8_t is_dir, category, incomplete, protected_path, cat_override, live_totals;
+} tree_entry;
+
+typedef struct {
+    usage_req *r;
+    afe_job *j;
+    afe_usage_db *db;
+    afe_usage_node *nodes;
+    uint8_t *no_rec;
+    int count;
+    int max_depth;
+    int max_entries;
+    bool incomplete;
+} tree_build;
+
+static bool entry_before(const tree_entry *x, const tree_entry *y) {
+    if (x->disk != y->disk) return x->disk > y->disk;
+    if (x->bytes != y->bytes) return x->bytes > y->bytes;
+    return strcmp(x->name, y->name) < 0;
+}
+
+static void tree_append_child(tree_build *b, int parent, tree_entry *e) {
+    if (b->count >= AFE_USAGE_TREE_MAX) { b->incomplete = true; return; }
+    int idx = b->count++;
+    afe_usage_node *n = &b->nodes[idx];
+    n->parent = (uint32_t)parent;
+    n->first_child = n->next_sibling = UINT32_MAX;
+    n->bytes = e->bytes;
+    n->disk = e->disk;
+    n->files = e->files;
+    n->dirs = e->dirs;
+    n->mtime = e->mtime;
+    n->is_dir = e->is_dir;
+    n->category = e->category;
+    n->cat_override = e->cat_override;
+    n->incomplete = e->incomplete;
+    n->protected_path = e->protected_path;
+    n->depth = b->nodes[parent].depth + 1;
+    if (b->no_rec) b->no_rec[idx] = e->live_totals;
+    snprintf(n->name, sizeof n->name, "%s", e->name);
+    if (n->depth > b->max_depth) b->max_depth = n->depth;
+    afe_usage_node *p = &b->nodes[parent];
+    if (p->first_child == UINT32_MAX) {
+        p->first_child = (uint32_t)idx;
+    } else {
+        uint32_t at = p->first_child;
+        while (b->nodes[at].next_sibling != UINT32_MAX) at = b->nodes[at].next_sibling;
+        b->nodes[at].next_sibling = (uint32_t)idx;
+    }
+}
+
+static void tree_build_children(tree_build *b, int parent, const char *path, int depth) {
+    if (depth > AFE_USAGE_TREE_DEPTH || b->count >= AFE_USAGE_TREE_MAX) return;
+    if (b->j && !afe_job_pause_point(b->j)) { b->r->view_state = 3; b->r->err = ECANCELED; return; }
+    DIR *dp = opendir(path);
+    if (!dp) {
+        b->nodes[parent].incomplete = 1;
+        b->incomplete = true;
+        return;
+    }
+    tree_entry top[AFE_USAGE_TREE_FANOUT];
+    int n = 0;
+    bool truncated = false;
+    int entries = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (is_dot(de->d_name)) continue;
+        if (++entries % 64 == 0) {
+            if (b->j && !afe_job_pause_point(b->j)) {
+                b->r->view_state = 3;
+                b->r->err = ECANCELED;
+                closedir(dp);
+                return;
+            }
+            if (entries > b->max_entries) { truncated = true; break; }
+        }
+        if (depth == 1 && !strcmp(b->r->path, "/") && !strcmp(de->d_name, "Volumes")) continue;
+        char full[AFE_PATH_MAX];
+        if ((size_t)snprintf(full, sizeof full, "%s/%s", strcmp(path, "/") ? path : "", de->d_name) >= sizeof full) continue;
+        struct stat st;
+        if (lstat(full, &st) != 0) continue;
+        tree_entry e;
+        memset(&e, 0, sizeof e);
+        snprintf(e.name, sizeof e.name, "%s", de->d_name);
+        e.is_dir = S_ISDIR(st.st_mode) ? 1 : 0;
+        e.mtime = (int64_t)st.st_mtime;
+        e.protected_path = afe_usage_path_protected(full) ? 1 : 0;
+        if (e.is_dir) {
+            usage_rec *rec = db_find(b->db, full);
+            if (rec) {
+                e.bytes = rec->bytes;
+                e.disk = rec->disk;
+                e.files = rec->files;
+                e.dirs = rec->dirs;
+                e.incomplete = rec->flags != REC_COMPLETE;
+            } else {
+                e.incomplete = 1;
+                e.live_totals = 1;
+            }
+            uint8_t cat = classify_dir_override(full, e.name, e.protected_path != 0);
+            if (cat != 255) { e.category = cat; e.cat_override = 1; }
+            else e.category = 255;
+        } else {
+            e.bytes = (uint64_t)st.st_size;
+            e.disk = (uint64_t)st.st_blocks * 512;
+            e.files = 1;
+            e.category = classify_file(e.name, st.st_mode);
+        }
+        int pos;
+        if (n < AFE_USAGE_TREE_FANOUT) {
+            pos = n++;
+        } else if (entry_before(&e, &top[n - 1])) {
+            pos = n - 1;
+            truncated = true;
+        } else {
+            truncated = true;
+            continue;
+        }
+        while (pos > 0 && entry_before(&e, &top[pos - 1])) {
+            top[pos] = top[pos - 1];
+            pos--;
+        }
+        top[pos] = e;
+    }
+    closedir(dp);
+    if (truncated && b->no_rec && b->no_rec[parent]) b->nodes[parent].incomplete = 1;
+
+    int first_new = b->count;
+    for (int i = 0; i < n; i++) tree_append_child(b, parent, &top[i]);
+    int last_new = b->count;
+
+    /* 待补总量的目录（索引里没有记录的，或者根本身的记录也没有）：子项都建好以后从子项汇总 */
+    if (first_new >= last_new) return;
+    if (depth < AFE_USAGE_TREE_DEPTH) {
+        uint32_t idx = (uint32_t)first_new;
+        while (idx != UINT32_MAX && (int)idx < last_new) {
+            afe_usage_node *nptr = &b->nodes[idx];
+            uint32_t next = nptr->next_sibling;
+            if (nptr->is_dir) {
+                char child[AFE_PATH_MAX];
+                snprintf(child, sizeof child, "%s/%s", strcmp(path, "/") ? path : "", nptr->name);
+                tree_build_children(b, (int)idx, child, depth + 1);
+                if (b->r->view_state == 3) return;
+            }
+            idx = next;
+        }
+    }
+}
+
+static void tree_sum_missing(tree_build *b, const uint8_t *no_rec) {
+    for (int i = b->count - 1; i >= 0; i--) {
+        afe_usage_node *n = &b->nodes[i];
+        if (!n->is_dir) continue;
+        uint64_t bytes = 0, disk = 0;
+        uint32_t files = 0, dirs = 0;
+        uint64_t cat_disk[AFE_USAGE_CAT_COUNT] = {0};
+        for (uint32_t c = n->first_child; c != UINT32_MAX; c = b->nodes[c].next_sibling) {
+            afe_usage_node *ch = &b->nodes[c];
+            bytes += ch->bytes;
+            disk += ch->disk;
+            files += ch->files;
+            if (ch->is_dir) dirs += 1 + ch->dirs;
+            if (ch->category < AFE_USAGE_CAT_COUNT && ch->category != AFE_USAGE_CAT_ALL)
+                cat_disk[ch->category] += ch->disk ? ch->disk : ch->bytes;
+        }
+        if (no_rec[i]) {
+            n->bytes = bytes;
+            n->disk = disk;
+            n->files = files;
+            n->dirs = dirs;
+        }
+        if (n->category == 255) {
+            uint8_t best = AFE_USAGE_CAT_OTHER;
+            uint64_t best_v = 0;
+            for (int c = AFE_USAGE_CAT_VIDEO; c < AFE_USAGE_CAT_COUNT; c++) {
+                if (cat_disk[c] > best_v) { best_v = cat_disk[c]; best = (uint8_t)c; }
+            }
+            n->category = best;
+        }
+    }
+}
+
+static void node_path_in(const char *root, const afe_usage_node *nodes, int node, char *out, size_t cap) {
+    if (node <= 0) {
+        snprintf(out, cap, "%s", root);
+        return;
+    }
+    int chain[AFE_USAGE_TREE_DEPTH + 4];
+    int n = 0;
+    for (int at = node; at > 0 && n < (int)(sizeof chain / sizeof chain[0]); at = (int)nodes[at].parent)
+        chain[n++] = at;
+    char path[AFE_PATH_MAX];
+    snprintf(path, sizeof path, "%s", root);
+    for (int i = n - 1; i >= 0; i--) {
+        char next[AFE_PATH_MAX];
+        afe_path_join(next, sizeof next, path, nodes[chain[i]].name);
+        snprintf(path, sizeof path, "%s", next);
+    }
+    snprintf(out, cap, "%s", path);
+}
+
+static bool view_build_tree(usage_req *r, afe_job *j) {
+    afe_usage_node *nodes = calloc(AFE_USAGE_TREE_MAX, sizeof *nodes);
+    uint8_t *no_rec = calloc(AFE_USAGE_TREE_MAX, 1);
+    if (!nodes || !no_rec) {
+        free(nodes);
+        free(no_rec);
+        return false;
+    }
+    tree_build b = { .r = r, .j = j, .db = r->db, .nodes = nodes, .no_rec = no_rec, .count = 1, .max_entries = 16384 };
+    afe_usage_node *root = &nodes[0];
+    root->parent = root->first_child = root->next_sibling = UINT32_MAX;
+    root->is_dir = 1;
+    root->protected_path = afe_usage_path_protected(r->path) ? 1 : 0;
+    snprintf(root->name, sizeof root->name, "%s", strcmp(r->path, "/") ? afe_path_last(r->path) : "/");
+    uint8_t root_cat = classify_dir_override(r->path, root->name, root->protected_path != 0);
+    root->category = root_cat == 255 ? 255 : root_cat;
+    root->cat_override = root_cat != 255;
+
+    usage_rec *rec = db_find(r->db, r->path);
+    if (rec) {
+        root->bytes = rec->bytes;
+        root->disk = rec->disk;
+        root->files = rec->files;
+        root->dirs = rec->dirs;
+        root->incomplete = rec->flags != REC_COMPLETE;
+    } else if (!strcmp(r->path, r->root) && r->meta.present) {
+        root->bytes = r->meta.bytes;
+        root->disk = r->meta.disk;
+        root->files = r->meta.files;
+        root->dirs = r->meta.dirs;
+        root->incomplete = r->meta.incomplete ? 1 : 0;
+    } else {
+        root->incomplete = 1;
+        no_rec[0] = 1;
+    }
+
+    tree_build_children(&b, 0, r->path, 1);
+    if (r->view_state == 3) {
+        free(nodes);
+        free(no_rec);
+        return false;
+    }
+    tree_sum_missing(&b, no_rec);
+    free(no_rec);
+
+    r->tree = nodes;
+    r->tree_count = b.count;
+    r->tree_depth = b.max_depth;
+    r->tree_incomplete = b.incomplete || (root->incomplete != 0);
+    return true;
+}
+
+static void view_rows_from_tree(usage_req *r) {
+    afe_usage_node *root = r->tree;
+    int n = 0;
+    uint64_t disk = 0, bytes = 0;
+    afe_usage_node *nodes = r->tree;
+    for (uint32_t c = root->first_child; c != UINT32_MAX; c = nodes[c].next_sibling) {
+        disk += nodes[c].disk;
+        bytes += nodes[c].bytes;
+        if (n >= AFE_USAGE_ROWS_MAX) continue;
+        afe_usage_row *row = &r->rows[n++];
+        memset(row, 0, sizeof *row);
+        snprintf(row->name, sizeof row->name, "%s", nodes[c].name);
+        node_path_in(r->path, nodes, (int)c, row->path, sizeof row->path);
+        row->bytes = nodes[c].bytes;
+        row->disk = nodes[c].disk;
+        row->is_dir = nodes[c].is_dir != 0;
+        row->incomplete = nodes[c].incomplete != 0;
+    }
+    r->row_count = n;
+    r->total_disk = root->disk ? root->disk : disk;
+    r->total_bytes = root->bytes ? root->bytes : bytes;
 }
 
 static void view_roots(usage_req *r) {
@@ -899,7 +1309,15 @@ static void view_roots(usage_req *r) {
             row->disk = rec->disk;
             row->incomplete = rec->flags != REC_COMPLETE;
         } else {
-            row->incomplete = true;
+            afe_usage_meta mm;
+            meta_load(m->path, &mm);
+            if (mm.present) {
+                row->bytes = mm.bytes;
+                row->disk = mm.disk;
+                row->incomplete = mm.incomplete;
+            } else {
+                row->incomplete = true;
+            }
         }
         total += row->disk;
         n++;
@@ -916,6 +1334,10 @@ static void view_roots(usage_req *r) {
             row->bytes = rec->bytes;
             row->disk = rec->disk;
             row->incomplete = rec->flags != REC_COMPLETE;
+        } else if (r->meta.present) {
+            row->bytes = r->meta.bytes;
+            row->disk = r->meta.disk;
+            row->incomplete = r->meta.incomplete;
         } else {
             row->incomplete = true;
         }
@@ -925,61 +1347,6 @@ static void view_roots(usage_req *r) {
     r->total_disk = total;
     r->total_bytes = 0;
     for (int i = 0; i < n; i++) r->total_bytes += r->rows[i].bytes;
-    r->view_state = 2;
-}
-
-static void view_dir(usage_req *r, afe_job *j) {
-    usage_rec *self = db_find(r->db, r->path);
-    uint64_t total_disk = self ? self->disk : 0;
-    uint64_t total_bytes = self ? self->bytes : 0;
-    afe_usage_row tmp[512];
-    int n = 0;
-    DIR *dp = opendir(r->path);
-    if (!dp) { r->view_state = 3; r->err = errno; return; }
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL && n < (int)(sizeof tmp / sizeof tmp[0])) {
-        if ((n & 63) == 0 && !afe_job_pause_point(j)) {
-            r->view_state = 3;
-            r->err = ECANCELED;
-            closedir(dp);
-            return;
-        }
-        if (is_dot(de->d_name)) continue;
-        char full[AFE_PATH_MAX];
-        if ((size_t)snprintf(full, sizeof full, "%s/%s", r->path, de->d_name) >= sizeof full) continue;
-        struct stat st;
-        if (lstat(full, &st) != 0) continue;
-        afe_usage_row *row = &tmp[n];
-        memset(row, 0, sizeof *row);
-        snprintf(row->name, sizeof row->name, "%s", de->d_name);
-        snprintf(row->path, sizeof row->path, "%s", full);
-        if (S_ISDIR(st.st_mode)) {
-            row->is_dir = true;
-            usage_rec *rec = db_find(r->db, full);
-            if (rec) {
-                row->bytes = rec->bytes;
-                row->disk = rec->disk;
-                row->incomplete = rec->flags != REC_COMPLETE;
-            } else {
-                row->incomplete = true;
-            }
-        } else {
-            row->bytes = (uint64_t)st.st_size;
-            row->disk = (uint64_t)st.st_blocks * 512;
-        }
-        if (!self) {
-            total_disk += row->disk;
-            total_bytes += row->bytes;
-        }
-        n++;
-    }
-    closedir(dp);
-    qsort(tmp, (size_t)n, sizeof tmp[0], row_cmp);
-    if (n > AFE_USAGE_ROWS_MAX) n = AFE_USAGE_ROWS_MAX;
-    memcpy(r->rows, tmp, (size_t)n * sizeof tmp[0]);
-    r->row_count = n;
-    r->total_disk = total_disk;
-    r->total_bytes = total_bytes;
     r->view_state = 2;
 }
 
@@ -999,15 +1366,31 @@ static void view_run(usage_req *r, afe_job *j) {
     if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     if (!r->db) { r->db = db_new(); r->db_owned = true; }
     if (!r->db) { r->view_state = 3; r->err = ENOMEM; return; }
-    char file[AFE_PATH_MAX];
-    idx_path(r->root, file, sizeof file);
     if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
-    if (!r->db->loaded) db_load(r->db, file);
+    db_use_root(r->db, r->root);
     if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     meta_load(r->root, &r->meta);
     r->meta.stale = !r->meta.present || now_sec() - r->meta.last_complete > (int64_t)r->stale_days * 86400;
-    if (r->level == 0) view_roots(r);
-    else view_dir(r, j);
+    {
+        struct statvfs sv;
+        const char *vp = r->path[0] ? r->path : r->root;
+        if (statvfs(vp, &sv) == 0) {
+            r->space_total = (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize;
+            r->space_free = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+        }
+    }
+    if (r->level == 0) {
+        view_roots(r);
+        r->recon_stale = view_reconcile(r);
+        if (r->recon_stale) r->meta.stale = true;
+        return;
+    }
+    if (!view_build_tree(r, j)) {
+        if (r->view_state != 3) { r->view_state = 3; r->err = ENOMEM; }
+        return;
+    }
+    view_rows_from_tree(r);
+    r->view_state = 2;
     if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     r->recon_stale = view_reconcile(r);
     if (r->recon_stale) r->meta.stale = true;
@@ -1026,6 +1409,34 @@ static void usage_job_work(afe_job *j) {
 
 static void usage_start_view(afe_app *a, int level, const char *path);
 static void usage_start_scan(afe_app *a, const char *root, bool manual);
+static void usage_sync_picked(afe_app *a);
+static void usage_sync_cols(afe_app *a);
+
+static void usage_reset_tree_view(afe_app *a) {
+    memset(a->usage.expanded, 0, sizeof a->usage.expanded);
+    a->usage.col_count = 1;
+    a->usage.col_stack[0] = 0;
+    a->usage.tree_cursor = -1;
+    a->usage.hover_node = -1;
+    a->usage.ctx_node = -1;
+    a->usage.reveal_node = -1;
+    for (int i = 0; i < a->usage.tree_count; i++) {
+        afe_usage_node *n = &a->usage.tree[i];
+        if (n->is_dir && n->depth <= 1 && n->first_child != UINT32_MAX) a->usage.expanded[i] = true;
+    }
+    a->usage.sel_node = a->usage.tree_count > 1 ? 1 : 0;
+    afe_usage_recompute_filter(a);
+    /* 过滤/搜索生效时，落在一个看得见的孩子上 */
+    int pick = -1;
+    for (uint32_t c = a->usage.tree_count ? a->usage.tree[0].first_child : UINT32_MAX;
+         c != UINT32_MAX; c = a->usage.tree[c].next_sibling) {
+        if (a->usage.tree[c].visible) { pick = (int)c; break; }
+    }
+    a->usage.sel_node = pick >= 0 ? pick : 0;
+    if (a->usage.sel_node > 0)
+        for (int p = (int)a->usage.tree[a->usage.sel_node].parent; p > 0; p = (int)a->usage.tree[p].parent)
+            a->usage.expanded[p] = true;
+}
 
 static void usage_done(afe_job *j) {
     usage_req *r = j->user;
@@ -1040,6 +1451,7 @@ static void usage_done(afe_job *j) {
         a->usage.db = r->db;
     }
     if (r->orphaned) {
+        free(r->tree);
         free(r);
         return;
     }
@@ -1068,11 +1480,31 @@ static void usage_done(afe_job *j) {
             a->usage.recon_stale = r->recon_stale;
             memcpy(a->usage.rows, r->rows, (size_t)r->row_count * sizeof r->rows[0]);
             if (a->usage.sel >= r->row_count) a->usage.sel = r->row_count ? 0 : -1;
+            free(a->usage.tree);
+            a->usage.tree = r->tree;
+            r->tree = NULL;
+            a->usage.tree_count = r->tree_count;
+            a->usage.tree_depth = r->tree_depth;
+            a->usage.tree_incomplete = r->tree_incomplete;
+            a->usage.dbg_tree_nodes = r->tree_count;
+            a->usage.dbg_tree_depth = r->tree_depth;
+            a->usage.dbg_treemap_tiles = 0;
+            a->usage.space_total = r->space_total;
+            a->usage.space_free = r->space_free;
+            snprintf(a->usage.tree_root, sizeof a->usage.tree_root, "%s", r->path);
+            a->usage.tree_seq++;
+            if (a->usage.view_state == 2 && a->usage.tree_count > 0) {
+                usage_reset_tree_view(a);
+                usage_sync_picked(a);
+            }
         } else if (a->usage.view_state == 1) {
             a->usage.view_state = 0;
         }
+        free(r->tree);
+        r->tree = NULL;
     }
     if (a->usage.want_view) usage_start_view(a, a->usage.want_level, a->usage.want_path);
+    free(r->tree);
     free(r);
 }
 
@@ -1098,6 +1530,7 @@ static void usage_request_view(afe_app *a, int level, const char *path) {
     snprintf(a->usage.want_path, sizeof a->usage.want_path, "%s", path ? path : "");
     a->usage.want_level = level;
     a->usage.want_view = true;
+    a->usage.gen++;
 }
 
 static void usage_stage_view(afe_app *a) {
@@ -1218,6 +1651,23 @@ static bool monitors_save(afe_app *a) {
 void afe_usage_init(afe_app *a) {
     a->usage.last_input_ms = (int64_t)now_ms();
     a->usage.sel = -1;
+    a->usage.sel_node = -1;
+    a->usage.tree_cursor = -1;
+    a->usage.hover_node = -1;
+    a->usage.ctx_node = -1;
+    a->usage.reveal_node = -1;
+    a->usage.last_click_node = -1;
+    a->usage.view_mode = AFE_USAGE_VIEW_TREEMAP;
+    a->usage.split_ratio = 0.38f;
+    a->usage.space_total = a->usage.space_free = 0;
+    a->usage.dbg_tree_nodes = a->usage.dbg_tree_depth = 0;
+    a->usage.dbg_tree_match = a->usage.dbg_filter_match = a->usage.dbg_search_match = 0;
+    a->usage.dbg_protected_blocked = 0;
+    a->usage.dbg_treemap_tiles = 0;
+    a->usage.dbg_trash_ok = a->usage.dbg_trash_failed = 0;
+    a->usage.dbg_workspace_checks = 0;
+    a->usage.col_count = 1;
+    a->usage.col_stack[0] = 0;
     a->usage.roster_index = 0;
     monitors_load(a);
     char root[AFE_PATH_MAX];
@@ -1395,6 +1845,8 @@ void afe_usage_release(afe_app *a) {
             db_free(a->usage.db);
         }
         a->usage.db = NULL;
+        free(r->tree);
+        r->tree = NULL;
         free(r);
     }
     a->usage.job_kind = 0;
@@ -1402,12 +1854,27 @@ void afe_usage_release(afe_app *a) {
         db_free(a->usage.db);
         a->usage.db = NULL;
     }
+    free(a->usage.tree);
+    a->usage.tree = NULL;
+    a->usage.tree_count = 0;
+    for (int i = 0; i < a->usage.pick_count; i++) {
+        free(a->usage.picks[i].path);
+        a->usage.picks[i].path = NULL;
+    }
+    a->usage.pick_count = 0;
+    a->usage.pick_bytes = a->usage.pick_disk = 0;
 }
 
 void afe_usage_open(afe_app *a) {
     if (!a->dialogs.usage) {
         if (a->usage.monitor_count == 0) monitors_load(a);
         a->dialogs.usage = true;
+        a->usage.pick_list_open = false;
+        a->usage.pick_confirm_open = false;
+        a->usage.filter = AFE_USAGE_CAT_ALL;
+        a->usage.search[0] = 0;
+        a->usage.ctx_node = -1;
+        if (a->usage.split_ratio <= 0.0f) a->usage.split_ratio = 0.38f;
         /* 没有重点对象时直接看整盘的下一层：一打开就是「谁最占空间」 */
         a->usage.level = a->usage.monitor_count > 0 ? 0 : 1;
         usage_root(a, a->usage.root, sizeof a->usage.root);
@@ -1422,6 +1889,14 @@ void afe_usage_close(afe_app *a) {
     a->usage.want_view = false;
     a->usage.gen++;
     a->usage.view_state = 0;
+    a->usage.pick_list_open = false;
+    a->usage.pick_confirm_open = false;
+    a->usage.ctx_node = -1;
+    a->usage.hover_node = -1;
+    free(a->usage.tree);
+    a->usage.tree = NULL;
+    a->usage.tree_count = 0;
+    a->usage.tree_cursor = -1;
 }
 
 void afe_usage_reanalyze(afe_app *a) {
@@ -1471,7 +1946,12 @@ void afe_usage_up(afe_app *a) {
         return;
     }
     char parent[AFE_PATH_MAX];
-    if (!afe_path_parent(a->usage.path, parent, sizeof parent) || strlen(parent) < strlen(a->usage.root)) {
+    size_t rl = strlen(a->usage.root);
+    bool within;
+    if (!afe_path_parent(a->usage.path, parent, sizeof parent)) within = false;
+    else if (rl == 1 && a->usage.root[0] == '/') within = parent[0] == '/';
+    else within = !strncmp(parent, a->usage.root, rl) && (parent[rl] == 0 || parent[rl] == '/');
+    if (!within) {
         a->usage.level = 0;
         a->usage.sel = 0;
         usage_start_view(a, 0, a->usage.root);
@@ -1558,4 +2038,519 @@ void afe_usage_remove_monitor(afe_app *a, int index) {
         a->usage.sel = 0;
         usage_start_view(a, 0, a->usage.path);
     }
+}
+
+/* ------------------------------------------------------------------ */
+/* 空间分析工作区                                                      */
+/* ------------------------------------------------------------------ */
+
+bool afe_usage_node_path(const afe_app *a, int node, char *out, size_t cap) {
+    if (!a->usage.tree || node < 0 || node >= a->usage.tree_count) return false;
+    node_path_in(a->usage.tree_root, a->usage.tree, node, out, cap);
+    return true;
+}
+
+void afe_usage_recompute_filter(afe_app *a) {
+    afe_usage *u = &a->usage;
+    if (!u->tree || u->tree_count <= 0) {
+        u->dbg_tree_match = 0;
+        u->dbg_filter_match = 0;
+        u->dbg_search_match = 0;
+        u->sel_node = -1;
+        usage_sync_cols(a);
+        return;
+    }
+    const int filter = u->filter;
+    const char *q = u->search;
+    for (int i = u->tree_count - 1; i >= 1; i--) {
+        afe_usage_node *n = &u->tree[i];
+        n->self_match = n->visible = 0;
+        n->match_bytes = n->match_disk = 0;
+        n->match_files = 0;
+        if (n->removed) continue;
+        bool name_ok = !q[0] || ci_contains(n->name, q);
+        if (!n->is_dir) {
+            bool cat_ok = filter == AFE_USAGE_CAT_ALL || n->category == filter;
+            if (name_ok && cat_ok) {
+                n->self_match = n->visible = 1;
+                n->match_bytes = n->bytes;
+                n->match_disk = n->disk;
+                n->match_files = 1;
+            }
+            continue;
+        }
+        uint64_t mb = 0, md = 0;
+        uint32_t mf = 0;
+        bool desc = false;
+        for (uint32_t c = n->first_child; c != UINT32_MAX; c = u->tree[c].next_sibling) {
+            if (!u->tree[c].visible) continue;
+            desc = true;
+            mb += u->tree[c].match_bytes;
+            md += u->tree[c].match_disk;
+            mf += u->tree[c].match_files;
+        }
+        bool self = name_ok && (filter == AFE_USAGE_CAT_ALL ||
+                                (n->cat_override && n->category == filter));
+        if (self) {
+            n->self_match = n->visible = 1;
+            n->match_bytes = n->bytes;
+            n->match_disk = n->disk;
+            n->match_files = n->files;
+        } else if (desc) {
+            n->visible = 1;
+            n->match_bytes = mb;
+            n->match_disk = md;
+            n->match_files = mf;
+        }
+    }
+
+    afe_usage_node *root = &u->tree[0];
+    root->self_match = 0;
+    uint64_t rb = 0, rd = 0;
+    uint32_t rf = 0;
+    bool desc = false;
+    for (uint32_t c = root->first_child; c != UINT32_MAX; c = u->tree[c].next_sibling) {
+        if (!u->tree[c].visible) continue;
+        desc = true;
+        rb += u->tree[c].match_bytes;
+        rd += u->tree[c].match_disk;
+        rf += u->tree[c].match_files;
+    }
+    bool all = filter == AFE_USAGE_CAT_ALL && !q[0];
+    if (all) {
+        root->visible = 1;
+        root->match_bytes = root->bytes ? root->bytes : rb;
+        root->match_disk = root->disk ? root->disk : rd;
+        root->match_files = root->files ? root->files : rf;
+    } else if (desc) {
+        root->visible = 1;
+        root->match_bytes = rb;
+        root->match_disk = rd;
+        root->match_files = rf;
+    } else {
+        root->visible = 0;
+        root->match_bytes = root->match_disk = root->match_files = 0;
+    }
+
+    /* 被删掉的目录连同其子树一起隐藏，避免子项从已删除的分支里露出来 */
+    for (int i = 1; i < u->tree_count; i++) {
+        afe_usage_node *n = &u->tree[i];
+        if (!n->visible) continue;
+        uint32_t parent = n->parent;
+        if (parent >= (uint32_t)u->tree_count || u->tree[parent].removed || !u->tree[parent].visible) {
+            n->self_match = n->visible = 0;
+            n->match_bytes = n->match_disk = 0;
+            n->match_files = 0;
+        }
+    }
+
+    bool constrained = filter != AFE_USAGE_CAT_ALL || q[0] != 0;
+    if (constrained) {
+        u->expanded[0] = true;
+        for (int i = 1; i < u->tree_count; i++) {
+            if (!u->tree[i].visible) continue;
+            int p = (int)u->tree[i].parent;
+            for (int guard = 0; p > 0 && guard <= AFE_USAGE_TREE_DEPTH + 1; guard++) {
+                u->expanded[p] = true;
+                uint32_t next = u->tree[p].parent;
+                if (next >= (uint32_t)u->tree_count || next == (uint32_t)p) break;
+                p = (int)next;
+            }
+        }
+    }
+
+    int shown = 0;
+    int filter_matches = 0, search_matches = 0;
+    for (int i = 0; i < u->tree_count; i++) {
+        const afe_usage_node *n = &u->tree[i];
+        if (n->visible) shown++;
+        if (n->removed) continue;
+        if (filter == AFE_USAGE_CAT_ALL || n->category == filter) filter_matches++;
+        if (!q[0] || ci_contains(n->name, q)) search_matches++;
+    }
+    u->dbg_tree_match = shown;
+    u->dbg_filter_match = filter_matches;
+    u->dbg_search_match = search_matches;
+
+    if (u->sel_node < 0 || u->sel_node >= u->tree_count || !u->tree[u->sel_node].visible) {
+        int pick = -1;
+        for (uint32_t c = root->first_child; c != UINT32_MAX; c = u->tree[c].next_sibling) {
+            if (u->tree[c].visible) { pick = (int)c; break; }
+        }
+        if (pick < 0 && root->visible) pick = 0;
+        u->sel_node = pick;
+        if (pick > 0) {
+            for (int p = (int)u->tree[pick].parent; p >= 0; p = (int)u->tree[p].parent) {
+                u->expanded[p] = true;
+                if (p == 0) break;
+            }
+        }
+    }
+    usage_sync_cols(a);
+}
+
+static void usage_sync_picked(afe_app *a) {
+    afe_usage *u = &a->usage;
+    if (!u->tree) return;
+    for (int i = 0; i < u->tree_count; i++) {
+        u->tree[i].picked = 0;
+        char path[AFE_PATH_MAX];
+        node_path_in(u->tree_root, u->tree, i, path, sizeof path);
+        for (int k = 0; k < u->pick_count; k++) {
+            if (!strcmp(u->picks[k].path, path)) {
+                u->tree[i].picked = 1;
+                break;
+            }
+        }
+    }
+}
+
+static void usage_sync_cols(afe_app *a) {
+    afe_usage *u = &a->usage;
+    for (int k = 0; k < AFE_USAGE_COL_MAX; k++) {
+        u->col_stack[k] = -1;
+    }
+    u->col_stack[0] = 0;
+    u->col_count = 1;
+    if (!u->tree || u->tree_count <= 0) return;
+    int sel = u->sel_node;
+    if (sel <= 0 || sel >= u->tree_count || !u->tree[sel].visible) return;
+    int chain[AFE_USAGE_TREE_DEPTH + 4];
+    int n = 0;
+    for (int at = sel; at > 0 && n < (int)(sizeof chain / sizeof chain[0]); at = (int)u->tree[at].parent)
+        chain[n++] = at;
+    for (int i = n - 1; i >= 0; i--) {
+        int node = chain[i];
+        int col = u->col_count - 1;
+        if (col < 0 || col >= AFE_USAGE_COL_MAX) break;
+        if ((int)u->tree[node].parent != u->col_stack[col]) break;
+        if (u->tree[node].is_dir && u->col_count < AFE_USAGE_COL_MAX) {
+            u->col_stack[u->col_count] = node;
+            u->col_count++;
+        }
+    }
+}
+
+void afe_usage_select_node(afe_app *a, int node) {
+    afe_usage *u = &a->usage;
+    if (!u->tree || node < 0 || node >= u->tree_count) return;
+    bool changed = u->sel_node != node;
+    u->sel_node = node;
+    if (changed) u->reveal_node = node;
+    for (int p = (int)u->tree[node].parent; p > 0; p = (int)u->tree[p].parent) u->expanded[p] = true;
+    u->expanded[0] = true;
+    u->tree_cursor = node;
+    usage_sync_cols(a);
+}
+
+void afe_usage_toggle_expand(afe_app *a, int node) {
+    afe_usage *u = &a->usage;
+    if (!u->tree || node < 0 || node >= u->tree_count) return;
+    if (!u->tree[node].is_dir || u->tree[node].first_child == UINT32_MAX) return;
+    u->expanded[node] = !u->expanded[node];
+}
+
+void afe_usage_set_root(afe_app *a, const char *path) {
+    if (!a->dialogs.usage || !path || path[0] != '/') return;
+    char norm[AFE_PATH_MAX];
+    afe_path_normalize(path, norm, sizeof norm);
+    if (norm[0] != '/') return;
+    afe_usage *u = &a->usage;
+    size_t rl = strlen(u->root);
+    bool within = false;
+    if (u->root[0] == '/') {
+        if (rl == 1) within = true;
+        else within = !strncmp(norm, u->root, rl) && (norm[rl] == 0 || norm[rl] == '/');
+    }
+    if (!within) snprintf(u->root, sizeof u->root, "%s", norm);
+    snprintf(u->path, sizeof u->path, "%s", norm);
+    u->level = 1;
+    u->sel = 0;
+    u->sel_node = -1;
+    u->tree_cursor = -1;
+    u->reveal_node = -1;
+    u->hover_node = -1;
+    u->last_click_node = -1;
+    u->search[0] = 0;
+    u->ctx_node = -1;
+    usage_start_view(a, 1, norm);
+}
+
+void afe_usage_drill_node(afe_app *a, int node) {
+    char path[AFE_PATH_MAX];
+    if (!a->usage.tree || node < 0 || node >= a->usage.tree_count) return;
+    if (!a->usage.tree[node].is_dir) return;
+    if (afe_usage_node_path(a, node, path, sizeof path)) afe_usage_set_root(a, path);
+}
+
+void afe_usage_set_filter(afe_app *a, int filter) {
+    if (filter < 0 || filter >= AFE_USAGE_CAT_COUNT) return;
+    a->usage.filter = filter;
+    afe_usage_recompute_filter(a);
+    afe_usage *u = &a->usage;
+    if (u->tree && u->sel_node >= 0 && u->sel_node < u->tree_count && !u->tree[u->sel_node].visible) {
+        int next = u->tree[0].visible ? 0 : -1;
+        for (uint32_t c = u->tree[0].first_child; c != UINT32_MAX; c = u->tree[c].next_sibling)
+            if (u->tree[c].visible) { next = (int)c; break; }
+        if (next >= 0) afe_usage_select_node(a, next);
+        else u->sel_node = -1;
+    }
+}
+
+void afe_usage_set_view_mode(afe_app *a, int mode) {
+    if (mode != AFE_USAGE_VIEW_TREEMAP && mode != AFE_USAGE_VIEW_COLUMNS) return;
+    a->usage.view_mode = mode;
+    a->usage.ctx_node = -1;
+}
+
+void afe_usage_col_choose(afe_app *a, int col, int node) {
+    afe_usage *u = &a->usage;
+    if (!u->tree || col < 0 || col >= AFE_USAGE_COL_MAX || col >= u->col_count) return;
+    if (node < 0 || node >= u->tree_count || !u->tree[node].visible) return;
+    if ((int)u->tree[node].parent != u->col_stack[col]) return;
+    afe_usage_select_node(a, node);
+}
+
+bool afe_usage_node_picked(const afe_app *a, int node) {
+    return a->usage.tree && node >= 0 && node < a->usage.tree_count && a->usage.tree[node].picked;
+}
+
+static void pick_recalc(afe_app *a) {
+    afe_usage *u = &a->usage;
+    u->pick_bytes = u->pick_disk = 0;
+    for (int i = 0; i < u->pick_count; i++) {
+        u->pick_bytes += u->picks[i].bytes;
+        u->pick_disk += u->picks[i].disk;
+    }
+}
+
+void afe_usage_pick_remove(afe_app *a, int index) {
+    afe_usage *u = &a->usage;
+    if (index < 0 || index >= u->pick_count) return;
+    free(u->picks[index].path);
+    if (index < u->pick_count - 1)
+        memmove(&u->picks[index], &u->picks[index + 1],
+                (size_t)(u->pick_count - index - 1) * sizeof u->picks[0]);
+    u->pick_count--;
+    pick_recalc(a);
+    usage_sync_picked(a);
+}
+
+void afe_usage_pick_toggle(afe_app *a, int node) {
+    afe_usage *u = &a->usage;
+    if (!u->tree || node <= 0 || node >= u->tree_count) return;
+    afe_usage_node *n = &u->tree[node];
+    if (n->removed || !n->visible) return;
+    if (n->protected_path) {
+        u->dbg_protected_blocked++;
+        return;
+    }
+    char path[AFE_PATH_MAX];
+    node_path_in(u->tree_root, u->tree, node, path, sizeof path);
+    if (n->picked) {
+        for (int i = 0; i < u->pick_count; i++)
+            if (!strcmp(u->picks[i].path, path)) { afe_usage_pick_remove(a, i); return; }
+        return;
+    }
+    for (int i = 0; i < u->pick_count; i++) {
+        size_t pl = strlen(u->picks[i].path);
+        if (!strncmp(path, u->picks[i].path, pl) && (path[pl] == '/' || path[pl] == 0)) return;
+    }
+    if (u->pick_count >= AFE_USAGE_PICK_MAX) {
+        afe_note(a, "暂存篮已经到上限了", CUI_TONE_WARNING);
+        return;
+    }
+    /* 选了一个文件夹：先前选在它里面的子项就不重复算了 */
+    size_t nl = strlen(path);
+    for (int i = u->pick_count - 1; i >= 0; i--) {
+        if (!strncmp(u->picks[i].path, path, nl) && u->picks[i].path[nl] == '/')
+            afe_usage_pick_remove(a, i);
+    }
+    afe_usage_pick *p = &u->picks[u->pick_count];
+    memset(p, 0, sizeof *p);
+    p->path = strdup(path);
+    if (!p->path) return;
+    snprintf(p->name, sizeof p->name, "%s", n->name);
+    p->bytes = n->bytes;
+    p->disk = n->disk;
+    p->is_dir = n->is_dir != 0;
+    p->protected_path = n->protected_path != 0;
+    u->pick_count++;
+    pick_recalc(a);
+    usage_sync_picked(a);
+}
+
+static void tree_subtract_path(afe_app *a, const char *path) {
+    afe_usage *u = &a->usage;
+    if (!u->tree) return;
+    int target = -1;
+    for (int i = 1; i < u->tree_count; i++) {
+        char p[AFE_PATH_MAX];
+        node_path_in(u->tree_root, u->tree, i, p, sizeof p);
+        if (!strcmp(p, path)) { target = i; break; }
+    }
+    if (target < 0 || u->tree[target].removed) return;
+    uint64_t sb = u->tree[target].bytes, sd = u->tree[target].disk;
+    uint32_t sf = u->tree[target].files;
+    for (int i = 1; i < u->tree_count; i++) {
+        bool under = i == target;
+        if (!under) {
+            int p = (int)u->tree[i].parent;
+            for (int guard = 0; p > 0 && guard <= AFE_USAGE_TREE_DEPTH + 1; guard++) {
+                if (p == target) { under = true; break; }
+                uint32_t next = u->tree[p].parent;
+                if (next >= (uint32_t)u->tree_count || next == (uint32_t)p) break;
+                p = (int)next;
+            }
+        }
+        if (!under) continue;
+        u->tree[i].removed = 1;
+        u->tree[i].visible = 0;
+        u->tree[i].picked = 0;
+        u->tree[i].self_match = 0;
+        u->tree[i].bytes = u->tree[i].disk = 0;
+        u->tree[i].match_bytes = u->tree[i].match_disk = 0;
+        u->tree[i].files = u->tree[i].match_files = 0;
+    }
+    for (int at = target; ; at = (int)u->tree[at].parent) {
+        afe_usage_node *n = &u->tree[at];
+        n->bytes = n->bytes > sb ? n->bytes - sb : 0;
+        n->disk = n->disk > sd ? n->disk - sd : 0;
+        n->files = n->files > sf ? n->files - sf : 0;
+        if (at == 0) break;
+    }
+    u->total_bytes = u->total_bytes > sb ? u->total_bytes - sb : 0;
+    u->total_disk = u->total_disk > sd ? u->total_disk - sd : 0;
+    u->view_meta.bytes = u->view_meta.bytes > sb ? u->view_meta.bytes - sb : 0;
+    u->view_meta.disk = u->view_meta.disk > sd ? u->view_meta.disk - sd : 0;
+}
+
+static bool path_under(const char *path, const char *root) {
+    if (!path || !root || !*path || !*root) return false;
+    size_t n = strlen(root);
+    if (n == 1 && root[0] == '/') return path[0] == '/';
+    return !strncmp(path, root, n) && (path[n] == 0 || path[n] == '/');
+}
+
+typedef struct {
+    afe_app *a;
+    char **paths;
+    int count;
+    bool *ok;
+    int ok_count, failed;
+    char error[512];
+} usage_trash_req;
+
+static void usage_trash_work(afe_job *j) {
+    usage_trash_req *r = j->user;
+    for (int i = 0; i < r->count; i++) {
+        if (!afe_job_pause_point(j)) break;
+        char err[256] = "";
+        bool ok = afe_op_trash(r->paths[i], err, sizeof err);
+        afe_job_add(j, 0, 1);
+        if (ok) {
+            r->ok[i] = true;
+            r->ok_count++;
+        } else {
+            if (afe_job_cancelled(j)) break;
+            r->failed++;
+            if (!r->error[0]) snprintf(r->error, sizeof r->error, "%s", err);
+        }
+    }
+}
+
+static void usage_trash_done(afe_job *j) {
+    usage_trash_req *r = j->user;
+    afe_app *a = r->a;
+    afe_usage *u = &a->usage;
+    u->trashing = false;
+    u->pick_confirm_open = false;
+    u->dbg_trash_ok = r->ok_count;
+    u->dbg_trash_failed = r->failed;
+    bool view_removed = false;
+    char next_root[AFE_PATH_MAX] = "";
+    for (int i = 0; i < r->count; i++) {
+        if (!r->ok[i]) continue;
+        if (!view_removed && u->tree_root[0] && path_under(u->tree_root, r->paths[i])) {
+            view_removed = true;
+            if (!afe_path_parent(r->paths[i], next_root, sizeof next_root)) next_root[0] = 0;
+        }
+        tree_subtract_path(a, r->paths[i]);
+        for (int k = u->pick_count - 1; k >= 0; k--) {
+            if (!strcmp(u->picks[k].path, r->paths[i])) afe_usage_pick_remove(a, k);
+        }
+    }
+    if (view_removed && a->dialogs.usage) {
+        afe_usage_set_root(a, next_root[0] ? next_root : "/");
+    } else {
+        if (u->tree) afe_usage_recompute_filter(a);
+        if (u->tree) usage_sync_picked(a);
+    }
+    char msg[640];
+    if (afe_job_cancelled(j)) snprintf(msg, sizeof msg, "已取消：移到废纸篓 %d 项", r->ok_count);
+    else if (r->failed) snprintf(msg, sizeof msg, "%d 项没能移到废纸篓：%s", r->failed, r->error);
+    else snprintf(msg, sizeof msg, "已移到废纸篓 %d 项", r->ok_count);
+    afe_note(a, msg, r->failed ? CUI_TONE_DANGER : afe_job_cancelled(j) ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
+    if (r->failed) afe_job_fail(j);
+    for (int i = 0; i < r->count; i++) free(r->paths[i]);
+    free(r->paths);
+    free(r->ok);
+    free(r);
+}
+
+void afe_usage_trash_picks(afe_app *a) {
+    afe_usage *u = &a->usage;
+    if (u->trashing || u->pick_count <= 0) return;
+    usage_trash_req *r = calloc(1, sizeof *r);
+    if (!r) return;
+    r->a = a;
+    r->count = u->pick_count;
+    r->paths = calloc((size_t)r->count, sizeof *r->paths);
+    r->ok = calloc((size_t)r->count, sizeof *r->ok);
+    if (!r->paths || !r->ok) {
+        free(r->paths);
+        free(r->ok);
+        free(r);
+        return;
+    }
+    for (int i = 0; i < r->count; i++) {
+        r->paths[i] = strdup(u->picks[i].path);
+        if (!r->paths[i]) {
+            for (int k = 0; k < i; k++) free(r->paths[k]);
+            free(r->paths);
+            free(r->ok);
+            free(r);
+            return;
+        }
+    }
+    u->trashing = true;
+    afe_job *job = afe_job_run(a, AFE_JOB_DELETE, usage_trash_work, usage_trash_done, r, "正在移到废纸篓");
+    if (!job) {
+        u->trashing = false;
+        for (int i = 0; i < r->count; i++) free(r->paths[i]);
+        free(r->paths);
+        free(r->ok);
+        free(r);
+        afe_note(a, "无法启动移到废纸篓任务", CUI_TONE_DANGER);
+        return;
+    }
+}
+
+void afe_usage_reveal_node(afe_app *a, int node) {
+    char path[AFE_PATH_MAX];
+    if (afe_usage_node_path(a, node, path, sizeof path)) afe_reveal_path(a, path);
+}
+
+void afe_usage_open_node(afe_app *a, int node) {
+    char path[AFE_PATH_MAX];
+    if (!afe_usage_node_path(a, node, path, sizeof path)) return;
+    if (a->usage.tree[node].is_dir) {
+        a->dialogs.usage = false;
+        afe_defer_go(a, path);
+        return;
+    }
+    char parent[AFE_PATH_MAX];
+    if (!afe_path_parent(path, parent, sizeof parent)) return;
+    a->dialogs.usage = false;
+    afe_defer_tab_open(a, parent, afe_path_last(path));
 }

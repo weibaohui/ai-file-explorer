@@ -667,6 +667,31 @@ printf 'usage.enabled=1\nusage.window=23:59-23:58\n' > "$SANDBOX/settings.conf"
 out=$(run usagemanual "$USAGE_ROOT" 160)
 check "$(usagef "$out" manual_cancel 1)|$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|1|1" \
       "手动重新分析不会被刚发生的点击或窗口外状态取消，能自己走完"
+
+USAGE_ANALYZER=$USAGE_ROOT/analyzer
+rm -rf "$USAGE_ANALYZER"
+mkdir -p "$USAGE_ANALYZER/video" "$USAGE_ANALYZER/archive" \
+         "$USAGE_ANALYZER/dev/node_modules/pkg" "$USAGE_ANALYZER/docs" \
+         "$USAGE_ANALYZER/level1/level2/level3/level4" "$USAGE_ANALYZER/.Trash"
+head -c 80000 /dev/zero > "$USAGE_ANALYZER/video/movie.mp4"
+head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/big.zip"
+head -c 50000 /dev/zero > "$USAGE_ANALYZER/dev/node_modules/pkg/data.js"
+head -c 30000 /dev/zero > "$USAGE_ANALYZER/docs/readme.md"
+head -c 20000 /dev/zero > "$USAGE_ANALYZER/level1/level2/level3/level4/file.bin"
+head -c 10000 /dev/zero > "$USAGE_ANALYZER/.Trash/old.bin"
+rm -f "$SANDBOX/usage.txt"
+out=$(run usageanalyzer "$USAGE_ANALYZER" 300)
+check "$(usagef "$out" checks 1)" "255" \
+      "空间分析器：树深、树图、保护、分类、搜索、暂存、下钻和分栏都走通"
+check "$(usagef "$out" view 1)|$(usagef "$out" view 2)" "1|0" "最后停在分栏视图，过滤恢复为全部"
+check "$(usagef "$out" picks 1)" "2" "暂存篮里有一个文件夹和一个文件"
+check "$(usagef "$out" cols 1)" "2" "选中 node_modules 后分栏展开到两列"
+check "$(usagef "$out" sel 2)" "$USAGE_ANALYZER/dev/node_modules" "左树和分栏同步选中 node_modules"
+check "$(usagef "$out" debug 3)" "1" "受保护目录没有进入暂存篮"
+final_tree=$(usagef "$out" tree 3)
+[ "${final_tree:-0}" -gt 0 ] && ok "下钻后的树仍有可见节点" || bad "下钻后的树没有可见节点"
+check "$(usagef "$out" trash 1)|$(usagef "$out" trash 2)" "0|0" "这一段没有真的动废纸篓"
+
 out=$(run settab7 "$USAGE_ROOT" 240)
 check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
 rm -f "$SANDBOX/usage.txt"
