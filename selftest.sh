@@ -592,6 +592,7 @@ check "$(propf "$out" prop_size 1)" "0" "没有「计算大小」：size_state �
 # 真实运行时（不带 --shot）界面被叫醒得多勤。这个场景不能挂住自测：最多等 15 秒，没退就按 PID 停掉。
 # 要等 15 秒、依赖时序，CI 子集不选它
 if only_on wakeprops; then
+rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
 AFE_SELFTEST=wakeprops AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$BIG" >"$SANDBOX/wake.out" 2>/dev/null &
@@ -1411,6 +1412,7 @@ check "$(keys "$out")" "2 1" "⌘W 归系统菜单，⌘T 归窗口里的界面"
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "⌘W 关掉了开着的第二张，⌘T 新开了一张"
 # 关窗口退出依赖窗口/激活策略，CI 子集不选它
 if only_on nkeyclose; then
+rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
 rm -f "$SHOTS/nkeyclose.png" "$SANDBOX/session.txt"          # 从一张标签页开始（上一个场景存下的两张不恢复）
 printf '\nstatusbar = 0\n' >> "$SANDBOX/settings.conf"          # 这一项验证关窗口退出；下面另测常驻
 AFE_SELFTEST=nkeyclose AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
@@ -1670,6 +1672,7 @@ echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁�
 DMG="$SANDBOX/afevol.dmg"
 # 挂卷会动到系统级的 /Volumes，CI 子集不选它就不碰
 if only_on voleject; then
+rm -f "$SKIPF"          # 直接启动/挂卷不经过 run/airun，这里自己清掉跳过的记号
 if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1 \
    && hdiutil attach "$DMG" -nobrowse >/dev/null 2>&1 && [ -d /Volumes/afevol ]; then
     n_eject=$(ls /Volumes | grep -vc '^Macintosh HD$')
@@ -1693,6 +1696,7 @@ echo "跑在前台不退出的命令：等 3 秒后界面不再守着它，它�
 make_src
 # 要真等 8 秒并量唤醒次数，CI 子集不选它
 if only_on termfg; then
+rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
 AFE_SELFTEST=termfg AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$SRC" >"$SANDBOX/fg.out" 2>/dev/null &
 fgpid=$!
@@ -2728,6 +2732,7 @@ EOF
     # 强杀/退出这类要真等线程的场景，CI 子集不选。门控用实际子场景名，
     # 这样 AFE_ONLY 写全名或片段（如 rename-sel）时也能单跑
     if only_on 'airename-sel+begin+start+confirm'; then
+    rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
     echo "  改到一半程序被强杀：留下的操作记录同磁盘对得上"
     make_ai; ai_settings mock-ok
     rm -f "$SANDBOX/session.txt"
@@ -2838,6 +2843,7 @@ EOF
 
     # 量唤醒频率要各等 15 秒，CI 子集不选
     if any_on wakeai; then
+    rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
     echo "  空闲：没有任务的时候不联网、不空转"
     make_ai; ai_settings mock-ok; mockclear
     rm -f "$SANDBOX/session.txt"
