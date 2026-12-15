@@ -257,8 +257,7 @@ void afe_ui_tasks_dialog(cui_ctx *ui, afe_app *a) {
     }
     qsort(rows, (size_t)n, sizeof *rows, row_cmp);
 
-    cui_dialog(ui, "任务管理器", &a->tasks.open, .width = 760,
-               .description = "本应用的后台任务。暂停在下一个检查点生效，停止沿用原来的取消语义。") {
+    cui_dialog(ui, "任务管理器", &a->tasks.open, .width = 760) {
         cui_scroll(ui, .id = "tasksbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 10) {
                 summary_row(ui, rows, n);

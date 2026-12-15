@@ -42,7 +42,7 @@ bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value)
 
 bool afe_resident_on(const afe_app *a);          /* 常驻系统状态栏开着没有（默认开）*/
 void afe_set_resident(afe_app *a, bool on);      /* 改了就存盘，并当场切换（native_mac.m 加减状态栏图标）*/
-bool afe_anim_on(const afe_app *a);              /* 动画开着没有（默认关：一步到位）*/
+bool afe_anim_on(const afe_app *a);              /* 动画开着没有（默认开；系统减少动效时仍会降级）*/
 void afe_set_anim(afe_app *a, bool on);          /* 改了就存盘，并当场切换（CUI 的 reduced motion）*/
 void afe_settings_open(afe_app *a);   /* 打开设置对话框 */
 /* 设置框左边的竖向标签。打开设置框时回到「通用」；从「打开方式 › 其他应用…」

@@ -5,11 +5,11 @@
  *   stack
  *     ├ 选中底色（仅选中/光标行）
  *     ├ 隐形 ghost 按钮：整行可点、可右键，交给 CUI 做命中与弹层遮挡
- *     └ 内容行：图标 + 名称（可执行文件的在名称列末尾带一个「可执行」徽标）+ 大小 + 修改时间 + 种类 + 权限
+ *     └ 内容行：图标 + 名称 + 大小 + 修改时间 + 种类（可执行文件带「可执行」徽标）+ 权限
  *
  * 只有可见行会被构建（虚拟列表），所以十万级目录也只付可见行的代价。
  * 表头没有交互控件，用上一帧矩形手动命中（只在没有弹层时生效）。
- * 窗口窄了放不下五列：从最不要紧的那一列起收起来（见 list_cols），名称和权限两列留着。
+ * 窗口窄了放不下五列：从最不要紧的那一列起收起来（见 list_cols），最后至少留下名称和修改时间。
  * 整个区域包在 afe_ui_file_area_begin / afe_ui_file_area_end 里：底下垫着空白处右键的落点，
  * 收尾时画那儿的右键菜单（file_area.c）。
  * 框选（在空白处按下左键拖动）在 marquee.c：每帧开头 afe_marquee_frame 先更新选择（这一帧画出来
@@ -34,11 +34,11 @@ static const char *const k_titles[AFE_SORT_COUNT] = {"名称", "大小", "修改
 #define COLS_ALL ((1u << AFE_SORT_COUNT) - 1u)
 
 /* 这一帧画哪几列。名称那一列是弹性的，别的几列宽度固定；名称被挤到 AFE_NAME_MIN 以下时，
- * 从最不要紧的那一列起收起来：先是种类（图标已经说明了种类），再是修改时间，最后是大小。
- * 权限不收：它是这里独一份的信息。按上一帧文件区域的宽度算（同图标视图算每行几个格子的办法），
+ * 从最不要紧的那一列起收起来：先是权限（属性和“显示更多列”里还能看到），再是种类，最后是大小；
+ * 最后至少留下名称和修改时间。按上一帧文件区域的宽度算（同图标视图算每行几个格子的办法），
  * 表头和行用同一份结果，列才对得齐 */
 static unsigned list_cols(cui_ctx *ui) {
-    static const unsigned drop[] = { COL_KIND, COL_DATE, COL_SIZE };   /* 收起的先后 */
+    static const unsigned drop[] = { COL_MODE, COL_KIND, COL_SIZE };   /* 收起的先后 */
     static const float width[AFE_SORT_COUNT] = { 0, AFE_COL_SIZE_W, AFE_COL_DATE_W, AFE_COL_KIND_W, AFE_COL_MODE_W };
     cui_rect area = cui_get_rect(ui, cui_make_id(ui, "filearea"));
     unsigned cols = COLS_ALL;
@@ -128,7 +128,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
 
         bool clicked = cui_button(ui, "", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
                                   .full_width = true);
-        afe_ui_item_input(ui, a, p, view_row, clicked);
+        afe_ui_item_input(ui, a, p, view_row, clicked, cui_get_rect(ui, cui_last_id(ui)));
 
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
@@ -138,24 +138,26 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
             if (cut) { tint = cui_alpha(tint, 0.45f); fg = cui_alpha(fg, 0.45f); }
             cui_icon(ui, afe_entry_icon(e), 16, tint);
             cui_text(ui, name, .size = 13, .nowrap = true, .width = CUI_FILL, .color = fg);
-            /* 可执行文件：名称列末尾一个徽标（名称是弹性的一列，徽标靠它的右端对齐，上下行排成一列），
-             * 在一排普通的文件里一眼就看得出。等着被剪切走的换成灰的（图标和名字这时候也画淡了）。
-             * 外面套一层是为了自测：记下徽标上一帧的矩形，才知道它画出来了没有 */
-            if (e->is_exec) {
-                cui_box(ui, .id = "exec") {
-                    cui_badge(ui, "可执行", .size = CUI_SIZE_SM, .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
-                }
-                if (a->test.enabled && a->test.exec.h == 0) a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
-            }
             if (cols & COL_SIZE)
                 cui_text(ui, size, .size = 12, .tabular = true, .width = CUI_PX(AFE_COL_SIZE_W),
                          .align = CUI_TEXT_RIGHT, .color = CUI_COLOR_TEXT_SECONDARY);
             if (cols & COL_DATE)
                 cui_text(ui, date, .size = 12, .width = CUI_PX(AFE_COL_DATE_W),
                          .align = CUI_TEXT_RIGHT, .color = CUI_COLOR_TEXT_SECONDARY);
-            if (cols & COL_KIND)
-                cui_text(ui, afe_kind_label((afe_kind)e->kind), .size = 12,
-                         .width = CUI_PX(AFE_COL_KIND_W), .color = CUI_COLOR_TEXT_SECONDARY);
+            if (cols & COL_KIND) {
+                cui_row(ui, .width = CUI_PX(AFE_COL_KIND_W), .gap = 6, .align = CUI_ALIGN_CENTER) {
+                    cui_text(ui, afe_kind_label((afe_kind)e->kind), .size = 12,
+                             .color = CUI_COLOR_TEXT_SECONDARY);
+                    if (e->is_exec) {
+                        cui_box(ui, .id = "exec") {
+                            cui_badge(ui, "可执行", .size = CUI_SIZE_SM,
+                                      .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
+                        }
+                        if (a->test.enabled && a->test.exec.h == 0)
+                            a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
+                    }
+                }
+            }
             /* 权限：chmod 的写法（755、644）。等宽字体，上下行对得齐；可执行文件的写成绿色的，和徽标一个颜色
              * （等着被剪切走的也跟着变淡）*/
             if (cols & COL_MODE) {

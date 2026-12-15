@@ -274,9 +274,9 @@ check "$(setting "$out" sort)|$(selected "$out")" \
       "4 1|sticky dir alias-dir suid run.sh binary alias-run mine open noexec.sh alias-no locked none broken " \
       "再点一次：权限大的在前（文件夹还是在前）"
 out=$(AFE_TEST_SIZE=760x480 run none "$EXE")
-check "$(setting "$out" cols)" "19" "最小的窗口里放不下五列：收起种类和修改时间，名称和权限留着"
+check "$(setting "$out" cols)" "7" "最小的窗口里放不下五列：收起权限和种类，名称、大小和修改时间留着"
 out=$(AFE_TEST_SIZE=900x600 run none "$EXE")
-check "$(setting "$out" cols)" "23" "稍窄一点：只收起种类"
+check "$(setting "$out" cols)" "15" "稍窄一点：收起权限，其余四列留着"
 out=$(run execgrid "$EXE")
 check "$(setting "$out" view)|$(setting "$out" execbadge)" "1|1" "图标视图里：可执行的格子也带徽标"
 out=$(run execclickgrid "$EXE" 200)
@@ -415,6 +415,12 @@ out=$(run multirename "$SRC" 480)                            # 选了两项，�
 check "$(setting "$out" rename_open)" "0" "选了好几项时「重命名」是灰的：点了不出对话框"
 out=$(run menurename "$SRC" 480)                             # 对照：只选一项
 check "$(setting "$out" rename_open)" "1" "只选一项时照旧点得出对话框"
+out=$(run keyrename "$SRC" 200)                              # Finder 习惯：Return 重命名
+check "$(setting "$out" rename_open)" "1" "选中一项按 Return：打开重命名对话框"
+out=$(run keyrenamefolder "$SRC" 200)                        # 文件夹也能用 Return 重命名
+check "$(setting "$out" rename_open)" "1" "选中文件夹按 Return：打开重命名对话框"
+out=$(run keyopen "$SRC" 200)                                # Finder 习惯：⌘↓ 打开
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/f1 " "选中文件夹按 ⌘↓：进入文件夹"
 out=$(run multiopen "$SRC" 480)                              # 两个文件夹一起「打开」
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC/f1 TAB 1 1 0 0 $SRC/f2 " "第一个开在当前标签页里，第二个开成新标签页"
 out=$(run multireveal "$SRC" 480)                            # 「在访达中显示」（自测不真的去开访达）

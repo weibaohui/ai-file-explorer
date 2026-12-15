@@ -79,9 +79,9 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("在终端中打开", AFE_M_TERMINAL, NULL, 0, false, false);
             IT("空间分析…", AFE_M_USAGE, NULL, 0, false, false);
             SEP();
-            /* F2、Esc 不写成菜单项的快捷键：不带 ⌘ 的功能键，系统会先拿去和菜单对，对上了就不送给窗口了，
-             * 正在打字的时候按 F2 就不对了。键名写在标题里 */
-            IT("重命名（F2）", AFE_M_RENAME, NULL, 0, p->sel.count != 1, false);
+            /* Return、F2、Esc 不写成菜单项的快捷键：不带 ⌘ 的功能键，系统会先拿去和菜单对，
+             * 对上了就不送给窗口了，正在打字的时候按 Return 就不对了。键名写在标题里 */
+            IT("重命名（Return）", AFE_M_RENAME, NULL, 0, p->sel.count != 1, false);
             IT("移到废纸篓", AFE_M_TRASH, KEY_BS, MK_CMD, none, false);
             IT("彻底删除…", AFE_M_DELETE, KEY_BS, MK_CMD | MK_ALT, none, false);
             SEP();
@@ -97,7 +97,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("全选", AFE_M_SELECT_ALL, "a", MK_CMD, false, false);
             IT("取消选择（Esc）", AFE_M_CLEAR_SEL, NULL, 0, false, false);
             SEP();
-            IT("过滤当前文件夹", AFE_M_FILTER, "f", MK_CMD, false, false);
+            IT("搜索文件名", AFE_M_FILTER, "f", MK_CMD, false, false);
             break;
         case AFE_MENU_VIEW:
             IT("列表视图", AFE_M_VIEW_LIST, "1", MK_CMD, false, p->view == AFE_VIEW_LIST);

@@ -85,16 +85,15 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
         }
         cui_spacer(ui);
         afe_ai_toolbar(ui, a);                   /* AI 面板的开关（不带 AI 的构建里什么都不画）*/
-        /* 窄窗口里过滤框让一让：右边这一串（AI 按钮、过滤框、AI 筛选、漏斗、设置）加起来 760 多点，
-         * 最窄的窗口（760）里放不下会把设置按钮挤出右缘。宽度跟着上一帧这一行的宽度走，最窄 150 */
+        /* 窄窗口里搜索框让一让：右边这一串（AI、搜索、AI 筛选、漏斗、设置）要能放进最窄的 760 宽窗口。 */
         float search_w = 220.0f;
         if (a->title.row.w > 0) {
-            search_w = a->title.row.w - 640.0f;
-            if (search_w < 150.0f) search_w = 150.0f;
+            search_w = a->title.row.w - 700.0f;
+            if (search_w < 120.0f) search_w = 120.0f;
             if (search_w > 220.0f) search_w = 220.0f;
         }
         int flags = cui_search(ui, "search", p->query, sizeof p->query,
-                               .placeholder = "过滤文件名", .width = CUI_PX(search_w),
+                               .placeholder = "搜索文件名", .width = CUI_PX(search_w),
                                .clearable = true, .autofocus = a->focus_search);
         if (flags & CUI_CHANGED) afe_set_query(a, p->query);
         if (flags & CUI_FOCUSED) a->focus_search = false;

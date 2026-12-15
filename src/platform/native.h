@@ -19,6 +19,8 @@ int  afe_native_test_ctrl_taken(void);                          /* 自测：⌃ 
 bool afe_title_blank(const afe_app *a, float x, float y);       /* (x, y) 是不是标题栏那一行的空白处 */
 bool afe_in_file_area(const afe_app *a, float x, float y);      /* (x, y) 是不是落在文件区域里，并且没有对话框、菜单开着 */
 void afe_native_appearance(bool follow_system, bool dark);    /* 应用和窗口自己的外观：交还给系统，或者固定成深色、浅色（theme.c 用）*/
+/* 系统「减少动效」开着没有：开着的时候 CUI 的过渡和弹簧都一步到位 */
+bool afe_native_reduce_motion(void);
 
 /* 常驻系统状态栏：右上角一个文件夹图标，关掉窗口（红按钮、⌘W 关到最后一页）只是收起来，
  * 图标左键调出或收起主窗口，右键弹小菜单（开/收窗口、设置…、退出）；⌘Q 和菜单里的退出照旧

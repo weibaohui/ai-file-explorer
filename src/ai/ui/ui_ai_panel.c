@@ -76,10 +76,7 @@ void afe_ai_model_picker(cui_ctx *ui, afe_app *a, const char *id, bool ghost) {
 /* 没有任务                                                             */
 /* ------------------------------------------------------------------ */
 static void screen_hint(cui_ctx *ui, afe_app *a) {
-    cui_card(ui, .width = CUI_FILL, .pad = 12) {
-        cui_label(ui, "智能重命名");
-        cui_text(ui, "选中文件，右键「AI 智能操作」。", .size = 13);
-    }
+    cui_empty_state(ui, "没有正在进行的任务", .icon = CUI_ICON_SPARKLES);
     if (afe_ai_ready(a)) {
         afe_ai_cfg c;
         afe_ai_cfg_load(a, &c);

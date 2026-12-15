@@ -103,8 +103,7 @@ void afe_delete(afe_app *a) {
 
 static void remove_selection(afe_app *a, bool trash) {
     afe_pane *p = afe_active(a);
-    if (trash) a->dialogs.trash = false;
-    else a->dialogs.delete = false;
+    if (!trash) a->dialogs.delete = false;
     if (!afe_directory_ready(a) || !p->sel.count) return;
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);

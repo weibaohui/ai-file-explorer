@@ -91,6 +91,19 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         bool done = scroll && frame > 110 && frame < 700 && mp->vis_first >= 10;   /* 已经滚出去了 */
         if (!hold && (frame == up || done)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
         if (done) a->test.dump_after = (int)frame + 30;                /* 不用等到第 720 帧 */
+    } else if (!strcmp(what, "keyrename") || !strcmp(what, "keyrenamefolder") || !strcmp(what, "keyopen")) {
+        /* Return 重命名、⌘↓ 打开：Finder 的键盘习惯 */
+        afe_pane *kp = afe_active(a);
+        bool rename = strcmp(what, "keyopen") != 0;
+        bool folder = !strcmp(what, "keyrenamefolder");
+        if (in_src && frame == 5) {
+            a->test.dump_after = 160;
+            afe_select_only(a, kp->dir.view[rename && !folder ? 2 : 0]);
+        }
+        if (in_src && (frame == 100 || frame == 101)) {
+            cui_input_key(ui, rename ? CUI_KEY_ENTER : CUI_KEY_DOWN, frame == 100,
+                          rename ? 0 : CUI_MOD_PRIMARY);
+        }
     } else if (!strncmp(what, "multi", 5) || !strcmp(what, "menurename")) {
         /* 多选以后右键：菜单里的动作作用在全部选中项上。menurename 是对照组：只选一项时「重命名」点得出来 */
         afe_pane *mp = afe_active(a);

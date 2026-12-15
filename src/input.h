@@ -24,6 +24,10 @@ typedef struct afe_drag {
     bool has_folder;              /* 拖着的东西里有文件夹，才能加到侧栏 */
     int start_item;               /* 按下时所在的条目 */
     float x0, y0;                 /* 按下的位置 */
+    float grab_x, grab_y;         /* 按在项目里的相对位置（0..1），拖动浮标保持同一个抓取点 */
+    float last_x, last_y;         /* 上一帧指针：松手时用它算速度，预测落点 */
+    double last_t;
+    float vx, vy;                 /* 指针速度（点/秒） */
     char src_dir[AFE_PATH_MAX];   /* 项目来自哪个文件夹 */
     afe_name_list names;          /* 拖着的条目名 */
     bool over_sidebar;            /* 鼠标在侧栏上（可以放）*/
@@ -64,6 +68,7 @@ enum {
     AFE_PEND_AI_SETTINGS,          /* 打开设置框，切到「AI」那一栏（右键菜单里的「AI 设置…」）*/
     AFE_PEND_BMGR,                 /* 打开「收藏夹」管理窗口：pending.item 是先选中的那一个，-1 不选 */
     AFE_PEND_COLUMN_ACTIVATE,      /* 多栏视图里点左边某一栏的条目：pending.column 第几栏，pending.item 哪一项 */
+    AFE_PEND_RENAME,               /* 留到下一帧再开重命名框：Return 不能当帧就落进新输入框 */
 };
 
 typedef struct {
@@ -81,7 +86,7 @@ typedef struct {
 /* drag.c —— 把列表里的项目拖到侧栏上建书签，也接专访达拖进来的文件     */
 /* ------------------------------------------------------------------ */
 /* 视图里的项目收到左键按下时调用（item：按在哪个条目上）*/
-void afe_drag_press(cui_ctx *ui, afe_app *a, int item);
+void afe_drag_press(cui_ctx *ui, afe_app *a, int item, cui_rect item_rect);
 /* 每帧开头调用：判断拖起来了没有、松手时落放、接收访达拖进来的文件 */
 void afe_drag_frame(cui_ctx *ui, afe_app *a);
 /* 每帧最后调用：拖动期间在窗口最上层画跟着鼠标的小标签和侧栏的落点高亮 */
@@ -99,6 +104,8 @@ void afe_defer_go(afe_app *a, const char *path);
 void afe_defer_sort(afe_app *a, afe_sort_key key);
 void afe_defer_ai_settings(afe_app *a);
 void afe_defer_reload(afe_app *a);
+/* 重命名框要等这一帧的按键处理完再开：不然同一个 Return 会立刻提交新输入框 */
+void afe_defer_rename(afe_app *a);
 /* 侧栏正在挨个画收藏：移除要留到下一帧开头，别在遍历中途改数组 */
 void afe_defer_remove_bookmark(afe_app *a, int index);
 void afe_defer_bmgr(afe_app *a, int index);              /* 打开「收藏夹」管理窗口，先选中第 index 个（-1 不选）*/

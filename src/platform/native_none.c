@@ -18,6 +18,8 @@ bool afe_native_clipboard_set(const char *text) {
 /* 别的平台没有 IOPS：按接电源算（同 native_mac.m 查不到时的保守做法）*/
 bool afe_native_on_power(void) { return true; }
 
+bool afe_native_reduce_motion(void) { return false; }
+
 /* 别的平台还没有接入系统输入状态：让调用方退回本应用记录的活动时间 */
 double afe_native_system_idle_sec(void) { return -1; }
 
