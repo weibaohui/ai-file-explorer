@@ -69,6 +69,8 @@ void afe_move_cursor(afe_app *a, int delta_rows, bool extend);
 void afe_cursor_to(afe_app *a, int item, bool extend);
 
 void afe_set_view(afe_app *a, afe_view_mode v);
+void afe_columns_open_item(afe_app *a, int item);
+void afe_columns_activate(afe_app *a, int column, int item);
 void afe_toggle_hidden(afe_app *a);
 void afe_set_sort(afe_app *a, afe_sort_key key);
 void afe_sort_click(afe_app *a, afe_sort_key key);

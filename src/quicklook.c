@@ -426,8 +426,11 @@ bool afe_ql_native_item_rect(afe_app *a, const char *name, cui_rect *out) {
     for (int row = 0; row < p->dir.view_count; row++) {
         int item = p->dir.view[row];
         if (strcmp(afe_entry_name(&p->dir, item), name) != 0) continue;
+        if (p->view == AFE_VIEW_COLUMNS) cui_push_id(a->ui, p->dir.path[0] ? p->dir.path : "?");
         cui_push_id_int(a->ui, row);
-        cui_rect r = cui_get_rect(a->ui, cui_make_id(a->ui, p->view == AFE_VIEW_LIST ? "row" : "cell"));
+        cui_rect r = cui_get_rect(a->ui, cui_make_id(a->ui,
+            p->view == AFE_VIEW_LIST || p->view == AFE_VIEW_COLUMNS ? "row" : "cell"));
+        if (p->view == AFE_VIEW_COLUMNS) cui_pop_id(a->ui);
         cui_pop_id(a->ui);
         if (r.w <= 0 || r.h <= 0) return false;
         *out = r;

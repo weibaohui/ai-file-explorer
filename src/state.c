@@ -135,7 +135,11 @@ void afe_open_item(afe_app *a, int item) {
     if (item < 0 || item >= p->dir.count) return;
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
-    if (p->dir.items[item].is_dir) { afe_go(a, full, true); return; }
+    if (p->dir.items[item].is_dir) {
+        if (p->view == AFE_VIEW_COLUMNS) afe_columns_open_item(a, item);
+        else afe_go(a, full, true);
+        return;
+    }
     char ext[40];
     const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
     const char *path = full;

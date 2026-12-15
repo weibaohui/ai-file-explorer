@@ -96,6 +96,7 @@ void afe_marquee_abort(afe_app *a) {              /* 结束框选：记下的东
 /* 在文件区域的空白处按下了左键：记下这一刻，拖开了才算框选 */
 static void marquee_start(cui_ctx *ui, afe_app *a, afe_pane *p, bool additive) {
     afe_marquee_abort(a);                            /* 上一次不知怎么没结束：先清掉 */
+    if (p->view == AFE_VIEW_COLUMNS) return;          /* 多栏视图只点空白清选，不框选 */
     if (p->dir.view_count <= 0 || p->dir.count <= 0) return;
     uint8_t *base = malloc((size_t)p->dir.count);
     if (!base) return;

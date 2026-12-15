@@ -6,8 +6,9 @@
 #define AFE_MAX_TABS        8
 #define AFE_TAB_COLORS      8      /* 标签页颜色可选几种（调色板在 ui_tabs.c）*/
 #define AFE_HIST_MAX       64
+#define AFE_COLUMN_MAX      8      /* 多栏视图最多保留几栏历史（只显示放得下的最后几栏）*/
 
-typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS, AFE_VIEW_COUNT } afe_view_mode;
+typedef enum { AFE_VIEW_LIST = 0, AFE_VIEW_GRID, AFE_VIEW_THUMB, AFE_VIEW_PHOTOS, AFE_VIEW_COLUMNS, AFE_VIEW_COUNT } afe_view_mode;
 
 typedef struct afe_sel {
     bool *flags;  int cap;      /* 按条目下标 */
@@ -16,6 +17,12 @@ typedef struct afe_sel {
     int count;
     uint64_t bytes;
 } afe_sel;
+
+typedef struct afe_column {
+    afe_dir dir;                /* 上层目录的快照（条目表和视图索引都留着）*/
+    int lead_item;              /* 下一栏对应的是这个目录里的哪一项 */
+    bool reveal;                /* 下一帧把这个 lead_item 滚进可见范围 */
+} afe_column;
 
 typedef struct afe_pane {
     afe_dir dir;
@@ -42,6 +49,12 @@ typedef struct afe_pane {
     uint32_t *photo_w, *photo_h;     /* 照片视图用：每个文件的像素宽高（后台扫出来的，0 还不知道），按条目下标 */
     int photo_dims_n;                /* 上面两个数组的长度（读目录时按条目数分配） */
     float photo_content_h;           /* 照片视图整个瀑布的内容高度（每帧分区算出，框选自动滚动用） */
+    afe_column cols[AFE_COLUMN_MAX]; /* 多栏视图左边各栏；最右栏就是上面的 dir */
+    int col_count;
+    bool columns_pending;            /* 正在为多栏视图读取新的一栏，读取成功前 dir/cols 保持不变 */
+    int column_from;                 /* 多栏读取的来源：-1 当前目录，>= 0 左边第几栏 */
+    int column_item;                 /* 来源目录里的哪个条目打开了这一栏 */
+    char column_target[AFE_PATH_MAX];/* 多栏读取的目标路径 */
     uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     afe_job *index_job;

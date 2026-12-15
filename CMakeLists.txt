@@ -68,6 +68,7 @@ set(AFE_SOURCES
   tests/scenarios/media.c
   tests/scenarios/appearance.c
   tests/scenarios/usage.c
+  tests/scenarios/columns.c
   src/state.c
   src/input.c
   src/browser/selection.c
@@ -85,6 +86,7 @@ set(AFE_SOURCES
   src/views/view_grid.c
   src/views/view_thumb.c
   src/views/view_photos.c
+  src/views/view_columns.c
   src/nav.c
   src/ops.c
   src/watch.c
