@@ -145,7 +145,7 @@ tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标�
 ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
-usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "$3"; }   # 空间分析那几行
+usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "${3:-1}"; }   # 空间分析那几行
 one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
 # 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
 # 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
@@ -695,6 +695,60 @@ printf 'usage.enabled=1\nusage.window=23:59-23:58\n' > "$SANDBOX/settings.conf"
 out=$(run usagemanual "$USAGE_ROOT" 160)
 check "$(usagef "$out" manual_cancel 1)|$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|1|1" \
       "手动重新分析不会被刚发生的点击或窗口外状态取消，能自己走完"
+
+USAGE_ANALYZER=$USAGE_ROOT
+rm -rf "$USAGE_ANALYZER" "$SANDBOX/usage-idx" "$SANDBOX/usage-trash"
+mkdir -p "$USAGE_ANALYZER/video" "$USAGE_ANALYZER/archive" \
+         "$USAGE_ANALYZER/dev/node_modules/pkg" "$USAGE_ANALYZER/docs" \
+         "$USAGE_ANALYZER/level1/level2/level3/level4/level5" "$USAGE_ANALYZER/.Trash"
+head -c 80000 /dev/zero > "$USAGE_ANALYZER/video/movie.mp4"
+head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/big.zip"
+head -c 50000 /dev/zero > "$USAGE_ANALYZER/dev/node_modules/pkg/data.js"
+head -c 30000 /dev/zero > "$USAGE_ANALYZER/docs/readme.md"
+head -c 20000 /dev/zero > "$USAGE_ANALYZER/level1/level2/level3/level4/file.bin"
+head -c 10000 /dev/zero > "$USAGE_ANALYZER/.Trash/old.bin"
+rm -f "$SANDBOX/usage.txt"
+export AFE_TRASH_DIR="$SANDBOX/usage-trash"
+out=$(run usageanalyzer "$USAGE_ANALYZER" 360)
+unset AFE_TRASH_DIR
+check "$(usagef "$out" checks 1)" "1023" \
+      "空间分析器：树深、树图、保护、分类、搜索、暂存、下钻、分栏和删除都走通"
+check "$(usagef "$out" view 1)|$(usagef "$out" view 2)" "1|0" "最后停在分栏视图，过滤恢复为全部"
+check "$(usagef "$out" picks 1)|$(usagef "$out" picks 2)|$(usagef "$out" picks 3)" "0|0|0" \
+      "删除后暂存篮清空"
+check "$(usagef "$out" cols 1)" "2" "选中 node_modules 后分栏展开到两列"
+check "$(usagef "$out" sel 2)" "$USAGE_ANALYZER/dev/node_modules" "左树和分栏同步选中 node_modules"
+check "$(usagef "$out" debug 3)" "1" "受保护目录没有进入暂存篮"
+final_tree=$(usagef "$out" tree 3)
+[ "${final_tree:-0}" -gt 0 ] && ok "下钻后的树仍有可见节点" || bad "下钻后的树没有可见节点"
+check "$(usagef "$out" root)" "$USAGE_ANALYZER" "分析器以选定的卷根为索引根"
+check "$(usagef "$out" trash 1)|$(usagef "$out" trash 2)" "2|0" "两项都真实移进了废纸篓"
+check "$(usagef "$out" meta_view 5)|$(usagef "$out" meta_view 6)|$(usagef "$out" meta_dirty)" "1|1|1" \
+      "删除后视图标成过期并留下脏标记"
+if [ ! -e "$USAGE_ANALYZER/video" ] && [ ! -e "$USAGE_ANALYZER/archive/big.zip" ]; then
+    ok "已删除的两项不在原处"
+else
+    bad "已删除的项目还在原处"
+fi
+trash_n=$(find "$SANDBOX/usage-trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')
+check "$trash_n" "2" "沙盒废纸篓里有两项"
+if grep -q '^dirty=1$' "$SANDBOX/usage-idx"/*.meta 2>/dev/null; then
+    ok "meta 文件里写下了脏标记"
+else
+    bad "meta 文件里没有脏标记"
+fi
+
+USAGE_VOLUME=$SANDBOX/usage-volume
+rm -rf "$USAGE_VOLUME"
+mkdir -p "$USAGE_VOLUME"
+head -c 4096 /dev/zero > "$USAGE_VOLUME/only.bin"
+out=$(run usagevolroot "$USAGE_VOLUME" 200)
+check "$(usagef "$out" checks 1)" "3072" \
+      "卷选择把索引根切到所选卷，没有索引时只显示「尚无索引」"
+check "$(usagef "$out" root)" "$USAGE_VOLUME" "切卷后根路径就是所选卷"
+check "$(usagef "$out" missing)" "1" "所选卷没有索引"
+check "$(usagef "$out" tree 1)" "1" "没有索引时不伪造实时近似树"
+
 out=$(run settab7 "$USAGE_ROOT" 240)
 check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
 rm -f "$SANDBOX/usage.txt"

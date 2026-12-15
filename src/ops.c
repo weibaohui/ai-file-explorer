@@ -3,7 +3,8 @@
  *
  * 文件读写在工作线程执行，进度和取消通过任务传递。
  *
- * 废纸篓只做同卷移动（rename）；跨卷移动到废纸篓会明确报错，不做半吊子的复制删除。
+ * 废纸篓做同卷移动（rename）：主目录卷用 ~/.Trash，别的卷用卷根下的 .Trashes/<uid>。
+ * 卷内废纸篓建不出来时明确报错，不做半吊子的复制删除。
  * 跨卷的"移动"则是先完整拷贝过去、确认成功，再删源文件。
  */
 #if !defined(_POSIX_C_SOURCE)
@@ -29,6 +30,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/mount.h>
 #include <unistd.h>
 
 #define CHUNK       (1u << 20)     /* 大文件每读写这么多检查一次取消 */
@@ -171,10 +173,58 @@ static int move_exclusive(const char *src, const char *dst) {
 }
 
 bool afe_op_trash(const char *path, char *err, size_t errcap) {
+    const char *override = getenv("AFE_TRASH_DIR");
+    if (override && *override) {
+        if (mkdir(override, 0700) != 0 && errno != EEXIST) {
+            snprintf(err, errcap, "无法访问废纸篓：%s", strerror(errno));
+            return false;
+        }
+        char name[AFE_NAME_MAX], target[AFE_PATH_MAX];
+        afe_op_unique_name(override, afe_path_last(path), name, sizeof name);
+        afe_path_join(target, sizeof target, override, name);
+        if (move_exclusive(path, target) != 0) {
+            snprintf(err, errcap, "移到废纸篓失败：%s", strerror(errno));
+            return false;
+        }
+        return true;
+    }
+
+    struct stat st, home_st, parent_st;
+    if (lstat(path, &st) != 0) {
+        snprintf(err, errcap, "找不到要移到废纸篓的项目：%s", strerror(errno));
+        return false;
+    }
     const char *home = getenv("HOME");
     if (!home || !*home) { snprintf(err, errcap, "找不到主目录"); return false; }
+    if (stat(home, &home_st) != 0) {
+        snprintf(err, errcap, "找不到主目录：%s", strerror(errno));
+        return false;
+    }
+
+    char parent[AFE_PATH_MAX];
+    if (!afe_path_parent(path, parent, sizeof parent)) snprintf(parent, sizeof parent, "/");
+    if (stat(parent, &parent_st) != 0) {
+        snprintf(err, errcap, "找不到项目所在目录：%s", strerror(errno));
+        return false;
+    }
+
     char trash[AFE_PATH_MAX];
-    snprintf(trash, sizeof trash, "%s/.Trash", home);
+    if (parent_st.st_dev == home_st.st_dev) {
+        snprintf(trash, sizeof trash, "%s/.Trash", home);
+    } else {
+        struct statfs fs;
+        if (statfs(parent, &fs) != 0) {
+            snprintf(err, errcap, "无法定位所在卷：%s", strerror(errno));
+            return false;
+        }
+        char root_trash[AFE_PATH_MAX];
+        snprintf(root_trash, sizeof root_trash, "%s/.Trashes", fs.f_mntonname);
+        if (mkdir(root_trash, 0700) != 0 && errno != EEXIST) {
+            snprintf(err, errcap, "无法访问卷内废纸篓：%s", strerror(errno));
+            return false;
+        }
+        snprintf(trash, sizeof trash, "%s/%u", root_trash, (unsigned)getuid());
+    }
     if (mkdir(trash, 0700) != 0 && errno != EEXIST) {
         snprintf(err, errcap, "无法访问废纸篓：%s", strerror(errno));
         return false;
@@ -183,10 +233,7 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
     afe_op_unique_name(trash, afe_path_last(path), name, sizeof name);
     afe_path_join(target, sizeof target, trash, name);
     if (move_exclusive(path, target) != 0) {
-        if (errno == EXDEV)
-            snprintf(err, errcap, "跨卷移动到废纸篓暂不支持");
-        else
-            snprintf(err, errcap, "移到废纸篓失败：%s", strerror(errno));
+        snprintf(err, errcap, "移到废纸篓失败：%s", strerror(errno));
         return false;
     }
     return true;

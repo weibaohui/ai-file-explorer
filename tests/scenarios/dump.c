@@ -231,16 +231,39 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET usage_manual_cancel=%d\n", a->usage.dbg_manual_cancel);
     printf("SET usage_scan=%d|%d|%d|%d\n", a->usage.dbg_open_calls, a->usage.dbg_skip_calls,
            a->usage.dbg_records, a->usage.dbg_finished);
-    printf("SET usage_meta=%d|%lld|%llu|%llu|%d\n", a->usage.meta.present ? 1 : 0,
+    printf("SET usage_meta=%d|%lld|%llu|%llu|%d|%d\n", a->usage.meta.present ? 1 : 0,
            (long long)a->usage.meta.last_complete, (unsigned long long)a->usage.meta.bytes,
-           (unsigned long long)a->usage.meta.disk, a->usage.meta.incomplete ? 1 : 0);
+           (unsigned long long)a->usage.meta.disk, a->usage.meta.incomplete ? 1 : 0,
+           a->usage.meta.dirty ? 1 : 0);
     printf("SET usage_panel=%d|%d|%d|%d|%s\n", a->dialogs.usage ? 1 : 0, a->usage.level,
            a->usage.view_state, a->usage.row_count, a->usage.path);
     if (a->usage.row_count > 0)
         printf("SET usage_top=%s|%llu\n", a->usage.rows[0].name, (unsigned long long)a->usage.rows[0].disk);
-    printf("SET usage_meta_view=%d|%lld|%llu|%llu|%d\n", a->usage.view_meta.present ? 1 : 0,
+    printf("SET usage_meta_view=%d|%lld|%llu|%llu|%d|%d\n", a->usage.view_meta.present ? 1 : 0,
            (long long)a->usage.view_meta.last_complete, (unsigned long long)a->usage.view_meta.bytes,
-           (unsigned long long)a->usage.view_meta.disk, a->usage.view_meta.stale ? 1 : 0);
+           (unsigned long long)a->usage.view_meta.disk, a->usage.view_meta.stale ? 1 : 0,
+           a->usage.view_meta.dirty ? 1 : 0);
+    printf("SET usage_root=%s\n", a->usage.root);
+    printf("SET usage_missing=%d\n", a->usage.tree_index_missing ? 1 : 0);
+    printf("SET usage_truncated=%d\n", a->usage.tree_truncated ? 1 : 0);
+    printf("SET usage_meta_dirty=%d\n", a->usage.view_meta.dirty ? 1 : 0);
+    printf("SET usage_tree=%d|%d|%d\n", a->usage.tree_count, a->usage.tree_depth,
+           a->usage.dbg_tree_match);
+    printf("SET usage_view=%d|%d|%s\n", a->usage.view_mode, a->usage.filter, a->usage.search);
+    {
+        char path[AFE_PATH_MAX] = "";
+        afe_usage_node_path(a, a->usage.sel_node, path, sizeof path);
+        printf("SET usage_sel=%d|%s\n", a->usage.sel_node, path);
+    }
+    printf("SET usage_tiles=%d\n", a->usage.dbg_treemap_tiles);
+    printf("SET usage_picks=%d|%llu|%llu\n", a->usage.pick_count,
+           (unsigned long long)a->usage.pick_bytes, (unsigned long long)a->usage.pick_disk);
+    printf("SET usage_trash=%d|%d\n", a->usage.dbg_trash_ok, a->usage.dbg_trash_failed);
+    printf("SET usage_debug=%d|%d|%d\n", a->usage.dbg_filter_match, a->usage.dbg_search_match,
+           a->usage.dbg_protected_blocked);
+    printf("SET usage_cols=%d|%d|%d\n", a->usage.col_count, a->usage.col_stack[0],
+           a->usage.col_stack[1]);
+    printf("SET usage_checks=%d\n", a->usage.dbg_workspace_checks);
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
     printf("SET dbg_eject_n=%d\n", a->test.eject_before_click);
