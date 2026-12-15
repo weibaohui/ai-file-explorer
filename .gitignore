@@ -17,6 +17,10 @@
 !/skills/
 # 自测用的假模型服务（tests/mock_llm.c），只在本机回环地址上听
 !/tests/
+# 已知失败与偶发抖动：给跑自测的人看的公开说明
+!/docs/
+# docs/ 里只放要进仓库的；issue 评审稿是本地材料，先不进
+/docs/issue-36-usage-review.md
 # 带进仓库的第三方库：现在只有 yyjson（JSON 读写，MIT）
 !/third_party/
 
