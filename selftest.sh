@@ -719,6 +719,14 @@ out=$(run columnleft "$SRC" 300)
 check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" "4|0|$SRC" \
       "点左栏的文件：收起右侧各栏并回到那个目录"
 check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "a.txt " "选中的是点的那一项"
+out=$(run columnfilter "$SRC" 220)
+kv=$(setting "$out" key0)
+v=${kv%% *}; n=${kv##*key1=}
+if [ -n "$kv" ] && [ "${v:-0}" -gt 0 ] && [ "$v" = "$n" ]; then
+    ok "切换目录清除筛选后，保留的左栏也恢复完整列表"
+else
+    bad "左栏索引没有跟着清除筛选：$v/$n"
+fi
 out=$(run columnback "$SRC" 300)
 check "$(setting "$out" col_count)|$(setting "$out" col_trail)" "1|$SRC|$SRC/sub" \
       "返回上级后右侧栏收拢，左边各栏保留"

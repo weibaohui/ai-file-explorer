@@ -4,7 +4,8 @@
  * 左边各栏是上层目录的快照（p->cols），最右一栏就是当前目录 p->dir。
  * 单击右栏的文件夹，把当前目录压进左栏，新目录在后台读完后成为最右栏；
  * 单击左栏的文件夹，截断它右边的栏并展开它；单击左栏的文件，把那一栏的
- * 目录移回最右栏并选中该文件。
+ * 目录重新读取后移回最右栏并选中该文件。读取期间左栏的点击不排队，
+ * 免得到时候栏位已经移动、点到了另一个目录项。
  *
  * 读取新的一栏期间，p->dir 和 cols 保持原样，成功后才统一提交；失败时
  * 原来的栏都还在。栏数超过 AFE_COLUMN_MAX 时淘汰最旧的一栏；窗口宽度
@@ -64,7 +65,7 @@ static void column_row_left(cui_ctx *ui, afe_app *a, afe_pane *p, int column, in
                                   .full_width = true);
         if (clicked) {
             p->row_clicked = true;
-            afe_defer_column_activate(a, column, item);
+            if (!p->loading) afe_defer_column_activate(a, column, item);
         }
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {

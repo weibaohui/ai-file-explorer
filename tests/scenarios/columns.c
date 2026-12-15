@@ -85,8 +85,38 @@ bool selftest_columns(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame,
                 if (item >= 0) {
                     afe_columns_activate(a, 0, item);
                     stage = 4;
-                    a->test.dump_after = (int)frame + 2;
                 }
+            } else if (stage == 4 && !strcmp(p->dir.path, in) && p->col_count == 0) {
+                stage = 5;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else if (!strcmp(what, "columnfilter")) {
+        static bool armed;
+        static int stage = -1;
+        static char sub[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (armed && !p->loading) {
+            if (stage == 0 && p->view == AFE_VIEW_COLUMNS && !strcmp(p->dir.path, in)) {
+                afe_filter filter = {.type = AFE_TYPE_FOLDER};
+                afe_set_filter(a, &filter);
+                int item = column_find_item(&p->dir, "sub");
+                if (item >= 0) {
+                    afe_columns_open_item(a, item);
+                    stage = 1;
+                }
+            } else if (stage == 1 && !strcmp(p->dir.path, sub) && p->col_count >= 1) {
+                a->test.key[0] = p->cols[0].dir.view_count;
+                a->test.key[1] = p->cols[0].dir.count;
+                stage = 2;
+                a->test.dump_after = (int)frame + 2;
             }
         }
     } else if (!strcmp(what, "columnback")) {
