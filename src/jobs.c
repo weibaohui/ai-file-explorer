@@ -23,18 +23,22 @@
 #define WORKER_STACK  (4u << 20)  /* 拷贝、删除按目录层级递归，每层带两个路径缓冲 */
 
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_pause_cv = PTHREAD_COND_INITIALIZER;
 static afe_job *g_done;         /* 跑完了、等界面线程收尾的任务 */
+static afe_job_recorder g_recorder;
+static uint64_t g_seq;
 
 /* 每类按需创建常驻线程，空闲时睡眠。慢传输和模型请求不能占满导航线程。 */
 typedef struct {
     pthread_cond_t ready;
-    int limit, workers, busy, pending;
+    int limit, workers, busy, pending, paused;
     afe_job *head, *tail;
 } job_queue;
 
 static job_queue disk = { .ready = PTHREAD_COND_INITIALIZER, .limit = 4 };
 static job_queue navigation = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
 static job_queue models = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
+static job_queue usage = { .ready = PTHREAD_COND_INITIALIZER, .limit = 1 };
 
 static pthread_once_t diag_once = PTHREAD_ONCE_INIT;
 static bool diagnostics;
@@ -59,10 +63,12 @@ static void *thread_main(void *arg) {
         if (!q->head) q->tail = NULL;
         q->pending--;
         q->busy++;
+        j->started_at = afe_now_ms();
+        __atomic_store_n(&j->state, AFE_JOB_STATE_RUNNING, __ATOMIC_RELAXED);
         pthread_mutex_unlock(&g_lock);
 
         /* 即使排队时被取消也交给 work，部分任务需要配对释放工作线程计数。 */
-        double start = afe_diagnostics() ? afe_now_ms() : 0;
+        double start = afe_diagnostics() ? j->started_at : 0;
         j->work(j);
         if (start) {
             double end = afe_now_ms();
@@ -72,24 +78,35 @@ static void *thread_main(void *arg) {
         }
 
         pthread_mutex_lock(&g_lock);
+        if (__atomic_load_n(&j->paused, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&j->paused, 0, __ATOMIC_RELAXED);
+            if (q->paused > 0) q->paused--;
+        }
         q->busy--;
+        __atomic_store_n(&j->state, AFE_JOB_STATE_DONE, __ATOMIC_RELAXED);
         j->next = g_done;
         g_done = j;
     }
     return NULL;
 }
 
-afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
+afe_job *afe_job_run_ex(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user,
+                        const char *title, const char *detail) {
     afe_job *j = calloc(1, sizeof *j);
     if (!j) return NULL;
     j->kind = kind;
     j->work = work;
     j->done = done;
     j->user = user;
-    j->queued_at = afe_diagnostics() ? afe_now_ms() : 0;
+    j->app = a;
+    j->seq = __atomic_add_fetch(&g_seq, 1, __ATOMIC_RELAXED);
+    j->queued_at = afe_now_ms();
     snprintf(j->title, sizeof j->title, "%s", title ? title : "");
+    snprintf(j->detail, sizeof j->detail, "%s", detail ? detail : "");
 
-    job_queue *q = (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) ? &navigation : kind == AFE_JOB_AI ? &models : &disk;
+    job_queue *q = (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) ? &navigation
+                  : kind == AFE_JOB_AI ? &models
+                  : kind == AFE_JOB_USAGE ? &usage : &disk;
     pthread_mutex_lock(&g_lock);
     if (q->pending >= 64) {
         pthread_mutex_unlock(&g_lock);
@@ -111,6 +128,7 @@ afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_d
             return NULL;
         }
     }
+    j->queue = q;
     j->app_next = a->jobs;
     a->jobs = j;
     if (q->tail) q->tail->next = j;
@@ -124,6 +142,20 @@ afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_d
     return j;
 }
 
+afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title) {
+    return afe_job_run_ex(a, kind, work, done, user, title, NULL);
+}
+
+void afe_job_set_detail(afe_job *j, const char *detail) {
+    if (j) snprintf(j->detail, sizeof j->detail, "%s", detail ? detail : "");
+}
+
+void afe_job_set_target(afe_job *j, uint64_t uid, const char *path) {
+    if (!j) return;
+    j->target_uid = uid;
+    snprintf(j->target_path, sizeof j->target_path, "%s", path ? path : "");
+}
+
 const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous) {
     const afe_job *j = previous ? previous->app_next : a->jobs;
     while (j && j->kind != kind) j = j->app_next;
@@ -131,8 +163,89 @@ const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job 
 }
 
 bool afe_job_cancelled(const afe_job *j) { return j && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED) != 0; }
-void afe_job_cancel(afe_job *j)          { if (j) __atomic_store_n(&j->cancel, 1, __ATOMIC_RELAXED); }
 void afe_job_unwatch(afe_job *j)         { if (j) __atomic_store_n(&j->foreground, 1, __ATOMIC_RELAXED); }
+int  afe_job_state_of(const afe_job *j)  { return j ? __atomic_load_n(&j->state, __ATOMIC_RELAXED) : AFE_JOB_STATE_QUEUED; }
+bool afe_job_paused(const afe_job *j)    { return j && __atomic_load_n(&j->paused, __ATOMIC_RELAXED) != 0; }
+bool afe_job_failed(const afe_job *j)    { return j && __atomic_load_n(&j->failed, __ATOMIC_RELAXED) != 0; }
+void afe_job_fail(afe_job *j)            { if (j) __atomic_store_n(&j->failed, 1, __ATOMIC_RELAXED); }
+
+void afe_job_cancel(afe_job *j) {
+    if (!j) return;
+    __atomic_store_n(&j->cancel, 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&g_lock);
+    pthread_cond_broadcast(&g_pause_cv);          /* 暂停中的工作线程也要醒过来收手 */
+    pthread_mutex_unlock(&g_lock);
+    if (j->app && j->app->ui) cui_request_wakeup(j->app->ui, WAKE_INTERVAL);
+}
+
+bool afe_job_pause(afe_job *j) {
+    if (!j) return false;
+    pthread_mutex_lock(&g_lock);
+    job_queue *q = j->queue;
+    int state = __atomic_load_n(&j->state, __ATOMIC_RELAXED);
+    if (__atomic_load_n(&j->paused, __ATOMIC_RELAXED)) {
+        pthread_mutex_unlock(&g_lock);
+        return true;                              /* 已经请求过了：按钮按两下不算错 */
+    }
+    if (state != AFE_JOB_STATE_RUNNING || !q || q->paused > 0) {
+        pthread_mutex_unlock(&g_lock);
+        return false;
+    }
+    q->paused++;
+    __atomic_store_n(&j->paused, 1, __ATOMIC_RELAXED);
+    pthread_mutex_unlock(&g_lock);
+    if (j->app && j->app->ui) cui_request_wakeup(j->app->ui, 0.05f);   /* 工作线程到检查点后要重画成「暂停中」*/
+    if (afe_diagnostics()) fprintf(stderr, "afe job=%d pause requested\n", j->kind);
+    return true;
+}
+
+void afe_job_resume(afe_job *j) {
+    if (!j) return;
+    pthread_mutex_lock(&g_lock);
+    job_queue *q = j->queue;
+    if (__atomic_load_n(&j->paused, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&j->paused, 0, __ATOMIC_RELAXED);
+        if (q && q->paused > 0) q->paused--;
+        if (__atomic_load_n(&j->state, __ATOMIC_RELAXED) == AFE_JOB_STATE_PAUSED)
+            __atomic_store_n(&j->state, AFE_JOB_STATE_RUNNING, __ATOMIC_RELAXED);
+        pthread_cond_broadcast(&g_pause_cv);
+    }
+    pthread_mutex_unlock(&g_lock);
+    if (afe_diagnostics()) fprintf(stderr, "afe job=%d resume\n", j->kind);
+    if (j->app && j->app->ui) cui_request_wakeup(j->app->ui, WAKE_INTERVAL);
+}
+
+bool afe_job_pause_point(afe_job *j) {
+    if (!j) return true;
+    if (!__atomic_load_n(&j->paused, __ATOMIC_RELAXED))
+        return __atomic_load_n(&j->cancel, __ATOMIC_RELAXED) == 0;
+
+    pthread_mutex_lock(&g_lock);
+    job_queue *q = j->queue;
+    for (;;) {
+        if (__atomic_load_n(&j->cancel, __ATOMIC_RELAXED)) {
+            if (__atomic_load_n(&j->paused, __ATOMIC_RELAXED)) {
+                __atomic_store_n(&j->paused, 0, __ATOMIC_RELAXED);
+                if (q && q->paused > 0) q->paused--;
+            }
+            pthread_mutex_unlock(&g_lock);
+            return false;
+        }
+        if (!__atomic_load_n(&j->paused, __ATOMIC_RELAXED)) {
+            if (__atomic_load_n(&j->state, __ATOMIC_RELAXED) == AFE_JOB_STATE_PAUSED)
+                __atomic_store_n(&j->state, AFE_JOB_STATE_RUNNING, __ATOMIC_RELAXED);
+            pthread_mutex_unlock(&g_lock);
+            return true;
+        }
+        if (__atomic_load_n(&j->state, __ATOMIC_RELAXED) != AFE_JOB_STATE_PAUSED) {
+            __atomic_store_n(&j->state, AFE_JOB_STATE_PAUSED, __ATOMIC_RELAXED);
+            if (afe_diagnostics()) fprintf(stderr, "afe job=%d paused at checkpoint\n", j->kind);
+        }
+        pthread_cond_wait(&g_pause_cv, &g_lock);
+    }
+}
+
+void afe_jobs_set_recorder(afe_job_recorder fn) { g_recorder = fn; }
 
 void afe_job_detach(afe_job **slot) {
     afe_job *j = *slot;
@@ -168,6 +281,9 @@ static double next_wake(const afe_app *a) {
     double best = -1.0;
     for (afe_job *j = a->jobs; j; j = j->app_next) {
         if (__atomic_load_n(&j->foreground, __ATOMIC_RELAXED)) continue;
+        int state = __atomic_load_n(&j->state, __ATOMIC_RELAXED);
+        /* DONE 还要让界面再跑一帧来摘完成链；只跳过真正暂停住的任务。*/
+        if (state == AFE_JOB_STATE_PAUSED) continue;
         double w = j->wake_ms > 0 ? (double)j->wake_ms / 1000.0 : (double)WAKE_INTERVAL;
         if (best < 0.0 || w < best) best = w;
     }
@@ -190,9 +306,24 @@ void afe_jobs_poll(cui_ctx *ui, afe_app *a) {
             if (*pp == j) { *pp = j->app_next; break; }
         }
         j->done(j);
+        if (g_recorder) {
+            int outcome = afe_job_cancelled(j) ? AFE_JOB_CANCELLED : afe_job_failed(j) ? AFE_JOB_FAILED : AFE_JOB_OK;
+            g_recorder(j, outcome);
+        }
         free(j);
     }
 
     double wake = next_wake(a);
     if (wake >= 0.0) cui_request_wakeup(ui, (float)wake);
+}
+
+void afe_jobs_cancel_all(afe_app *a) {
+    for (afe_job *j = a->jobs; j; j = j->app_next) afe_job_cancel(j);
+}
+
+int afe_job_queue_limit(afe_job_kind kind) {
+    if (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) return navigation.limit;
+    if (kind == AFE_JOB_AI) return models.limit;
+    if (kind == AFE_JOB_USAGE) return usage.limit;
+    return disk.limit;
 }

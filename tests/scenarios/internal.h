@@ -43,9 +43,12 @@ selftest_scenario selftest_ai;
 selftest_scenario selftest_interaction;
 selftest_scenario selftest_openwith;
 selftest_scenario selftest_properties;
+selftest_scenario selftest_tasks;
 selftest_scenario selftest_watch;
 selftest_scenario selftest_selection;
 selftest_scenario selftest_media;
 selftest_scenario selftest_appearance;
+selftest_scenario selftest_usage;
+selftest_scenario selftest_columns;
 
 #endif

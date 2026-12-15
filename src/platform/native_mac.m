@@ -35,6 +35,8 @@
  */
 #import <Cocoa/Cocoa.h>
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   /* UTType：查/设「打开文件夹」的默认处理人（macOS 11 起自带这个框架） */
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
@@ -1030,6 +1032,25 @@ bool afe_native_clipboard_set(const char *text) {
         /* 正文不是合法的 UTF-8 时 stringWithUTF8String 给 nil，setString 就返回 NO：照实报失败 */
         return [pb setString:[NSString stringWithUTF8String:text] forType:NSPasteboardTypeString] == YES;
     }
+}
+
+/* 现在是不是确定接在电源上。IOPS 的接口很便宜（查系统里的一个摘要），在后台线程上调也没问题。
+ * 取不到供电类型时不要把「不知道」当「接电源」：闲时扫描先等下一次查询，免得电池上误跑 */
+bool afe_native_on_power(void) {
+    CFTypeRef info = IOPSCopyPowerSourcesInfo();
+    if (!info) return false;
+    CFStringRef type = IOPSGetProvidingPowerSourceType(info);
+    bool ac = type && CFStringCompare(type, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo;
+    CFRelease(info);
+    return ac;
+}
+
+/* 用系统输入状态判断空闲：用户在别的应用里打字、动鼠标也能暂停后台扫描。
+ * 查不到时返回负数，调用方退回本应用自己记录的活动时间 */
+double afe_native_system_idle_sec(void) {
+    CFTimeInterval idle = CGEventSourceSecondsSinceLastEventType(
+        kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+    return idle >= 0 ? idle : -1;
 }
 
 /* 推出一个挂载卷（侧栏卷行上的「推出」）：NSWorkspace 一步完成卸载和弹出，

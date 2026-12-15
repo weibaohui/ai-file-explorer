@@ -142,12 +142,17 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (j->kind == AFE_JOB_LOAD && afe_job_cancelled(j)) continue;
         if (j->kind == AFE_JOB_INDEX || j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK || j->kind == AFE_JOB_PROPS) continue;   /* 启动终端、读预览、读属性这类一闪而过的事，不用画 */
         if (j->kind == AFE_JOB_AI) continue;                   /* AI 的进度画在它自己的面板里 */
+        if (j->kind == AFE_JOB_USAGE) continue;                /* 空间分析的进度画在它自己的面板里 */
         if (j->kind == AFE_JOB_DUPE) continue;                 /* 找重复的扫描也一样：进度和取消都在清理面板里 */
         if (j->kind == AFE_JOB_LOAD) {
             cui_status_bar_text(ui, j->title, .icon = CUI_ICON_FOLDER);
             continue;
         }
         if (++shown > 2) continue;                    /* 同时跑很多个时只画前两个 */
+        if (j->kind == AFE_JOB_SCAN) {                /* 只读扫描没有字节进度：只报标题，别套“统计大小” */
+            cui_status_bar_text(ui, j->title, .icon = CUI_ICON_ACTIVITY);
+            continue;
+        }
         uint64_t done_b = 0, total_b = 0;
         int done_i = 0, total_i = 0;
         bool measured = false;
@@ -175,6 +180,14 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (cui_status_bar_item(ui, "取消", .icon = CUI_ICON_X,
                                 .tooltip = "取消这个任务（已经做完的部分会保留）"))
             afe_job_cancel(j);
+    }
+    int active = afe_tasks_active_count(a), paused = afe_tasks_paused_count(a);
+    if (active > 2 || paused > 0) {
+        char label[64];
+        snprintf(label, sizeof label, "%d 个任务", active);
+        if (cui_status_bar_item(ui, label, .icon = CUI_ICON_ACTIVITY,
+                                .tooltip = "打开任务管理器（" K_OPT K_CMD "T）"))
+            afe_tasks_open(a);
     }
 }
 
@@ -212,9 +225,10 @@ static void status_view_size(cui_ctx *ui, afe_app *a, afe_view_mode view) {
 }
 
 static void status_views(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    static const char *const icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD};
-    static const char *const labels[] = {"列表", "图标", "缩略图", "照片"};
-    static const char *const keys[] = {K_CMD "1", K_CMD "2", K_CMD "3", K_CMD "4"};
+    static const char *const icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD,
+                                       CUI_ICON_PANEL_LEFT};
+    static const char *const labels[] = {"列表", "图标", "缩略图", "照片", "多栏"};
+    static const char *const keys[] = {K_CMD "1", K_CMD "2", K_CMD "3", K_CMD "4", K_CMD "5"};
     cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 2) {
         for (int i = 0; i < AFE_VIEW_COUNT; i++) {
             bool selected = p->view == (afe_view_mode)i;
@@ -233,7 +247,7 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
 
     cui_status_bar(ui, "status") {
         if (p->loading)
-            snprintf(buf, sizeof buf, "正在读取 %s…", p->dir.path);
+            snprintf(buf, sizeof buf, "正在读取 %s…", p->columns_pending ? p->column_target : p->dir.path);
         else if (p->dir.view_count == p->dir.count)
             snprintf(buf, sizeof buf, "%d 项（%d 个文件夹，%d 个文件）",
                      p->dir.count, p->dir.n_dirs, p->dir.n_files);

@@ -77,6 +77,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("快速预览", AFE_M_QUICKLOOK, "y", MK_CMD, none, false);
             IT("在访达中显示", AFE_M_REVEAL, NULL, 0, false, false);
             IT("在终端中打开", AFE_M_TERMINAL, NULL, 0, false, false);
+            IT("空间分析…", AFE_M_USAGE, NULL, 0, false, false);
             SEP();
             /* F2、Esc 不写成菜单项的快捷键：不带 ⌘ 的功能键，系统会先拿去和菜单对，对上了就不送给窗口了，
              * 正在打字的时候按 F2 就不对了。键名写在标题里 */
@@ -103,9 +104,12 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("图标视图", AFE_M_VIEW_GRID, "2", MK_CMD, false, p->view == AFE_VIEW_GRID);
             IT("缩略图", AFE_M_VIEW_THUMB, "3", MK_CMD, false, p->view == AFE_VIEW_THUMB);
             IT("照片视图", AFE_M_VIEW_PHOTOS, "4", MK_CMD, false, p->view == AFE_VIEW_PHOTOS);
+            IT("多栏视图", AFE_M_VIEW_COLUMNS, "5", MK_CMD, false, p->view == AFE_VIEW_COLUMNS);
             SEP();
             IT("显示隐藏文件", AFE_M_TOGGLE_HIDDEN, ".", MK_CMD | MK_SHIFT, false, p->show_hidden);
             IT("显示内存占用", AFE_M_TOGGLE_PERF, "i", MK_CMD, false, a->status.show_perf);
+            SEP();
+            IT("任务管理器…", AFE_M_TASKS, "t", MK_CMD | MK_ALT, false, false);
             break;
         case AFE_MENU_GO:
             IT("后退", AFE_M_BACK, "[", MK_CMD, !afe_hist_can_back(p), false);
@@ -172,6 +176,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_QUICKLOOK:  afe_quicklook_toggle(a); break;
     case AFE_M_REVEAL:     afe_reveal(a); break;
     case AFE_M_TERMINAL:   afe_terminal(a); break;
+    case AFE_M_USAGE:      afe_usage_open(a); break;
     case AFE_M_RENAME:     afe_rename(a); break;
     case AFE_M_TRASH:      afe_trash(a); break;
     case AFE_M_DELETE:     afe_delete(a); break;
@@ -191,8 +196,10 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_VIEW_GRID:  afe_set_view(a, AFE_VIEW_GRID); break;
     case AFE_M_VIEW_THUMB: afe_set_view(a, AFE_VIEW_THUMB); break;
     case AFE_M_VIEW_PHOTOS: afe_set_view(a, AFE_VIEW_PHOTOS); break;
+    case AFE_M_VIEW_COLUMNS: afe_set_view(a, AFE_VIEW_COLUMNS); break;
     case AFE_M_TOGGLE_HIDDEN: afe_toggle_hidden(a); break;
     case AFE_M_TOGGLE_PERF:   afe_set_show_perf(a, !a->status.show_perf); break;
+    case AFE_M_TASKS:         afe_tasks_toggle(a); break;
     case AFE_M_BACK:       afe_back(a); break;
     case AFE_M_FORWARD:    afe_forward(a); break;
     case AFE_M_UP:         afe_up(a); break;

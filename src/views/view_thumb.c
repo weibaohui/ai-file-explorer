@@ -33,14 +33,9 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     afe_path_join(path, sizeof path, p->dir.path, name);
 
     cui_push_id_int(ui, view_row);
-    /* 卡片是作用域控件，要拿返回值就显式用 begin/end */
-    bool clicked = cui_card_begin(ui, &(cui_card_opts){
-        .id = "cell", .hoverable = true, .selected = selected,
-        .width = CUI_PX(cw), .height = CUI_PX(ch),
-        .pad = 8, .gap = 6, .align = CUI_ALIGN_CENTER,
-    });
+    afe_view_cell cell = afe_view_cell_begin(ui, cw, ch, selected, false);
     cui_canvas_result img = {0};
-    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 6,
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         int tw = 0, th = 0;
         cui_texture tex = afe_thumb_find(a, e, path, &tw, &th);
@@ -67,13 +62,13 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
             if (a->test.enabled && a->test.exec.h == 0) a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
         }
     }
-    cui_card_end(ui);
+    afe_view_cell_end(ui, cell);
 
     if (a->test.enabled && a->test.thumb.w == 0) a->test.thumb = cui_get_rect(ui, cui_make_id(ui, "cell"));
 
-    /* 解出贴图的格子，图片那块画的是 canvas：它也是交互控件，压在卡片上面，点在图片上的
-     * 那一下是它收的，卡片收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
-    bool hovered = afe_ui_item_input(ui, a, p, view_row, clicked || img.clicked);
+    /* 解出贴图的格子，图片那块画的是 canvas：它也是交互控件，压在格子上面，点在图片上的
+     * 那一下是它收的，格子收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
+    bool hovered = afe_ui_item_input(ui, a, p, view_row, cell.clicked || img.clicked);
     /* 鼠标停在上面时的提示：名字（格子里放不下长的名字），再加上种类和权限——格子小，权限只在这儿显示。
      * 文字只在真停在上面时才拼：每帧给几十个格子各拼一遍是白费 */
     if (hovered) {
@@ -100,7 +95,7 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
     /* 用上一帧的区域宽度定每行列数 */
     cui_rect area = cui_get_rect(ui, cui_make_id(ui, "filearea"));
     float w = area.w > 0 ? area.w : 800.0f;
-    int cols = (int)((w - 20.0f) / (cw + AFE_GRID_GAP));
+    int cols = (int)((w - AFE_VIEW_MARGIN * 2.0f) / (cw + AFE_GRID_GAP));
     if (cols < 1) cols = 1;
     p->grid_cols = cols;
     int row_count = (p->dir.view_count + cols - 1) / cols;
@@ -118,7 +113,7 @@ void afe_ui_thumb(cui_ctx *ui, afe_app *a, afe_pane *p) {
 
     afe_ui_file_area_begin(ui, a);
     /* 四周的留白放在里面：外面垫底的那块画布连留白也算，贴着边缘右键也有菜单 */
-    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 10) {
+    cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = AFE_VIEW_MARGIN) {
         int first, last;
         cui_virtual_list(ui, "thumbrows", row_count, ch, CUI_FILL, &first, &last) {
             for (int r = first; r < last; r++) {

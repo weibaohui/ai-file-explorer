@@ -11,6 +11,7 @@ void afe_ui_file_area(cui_ctx *ui, afe_app *a, afe_pane *p) {
     if (p->view == AFE_VIEW_LIST) afe_ui_list(ui, a, p);
     else if (p->view == AFE_VIEW_GRID) afe_ui_grid(ui, a, p);
     else if (p->view == AFE_VIEW_THUMB) afe_ui_thumb(ui, a, p);
+    else if (p->view == AFE_VIEW_COLUMNS) afe_ui_columns(ui, a, p);
     else afe_ui_photos(ui, a, p);
 }
 
@@ -21,16 +22,25 @@ void afe_ui_file_area(cui_ctx *ui, afe_app *a, afe_pane *p) {
  * 连着两下点的是同一个项目就是双击，打开它。加选的时候刚加上又点一下是把它去掉，不算双击。
  * ⌃ 点在 macOS 上通常算右键，native_mac.m 先把它截成了普通的左键，这里才收得到 */
 static void afe_click_item(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
+    if (p->loading) return;
     int mods = cui_key_mods(ui);
     bool toggle = (mods & (CUI_MOD_PRIMARY | CUI_MOD_CTRL)) != 0;
+    bool shift = (mods & CUI_MOD_SHIFT) != 0;
     double now = cui_time(ui);
     bool again = !toggle && p->last_click_item == item && now - p->last_click_t < 0.4;
     p->last_click_item = item;
     p->last_click_t = now;
-    if (again) afe_defer_open_item(a, item);
-    else if (toggle) afe_select_toggle(a, item);
-    else if (mods & CUI_MOD_SHIFT) afe_select_range(a, item);
+    bool columns_dir = p->view == AFE_VIEW_COLUMNS && p->dir.items[item].is_dir;
+    if (again) {
+        if (!columns_dir) afe_defer_open_item(a, item);
+        return;
+    }
+    if (toggle) afe_select_toggle(a, item);
+    else if (shift) afe_select_range(a, item);
     else afe_select_only(a, item);
+    /* 多栏视图里文件夹单击就展开下一栏（同访达） */
+    if (columns_dir && !toggle && !shift)
+        afe_defer_open_item(a, item);
 }
 
 /* ------------------------------------------------------------------ */
@@ -38,7 +48,7 @@ static void afe_click_item(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
 /* ------------------------------------------------------------------ */
 
 static void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
-    if (p->view == AFE_VIEW_LIST) {
+    if (p->view == AFE_VIEW_LIST || p->view == AFE_VIEW_COLUMNS) {
         /* CUI 的弹出层把"锚点上一帧的宽度"当作菜单的最小宽度。列表行的点击面是整行宽的
          * 隐形按钮，直接挂上去菜单会被撑满一行；紧跟着放一个同 id 的 1×1 占位，记录下来的
          * 锚点宽度就成了 1，菜单才会按内容宽度弹在鼠标处 */
@@ -192,27 +202,33 @@ static bool afe_ui_directory_error(cui_ctx *ui, afe_app *a, int error) {
                            .description = strerror(error), .action = "重试");
 }
 
-/* 加载中、出错或没有可见项时，仍保留空白处菜单。退出布局后再处理重试。 */
-bool afe_ui_directory_placeholder(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    if (!p->dir.err && !p->loading && p->dir.view_count) return false;
-    bool retry = false;
-    afe_ui_file_area_begin(ui, a);
+void afe_ui_directory_placeholder_content(cui_ctx *ui, afe_app *a, afe_pane *p, bool *retry) {
+    bool retry_now = false;
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                .justify = CUI_JUSTIFY_CENTER) {
         if (p->dir.err)
-            retry = afe_ui_directory_error(ui, a, p->dir.err);
+            retry_now = afe_ui_directory_error(ui, a, p->dir.err);
         else if (p->loading)
             cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
                             .description = "项目很多，或者是网络磁盘；读完会自动出现");
         else if (p->query[0] || afe_filter_active(&p->filter))
             cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
                             .description = "调整筛选条件或清空文件名过滤");
-        else if (p->view == AFE_VIEW_LIST && !p->show_hidden)
+        else if ((p->view == AFE_VIEW_LIST || p->view == AFE_VIEW_COLUMNS) && !p->show_hidden)
             cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER,
                             .description = "隐藏文件没有显示");
         else
             cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
     }
+    if (retry) *retry = retry_now;
+}
+
+/* 加载中、出错或没有可见项时，仍保留空白处菜单。退出布局后再处理重试。 */
+bool afe_ui_directory_placeholder(cui_ctx *ui, afe_app *a, afe_pane *p) {
+    if (!p->dir.err && !p->loading && p->dir.view_count) return false;
+    bool retry = false;
+    afe_ui_file_area_begin(ui, a);
+    afe_ui_directory_placeholder_content(ui, a, p, &retry);
     afe_ui_file_area_end(ui, a, p);
     if (retry) afe_reload(a);
     return true;

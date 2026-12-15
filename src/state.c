@@ -15,6 +15,7 @@
 
 void afe_app_init(afe_app *a, const char *start_path) {
     memset(a, 0, sizeof *a);
+    afe_tasks_init(a);                /* 任务历史：jobs.c 释放任务前把结果抄进来 */
     char start[AFE_PATH_MAX];
     afe_path_normalize(start_path && *start_path ? start_path : getenv("HOME"), start, sizeof start);
 
@@ -35,6 +36,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_places_rebuild(a);
     afe_folder_views_load(a);
     afe_bookmarks_load(a);           /* 上次拖到侧栏里的文件夹 */
+    afe_usage_init(a);               /* 闲时占用索引：监控对象和默认根的 meta */
 
     /* 上次开着的标签页原样恢复。启动时指定了要打开哪个文件夹的话，再在后面给它开一个
      * （和访达一样：原来开着的都留着，不然从终端打开一次，上次的标签页就被冲掉了）*/
@@ -45,6 +47,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 }
 
 void afe_app_free(afe_app *a) {
+    afe_jobs_cancel_all(a);          /* 暂停中的工作线程也醒来收手，退出不会被它卡住 */
     afe_job_detach(&a->dialogs.goto_job);
     afe_job_detach(&a->sidebar.scan_job);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
@@ -58,6 +61,7 @@ void afe_app_free(afe_app *a) {
     afe_props_release(a);            /* 属性面板的后台任务 */
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
+    afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,7 +135,11 @@ void afe_open_item(afe_app *a, int item) {
     if (item < 0 || item >= p->dir.count) return;
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
-    if (p->dir.items[item].is_dir) { afe_go(a, full, true); return; }
+    if (p->dir.items[item].is_dir) {
+        if (p->view == AFE_VIEW_COLUMNS) afe_columns_open_item(a, item);
+        else afe_go(a, full, true);
+        return;
+    }
     char ext[40];
     const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
     const char *path = full;
@@ -315,7 +323,7 @@ void afe_goto_submit(afe_app *a) {
     }
     if (r) {
         r->a = a;
-        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_LOAD, goto_work, goto_done, r, "正在检查路径");
+        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_SCAN, goto_work, goto_done, r, "正在检查路径");
     }
     if (!a->dialogs.goto_job) {
         free(r);
@@ -489,6 +497,7 @@ void afe_note(afe_app *a, const char *msg, cui_tone tone) {
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     const double start = afe_diagnostics() ? afe_now_ms() : 0;
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
+    afe_usage_tick(ui, a);                       /* 夜间窗口、电源、用户活动门限和续跑 */
     afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */

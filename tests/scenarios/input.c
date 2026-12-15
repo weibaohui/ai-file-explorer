@@ -108,12 +108,12 @@ cui_vec2 selftest_blank_point(cui_ctx *ui, afe_app *a, int where) {
         /* 小窗口里最后一排可能在可视区下面，所以从最后一排往上找：这一排要露在外面，右边也要真的有空当 */
         int cols = p->grid_cols;
         int rows = (p->dir.view_count + cols - 1) / cols;
-        float right = r.x + r.w, y = r.y + 20.0f;
+        float right = r.x + r.w, y = r.y + AFE_VIEW_MARGIN + AFE_GRID_CELL_H * 0.5f;
         for (int row = rows - 1; row >= 0; row--) {
             int last = p->dir.view_count - row * cols;               /* 这一排有几个格子 */
             if (last > cols) last = cols;
-            right = r.x + 10.0f + (float)last * (AFE_GRID_CELL_W + AFE_GRID_GAP) - AFE_GRID_GAP;   /* 最右边那个格子的右边缘 */
-            y = r.y + 10.0f + (float)row * AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f;
+            right = r.x + AFE_VIEW_MARGIN + (float)last * (AFE_GRID_CELL_W + AFE_GRID_GAP) - AFE_GRID_GAP;   /* 最右边那个格子的右边缘 */
+            y = r.y + AFE_VIEW_MARGIN + (float)row * AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f;
             if (y < r.y + r.h - 4.0f && right < r.x + r.w - 14.0f) break;
         }
         if (right >= r.x + r.w - 14.0f) { right = r.x + r.w; y = r.y + 20.0f; }   /* 每一排都排到了边：点右边的留白 */

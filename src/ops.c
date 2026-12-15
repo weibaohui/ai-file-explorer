@@ -239,7 +239,7 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
     bool ok = buf != NULL;
     if (!ok) snprintf(err, errcap, "内存不足，无法拷贝");
     while (ok) {
-        if (afe_job_cancelled(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
+        if (!afe_job_pause_point(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
         ssize_t r = read(in, buf, CHUNK);
         if (r < 0) {
             if (errno == EINTR) continue;
@@ -317,7 +317,7 @@ static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, s
             break;
         }
         if (is_dot_entry(de->d_name)) continue;
-        if (afe_job_cancelled(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
+        if (!afe_job_pause_point(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
         if (strlen(src) + strlen(de->d_name) + 2 > sizeof sub_src ||
             strlen(dst) + strlen(de->d_name) + 2 > sizeof sub_dst) {
             snprintf(err, errcap, "子项路径过长"); ok = false; break;
@@ -340,7 +340,7 @@ static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, s
 }
 
 static bool copy_item(const char *src, const char *dst, afe_job *j, char *err, size_t errcap, int depth, copy_log *log) {
-    if (afe_job_cancelled(j)) return false;
+    if (!afe_job_pause_point(j)) return false;
     struct stat st;
     if (lstat(src, &st) != 0) {
         if (!err[0]) snprintf(err, errcap, "无法读取 %s：%s", src, strerror(errno));
@@ -392,7 +392,7 @@ static bool same_item(const char *path, const struct stat *before) {
 
 static bool remove_copied(copy_log *log, afe_job *j, char *err, size_t cap) {
     for (copied_item *i = log->head; i; i = i->next) {
-        if (afe_job_cancelled(j) || !same_item(i->path, &i->original)) {
+        if (!afe_job_pause_point(j) || !same_item(i->path, &i->original)) {
             snprintf(err, cap, "已复制，取消或源项目变化，未完成源清理：%s", i->path);
             return false;
         }
@@ -449,7 +449,7 @@ static bool publish_copy(const char *src, const char *dst, bool move, const stru
     copy_log log = {0};
     bool ok = copy_item(src, temp, j, err, cap, 0, move ? &log : NULL);
     bool cleanup = true;
-    if (ok && (afe_job_cancelled(j) || !same_item(src, &from))) {
+    if (ok && (!afe_job_pause_point(j) || !same_item(src, &from))) {
         snprintf(err, cap, "已取消或源项目发生变化"); ok = false;
     }
     if (ok && expected) {
@@ -478,7 +478,7 @@ static bool publish_copy(const char *src, const char *dst, bool move, const stru
 bool afe_op_replace(const char *src, const char *dst, bool move, const struct stat *expected,
                     afe_job *j, char *err, size_t cap) {
     struct stat from;
-    if (!expected || lstat(src, &from) || afe_job_cancelled(j) ||
+    if (!expected || lstat(src, &from) || !afe_job_pause_point(j) ||
         (from.st_dev == expected->st_dev && from.st_ino == expected->st_ino)) {
         snprintf(err, cap, "无法替换：源项目无效、与目标相同或任务已取消");
         return false;
@@ -506,7 +506,7 @@ bool afe_op_copy(const char *src, const char *dst, afe_job *j, char *err, size_t
 }
 
 bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t cap) {
-    if (afe_job_cancelled(j)) return false;
+    if (!afe_job_pause_point(j)) return false;
     if (move_exclusive(src, dst) == 0) { afe_job_add(j, 0, 1); return true; }
     if (errno != EXDEV) {
         snprintf(err, cap, "无法移动 %s：%s", src, strerror(errno));
@@ -525,7 +525,7 @@ static void measure_dir(const char *dir, afe_job *j, uint64_t *bytes, int *items
     long seen = 0;
     while ((de = readdir(dp)) != NULL) {
         if (is_dot_entry(de->d_name)) continue;
-        if ((++seen & 255) == 0 && afe_job_cancelled(j)) break;
+        if ((++seen & 255) == 0 && !afe_job_pause_point(j)) break;
         afe_path_join(sub, sizeof sub, dir, de->d_name);
         struct stat st;
         if (lstat(sub, &st) != 0) continue;
@@ -575,7 +575,7 @@ static bool delete_tree(const char *path, afe_job *j, char *err, size_t errcap, 
     struct dirent *de;
     while (ok && (de = readdir(dp)) != NULL) {
         if (is_dot_entry(de->d_name)) continue;
-        if (afe_job_cancelled(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
+        if (!afe_job_pause_point(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
         if (strlen(path) + strlen(de->d_name) + 2 > sizeof sub) {
             snprintf(err, errcap, "子项路径过长"); ok = false; break;
         }

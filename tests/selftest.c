@@ -13,10 +13,13 @@ static selftest_scenario *const scenarios[] = {
     selftest_interaction,
     selftest_openwith,
     selftest_properties,
+    selftest_tasks,
     selftest_watch,
     selftest_selection,
     selftest_media,
     selftest_appearance,
+    selftest_usage,
+    selftest_columns,
 };
 
 void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame) {

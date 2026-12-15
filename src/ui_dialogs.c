@@ -148,7 +148,8 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_OPT K_CMD "⌫", "快速预览的面板里：正在看的这一项彻底删除（弹确认框）");
                 shortcut_row(ui, K_OPT "空格", "选中 / 取消选中光标所在的项目");
                 shortcut_row(ui, K_CMD "A / Esc", "全选 / 取消选择");
-                shortcut_row(ui, K_CMD "1 / " K_CMD "2", "列表视图 / 图标视图");
+                shortcut_row(ui, K_CMD "1 / " K_CMD "2 / " K_CMD "3 / " K_CMD "4 / " K_CMD "5",
+                             "列表 / 图标 / 缩略图 / 照片 / 多栏视图");
                 shortcut_row(ui, K_S K_CMD ".", "显示或隐藏隐藏文件");
                 shortcut_row(ui, K_CMD "F", "过滤当前文件夹");
                 shortcut_row(ui, K_CMD "R / F5", "重新读取目录");
@@ -163,6 +164,7 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, "F2", "重命名");
                 shortcut_row(ui, K_CMD "⌫ / " K_OPT K_CMD "⌫", "移到废纸篓 / 彻底删除");
                 shortcut_row(ui, K_CMD "I", "显示或隐藏内存占用");
+                shortcut_row(ui, K_OPT K_CMD "T", "任务管理器：查看、暂停或停止后台任务");
                 shortcut_row(ui, K_CMD ",", "设置（比如用哪个终端）");
             }
         }
@@ -211,6 +213,8 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dialogs.shortcuts)  dialog_shortcuts(ui, a);
     if (a->dialogs.about)      dialog_about(ui, a);
     if (a->dialogs.props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
+    if (a->tasks.open)          afe_ui_tasks_dialog(ui, a);    /* ui_tasks.c */
+    if (a->dialogs.usage)      afe_ui_usage_dialog(ui, a);    /* ui_usage.c */
     afe_ui_bookmarks(ui, a);            /* 「收藏夹」管理窗口（ui_bookmarks.c；没开就什么都不画）*/
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */
     afe_props_frame(ui, a);               /* 属性面板已经关了的话，它的后台任务这一帧就收掉 */

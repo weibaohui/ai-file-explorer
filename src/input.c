@@ -16,7 +16,8 @@
 bool afe_any_dialog(const afe_app *a) {
     return a->dialogs.new_folder || a->dialogs.new_file || a->dialogs.rename || a->dialogs.trash || a->dialogs.delete ||
            a->dialogs.ql_delete || a->dialogs.conflict || a->dialogs.shortcuts || a->dialogs.about || a->dialogs.settings ||
-           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->bookmarks.manager.open;
+           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->dialogs.usage || a->bookmarks.manager.open ||
+           a->tasks.open;
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {
@@ -92,6 +93,12 @@ void afe_defer_tab_open(afe_app *a, const char *path, const char *select_name) {
     snprintf(a->pending.name, sizeof a->pending.name, "%s", select_name ? select_name : "");
 }
 
+void afe_defer_column_activate(afe_app *a, int column, int item) {
+    a->pending.kind = AFE_PEND_COLUMN_ACTIVATE;
+    a->pending.column = column;
+    a->pending.item = item;
+}
+
 /* 在一帧开头执行：此时还没有任何控件在遍历目录数据 */
 static void drain_pending(afe_app *a) {
     switch (a->pending.kind) {
@@ -118,6 +125,9 @@ static void drain_pending(afe_app *a) {
         break;
     case AFE_PEND_BMGR:                             /* 侧栏、级联菜单里的「管理收藏夹…」：打开管理窗口，先选中那一项 */
         afe_bmgr_open(a, a->pending.item);
+        break;
+    case AFE_PEND_COLUMN_ACTIVATE:
+        afe_columns_activate(a, a->pending.column, a->pending.item);
         break;
     default: break;
     }
@@ -167,7 +177,9 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_2))           { afe_set_view(a, AFE_VIEW_GRID); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_3))           { afe_set_view(a, AFE_VIEW_THUMB); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_4))           { afe_set_view(a, AFE_VIEW_PHOTOS); return; }
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_5))           { afe_set_view(a, AFE_VIEW_COLUMNS); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_A))           { afe_select_all(a); return; }
+    if (cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_ALT, CUI_KEY_T)) { afe_tasks_toggle(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_T))           { afe_new_tab(a); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_W))           { afe_close_tab(a, a->browser.active); return; }
     if (cui_shortcut(ui, CUI_MOD_PRIMARY | CUI_MOD_SHIFT, CUI_KEY_N) ||
@@ -214,6 +226,7 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
 
 
 void afe_input_frame(cui_ctx *ui, afe_app *a) {
+    afe_usage_input(ui, a);
     drain_pending(a);
     afe_drag_frame(ui, a);
     afe_handle_shortcuts(ui, a);
