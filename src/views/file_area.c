@@ -72,7 +72,7 @@ static void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
             afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
             afe_terminal_open(a, full);
         }
-        if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal(a);
+        if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_EXTERNAL_LINK)) afe_reveal(a);
         /* 属性：文件和文件夹都有（只选了一个的时候）。文件的大小自己就有，文件夹的要点了
          * 「计算大小」在后台数 */
         if (one && cui_menu_item(ui, "属性", .icon = CUI_ICON_INFO)) afe_properties(a);
@@ -84,7 +84,7 @@ static void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         if (cui_menu_item(ui, "拷贝路径", .icon = CUI_ICON_LINK, .shortcut = K_OPT K_CMD "C")) afe_copy_path(a);
         cui_menu_separator(ui);
         /* 选了好几项时重命名是灰的：一次只能改一个名字 */
-        if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "F2", .disabled = !one)) afe_rename(a);
+        if (cui_menu_item(ui, "重命名", .icon = CUI_ICON_PENCIL, .shortcut = "Return", .disabled = !one)) afe_rename(a);
         afe_ai_menu(ui, a, p, item);        /* 「AI 智能操作 ›」：鼠标停上去，右边展开能做的事（不带 AI 的构建里什么都不画）*/
         if (cui_menu_item(ui, "移到废纸篓", .icon = CUI_ICON_TRASH_2, .shortcut = K_CMD "⌫", .danger = true)) afe_trash(a);
         if (cui_menu_item(ui, "彻底删除…", .icon = CUI_ICON_CIRCLE_X, .shortcut = K_OPT K_CMD "⌫", .danger = true)) afe_delete(a);
@@ -100,7 +100,7 @@ static void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     a->menu.open_frame = cui_frame_count(ui);
 }
 
-bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool clicked) {
+bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool clicked, cui_rect item_rect) {
     int item = p->dir.view[view_row];
     bool selected = p->sel.flags[item];
     bool hovered = cui_last_hovered(ui);
@@ -114,7 +114,7 @@ bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool 
         if (!selected) afe_select_only(a, item);  /* 右击选中项保留多选 */
     }
     if (hovered && !clicked && cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && !afe_any_dialog(a))
-        afe_drag_press(ui, a, item);
+        afe_drag_press(ui, a, item, item_rect);
     if (p->ctx_row == view_row) afe_ui_item_menu(ui, a, p, item);
     return hovered;
 }
@@ -202,23 +202,55 @@ static bool afe_ui_directory_error(cui_ctx *ui, afe_app *a, int error) {
                            .description = strerror(error), .action = "重试");
 }
 
-void afe_ui_directory_placeholder_content(cui_ctx *ui, afe_app *a, afe_pane *p, bool *retry) {
+/* 按 UTF-8 字符边界取前缀：%.*s 的精度数的是字节，别把一个汉字切成两半 */
+static size_t utf8_prefix_bytes(const char *s, size_t max) {
+    size_t n = strlen(s);
+    if (n <= max) return n;
+    n = max;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+    return n;
+}
+
+void afe_ui_placeholder_resolve(afe_app *a, int action) {
+    if (action & 1) afe_set_query(a, "");
+    if (action & 2) afe_set_filter(a, &(afe_filter){0});
+    if (action & 4) afe_toggle_hidden(a);
+}
+
+void afe_ui_directory_placeholder_content(cui_ctx *ui, afe_app *a, afe_pane *p, bool *retry, int *action) {
     bool retry_now = false;
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                .justify = CUI_JUSTIFY_CENTER) {
         if (p->dir.err)
             retry_now = afe_ui_directory_error(ui, a, p->dir.err);
         else if (p->loading)
-            cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER,
-                            .description = "项目很多，或者是网络磁盘；读完会自动出现");
-        else if (p->query[0] || afe_filter_active(&p->filter))
-            cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH,
-                            .description = "调整筛选条件或清空文件名过滤");
-        else if ((p->view == AFE_VIEW_LIST || p->view == AFE_VIEW_COLUMNS) && !p->show_hidden)
-            cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER,
-                            .description = "隐藏文件没有显示");
-        else
+            cui_empty_state(ui, "正在读取这个文件夹…", .icon = CUI_ICON_FOLDER);
+        else if (p->query[0] || afe_filter_active(&p->filter)) {
+            bool has_query = p->query[0] != 0;
+            bool has_filter = afe_filter_active(&p->filter);
+            const char *clear_label = has_query && has_filter ? "全部清除" : has_query ? "清除搜索" : "清除筛选";
+            if (cui_empty_state(ui, "没有匹配的项目", .icon = CUI_ICON_SEARCH, .action = clear_label))
+                *action |= (has_query ? 1 : 0) | (has_filter ? 2 : 0);
+            cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                if (has_query) {
+                    char label[64];
+                    bool selected = true;
+                    size_t qn = utf8_prefix_bytes(p->query, 28);
+                    snprintf(label, sizeof label, "搜索：%.*s", (int)qn, p->query);
+                    if (cui_chip(ui, label, &selected, .icon = CUI_ICON_SEARCH)) *action |= 1;
+                }
+                if (has_filter) {
+                    bool selected = true;
+                    if (cui_chip(ui, "筛选", &selected, .icon = CUI_ICON_FILTER)) *action |= 2;
+                }
+            }
+        } else if ((p->view == AFE_VIEW_LIST || p->view == AFE_VIEW_COLUMNS) && !p->show_hidden) {
+            if (cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER,
+                                .action = "显示隐藏文件"))
+                *action |= 4;
+        } else {
             cui_empty_state(ui, "这个文件夹是空的", .icon = CUI_ICON_FOLDER);
+        }
     }
     if (retry) *retry = retry_now;
 }
@@ -227,9 +259,11 @@ void afe_ui_directory_placeholder_content(cui_ctx *ui, afe_app *a, afe_pane *p, 
 bool afe_ui_directory_placeholder(cui_ctx *ui, afe_app *a, afe_pane *p) {
     if (!p->dir.err && !p->loading && p->dir.view_count) return false;
     bool retry = false;
+    int action = 0;
     afe_ui_file_area_begin(ui, a);
-    afe_ui_directory_placeholder_content(ui, a, p, &retry);
+    afe_ui_directory_placeholder_content(ui, a, p, &retry, &action);
     afe_ui_file_area_end(ui, a, p);
     if (retry) afe_reload(a);
+    else if (action) afe_ui_placeholder_resolve(a, action);
     return true;
 }

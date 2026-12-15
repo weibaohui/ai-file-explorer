@@ -185,10 +185,8 @@ static void general_section(cui_ctx *ui, afe_app *a) {
      * 走 LaunchServices 的入口就把路径发进来（原生层用 odoc Apple Event 接住开标签页）。
      * 访达自己的窗口不归它管，macOS 也改不了那个——所以名字里说的是「打开文件夹」 */
     cui_box(ui, .height = CUI_PX(8));
-    cui_label(ui, "打开文件夹");
+    cui_label(ui, "默认文件夹应用");
     bool ours = afe_native_default_folder_app();
-    cui_text(ui, ours ? "现在交给本程序（访达自己的窗口不受影响）" : "现在交给访达",
-             .size = 12, .color = CUI_COLOR_TEXT_MUTED);
     if (cui_button(ui, ours ? "恢复访达" : "设为默认应用…")) afe_native_set_default_folder_app(!ours);
     if (a->test.enabled) a->test.set_defaultbtn = cui_get_rect(ui, cui_last_id(ui));
 }

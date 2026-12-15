@@ -50,7 +50,7 @@ typedef struct {
 
 typedef struct {
     /* 对话框 */
-    bool new_folder, new_file, rename, trash, delete, ql_delete, conflict, shortcuts, about;
+    bool new_folder, new_file, rename, delete, ql_delete, conflict, shortcuts, about;
     bool settings;
     afe_job *entry_job;
     afe_job *goto_job;

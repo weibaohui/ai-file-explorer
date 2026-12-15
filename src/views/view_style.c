@@ -21,7 +21,8 @@ afe_view_cell afe_view_cell_begin(cui_ctx *ui, float w, float h, bool selected, 
         .radius = 6, .bg = bg,
     });
     cui_canvas_result hit = cui_canvas(ui, "hit", CUI_FILL, CUI_FILL, NULL, NULL, 0);
-    return (afe_view_cell){ .clicked = hit.clicked, .selected = selected, .outline = outline };
+    return (afe_view_cell){ .clicked = hit.clicked, .selected = selected, .outline = outline,
+                            .rect = cui_get_rect(ui, cui_make_id(ui, "cell")) };
 }
 
 void afe_view_cell_end(cui_ctx *ui, afe_view_cell cell) {

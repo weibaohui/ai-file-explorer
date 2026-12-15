@@ -347,7 +347,7 @@ void afe_trash(afe_app *a) {
     if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
-    a->dialogs.trash = true;
+    afe_trash_confirm(a);
 }
 
 void afe_copy_path(afe_app *a) {
@@ -444,15 +444,15 @@ void afe_set_resident(afe_app *a, bool on) {
     afe_native_set_resident(on);     /* 当场切换：程序坞图标、状态栏图标、关窗口的行为都跟着变 */
 }
 
-/* 动画：对人默认全关（出现、过渡一步到位），存了 "1" 才开 */
+/* 动画：默认开；存了 "0" 才全关。系统「减少动效」在 main.c 里叠加 */
 bool afe_anim_on(const afe_app *a) {
     const char *v = afe_settings_get(a, "anim");
-    return v && strcmp(v, "1") == 0;
+    return !v || strcmp(v, "0") != 0;
 }
 
 void afe_set_anim(afe_app *a, bool on) {
     afe_settings_set(a, "anim", on ? "1" : "0");
-    cui_set_reduced_motion(a->ui, !on);   /* 当场切换：CUI 的弹簧、渐变、过渡全部一步到位 */
+    cui_set_reduced_motion(a->ui, !on || afe_native_reduce_motion());
 }
 
 void afe_settings_open(afe_app *a) { afe_settings_open_tab(a, AFE_SET_TAB_GENERAL); }

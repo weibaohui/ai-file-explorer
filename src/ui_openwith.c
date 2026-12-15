@@ -54,7 +54,7 @@ static bool ow_is_textedit(const char *path) {
 static const char *app_item(cui_ctx *ui, afe_app *a, const char *label, const char *path, bool checked, int slot,
                             cui_rect *out) {
     cui_push_id_int(ui, slot);                     /* 编号按位置算：同名的应用（装了两份的）也各是各的 */
-    const char *pick = cui_menu_item(ui, label, .checked = checked) ? path : NULL;
+    const char *pick = cui_menu_item(ui, label, .icon = CUI_ICON_BOX, .checked = checked) ? path : NULL;
     cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));
     if (a->test.enabled && slot < AFE_DBG_OW) {
         a->test.ow[slot].rect = r;
@@ -140,7 +140,7 @@ static void rule_app_label(afe_app *a, const char *ext, const char *rule, char *
 void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
     const afe_entry *e = &p->dir.items[item];
     const char *name = afe_entry_name(&p->dir, item);
-    char ext[40], rule_label[AFE_OW_NAME_MAX], hint[96], msg[160];
+    char ext[40], rule_label[AFE_OW_NAME_MAX], msg[160];
     bool has_ext = !e->is_dir && afe_open_ext(name, ext, sizeof ext);
     const char *rule = has_ext ? afe_open_rule(a, ext) : NULL;
     rule_label[0] = 0;
@@ -236,11 +236,6 @@ void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         reset = cui_menu_item(ui, OW_RESET, .icon = CUI_ICON_UNDO_2);
         box_add(&d.box, cui_get_rect(ui, cui_make_id(ui, OW_RESET)));
         if (a->test.enabled) a->test.ow_reset = cui_get_rect(ui, cui_make_id(ui, OW_RESET));
-    }
-    if (has_ext) {
-        /* 两句话差不多长：换来换去级联菜单的宽度不变 */
-        snprintf(hint, sizeof hint, alt ? "现在选：设为 .%s 的默认打开方式" : "按住 " K_OPT " 选：设为 .%s 的默认打开方式", ext);
-        cui_menu_label(ui, hint);
     }
     cui_popover_end(ui);
     /* 四周各放宽一点：菜单项之间挨着，鼠标贴着边走也算在里面 */

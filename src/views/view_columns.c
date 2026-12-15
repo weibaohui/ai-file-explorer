@@ -91,7 +91,7 @@ static void column_row_right(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row,
         }
         bool clicked = cui_button(ui, "", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
                                   .full_width = true);
-        afe_ui_item_input(ui, a, p, view_row, clicked);
+        afe_ui_item_input(ui, a, p, view_row, clicked, cui_get_rect(ui, cui_last_id(ui)));
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
             row_content(ui, &p->dir, item, cut);
@@ -124,11 +124,11 @@ static void column_left(cui_ctx *ui, afe_app *a, afe_pane *p, int column, int pa
     cui_pop_id(ui);
 }
 
-static void column_right(cui_ctx *ui, afe_app *a, afe_pane *p, int page, bool *retry) {
+static void column_right(cui_ctx *ui, afe_app *a, afe_pane *p, int page, bool *retry, int *action) {
     cui_push_id(ui, p->dir.path[0] ? p->dir.path : "?");
     if (p->dir.err || p->dir.view_count == 0) {
         cui_box(ui, .id = "col", .width = CUI_FILL, .height = CUI_FILL, .pad_y = 4, .clip = true) {
-            afe_ui_directory_placeholder_content(ui, a, p, retry);
+            afe_ui_directory_placeholder_content(ui, a, p, retry, action);
         }
         p->vis_first = p->vis_last = 0;
         p->page_rows = 0;
@@ -166,15 +166,17 @@ void afe_ui_columns(cui_ctx *ui, afe_app *a, afe_pane *p) {
     if (first < 0) first = 0;
 
     bool retry = false;
+    int action = 0;
     afe_ui_file_area_begin(ui, a);
     cui_row(ui, .id = "columns", .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
         for (int k = first; k < logical; k++) {
             if (k > first) cui_separator(ui);
             if (k < p->col_count) column_left(ui, a, p, k, page);
-            else column_right(ui, a, p, page, &retry);
+            else column_right(ui, a, p, page, &retry, &action);
         }
     }
     afe_ui_file_area_end(ui, a, p);
     if (retry) afe_reload(a);
+    else if (action) afe_ui_placeholder_resolve(a, action);
     else afe_file_area_mouse(ui, a, p);
 }

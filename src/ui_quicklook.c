@@ -18,6 +18,7 @@
 #endif
 
 #include "app.h"
+#include "platform/native.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -87,8 +88,23 @@ static struct {
     double press_t;             /* 上一次按下的时间和位置：连着按两次是双击 */
     float press_x, press_y;
     float x0, y0, cx0, cy0;
+    float last_x, last_y;       /* 上一帧指针：松手时把速度交给弹簧 */
+    double last_move_t;
+    float vx, vy;               /* 画面中心的速度（图片坐标/秒） */
     double last_t;
 } s_pic;
+
+static void spring_to(float *x, float *v, float target, float dt) {
+    const float k = 180.0f, c = 26.8f;      /* 临界阻尼：默认不过冲 */
+    int steps = (int)(dt / 0.008f) + 1;
+    if (steps > 8) steps = 8;
+    float h = dt / (float)steps;
+    for (int i = 0; i < steps; i++) {
+        float a = k * (target - *x) - c * *v;
+        *v += a * h;
+        *x += *v * h;
+    }
+}
 
 /* 画面中心落在哪里：放大之后图片比画面大，就不让图片的边露出画面外；比画面小就居中 */
 static float clamp_center(float c, float img, float view, float z) {
@@ -150,6 +166,7 @@ static void picture(cui_ctx *ui, afe_app *a, bool pdf) {
 
     /* 拖动：按住挪，图片跟着走 */
     cui_vec2 mp = cui_mouse_pos(ui);
+    double now = cui_time(ui);
     if (cui_mouse_down(ui, CUI_MOUSE_LEFT) && c.pressed) {
         if (!s_pic.drag) {
             s_pic.drag = true;
@@ -157,8 +174,11 @@ static void picture(cui_ctx *ui, afe_app *a, bool pdf) {
             s_pic.y0 = mp.y;
             s_pic.cx0 = q->zoom > 0 ? q->cx : tw * 0.5f;
             s_pic.cy0 = q->zoom > 0 ? q->cy : th * 0.5f;
+            s_pic.last_x = mp.x;
+            s_pic.last_y = mp.y;
+            s_pic.last_move_t = now;
+            s_pic.vx = s_pic.vy = 0;
             /* 双击：整幅放下和原始大小之间切换（以鼠标指的地方为中心）*/
-            double now = cui_time(ui);
             if (now - s_pic.press_t < 0.4 && fabsf(mp.x - s_pic.press_x) < 6 && fabsf(mp.y - s_pic.press_y) < 6) {
                 s_pic.drag = false;
                 cui_vec2 m = { mp.x - c.rect.x, mp.y - c.rect.y };
@@ -175,14 +195,22 @@ static void picture(cui_ctx *ui, afe_app *a, bool pdf) {
             q->zoom = z;
             q->cx = s_pic.cx0 - (mp.x - s_pic.x0) / z;
             q->cy = s_pic.cy0 - (mp.y - s_pic.y0) / z;
+            float mdt = (float)(now - s_pic.last_move_t);
+            if (mdt > 0.001f && mdt < 0.1f) {
+                s_pic.vx = -(mp.x - s_pic.last_x) / mdt / z;
+                s_pic.vy = -(mp.y - s_pic.last_y) / mdt / z;
+            }
+            s_pic.last_x = mp.x;
+            s_pic.last_y = mp.y;
+            s_pic.last_move_t = now;
         }
     } else {
         s_pic.drag = false;
     }
 
     float cx = clamp_center(q->cx, tw, vw, z), cy = clamp_center(q->cy, th, vh, z);
-    /* 平滑地靠近目标位置。拖着的时候直接跟手 */
-    double now = cui_time(ui);
+    /* 平滑地靠近目标位置。拖着的时候直接跟手；松手时把释放速度交给弹簧 */
+    bool reduced = !afe_anim_on(a) || afe_native_reduce_motion();
     float dt = s_pic.last_t > 0 ? (float)(now - s_pic.last_t) : 0.016f;
     if (dt > 0.1f) dt = 0.1f;
     s_pic.last_t = now;
@@ -190,15 +218,21 @@ static void picture(cui_ctx *ui, afe_app *a, bool pdf) {
         q->vzoom = z;
         q->vcx = cx;
         q->vcy = cy;
+    } else if (reduced) {
+        q->vzoom = z;
+        q->vcx = cx;
+        q->vcy = cy;
+        s_pic.vx = s_pic.vy = 0;
     } else {
         float k = 1.0f - expf(-dt * 22.0f);
         q->vzoom += (z - q->vzoom) * k;
-        q->vcx += (cx - q->vcx) * k;
-        q->vcy += (cy - q->vcy) * k;
+        spring_to(&q->vcx, &s_pic.vx, cx, dt);
+        spring_to(&q->vcy, &s_pic.vy, cy, dt);
     }
-    bool moving = fabsf(z - q->vzoom) > z * 0.0005f || fabsf(cx - q->vcx) > 0.02f || fabsf(cy - q->vcy) > 0.02f;
+    bool moving = fabsf(z - q->vzoom) > z * 0.0005f || fabsf(cx - q->vcx) > 0.02f ||
+                  fabsf(cy - q->vcy) > 0.02f || fabsf(s_pic.vx) > 0.5f || fabsf(s_pic.vy) > 0.5f;
     if (moving) cui_request_wakeup(ui, 1.0f / 120.0f);       /* 还没到位：约下一帧接着挪 */
-    else { q->vzoom = z; q->vcx = cx; q->vcy = cy; }
+    else { q->vzoom = z; q->vcx = cx; q->vcy = cy; s_pic.vx = s_pic.vy = 0; }
 }
 
 /* ------------------------------------------------------------------ */

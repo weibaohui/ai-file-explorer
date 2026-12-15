@@ -60,7 +60,7 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
             if (a->test.enabled && i < 8) a->bookmarks.manager.dbg_side[i] = cui_get_rect(ui, cui_last_id(ui));
             if (cui_context_menu_begin(ui, "bm")) {
                 if (cui_menu_item(ui, "打开", .icon = CUI_ICON_FOLDER)) afe_go(a, b->path, true);
-                if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_SEARCH)) afe_reveal_path(a, b->path);
+                if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_EXTERNAL_LINK)) afe_reveal_path(a, b->path);
                 if (cui_menu_item(ui, "拷贝路径", .icon = CUI_ICON_LINK, .shortcut = K_OPT K_CMD "C")) {
                     cui_set_clipboard_text(ui, b->path);
                     afe_note(a, "路径已拷贝", CUI_TONE_SUCCESS);

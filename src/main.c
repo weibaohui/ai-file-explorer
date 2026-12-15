@@ -161,7 +161,7 @@ int main(int argc, char **argv) {
     bool follow_system;
     cui_theme_mode theme = afe_theme_startup(&app, &follow_system);
     cui_app *ca = cui_app_create(&(cui_app_desc){
-        .title = "AI 文件管理器",
+        .title = "FileExplorer",
         .width = win_w, .height = win_h,
         .min_width = 760, .min_height = 480,
         .theme = theme, .accent = afe_theme_accent(&app),
@@ -186,12 +186,12 @@ int main(int argc, char **argv) {
     bool fonts_done = false;
     char title[512] = "";
 
-    /* 动画默认全关（对人是"飞快"）：第一帧之前就设，弹簧、渐变、过渡都一步到位 */
-    cui_set_reduced_motion(cui_app_ui(ca), !afe_anim_on(&app));
-
     while (cui_app_frame(ca)) {
         cui_ctx *ui = cui_app_ui(ca);
         app.ui = ui;
+        /* 自测按帧点控件：统一走 reduced motion，免得过渡动画把固定帧的点击带偏。 */
+        cui_set_reduced_motion(ui, (selftest && *selftest) || !afe_anim_on(&app) ||
+                                   afe_native_reduce_motion());
         if (!fonts_done) { load_cjk_font(ui); fonts_done = true; }
         cui_color base_palette[CUI_TOKEN_COUNT];
         bool custom_palette = afe_theme_begin_palette(&app, base_palette);
@@ -205,7 +205,7 @@ int main(int argc, char **argv) {
         /* 窗口标题跟着当前目录走，只在变了的时候写 */
         afe_pane *p = afe_active(&app);
         char want[512];
-        snprintf(want, sizeof want, "%s — AI 文件管理器", p->dir.path);
+        snprintf(want, sizeof want, "%s — FileExplorer", p->dir.path);
         if (strcmp(want, title)) {
             snprintf(title, sizeof title, "%s", want);
             cui_app_set_title(ca, title);

@@ -14,8 +14,9 @@
 /* ------------------------------------------------------------------ */
 
 bool afe_any_dialog(const afe_app *a) {
-    return a->dialogs.new_folder || a->dialogs.new_file || a->dialogs.rename || a->dialogs.trash || a->dialogs.delete ||
-           a->dialogs.ql_delete || a->dialogs.conflict || a->dialogs.shortcuts || a->dialogs.about || a->dialogs.settings ||
+    return a->dialogs.new_folder || a->dialogs.new_file || a->dialogs.rename || a->dialogs.delete ||
+           a->dialogs.ql_delete || a->dialogs.conflict || a->dialogs.shortcuts || a->dialogs.about ||
+           a->dialogs.settings ||
            a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->dialogs.usage || a->bookmarks.manager.open ||
            a->tasks.open;
 }
@@ -65,6 +66,7 @@ void afe_defer_sort(afe_app *a, afe_sort_key key) {
 void afe_defer_ai_settings(afe_app *a) { a->pending.kind = AFE_PEND_AI_SETTINGS; }
 void afe_defer_reload(afe_app *a) { a->pending.kind = AFE_PEND_RELOAD; }
 void afe_defer_open_selected(afe_app *a) { a->pending.kind = AFE_PEND_OPEN_SELECTED; }
+void afe_defer_rename(afe_app *a) { a->pending.kind = AFE_PEND_RENAME; }
 
 void afe_defer_remove_bookmark(afe_app *a, int index) {
     a->pending.kind = AFE_PEND_REMOVE_BOOKMARK;
@@ -129,6 +131,7 @@ static void drain_pending(afe_app *a) {
     case AFE_PEND_COLUMN_ACTIVATE:
         afe_columns_activate(a, a->pending.column, a->pending.item);
         break;
+    case AFE_PEND_RENAME:    afe_rename(a); break;
     default: break;
     }
     a->pending.kind = AFE_PEND_NONE;
@@ -154,7 +157,7 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     }
     if (cui_wants_keyboard(ui)) return;             /* 正在输入框里打字 */
     /* 右键菜单正显示着（或正在收起）：按键归菜单——Esc 关菜单、↑↓ 换高亮、回车选中之，
-     * 别再作用到列表上（不然按 Esc 关菜单会顺带取消选择，回车会把光标处的项目打开） */
+     * 别再作用到列表上（不然按 Esc 关菜单会顺带取消选择，回车会重命名光标处的项目） */
     if (afe_menu_open(ui, a)) return;
     afe_pane *p = afe_active(a);
     int mods = cui_key_mods(ui);
@@ -208,7 +211,10 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     if (cui_key_pressed(ui, CUI_KEY_PAGE_UP))    { afe_move_cursor(a, -(p->page_rows > 0 ? p->page_rows : 10), shift); return; }
     if (cui_key_pressed(ui, CUI_KEY_HOME))       { afe_move_cursor(a, -1000000, shift); return; }
     if (cui_key_pressed(ui, CUI_KEY_END))        { afe_move_cursor(a, 1000000, shift); return; }
-    if (cui_key_pressed(ui, CUI_KEY_ENTER))      { afe_open_item(a, p->sel.cursor); return; }
+    if (cui_key_pressed(ui, CUI_KEY_ENTER)) {
+        if (p->sel.count == 1 && p->sel.cursor >= 0) afe_defer_rename(a);
+        return;
+    }
     if (cui_key_pressed(ui, CUI_KEY_BACKSPACE))  { afe_up(a); return; }
     if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
         /* 「运行状态」小窗开着的时候 Esc 归它：CUI 画小窗的时候把它收起来，这里不取消选择 */

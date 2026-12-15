@@ -84,8 +84,8 @@ void afe_goto_submit(afe_app *a);
  * 文件开它所在的文件夹并选中它（同 ⌘⇧G 的行为）；常驻把窗口收着的时候，先把窗口调出来 */
 void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n);
 void afe_rename(afe_app *a);
-void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
-void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */
+void afe_trash(afe_app *a);           /* 移到废纸篓：直接执行，不弹确认框（可在访达里恢复）*/
+void afe_trash_confirm(afe_app *a);   /* 提交移到废纸篓的后台任务 */
 void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
 void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
 void afe_quicklook_delete(afe_app *a);          /* 快速预览里 ⌥⌘⌫：彻底删除正在预览的这一项，先弹确认框 */

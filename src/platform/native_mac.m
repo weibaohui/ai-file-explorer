@@ -340,7 +340,7 @@ void afe_native_show_window(void) {
 - (void)showMenu:(NSStatusBarButton *)button event:(NSEvent *)event {
     NSMenu *menu = [[NSMenu alloc] init];
     bool visible = g_window.isVisible && !g_window.isMiniaturized;
-    NSMenuItem *window = [menu addItemWithTitle:visible ? @"收起文件管理器" : @"打开文件管理器"
+    NSMenuItem *window = [menu addItemWithTitle:visible ? @"收起 FileExplorer" : @"打开 FileExplorer"
                                         action:visible ? @selector(hideWindow:) : @selector(showWindow:)
                                  keyEquivalent:@""];
     window.target = self;
@@ -462,6 +462,12 @@ static AfeQLPanel *ql_panel_if_exists(void) {
 }
 
 @end
+
+bool afe_native_reduce_motion(void) {
+    if (@available(macOS 10.12, *))
+        return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    return false;
+}
 
 bool afe_native_ql_supported(void) { return g_window != nil; }
 
