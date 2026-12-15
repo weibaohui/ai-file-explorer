@@ -85,13 +85,18 @@ bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
-# 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声
+# 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声。
+# 这是全局检查，不走 ok/bad——AFE_ONLY/AFE_CI 下最后一条场景被跳过会留下 SKIPF，
+# 走 ok/bad 的话这里会被静默吞掉，配置文件真变了也报不出来
 real_same() {
     foreign=$(sort -u "$SANDBOX/foreign.txt" 2>/dev/null | tr '\n' ' ')
-    if [ "$1" = "$real_sum0" ]; then ok "$2"
+    if [ "$1" = "$real_sum0" ]; then
+        pass=$((pass + 1)); echo "  ✓ $2"
     elif [ -n "$foreign" ]; then
         echo "  · 自测跑着的时候别处也开着 ai-file-explorer（PID ${foreign}），它也在写真的配置文件：「$2」比不出来，跳过"
-    else bad "$3（期望 ${real_sum0}，实际 ${1}）"; fi
+    else
+        fail=$((fail + 1)); echo "  ✗ $3（期望 ${real_sum0}，实际 ${1}）"
+    fi
 }
 
 # 跑一个场景并截一张图。程序把当前视图、后台任务进度、收藏夹和设置打到标准输出：第一行是
@@ -687,10 +692,10 @@ check "$(setting "$out" status_open)|$(selected "$out")" \
       "0|sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "按 Esc：只收起小窗，选中的那一项不取消"
 out=$(run selfres "$SRC" 420)                                # 同样是点开它，但等 CPU 占用量满一个整秒再打（截图 selfres.png）
 cpu=$(selfcpu "$out"); cores=$(sysctl -n hw.ncpu)
-[ "${cpu:-0}" -ge 0 ] && [ "${cpu:-0}" -le $((cores * 1000 + 100)) ] && ok "小窗里本程序自己的 CPU 占用是 $(pct "${cpu:-0}")%（点开以后量的一个整秒的平均，最多不该超过 ${cores} 个核）" || bad "小窗里的 CPU 占用是 ${cpu:-空}（百分数乘 10；-10 是还没量出来），不对"
+[ -n "$cpu" ] && [ "$cpu" -ge 0 ] && [ "$cpu" -le $((cores * 1000 + 100)) ] && ok "小窗里本程序自己的 CPU 占用是 $(pct "$cpu")%（点开以后量的一个整秒的平均，最多不该超过 ${cores} 个核）" || bad "小窗里的 CPU 占用是 ${cpu:-空}（百分数乘 10；-10 是还没量出来），不对"
 out=$(run selfbusy "$SRC" 90)                                # 小窗开着，故意每帧空转 25 毫秒：CPU 占用该跟着上去
 cpu=$(selfcpu "$out")
-[ "${cpu:-0}" -ge 200 ] && ok "每帧空转 25 毫秒的时候 CPU 占用跟着上去：$(pct "${cpu:-0}")%" || bad "故意空转的时候 CPU 占用只有 $(pct "${cpu:-0}")%，没量准"
+[ -n "$cpu" ] && [ "$cpu" -ge 200 ] && ok "每帧空转 25 毫秒的时候 CPU 占用跟着上去：$(pct "$cpu")%" || bad "故意空转的时候 CPU 占用只有 $(pct "${cpu:-0}")%，没量准"
 make_src
 
 echo "外观：设置里选浅色、深色或跟着系统，再挑一种主题色；改了马上生效，下次启动还在"
@@ -2601,8 +2606,9 @@ EOF
     out=$(airun 'airename-sel+begin+start+cancel+retrytask')
     check "$(aist "$out" state)|$(sorted "$AISRC")" "created|$AI_FILES" "取消分析后重试回到选项，不自动改名"
 
-    # 强杀/退出这类要真等线程的场景，CI 子集不选
-    if any_on airename; then
+    # 强杀/退出这类要真等线程的场景，CI 子集不选。门控用实际子场景名，
+    # 这样 AFE_ONLY 写全名或片段（如 rename-sel）时也能单跑
+    if only_on 'airename-sel+begin+start+confirm'; then
     echo "  改到一半程序被强杀：留下的操作记录同磁盘对得上"
     make_ai; ai_settings mock-ok
     rm -f "$SANDBOX/session.txt"
@@ -2622,7 +2628,9 @@ EOF
         ls -la "$SANDBOX/ai-tasks" 2>&1 | sed 's/^/      /'
         grep -v '^$' "$SANDBOX/kill.err" 2>/dev/null | tail -5 | sed 's/^/      /'
     fi
+    fi   # 强杀
 
+    if only_on 'airename-sel+begin+start+confirm+quit'; then
     echo "  改到一半退出程序：等改名的那一线程把手上的做完、操作记录跟上才走"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+quit' 1800)
@@ -2636,7 +2644,7 @@ EOF
     check "$(pgrep -f "$AISRC" | wc -l | tr -d ' ')" "0" "退出以后没有留着没走的进程"
     check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "partial" "操作记录的最后状态是「改了一部分」，不是还停在「正在改」"
     check "$(journals)" "done:$1 skipped:$((5 - $1)) " "没轮到的几项记成「跳过」，改成的记成「改好了」"
-    fi   # any_on airename
+    fi   # 退出
 
     echo "  没启用、没填密钥：不联网"
     make_ai

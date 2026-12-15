@@ -152,12 +152,14 @@ void afe_ai_dupe_begin(afe_app *a, afe_pane *p) {
     d->pane_uid = p->uid;
 
     ai->dupe = d;
-    ai->panel = true;
-    ai->err[0] = 0;
     if (!dupe_scan_start(a, d)) {
         afe_ai_dupe_release(a);
         afe_note(a, "系统这会儿起不了新的线程，查找没有发出去", CUI_TONE_WARNING);
+        return;
     }
+    /* 提交成功了才打开面板：分配失败/起不了线程时保持面板原来的状态 */
+    ai->panel = true;
+    ai->err[0] = 0;
 }
 
 /* ------------------------------------------------------------------ */
