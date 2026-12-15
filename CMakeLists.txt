@@ -136,6 +136,9 @@ if(AFE_ENABLE_AI)
     src/ai/rename/task.c
     src/ai/rename/ai_journal.c
     src/ai/rename/dupe.c
+    src/ai/rename/dupe_scan.c
+    src/ai/rename/dupe_advise.c
+    src/ai/rename/dupe_exec.c
     src/ai/core/ai_core.c
     src/ai/ui/ui_ai_menu.c
     src/ai/ui/ui_ai_panel.c

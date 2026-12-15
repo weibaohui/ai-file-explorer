@@ -1,0 +1,388 @@
+/*
+ * dupe_scan.c —— 重复文件清理的本地扫描：子树遍历 → 按大小分段 → SHA-256 → 逐字节核对
+ *
+ * 不花一个 token：替身不跟进、隐藏项不要、dev+ino 相同的硬链接算同一个文件。扫出来的
+ * 清单变成重复组以后交回任务（dupe.c），AI 建议那一棒在 dupe_advise.c，执行在 dupe_exec.c。
+ *
+ * 扫描有条目和哈希的上限，超出的明说（结果不完整），不悄悄漏报。
+ */
+#include "internal.h"
+#include <CommonCrypto/CommonDigest.h>
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+#define DUPE_SCAN_MAX_ITEMS 100000      /* 子树里最多看这么多条目，超出记 partial */
+#define DUPE_SCAN_MAX_HASH  20000       /* 最多给这么多文件算哈希，超出记 partial */
+#define DUPE_MAX_DEPTH      128         /* 一次最多探进这么深（同 props.c 的 size_walk）*/
+#define DUPE_PROGRESS_EVERY 256
+#define DUPE_HASH_BLOCK     (256u << 10)
+#define DUPE_COMPARE_BLOCK  (1u << 20)
+
+/* ------------------------------------------------------------------ */
+/* 扫描                                                                */
+/* ------------------------------------------------------------------ */
+
+typedef struct {
+    char path[1024];               /* 相对 root */
+    uint64_t size;
+    dev_t dev;  ino_t ino;
+    int64_t mtime;                 /* 秒（「保留最旧的」用它）*/
+    long mtime_ns;                 /* 纳秒：指纹要整的（成员的 fp 同盘上 stat 的比）*/
+} scan_item;
+
+typedef struct {
+    afe_app *a;
+    uint64_t seq;                  /* 回来时对一下号 */
+    char root[AFE_PATH_MAX];
+    scan_item *items;  int n, cap;
+    int walked, hashed;
+    int unverified;                /* 有几份没能核对（扫描后被换掉、读不出来）：结果不算完整，明说 */
+    bool partial, stopped, failed;
+    char error[256];
+    afe_ai_dupe *res;              /* 分组结果在这里攒（后台线程写它自己的这份），收尾并回任务 */
+} scan_ctx;
+
+static void scan_free(scan_ctx *x) {
+    if (!x) return;
+    free(x->items);
+    free(x->res);
+    free(x);
+}
+
+/* 迭代下潜（同 props.c 的 size_walk 一个套路）：开着的文件夹放在定长栈上，路径只有一份 */
+static void scan_walk(scan_ctx *x, afe_job *j) {
+    char path[AFE_PATH_MAX];
+    struct { DIR *dp; size_t len; } stack[DUPE_MAX_DEPTH];
+    int top = -1;
+    int pend = 0;
+    bool stopped = false;
+
+    size_t n = strlen(x->root);
+    memcpy(path, x->root, n + 1);
+    /* 不跟替身地打开根：它要是在扫描以前被换成了替身，opendir 会跟着走进别的文件夹 */
+    int rdfd = open(x->root, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    DIR *dp = rdfd >= 0 ? fdopendir(rdfd) : NULL;
+    if (!dp) {
+        if (rdfd >= 0) close(rdfd);
+        x->failed = true;
+        snprintf(x->error, sizeof x->error, "打不开这个文件夹（%s）", strerror(errno));
+        return;
+    }
+    stack[++top] = (typeof(stack[0])){ dp, n };
+
+    while (top >= 0) {
+        struct dirent *de = readdir(stack[top].dp);
+        if (!de) { closedir(stack[top].dp); top--; continue; }
+        if (de->d_name[0] == '.') continue;                   /* 隐藏项不要（. 和 .. 也在里头）：.git 这类文件夹整棵跳过 */
+        if (afe_job_cancelled(j)) { stopped = true; break; }
+        size_t len = stack[top].len, nl = strlen(de->d_name);
+        if (len + 1 + nl >= sizeof path) { x->partial = true; continue; }   /* 路径放不下：这一项（连它里面的）没看，结果不算完整 */
+        path[len] = '/';
+        memcpy(path + len + 1, de->d_name, nl + 1);
+        if (++x->walked > DUPE_SCAN_MAX_ITEMS) { x->partial = true; break; }
+
+        struct stat st;
+        bool is_dir = de->d_type == DT_DIR;
+        if (de->d_type == DT_UNKNOWN && lstat(path, &st) == 0) is_dir = S_ISDIR(st.st_mode);
+        if (is_dir) {                                         /* 文件夹：进去接着看 */
+            if (top + 1 >= DUPE_MAX_DEPTH) { x->partial = true; continue; }   /* 太深了：这一棵没看 */
+            DIR *sub = opendir(path);
+            if (!sub) { x->partial = true; continue; }       /* 进不去（没权限、刚被删了……）：这一棵没看 */
+            stack[++top] = (typeof(stack[0])){ sub, len + 1 + nl };
+            continue;
+        }
+        if (lstat(path, &st) != 0) continue;
+        if (S_ISLNK(st.st_mode) || !S_ISREG(st.st_mode)) continue;   /* 替身不算、不跟进；只收普通文件 */
+
+        /* 相对路径放不进条目里就跳过：截断了的名字可能正好是另一个文件 */
+        size_t rl = strlen(path + n + 1);
+        if (rl >= sizeof x->items[0].path) { x->partial = true; continue; }
+
+        if (x->n == x->cap) {
+            int nc = x->cap ? x->cap * 2 : 4096;
+            scan_item *ni = realloc(x->items, (size_t)nc * sizeof *ni);
+            if (!ni) { x->partial = true; break; }
+            x->items = ni;
+            x->cap = nc;
+        }
+        scan_item *it = &x->items[x->n++];
+        memcpy(it->path, path + n + 1, rl + 1);             /* 去掉 root 和那道斜线 */
+        it->size = (uint64_t)st.st_size;
+        it->dev = st.st_dev;
+        it->ino = st.st_ino;
+#if defined(__APPLE__)
+        it->mtime = (int64_t)st.st_mtimespec.tv_sec;
+        it->mtime_ns = st.st_mtimespec.tv_nsec;
+#else
+        it->mtime = (int64_t)st.st_mtim.tv_sec;
+        it->mtime_ns = 0;
+#endif
+        if (++pend >= DUPE_PROGRESS_EVERY) { afe_job_add(j, 0, pend); pend = 0; }
+    }
+    for (; top >= 0; top--) closedir(stack[top].dp);
+    afe_job_add(j, 0, pend);
+    x->stopped = stopped;
+}
+
+static int scan_by_size(const void *a, const void *b) {
+    const scan_item *ia = a, *ib = b;
+    if (ia->size != ib->size) return ia->size < ib->size ? -1 : 1;
+    return strcmp(ia->path, ib->path);
+}
+
+/* 工作线程里拼一个临时全路径。缓冲由调用方给：逐字节核对要同时拿两份，不能共用一块 */
+static const char *scan_full_path(const scan_ctx *x, const char *rel, char *buf, size_t cap) {
+    snprintf(buf, cap, "%s/%s", x->root, rel);
+    return buf;
+}
+
+/* 打开的这一份是不是扫描时记下的那一份。按路径核对过、再按路径打开，中间它可能被换成了别的文件
+ * （同步程序、别的进程）：所以对着打开了的描述符再核一遍指纹，核得上的才读——哈希和逐字节核对
+ * 读的必须是记在清单里的那一份，不然分组对不上指纹 */
+static bool fd_is_item(int fd, const scan_item *it) {
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) return false;
+    afe_ai_fp now;
+    afe_ai_fp_of(&st, &now);
+    return now.dev == it->dev && now.ino == it->ino && now.size == (off_t)it->size &&
+           now.mtime_s == it->mtime && now.mtime_ns == it->mtime_ns;
+}
+
+/* 流式算一个文件的 SHA-256。打不开、打开的不是记下的那一份、读不了、读到的比记下的多或少，都返回 false */
+static bool file_sha256(const char *path, unsigned char md[CC_SHA256_DIGEST_LENGTH], const volatile int *cancel,
+                        const scan_item *it) {
+    /* O_NONBLOCK：路径要是被换成了管道，开着普通方式 open 会一直等对面写过来，取消检查就到不了；
+     * 普通文件不受 O_NONBLOCK 影响。开出来的对指纹核不上就跳过（fd_is_item 里的类型检查）*/
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    if (!fd_is_item(fd, it)) { close(fd); return false; }
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    static __thread unsigned char buf[DUPE_HASH_BLOCK];
+    bool ok = true;
+    uint64_t total = 0;
+    for (;;) {
+        if (cancel && *cancel) { ok = false; break; }
+        ssize_t k = read(fd, buf, sizeof buf);
+        if (k < 0) { if (errno == EINTR) continue; ok = false; break; }
+        if (k == 0) break;
+        total += (uint64_t)k;                                /* 读的工夫里它被改长、改短了：哈希就不作数 */
+        if (total > it->size) { ok = false; break; }
+        CC_SHA256_Update(&ctx, buf, (size_t)k);
+    }
+    close(fd);
+    if (ok && total != it->size) ok = false;
+    if (ok) CC_SHA256_Final(md, &ctx);
+    return ok;
+}
+
+/* 逐字节核对两个同体积的文件（哈希撞车的最后防线）。读不了、打开的不是记下的那两份、没比完都当不同：
+ * 宁可漏报不误报 */
+static bool same_bytes(const char *a, const char *b, uint64_t size, const volatile int *cancel,
+                       const scan_item *ia, const scan_item *ib) {
+    int fa = open(a, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fb = open(b, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fa < 0 || fb < 0) { if (fa >= 0) close(fa); if (fb >= 0) close(fb); return false; }
+    if (!fd_is_item(fa, ia) || !fd_is_item(fb, ib)) { close(fa); close(fb); return false; }
+    static __thread unsigned char ba[DUPE_COMPARE_BLOCK], bb[DUPE_COMPARE_BLOCK];
+    bool same = true;
+    uint64_t off = 0;
+    while (off < size && same) {
+        if (cancel && *cancel) { same = false; break; }         /* 没比完的不算相同 */
+        ssize_t ka = pread(fa, ba, sizeof ba, (off_t)off);
+        ssize_t kb = pread(fb, bb, sizeof bb, (off_t)off);
+        if (ka <= 0 || kb <= 0 || ka != kb || memcmp(ba, bb, (size_t)ka) != 0) same = false;
+        else off += (uint64_t)ka;
+    }
+    close(fa);
+    close(fb);
+    return same;
+}
+
+static int members_cmp_path(const void *a, const void *b) {
+    return strcmp(((const afe_dupe_member *)a)->path, ((const afe_dupe_member *)b)->path);
+}
+
+/* t0 比 t1 早？精确到纳秒。一样早的不算更早（调用方按排好的顺序先到先得）*/
+static bool fp_time_less(const afe_ai_fp *t0, const afe_ai_fp *t1) {
+    return t0->mtime_s != t1->mtime_s ? t0->mtime_s < t1->mtime_s : t0->mtime_ns < t1->mtime_ns;
+}
+
+/* 同一体积段的条目，哈希完按哈希字节排，一段相同哈希的就是候选组 */
+typedef struct {
+    scan_item *it;
+    unsigned char md[CC_SHA256_DIGEST_LENGTH];
+} seg_ent;
+
+static int seg_cmp_hash(const void *a, const void *b) {
+    return memcmp(((const seg_ent *)a)->md, ((const seg_ent *)b)->md, CC_SHA256_DIGEST_LENGTH);
+}
+
+/* 把扫出来的清单变成重复组：按大小分段 → 同体积的算 SHA-256 → 按哈希归堆 →
+ * 同一堆里逐字节核对（哈希撞车的最后防线）→ 核对都过、份数 >= 2 的成一组。
+ * job：叫停的信号从这儿递进哈希和逐字节核对里（大文件是一块一块读的，读到一半叫停就别再读了）*/
+static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
+    qsort(x->items, (size_t)x->n, sizeof(scan_item), scan_by_size);
+    seg_ent *seg = malloc(sizeof(seg_ent) * (size_t)(x->n > 0 ? x->n : 1));
+    if (!seg) { x->failed = true; snprintf(x->error, sizeof x->error, "内存不够，整理不了结果"); return; }
+    char full[2 * AFE_PATH_MAX], other[2 * AFE_PATH_MAX];    /* 工作线程里的临时全路径 */
+    bool capped = false;
+    int i = 0;
+    while (i < x->n && !x->stopped) {
+        int j = i;                                        /* 同一体积的一段 [i, j) */
+        while (j < x->n && x->items[j].size == x->items[i].size) j++;
+        if (j - i < 2 || d->group_n >= AFE_DUPE_MAX_GROUPS) { i = j; continue; }
+
+        /* 哈希的预算：每试一个算一个（读一半失败的也花了读盘和计算）。算到了上限，这一段里已经算过哈希的
+         * 照样归组（它们是真比出来的），后面的段不看了 */
+        int sn = 0;
+        for (int k = i; k < j; k++) {
+            if (afe_job_cancelled(job)) break;
+            if (x->hashed >= DUPE_SCAN_MAX_HASH) { x->partial = true; capped = true; break; }
+            x->hashed++;
+            if (!file_sha256(scan_full_path(x, x->items[k].path, full, sizeof full), seg[sn].md, &job->cancel, &x->items[k])) {
+                x->unverified++;           /* 这一份没法核对（被换掉、读不出）：有没有重复它都不知道，结果不算完整 */
+                continue;                  /* 读不了、不是记下的那一份：不进候选 */
+            }
+            seg[sn].it = &x->items[k];
+            sn++;
+        }
+        if (afe_job_cancelled(job)) { x->stopped = true; break; }   /* 半截的结果不作数 */
+        qsort(seg, (size_t)sn, sizeof(seg_ent), seg_cmp_hash);
+
+        int s = 0;
+        while (s < sn && d->group_n < AFE_DUPE_MAX_GROUPS) {
+            int e = s;                                    /* 同一哈希的一段 [s, e) */
+            while (e < sn && !memcmp(seg[s].md, seg[e].md, sizeof seg[s].md)) e++;
+            if (e - s >= 2) {
+                /* 逐字节都和第一份相同才算一组；硬链接（dev+ino 相同）只收一次 */
+                afe_dupe_member members[AFE_DUPE_MAX_MEMBERS];
+                int mn = 0;
+                for (int k = s; k < e && mn < AFE_DUPE_MAX_MEMBERS; k++) {
+                    if (afe_job_cancelled(job)) break;   /* 核对到一半叫停：没比完的不算相同，这一组也不作数 */
+                    scan_item *it = seg[k].it;
+                    bool dup_link = false;
+                    for (int q = 0; q < mn && !dup_link; q++)
+                        dup_link = members[q].fp.dev == it->dev && members[q].fp.ino == it->ino;
+                    if (dup_link) continue;
+                    if (k > s && !same_bytes(scan_full_path(x, seg[s].it->path, full, sizeof full),
+                                              scan_full_path(x, it->path, other, sizeof other), it->size, &job->cancel,
+                                              seg[s].it, it))
+                        continue;                          /* 哈希撞车内容不同：不进组 */
+                    afe_dupe_member *m = &members[mn++];
+                    memset(m, 0, sizeof *m);
+                    snprintf(m->path, sizeof m->path, "%s", it->path);
+                    m->size = it->size;
+                    m->fp.dev = it->dev;
+                    m->fp.ino = it->ino;
+                    m->fp.size = (off_t)it->size;
+                    m->fp.mtime_s = it->mtime;
+                    m->fp.mtime_ns = it->mtime_ns;
+                    m->have_fp = true;
+                }
+                if (afe_job_cancelled(job)) { x->stopped = true; break; }
+                if (mn == AFE_DUPE_MAX_MEMBERS && e - s > mn) x->partial = true;
+                if (mn >= 2) {
+                    /* 默认保留最旧的一份，其余勾上（要移到废纸篓）。先按路径排好再挑：一样早的
+                     * （cp -r、解压缩出来的一批，时间戳常常完全相同）留路径排在前面 的那一份——
+                     * 这样留哪份是定的，再扫一遍还是它。在排序以前挑的话，平手时留哪份看哈希排序
+                     * 把谁排在前面，每次可能不一样。修改时间是 0（1970 年）也是正经时间，一样比 */
+                    qsort(members, (size_t)mn, sizeof(afe_dupe_member), members_cmp_path);
+                    int keep = 0;
+                    for (int k = 1; k < mn; k++)
+                        if (fp_time_less(&members[k].fp, &members[keep].fp)) keep = k;
+                    afe_dupe_group *g = &d->group[d->group_n++];
+                    for (int k = 0; k < mn; k++) {
+                        g->member[k] = members[k];
+                        g->member[k].keep = k == keep;
+                        g->member[k].selected = k != keep;
+                    }
+                    g->n = mn;
+                    g->save_bytes = members[0].size * ((uint64_t)mn - 1);
+                }
+            }
+            s = e;
+        }
+        if (d->group_n >= AFE_DUPE_MAX_GROUPS) x->partial = true;
+        if (capped) break;                                 /* 这一段归完组了，哈希的预算也到头了：后面的段不看 */
+        i = j;
+    }
+    free(seg);
+}
+
+/* 扫描结果不完整时的那句话：到上限的、没能核对的，有哪个说哪个 */
+void dupe_scan_caveat(const afe_ai_dupe *d, char *out, size_t cap) {
+    size_t o = (size_t)snprintf(out, cap, "%s", d->partial_scan ? "（扫描到上限，结果可能不完整）" : "");
+    if (d->unverified_scan && o + 1 < cap)
+        snprintf(out + o, cap - o, "%s（有的文件没能核对，结果可能不完整）", o ? " " : "");
+}
+
+static void scan_work(afe_job *j) {
+    scan_ctx *x = j->user;
+    scan_walk(x, j);
+    if (x->stopped || x->failed) return;
+    /* 分组结果攒在后台自己的快照里（任务只在界面线程上碰），收尾并回去 */
+    x->res = calloc(1, sizeof *x->res);
+    if (!x->res) { x->failed = true; snprintf(x->error, sizeof x->error, "内存不够"); return; }
+    scan_build_groups(x, x->res, j);
+}
+
+static void scan_done(afe_job *j) {
+    scan_ctx *x = j->user;
+    afe_app *a = x->a;
+    afe_ai *ai = a ? a->ai : NULL;
+    afe_ai_dupe *d = ai && ai->dupe && ai->dupe->seq == x->seq ? ai->dupe : NULL;
+    if (d) {
+        if (ai->dupe_job == j) ai->dupe_job = NULL;
+        if (x->failed) {
+            d->state = AFE_DUPE_FAILED;
+            snprintf(d->message, sizeof d->message, "%s", x->error);
+        } else if (x->stopped || afe_job_cancelled(j)) {
+            d->state = AFE_DUPE_CANCELLED;
+            snprintf(d->message, sizeof d->message, "扫描叫停了，没有结果");
+        } else {
+            /* 后台攒好的结果并回任务 */
+            d->group_n = x->res ? x->res->group_n : 0;
+            for (int i = 0; i < d->group_n; i++) d->group[i] = x->res->group[i];
+            d->partial_scan = x->partial || (x->res && x->res->partial_scan);
+            d->unverified_scan = x->unverified > 0;
+            char caveat[128];
+            dupe_scan_caveat(d, caveat, sizeof caveat);
+            if (d->group_n == 0) {
+                d->state = AFE_DUPE_DONE;
+                snprintf(d->message, sizeof d->message, "没有发现完全重复的文件%s", caveat);
+            } else {
+                /* 有结果：先问 AI 每组保留哪份（没启用、摘要装不下、起不了任务都直接进预览，本地默认照旧）*/
+                d->selected = dupe_count_selected(d);
+                if (afe_ai_ready(a) && dupe_advise_start(a, d)) {
+                    scan_free(x);
+                    return;
+                }
+                d->state = AFE_DUPE_REVIEWING;
+                snprintf(d->message, sizeof d->message, "发现了 %d 组重复%s", d->group_n, caveat);
+            }
+        }
+    }
+    scan_free(x);
+}
+
+/* 给任务起一个后台扫描（dfd 由 scan_walk 自己开）。起不了线程返回 false，调用方负责提示 */
+bool dupe_scan_start(afe_app *a, afe_ai_dupe *d) {
+    scan_ctx *x = calloc(1, sizeof *x);
+    if (!x) return false;
+    x->a = a;
+    x->seq = d->seq;
+    snprintf(x->root, sizeof x->root, "%s", d->root);
+    afe_job *j = afe_job_run(a, AFE_JOB_DUPE, scan_work, scan_done, x, "正在查找重复文件");
+    if (!j) { scan_free(x); return false; }
+    j->wake_ms = DUPE_WAKE_MS;
+    a->ai->dupe_job = j;
+    return true;
+}
