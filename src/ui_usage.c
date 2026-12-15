@@ -131,7 +131,6 @@ static int children_sorted(const afe_usage *u, uint32_t parent, int *out, int ma
     for (uint32_t c = u->tree[parent].first_child; c != UINT32_MAX && n < max; c = u->tree[c].next_sibling) {
         const afe_usage_node *ch = &u->tree[c];
         if (!ch->visible || ch->removed) continue;
-        if (!metric_value(u, ch)) continue;
         out[n++] = (int)c;
     }
     for (int i = 1; i < n; i++) {
@@ -144,6 +143,15 @@ static int children_sorted(const afe_usage *u, uint32_t parent, int *out, int ma
         out[j + 1] = keep;
     }
     return n;
+}
+
+static bool has_nonzero_child(const afe_usage *u, uint32_t parent) {
+    if (!u->tree || parent >= (uint32_t)u->tree_count) return false;
+    for (uint32_t c = u->tree[parent].first_child; c != UINT32_MAX; c = u->tree[c].next_sibling) {
+        const afe_usage_node *ch = &u->tree[c];
+        if (ch->visible && !ch->removed && metric_value(u, ch)) return true;
+    }
+    return false;
 }
 
 static void display_root_label(const afe_app *a, const char *root, char *out, size_t cap) {
@@ -203,19 +211,17 @@ static int build_crumbs(const afe_app *a, const afe_usage *u, char segs[][128],
         if (!strncmp(p, base, bl)) p += bl;
         while (*p == '/') p++;
     }
-    char running[AFE_PATH_MAX];
-    snprintf(running, sizeof running, "%s", base);
     while (*p && n < USAGE_CRUMB_MAX) {
         const char *start = p;
         while (*p && *p != '/') p++;
-        size_t len = (size_t)(p - start);
-        if (len == 0) continue;
-        if (len >= sizeof segs[n]) len = sizeof segs[n] - 1;
-        memcpy(segs[n], start, len);
-        segs[n][len] = 0;
-        if (!strcmp(running, "/")) snprintf(running, sizeof running, "/%s", segs[n]);
-        else snprintf(running, sizeof running, "%s/%s", running, segs[n]);
-        snprintf(targets[n], sizeof targets[n], "%s", running);
+        size_t raw_len = (size_t)(p - start);
+        if (raw_len == 0) continue;
+        size_t label_len = raw_len < sizeof segs[n] ? raw_len : sizeof segs[n] - 1;
+        while (label_len > 0 && ((unsigned char)start[label_len] & 0xC0) == 0x80)
+            label_len--;
+        memcpy(segs[n], start, label_len);
+        segs[n][label_len] = 0;
+        snprintf(targets[n], sizeof targets[n], "%.*s", (int)(p - cur), cur);
         ptrs[n] = segs[n];
         n++;
         while (*p == '/') p++;
@@ -446,9 +452,13 @@ static void tm_squarify(const float *v, int n, cui_rect r, cui_rect *out) {
 
 static int tm_layout_children(const afe_usage *u, uint32_t parent, cui_rect rect,
                               int *nodes, cui_rect *rects) {
+    int raw[AFE_USAGE_TREE_FANOUT];
     int order[AFE_USAGE_TREE_FANOUT];
     float areas[AFE_USAGE_TREE_FANOUT];
-    int n = children_sorted(u, parent, order, AFE_USAGE_TREE_FANOUT);
+    int raw_n = children_sorted(u, parent, raw, AFE_USAGE_TREE_FANOUT);
+    int n = 0;
+    for (int i = 0; i < raw_n; i++)
+        if (metric_value(u, &u->tree[raw[i]])) order[n++] = raw[i];
     if (n <= 0) return 0;
     double sum = 0;
     for (int i = 0; i < n; i++) sum += (double)metric_value(u, &u->tree[order[i]]);
@@ -655,8 +665,7 @@ static void paint_treemap(cui_ctx *ui, cui_rect rect, void *user) {
     if (root.w < 2 || root.h < 2) return;
     tm_draw_children(ui, u, 0, root, 1);
     if (u->hover_node >= 0) tm_draw_tooltip(ui, p->a, u, u->hover_node, rect);
-    int probe[1];
-    if (u->tree && u->tree_count > 0 && children_sorted(u, 0, probe, 1) == 0) {
+    if (u->tree && u->tree_count > 0 && !has_nonzero_child(u, 0)) {
         cui_draw_text(ui, CUI_FONT_BODY, 12,
                       (cui_vec2){ rect.x + rect.w * 0.5f - 18, rect.y + rect.h * 0.5f - 8 },
                       cui_color_of(ui, CUI_COLOR_TEXT_MUTED), "—", -1);
@@ -708,6 +717,12 @@ static void detail_line(cui_ctx *ui, const char *label, const char *value,
     }
 }
 
+static size_t path_next_utf8(const char *s, size_t n, size_t i) {
+    i++;
+    while (i < n && ((unsigned char)s[i] & 0xC0) == 0x80) i++;
+    return i;
+}
+
 static void path_tail(cui_ctx *ui, const char *path, float maxw, char *out, size_t cap) {
     snprintf(out, cap, "%s", path);
     if (cui_measure_text(ui, CUI_FONT_BODY, 10, out, -1).width <= maxw) return;
@@ -715,23 +730,21 @@ static void path_tail(cui_ctx *ui, const char *path, float maxw, char *out, size
     size_t lo = 0, hi = n;
     char candidate[AFE_PATH_MAX + 4];
     while (lo < hi) {
-        size_t mid = (lo + hi) / 2;
-        while (mid < n && ((unsigned char)path[mid] & 0xC0) == 0x80) mid++;
+        size_t mid = lo + (hi - lo) / 2;
+        while (mid > lo && ((unsigned char)path[mid] & 0xC0) == 0x80) mid--;
         snprintf(candidate, sizeof candidate, "…%s", path + mid);
         if (cui_measure_text(ui, CUI_FONT_BODY, 10, candidate, -1).width <= maxw)
             hi = mid;
         else
-            lo = mid + 1;
+            lo = path_next_utf8(path, n, mid);
     }
-    if (lo > n) lo = n;
-    while (lo < n && ((unsigned char)path[lo] & 0xC0) == 0x80) lo++;
     const char *slash = strchr(path + lo, '/');
     if (slash && slash[1]) {
         snprintf(candidate, sizeof candidate, "…%s", slash + 1);
         if (cui_measure_text(ui, CUI_FONT_BODY, 10, candidate, -1).width <= maxw)
             lo = (size_t)(slash + 1 - path);
     }
-    if (path[lo]) snprintf(out, cap, "…%s", path + lo);
+    snprintf(out, cap, "…%s", path + lo);
 }
 
 static void usage_details_column(cui_ctx *ui, afe_app *a) {
@@ -831,32 +844,35 @@ static void usage_columns_pane(cui_ctx *ui, afe_app *a) {
                             cui_separator(ui);
                             int kids[AFE_USAGE_TREE_FANOUT];
                             int nkids = children_sorted(u, (uint32_t)parent, kids, AFE_USAGE_TREE_FANOUT);
-                            if (nkids == 0)
-                                cui_text(ui, "—", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
-                            for (int i = 0; i < nkids; i++) {
-                                int node = kids[i];
-                                const afe_usage_node *n = &u->tree[node];
-                                char tail[64];
-                                afe_fmt_size(metric_value(u, n), tail, sizeof tail);
-                                if (n->is_dir) strncat(tail, "  ›", sizeof tail - strlen(tail) - 1);
-                                cui_push_id_int(ui, node);
-                                bool clicked = cui_list_item(ui, n->name, .icon = node_icon(n),
-                                                             .trailing = tail,
-                                                             .selected = node == u->sel_node);
-                                if (clicked) {
-                                    double now = cui_time(ui);
-                                    bool dbl = u->last_click_node == node &&
-                                               now - u->last_click_time <= USAGE_DOUBLE_CLICK_SEC;
-                                    u->last_click_time = now;
-                                    u->last_click_node = node;
-                                    if (dbl && n->is_dir) drill = node;
-                                    else afe_usage_col_choose(a, k, node);
+                            cui_scroll(ui, .id = "usage-col-list", .width = CUI_FILL, .height = CUI_FILL,
+                                       .pad = 0, .gap = 4, .fade_edges = true) {
+                                if (nkids == 0)
+                                    cui_text(ui, "—", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+                                for (int i = 0; i < nkids; i++) {
+                                    int node = kids[i];
+                                    const afe_usage_node *n = &u->tree[node];
+                                    char tail[64];
+                                    afe_fmt_size(metric_value(u, n), tail, sizeof tail);
+                                    if (n->is_dir) strncat(tail, "  ›", sizeof tail - strlen(tail) - 1);
+                                    cui_push_id_int(ui, node);
+                                    bool clicked = cui_list_item(ui, n->name, .icon = node_icon(n),
+                                                                 .trailing = tail,
+                                                                 .selected = node == u->sel_node);
+                                    if (clicked) {
+                                        double now = cui_time(ui);
+                                        bool dbl = u->last_click_node == node &&
+                                                   now - u->last_click_time <= USAGE_DOUBLE_CLICK_SEC;
+                                        u->last_click_time = now;
+                                        u->last_click_node = node;
+                                        if (dbl && n->is_dir) drill = node;
+                                        else afe_usage_col_choose(a, k, node);
+                                    }
+                                    if (cui_context_menu_begin(ui, "usage-column-menu")) {
+                                        usage_node_menu(ui, a, node);
+                                        cui_context_menu_end(ui);
+                                    }
+                                    cui_pop_id(ui);
                                 }
-                                if (cui_context_menu_begin(ui, "usage-column-menu")) {
-                                    usage_node_menu(ui, a, node);
-                                    cui_context_menu_end(ui);
-                                }
-                                cui_pop_id(ui);
                             }
                         }
                         cui_pop_id(ui);
@@ -1018,7 +1034,7 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
                     afe_usage_set_volume_root(a, pl->path);
             }
         }
-        if (vp.x > 900 && u->space_total > 0) {
+        if (vp.x > 900 && !busy && u->space_total > 0) {
             char used[32], total[32], cap[96];
             uint64_t freeb = AFE_MIN(u->space_free, u->space_total);
             afe_fmt_size(u->space_total - freeb, used, sizeof used);

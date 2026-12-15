@@ -116,9 +116,13 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_DOCS,
                     AFE_USAGE_CAT_SYSTEM,
                 };
+                static const char *const filter_hidden[] = {
+                    "readme.md", "readme.md", "readme.md", "movie.mp4", "readme.md",
+                };
                 for (size_t i = 0; i < sizeof filters / sizeof filters[0]; i++) {
                     afe_usage_set_filter(a, filters[i]);
-                    if (!u->tree[0].visible || !analyzer_has_visible_cat(a, filters[i]))
+                    if (!u->tree[0].visible || !analyzer_has_visible_cat(a, filters[i]) ||
+                        analyzer_has_visible_name(a, filter_hidden[i]))
                         cats = false;
                 }
                 if (cats) u->dbg_workspace_checks |= AFE_USAGE_CHECK_CATEGORIES;
@@ -126,7 +130,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
 
                 snprintf(u->search, sizeof u->search, "readme");
                 afe_usage_recompute_filter(a);
-                if (u->tree[0].visible && analyzer_has_visible_name(a, "readme.md"))
+                if (u->tree[0].visible && analyzer_has_visible_name(a, "readme.md") &&
+                    !analyzer_has_visible_name(a, "movie.mp4"))
                     u->dbg_workspace_checks |= AFE_USAGE_CHECK_SEARCH;
                 u->search[0] = 0;
                 afe_usage_recompute_filter(a);
@@ -143,7 +148,6 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     afe_usage_drill_node(a, ndev);
                 } else {
                     phase = 2;
-                    a->test.dump_after = frame + 2;
                 }
             } else if (ready && phase == 1) {
                 afe_usage *u = &a->usage;
@@ -160,7 +164,6 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                         u->dbg_workspace_checks |= AFE_USAGE_CHECK_COLUMNS;
                 }
                 phase = 2;
-                a->test.dump_after = frame + 2;
             } else if (ready && phase == 2) {
                 afe_usage *u = &a->usage;
                 if (!u->trashing) {

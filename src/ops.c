@@ -189,8 +189,8 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
         return true;
     }
 
-    struct stat st, home_st;
-    if (stat(path, &st) != 0) {
+    struct stat st, home_st, parent_st;
+    if (lstat(path, &st) != 0) {
         snprintf(err, errcap, "找不到要移到废纸篓的项目：%s", strerror(errno));
         return false;
     }
@@ -201,22 +201,29 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
         return false;
     }
 
+    char parent[AFE_PATH_MAX];
+    if (!afe_path_parent(path, parent, sizeof parent)) snprintf(parent, sizeof parent, "/");
+    if (stat(parent, &parent_st) != 0) {
+        snprintf(err, errcap, "找不到项目所在目录：%s", strerror(errno));
+        return false;
+    }
+
     char trash[AFE_PATH_MAX];
-    if (st.st_dev == home_st.st_dev) {
+    if (parent_st.st_dev == home_st.st_dev) {
         snprintf(trash, sizeof trash, "%s/.Trash", home);
     } else {
         struct statfs fs;
-        if (statfs(path, &fs) != 0) {
+        if (statfs(parent, &fs) != 0) {
             snprintf(err, errcap, "无法定位所在卷：%s", strerror(errno));
             return false;
         }
-        char parent[AFE_PATH_MAX];
-        snprintf(parent, sizeof parent, "%s/.Trashes", fs.f_mntonname);
-        if (mkdir(parent, 0700) != 0 && errno != EEXIST) {
+        char root_trash[AFE_PATH_MAX];
+        snprintf(root_trash, sizeof root_trash, "%s/.Trashes", fs.f_mntonname);
+        if (mkdir(root_trash, 0700) != 0 && errno != EEXIST) {
             snprintf(err, errcap, "无法访问卷内废纸篓：%s", strerror(errno));
             return false;
         }
-        snprintf(trash, sizeof trash, "%s/%u", parent, (unsigned)getuid());
+        snprintf(trash, sizeof trash, "%s/%u", root_trash, (unsigned)getuid());
     }
     if (mkdir(trash, 0700) != 0 && errno != EEXIST) {
         snprintf(err, errcap, "无法访问废纸篓：%s", strerror(errno));

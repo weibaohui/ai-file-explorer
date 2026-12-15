@@ -69,9 +69,11 @@ typedef struct {
 
 typedef struct {
     char *path;
+    char root[AFE_PATH_MAX];
     char name[AFE_NAME_MAX];
     uint64_t bytes, disk;
-    bool is_dir;
+    uint64_t dev, ino;
+    bool is_dir, has_identity;
 } afe_usage_pick;
 
 typedef struct {
@@ -138,6 +140,7 @@ typedef struct {
     bool tree_truncated;
     bool tree_index_missing;
     char tree_root[AFE_PATH_MAX];  /* 这棵树的根路径（节点 0）：通常就是 root，旧面板下钻时可能是子目录 */
+    char tree_index_root[AFE_PATH_MAX];  /* 这棵树对应的索引根（暂存项记下来，删除后按根标脏） */
     uint64_t tree_seq;            /* 每换一棵树加一，界面据此重置展开状态 */
     int sel_node;                 /* 选中的树节点，-1 没有 */
     int tree_cursor;              /* 树表的键盘游标（afe 节点下标），-1 没有 */
@@ -157,7 +160,9 @@ typedef struct {
     bool pick_list_open;          /* 「查看清单」对话框 */
     bool pick_confirm_open;       /* 「移到废纸篓」确认框 */
     bool trashing;                /* 正在后台移到废纸篓 */
-    bool dirty_pending;           /* 索引需要标脏，等当前 usage 任务收尾后再写 */
+    afe_job *trash_job;           /* 正在跑的移到废纸篓任务 */
+    char (*dirty_roots)[AFE_PATH_MAX];   /* 需要写 dirty 的索引根，等 usage 任务收尾后再写 */
+    int dirty_root_count;
     double last_click_time;
     int last_click_node;
     int dbg_tree_nodes;
