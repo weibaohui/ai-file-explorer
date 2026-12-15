@@ -54,6 +54,7 @@ static void delete_done(afe_job *j) {
     afe_delete_req *r = j->user;
     afe_app *a = r->a;
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
+    if (r->trash && p) p->trash_busy = false;
     bool current = p && !strcmp(p->dir.path, r->dir);
     if (current && (!r->trash || r->ok)) afe_pane_reload(a, p, &r->select);
     else afe_names_free(&r->select);
@@ -105,6 +106,7 @@ static void remove_selection(afe_app *a, bool trash) {
     afe_pane *p = afe_active(a);
     if (!trash) a->dialogs.delete = false;
     if (!afe_directory_ready(a) || !p->sel.count) return;
+    if (trash && p->trash_busy) return;
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
     r->a = a;
@@ -120,6 +122,7 @@ static void remove_selection(afe_app *a, bool trash) {
         r->paths[n++] = xstrdup(full);
     }
     r->count = n;
+    if (trash) p->trash_busy = true;
     afe_selection_capture(&r->select, p);
     char title[96];
     snprintf(title, sizeof title, trash ? "正在移到废纸篓 %d 项" : "正在删除 %d 项", n);

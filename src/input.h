@@ -32,6 +32,7 @@ typedef struct afe_drag {
     afe_name_list names;          /* 拖着的条目名 */
     bool over_sidebar;            /* 鼠标在侧栏上（可以放）*/
     bool over_tabs;               /* 鼠标在标签栏上（松手就在新标签页里打开）*/
+    int drop_tab;                 /* 预测落点压着的标签页；-1 表示不在标签栏上 */
 } afe_drag;
 
 /* 框选（marquee.c）：在文件区域的空白处按下左键、拖出一个矩形，矩形碰到的项目都被选中 */

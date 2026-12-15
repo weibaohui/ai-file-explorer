@@ -63,6 +63,7 @@ typedef struct afe_pane {
     bool photo_stopped;              /* 用户停止过这一份照片尺寸扫描；重新读目录后恢复 */
     afe_job *load_job;               /* 仅由界面线程持有，换目录或关页签时取消 */
     bool loading;                    /* 后台线程正在读这个目录 */
+    bool trash_busy;                 /* 已提交的「移到废纸篓」还没跑完：挡住重复提交 */
     char watch_path[AFE_PATH_MAX];    /* 读目录时解析，避免每帧 realpath */
     double watch_first, watch_last;
     bool watch_dirty;                /* 文件监听报过变动（watch.c），下一帧该重扫一遍 */

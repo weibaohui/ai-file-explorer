@@ -202,6 +202,15 @@ static bool afe_ui_directory_error(cui_ctx *ui, afe_app *a, int error) {
                            .description = strerror(error), .action = "重试");
 }
 
+/* 按 UTF-8 字符边界取前缀：%.*s 的精度数的是字节，别把一个汉字切成两半 */
+static size_t utf8_prefix_bytes(const char *s, size_t max) {
+    size_t n = strlen(s);
+    if (n <= max) return n;
+    n = max;
+    while (n > 0 && ((unsigned char)s[n] & 0xC0) == 0x80) n--;
+    return n;
+}
+
 void afe_ui_placeholder_resolve(afe_app *a, int action) {
     if (action & 1) afe_set_query(a, "");
     if (action & 2) afe_set_filter(a, &(afe_filter){0});
@@ -226,7 +235,8 @@ void afe_ui_directory_placeholder_content(cui_ctx *ui, afe_app *a, afe_pane *p, 
                 if (has_query) {
                     char label[64];
                     bool selected = true;
-                    snprintf(label, sizeof label, "搜索：%.28s", p->query);
+                    size_t qn = utf8_prefix_bytes(p->query, 28);
+                    snprintf(label, sizeof label, "搜索：%.*s", (int)qn, p->query);
                     if (cui_chip(ui, label, &selected, .icon = CUI_ICON_SEARCH)) *action |= 1;
                 }
                 if (has_filter) {

@@ -1447,7 +1447,7 @@ check "$(setting "$out" nmenu)" "1" "系统菜单栏建出来了"
 check "$(nitem "$out" 文件 新建标签页)" "t | 1 | 1 | 0" "文件 › 新建标签页：⌘T"
 check "$(nitem "$out" 文件 新建文件夹)" "n | 3 | 1 | 0" "新建文件夹：⇧⌘N"
 check "$(nitem "$out" 文件 打开)" "down | 1 | 0 | 0" "什么都没选：打开是灰的"
-check "$(nitem "$out" 文件 重命名（F2）)" "- | 0 | 0 | 0" "重命名也是灰的（F2、Esc 写在标题里，不当菜单的快捷键）"
+check "$(nitem "$out" 文件 重命名（Return）)" "- | 0 | 0 | 0" "重命名也是灰的（Return、F2、Esc 写在标题里，不当菜单的快捷键）"
 check "$(nitem "$out" 文件 关闭标签页)" "w | 1 | 1 | 0" "关闭标签页：⌘W"
 check "$(nitem "$out" 编辑 拷贝)" "c | 1 | 0 | 0" "没选东西：拷贝是灰的"
 check "$(nitem "$out" 编辑 粘贴)" "v | 1 | 0 | 0" "没拷贝过：粘贴是灰的"
@@ -1459,7 +1459,7 @@ check "$(nitem "$out" 帮助 快捷键)" "- | 0 | 1 | 0" "帮助里有快捷键"
 out=$(nrun nmenustate "$SRC" 150)                              # 全选、拷贝以后
 check "$(nitem "$out" 编辑 拷贝)/$(nitem "$out" 编辑 粘贴)/$(nitem "$out" 文件 移到废纸篓)" \
       "c | 1 | 1 | 0/v | 1 | 1 | 0/backspace | 1 | 1 | 0" "选了、拷贝了：这几项能点了"
-check "$(nitem "$out" 文件 重命名（F2）)" "- | 0 | 0 | 0" "选了好几项：重命名还是灰的"
+check "$(nitem "$out" 文件 重命名（Return）)" "- | 0 | 0 | 0" "选了好几项：重命名还是灰的"
 out=$(nrun nmenudialog "$SRC" 150)                             # 设置框开着
 check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
       "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "对话框开着：应用自己的菜单项都灰了（打勾的照旧显示）"
@@ -1725,6 +1725,9 @@ check "$(setting "$out" launches)" "1" "照片视图：双击图片把它打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击打开的是点的那张图"
 ready=$(setting "$out" dbg_imgready)
 [ "${ready:-0}" -gt 0 ] && ok "照片视图：点击时贴图已就绪，测的是画布收点击" || bad "照片视图：点击前贴图一直没就绪（超时没点，没测到画布路径）"
+out=$(run openphotoname "$SRC" 320)                # 照片视图里双击图片下面的文件名
+check "$(setting "$out" launches)" "1" "照片视图：双击文件名也能打开"
+check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击文件名打开的是同一张图"
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。

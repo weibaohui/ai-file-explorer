@@ -31,6 +31,7 @@ static void drag_end(afe_app *a) {
     a->drag.pending = false;
     a->drag.over_sidebar = false;
     a->drag.over_tabs = false;
+    a->drag.drop_tab = AFE_TAB_STRIP_NONE;
 }
 
 static float clamp01(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
@@ -61,6 +62,9 @@ static void drag_begin(afe_app *a) {
     int item = a->drag.start_item;
     a->drag.pending = false;
     a->drag.vx = a->drag.vy = 0;
+    a->drag.over_sidebar = false;
+    a->drag.over_tabs = false;
+    a->drag.drop_tab = AFE_TAB_STRIP_NONE;
     if (item < 0 || item >= p->dir.count) return;      /* 按下之后目录变了，对不上号 */
     if (!p->sel.flags[item]) afe_select_only(a, item);
     a->drag.has_folder = false;
@@ -191,25 +195,29 @@ void afe_drag_frame(cui_ctx *ui, afe_app *a) {
     }
     if (!a->drag.active) return;
 
-    a->drag.over_sidebar = a->drag.has_folder && in_rect(sidebar, m);
-    a->drag.over_tabs = a->drag.has_folder && afe_tab_strip_at(a, m) != AFE_TAB_STRIP_NONE;
     double now = cui_time(ui);
     float dt = (float)(now - a->drag.last_t);
     if (dt > 0.001f && dt < 0.2f) {
         a->drag.vx = (m.x - a->drag.last_x) / dt;
         a->drag.vy = (m.y - a->drag.last_y) / dt;
+    } else if (dt >= 0.2f) {
+        a->drag.vx = a->drag.vy = 0;      /* 指针已经停了：别拿旧速度继续往前推 */
     }
     a->drag.last_x = m.x;
     a->drag.last_y = m.y;
     a->drag.last_t = now;
+
+    /* 高亮和松手用同一个预测点：反馈说会放哪儿，松手就放哪儿 */
+    cui_vec2 projected = { m.x + a->drag.vx * 0.10f, m.y + a->drag.vy * 0.10f };
+    int tab = afe_tab_strip_at(a, projected);
+    a->drag.over_sidebar = a->drag.has_folder && in_rect(sidebar, projected);
+    a->drag.over_tabs = a->drag.has_folder && tab != AFE_TAB_STRIP_NONE;
+    a->drag.drop_tab = a->drag.over_tabs ? tab : AFE_TAB_STRIP_NONE;
     if (cui_mouse_down(ui, CUI_MOUSE_LEFT)) return;
 
-    /* 松手：按指针速度往前看一点，落在哪个落点上就放哪儿，否则什么也不做 */
-    cui_vec2 projected = { m.x + a->drag.vx * 0.10f, m.y + a->drag.vy * 0.10f };
-    bool over_sidebar = a->drag.has_folder && in_rect(sidebar, projected);
-    bool over_tabs = a->drag.has_folder && afe_tab_strip_at(a, projected) != AFE_TAB_STRIP_NONE;
-    if (over_sidebar || over_tabs)
-        submit_drop(a, over_sidebar, afe_tab_strip_at(a, projected), NULL, 0);
+    /* 松手：落在哪个落点上就放哪儿，否则什么也不做 */
+    if (a->drag.over_sidebar || a->drag.over_tabs)
+        submit_drop(a, a->drag.over_sidebar, a->drag.drop_tab, NULL, 0);
     drag_end(a);
 }
 
@@ -292,14 +300,17 @@ void afe_drag_overlay(cui_ctx *ui, afe_app *a) {
     d.has_folder = a->drag.has_folder;
     d.grab_x = a->drag.grab_x;
     d.grab_y = a->drag.grab_y;
-    /* 访达拖进来的时候不知道是不是文件夹，先亮起来，落放了再说 */
-    d.on_sidebar = in_rect(d.sidebar, m);
-    d.highlight = d.on_sidebar || afe_tab_strip_at(a, m) != AFE_TAB_STRIP_NONE;
-    d.highlight &= external || a->drag.has_folder;
-    d.on_tabs = d.highlight && !d.on_sidebar;
-    if (d.on_tabs) {
+    if (internal) {
+        d.on_sidebar = a->drag.over_sidebar;
+        d.on_tabs = a->drag.over_tabs;
+        if (d.on_tabs && a->drag.drop_tab >= 0) d.tab = a->tabbar.rects[a->drag.drop_tab];
+    } else {
+        /* 访达拖进来的时候不知道是不是文件夹，先亮起来，落放了再说 */
+        d.on_sidebar = in_rect(d.sidebar, m);
         int hit = afe_tab_strip_at(a, m);
-        if (hit >= 0) d.tab = a->tabbar.rects[hit];
+        d.on_tabs = hit != AFE_TAB_STRIP_NONE;
+        if (d.on_tabs) d.tab = a->tabbar.rects[hit];
     }
+    d.highlight = (d.on_sidebar || d.on_tabs) && (external || a->drag.has_folder);
     cui_canvas(ui, "dragoverlay", CUI_FILL, CUI_FILL, paint_overlay, &d, sizeof d);
 }

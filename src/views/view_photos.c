@@ -71,28 +71,32 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 
     cui_push_id_int(ui, view_row);
     float cw = image ? photo_aspect(p, view_row) * h : h * 0.8f;
-    afe_view_cell cell;
+    float full_h = h + AFE_PHOTO_CAPTION_H;
+    afe_view_cell cell = afe_view_cell_begin(ui, cw, full_h, selected, true);
     cui_canvas_result img = {0};
-    cui_column(ui, .id = "phitem", .width = CUI_PX(cw), .height = CUI_PX(h + AFE_PHOTO_CAPTION_H),
-               .gap = 2, .align = CUI_ALIGN_CENTER) {
-        cell = afe_view_cell_begin(ui, cw, h, selected, true);
-        int tw = 0, th = 0;
-        cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;
-        if (tex) {
-            afe_thumb_pic pic = { tex, tw, th, dim, 10.0f };   /* 格子就是按图的比排的：贴图铺满格子 */
-            img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
-            if (a->test.enabled && a->test.photo_img.w == 0) a->test.photo_img = img.rect;
-        } else {
-            cui_color tint = afe_entry_color(ui, e);
-            if (dim) tint = cui_alpha(tint, 0.45f);
-            cui_icon(ui, afe_entry_icon(e), 36, tint);
+    cui_rect image_rect = {0};
+    cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .gap = 0, .align = CUI_ALIGN_CENTER) {
+        cui_column(ui, .id = "photoimgarea", .width = CUI_PX(cw), .height = CUI_PX(h),
+                   .align = CUI_ALIGN_CENTER) {
+            int tw = 0, th = 0;
+            cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;
+            if (tex) {
+                afe_thumb_pic pic = { tex, tw, th, dim, 10.0f };   /* 格子就是按图的比排的：贴图铺满格子 */
+                img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
+                if (a->test.enabled && a->test.photo_img.w == 0) a->test.photo_img = img.rect;
+            } else {
+                cui_color tint = afe_entry_color(ui, e);
+                if (dim) tint = cui_alpha(tint, 0.45f);
+                cui_icon(ui, afe_entry_icon(e), 36, tint);
+            }
         }
-        afe_view_cell_end(ui, cell);
+        image_rect = cui_get_rect(ui, cui_make_id(ui, "photoimgarea"));
         cui_text(ui, name, .size = 12, .nowrap = true, .width = CUI_PX(cw),
                  .align = CUI_TEXT_CENTER, .color = dim ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_FOREGROUND);
     }
+    afe_view_cell_end(ui, cell);
 
-    if (a->test.enabled && a->test.photo.w == 0) a->test.photo = cui_get_rect(ui, cui_make_id(ui, "cell"));
+    if (a->test.enabled && a->test.photo.w == 0) a->test.photo = image_rect;
 
     /* 解出贴图的格子，整块都是 canvas（交互控件，压在格子上面）：点在照片上的那一下是它收的，
      * 格子收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
