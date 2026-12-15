@@ -37,6 +37,10 @@ enum {
     AFE_USAGE_CHECK_PICKS = 1 << 5,
     AFE_USAGE_CHECK_DRILL = 1 << 6,
     AFE_USAGE_CHECK_COLUMNS = 1 << 7,
+    AFE_USAGE_CHECK_TRASH = 1 << 8,
+    AFE_USAGE_CHECK_STALE = 1 << 9,
+    AFE_USAGE_CHECK_VOLUME_ROOT = 1 << 10,
+    AFE_USAGE_CHECK_INDEX_MISSING = 1 << 11,
 };
 
 typedef struct {
@@ -67,13 +71,14 @@ typedef struct {
     char *path;
     char name[AFE_NAME_MAX];
     uint64_t bytes, disk;
-    bool is_dir, protected_path;
+    bool is_dir;
 } afe_usage_pick;
 
 typedef struct {
     bool present;                 /* 读到过 meta 文件 */
     bool incomplete;              /* 上一次完整遍历里有读不到的地方 */
     bool stale;                   /* 超过 usage.stale_days，或者和 statvfs 对不上 */
+    bool dirty;                   /* 删除/移动后索引还没重新扫描 */
     int64_t last_complete;        /* 上一次完整遍历完成的时间（秒） */
     int64_t last_full;            /* 上一次从头全量重扫的时间（秒） */
     uint64_t bytes, disk;         /* 覆盖范围的逻辑大小、磁盘占用 */
@@ -130,6 +135,8 @@ typedef struct {
     int tree_count;
     int tree_depth;
     bool tree_incomplete;
+    bool tree_truncated;
+    bool tree_index_missing;
     char tree_root[AFE_PATH_MAX];  /* 这棵树的根路径（节点 0）：通常就是 root，旧面板下钻时可能是子目录 */
     uint64_t tree_seq;            /* 每换一棵树加一，界面据此重置展开状态 */
     int sel_node;                 /* 选中的树节点，-1 没有 */
@@ -150,6 +157,7 @@ typedef struct {
     bool pick_list_open;          /* 「查看清单」对话框 */
     bool pick_confirm_open;       /* 「移到废纸篓」确认框 */
     bool trashing;                /* 正在后台移到废纸篓 */
+    bool dirty_pending;           /* 索引需要标脏，等当前 usage 任务收尾后再写 */
     double last_click_time;
     int last_click_node;
     int dbg_tree_nodes;
@@ -185,7 +193,6 @@ void afe_usage_reanalyze(afe_app *a);                     /* 面板上的「重�
 void afe_usage_stop(afe_app *a);
 void afe_usage_drill(afe_app *a, int row);
 void afe_usage_up(afe_app *a);
-void afe_usage_select(afe_app *a, int row);
 void afe_usage_open_selected(afe_app *a);
 void afe_usage_reveal_selected(afe_app *a);
 void afe_usage_add_current(afe_app *a);                   /* 把当前页签的文件夹加成重点对象 */
@@ -198,7 +205,7 @@ bool afe_usage_path_protected(const char *path);
 void afe_usage_select_node(afe_app *a, int node);
 void afe_usage_drill_node(afe_app *a, int node);
 void afe_usage_set_root(afe_app *a, const char *path);
-void afe_usage_toggle_expand(afe_app *a, int node);
+void afe_usage_set_volume_root(afe_app *a, const char *path);
 void afe_usage_set_filter(afe_app *a, int filter);
 void afe_usage_set_view_mode(afe_app *a, int mode);
 void afe_usage_col_choose(afe_app *a, int col, int node);

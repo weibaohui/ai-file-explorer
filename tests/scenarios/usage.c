@@ -30,6 +30,9 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool panel = !strcmp(what, "usagepanel");
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
+    bool volume = !strcmp(what, "usagevolroot");
+    static int phase;
+    static bool trash_started;
     if (frame == 5) {
         a->test.dump_after = 1000000;
         afe_settings_set(a, "usage.enabled", "1");
@@ -54,8 +57,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             a->usage.dbg_protected_blocked = 0;
             afe_usage_reanalyze(a);
         }
-        if (panel) afe_usage_open(a);
-        if (analyzer) afe_usage_open(a);
+        if (panel || analyzer || volume) afe_usage_open(a);
+        if (volume) afe_usage_set_volume_root(a, paths->in);
         if (manual) {
             a->usage.dbg_scans = 0;
             afe_usage_reanalyze(a);
@@ -65,15 +68,17 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
     }
     if (!a->test.dumped) {
-        bool ready = a->usage.dbg_scans > 0 && !a->usage.job;
+        bool ready = !a->usage.job;
+        if (!volume) ready = ready && a->usage.dbg_scans > 0;
         if (panel) ready = ready && a->usage.view_state == 2 && a->usage.row_count > 0;
-        if (analyzer)
+        if (analyzer || volume)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
                     a->usage.tree_count > 0;
-        if (ready && frame > 10) a->test.dump_after = frame + 2;
+        if (ready && frame > 10 && !analyzer) a->test.dump_after = frame + 2;
+        if (ready && frame > 10 && analyzer && phase == 3)
+            a->test.dump_after = frame + 2;
         if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
         if (analyzer) {
-            static int phase;
             if (ready && phase == 0 && a->usage.dbg_treemap_tiles > 0) {
                 afe_usage *u = &a->usage;
                 char trash[AFE_PATH_MAX], video[AFE_PATH_MAX], zip[AFE_PATH_MAX];
@@ -88,7 +93,12 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 int nzip = analyzer_node_path(a, zip);
                 int ndev = analyzer_node_path(a, dev);
 
-                if (u->tree_depth >= AFE_USAGE_TREE_DEPTH)
+                char level4[AFE_PATH_MAX], level5[AFE_PATH_MAX];
+                snprintf(level4, sizeof level4, "%s/level1/level2/level3/level4", paths->in);
+                snprintf(level5, sizeof level5, "%s/level1/level2/level3/level4/level5", paths->in);
+                int nlevel4 = analyzer_node_path(a, level4);
+                int nlevel5 = analyzer_node_path(a, level5);
+                if (u->tree_depth == AFE_USAGE_TREE_DEPTH && nlevel4 >= 0 && nlevel5 < 0)
                     u->dbg_workspace_checks |= AFE_USAGE_CHECK_TREE_DEPTH;
                 if (u->dbg_treemap_tiles > 0)
                     u->dbg_workspace_checks |= AFE_USAGE_CHECK_TREEMAP;
@@ -151,7 +161,36 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 }
                 phase = 2;
                 a->test.dump_after = frame + 2;
+            } else if (ready && phase == 2) {
+                afe_usage *u = &a->usage;
+                if (!u->trashing) {
+                    if (!trash_started) {
+                        trash_started = true;
+                        afe_usage_trash_picks(a);
+                    } else {
+                        char video[AFE_PATH_MAX], zip[AFE_PATH_MAX];
+                        snprintf(video, sizeof video, "%s/video", paths->in);
+                        snprintf(zip, sizeof zip, "%s/archive/big.zip", paths->in);
+                        if (u->dbg_trash_ok == 2 && u->dbg_trash_failed == 0 &&
+                            u->pick_count == 0 && access(video, F_OK) != 0 &&
+                            access(zip, F_OK) != 0)
+                            u->dbg_workspace_checks |= AFE_USAGE_CHECK_TRASH;
+                        if (u->view_meta.stale && u->view_meta.dirty &&
+                            u->recon_stale)
+                            u->dbg_workspace_checks |= AFE_USAGE_CHECK_STALE;
+                        phase = 3;
+                        a->test.dump_after = frame + 2;
+                    }
+                }
             }
+        } else if (volume && ready && phase == 0) {
+            afe_usage *u = &a->usage;
+            if (!strcmp(u->root, paths->in))
+                u->dbg_workspace_checks |= AFE_USAGE_CHECK_VOLUME_ROOT;
+            if (u->tree_index_missing && u->tree_count == 1)
+                u->dbg_workspace_checks |= AFE_USAGE_CHECK_INDEX_MISSING;
+            phase = 1;
+            a->test.dump_after = frame + 2;
         }
     }
     return true;

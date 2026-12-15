@@ -5,7 +5,6 @@
  */
 #include "app.h"
 
-#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -804,66 +803,67 @@ static void usage_columns_pane(cui_ctx *ui, afe_app *a) {
     int drill = -1;
     cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .bg = CUI_COLOR_BACKGROUND,
             .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE, .radius = 7, .clip = true) {
-        cui_scroll(ui, .id = "usage-columns", .width = CUI_FILL, .height = CUI_FILL,
-                   .horizontal = true, .pad = 0, .fade_edges = true) {
-            cui_row(ui, .width = CUI_FIT, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH, .gap = 6) {
-                int cols = u->col_count > 0 ? u->col_count : 1;
-                for (int k = 0; k < cols; k++) {
-                    int parent = u->col_stack[k];
-                    if (parent < 0 || parent >= u->tree_count) continue;
-                    char scope[24];
-                    snprintf(scope, sizeof scope, "usage-col-%d", k);
-                    cui_push_id(ui, scope);
-                    cui_box(ui, .width = CUI_PX(USAGE_COL_W), .height = CUI_FILL, .pad = 8,
-                            .gap = 4, .bg = CUI_COLOR_SURFACE, .border = 1,
-                            .border_color = CUI_COLOR_BORDER_SUBTLE, .radius = 7, .clip = true) {
-                        const afe_usage_node *pn = &u->tree[parent];
-                        char sz[32];
-                        afe_fmt_size(metric_value(u, pn), sz, sizeof sz);
-                        cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-                            cui_icon(ui, parent == 0 ? CUI_ICON_DATABASE : CUI_ICON_FOLDER, 15,
-                                     CUI_COLOR_TEXT_SECONDARY);
-                            cui_text(ui, pn->name, .size = 12, .font = CUI_FONT_MEDIUM,
-                                     .width = CUI_FILL, .nowrap = true);
-                            cui_text(ui, sz, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY,
-                                     .tabular = true, .nowrap = true);
-                        }
-                        cui_separator(ui);
-                        int kids[AFE_USAGE_TREE_FANOUT];
-                        int nkids = children_sorted(u, (uint32_t)parent, kids, AFE_USAGE_TREE_FANOUT);
-                        if (nkids == 0) {
-                            cui_text(ui, "—", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
-                        }
-                        for (int i = 0; i < nkids; i++) {
-                            int node = kids[i];
-                            const afe_usage_node *n = &u->tree[node];
-                            char tail[64];
-                            afe_fmt_size(metric_value(u, n), tail, sizeof tail);
-                            if (n->is_dir) strncat(tail, "  ›", sizeof tail - strlen(tail) - 1);
-                            cui_push_id_int(ui, node);
-                            bool clicked = cui_list_item(ui, n->name, .icon = node_icon(n),
-                                                         .trailing = tail,
-                                                         .selected = node == u->sel_node);
-                            if (clicked) {
-                                double now = cui_time(ui);
-                                bool dbl = u->last_click_node == node &&
-                                           now - u->last_click_time <= USAGE_DOUBLE_CLICK_SEC;
-                                u->last_click_time = now;
-                                u->last_click_node = node;
-                                if (dbl && n->is_dir) drill = node;
-                                else afe_usage_col_choose(a, k, node);
+        cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH, .gap = 6) {
+            cui_scroll(ui, .id = "usage-columns", .width = CUI_FILL, .height = CUI_FILL,
+                       .horizontal = true, .pad = 0, .fade_edges = true) {
+                cui_row(ui, .width = CUI_FIT, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH, .gap = 6) {
+                    int cols = u->col_count > 0 ? u->col_count : 1;
+                    for (int k = 0; k < cols; k++) {
+                        int parent = u->col_stack[k];
+                        if (parent < 0 || parent >= u->tree_count) continue;
+                        char scope[24];
+                        snprintf(scope, sizeof scope, "usage-col-%d", k);
+                        cui_push_id(ui, scope);
+                        cui_box(ui, .width = CUI_PX(USAGE_COL_W), .height = CUI_FILL, .pad = 8,
+                                .gap = 4, .bg = CUI_COLOR_SURFACE, .border = 1,
+                                .border_color = CUI_COLOR_BORDER_SUBTLE, .radius = 7, .clip = true) {
+                            const afe_usage_node *pn = &u->tree[parent];
+                            char sz[32];
+                            afe_fmt_size(metric_value(u, pn), sz, sizeof sz);
+                            cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+                                cui_icon(ui, parent == 0 ? CUI_ICON_DATABASE : CUI_ICON_FOLDER, 15,
+                                         CUI_COLOR_TEXT_SECONDARY);
+                                cui_text(ui, pn->name, .size = 12, .font = CUI_FONT_MEDIUM,
+                                         .width = CUI_FILL, .nowrap = true);
+                                cui_text(ui, sz, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY,
+                                         .tabular = true, .nowrap = true);
                             }
-                            if (cui_context_menu_begin(ui, "usage-column-menu")) {
-                                usage_node_menu(ui, a, node);
-                                cui_context_menu_end(ui);
+                            cui_separator(ui);
+                            int kids[AFE_USAGE_TREE_FANOUT];
+                            int nkids = children_sorted(u, (uint32_t)parent, kids, AFE_USAGE_TREE_FANOUT);
+                            if (nkids == 0)
+                                cui_text(ui, "—", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+                            for (int i = 0; i < nkids; i++) {
+                                int node = kids[i];
+                                const afe_usage_node *n = &u->tree[node];
+                                char tail[64];
+                                afe_fmt_size(metric_value(u, n), tail, sizeof tail);
+                                if (n->is_dir) strncat(tail, "  ›", sizeof tail - strlen(tail) - 1);
+                                cui_push_id_int(ui, node);
+                                bool clicked = cui_list_item(ui, n->name, .icon = node_icon(n),
+                                                             .trailing = tail,
+                                                             .selected = node == u->sel_node);
+                                if (clicked) {
+                                    double now = cui_time(ui);
+                                    bool dbl = u->last_click_node == node &&
+                                               now - u->last_click_time <= USAGE_DOUBLE_CLICK_SEC;
+                                    u->last_click_time = now;
+                                    u->last_click_node = node;
+                                    if (dbl && n->is_dir) drill = node;
+                                    else afe_usage_col_choose(a, k, node);
+                                }
+                                if (cui_context_menu_begin(ui, "usage-column-menu")) {
+                                    usage_node_menu(ui, a, node);
+                                    cui_context_menu_end(ui);
+                                }
+                                cui_pop_id(ui);
                             }
-                            cui_pop_id(ui);
                         }
+                        cui_pop_id(ui);
                     }
-                    cui_pop_id(ui);
                 }
-                usage_details_column(ui, a);
             }
+            usage_details_column(ui, a);
         }
     }
     if (drill >= 0) afe_usage_drill_node(a, drill);
@@ -887,16 +887,17 @@ static void usage_visual_panel(cui_ctx *ui, afe_app *a, float height) {
 static void usage_monitor_row(cui_ctx *ui, afe_app *a, int index) {
     afe_usage *u = &a->usage;
     const afe_usage_row *r = &u->rows[index];
-    char id[32], sz[32], pct[32], cnt[32];
+    char id[32], sz[32], pct[32];
     snprintf(id, sizeof id, "usage-monitor-%d", index);
     uint64_t value = u->by_bytes ? r->bytes : r->disk;
     uint64_t total = u->by_bytes ? u->total_bytes : u->total_disk;
+    char root[AFE_PATH_MAX];
+    afe_usage_root_path(a, root, sizeof root);
     afe_fmt_size(value, sz, sizeof sz);
     fmt_pct(value, total ? total : 1, pct, sizeof pct);
-    fmt_count(r->is_dir ? 0 : 1, cnt, sizeof cnt);
     bool clicked = cui_card_begin(ui, &(cui_card_opts){
         .id = id, .width = CUI_FILL, .pad = 10, .hoverable = true,
-        .selected = index == u->sel, .muted = index == u->row_count - 1,
+        .selected = index == u->sel, .muted = !strcmp(r->path, root),
     });
     cui_row(ui, .width = CUI_FILL, .gap = 10, .align = CUI_ALIGN_CENTER) {
         cui_icon(ui, r->is_dir ? CUI_ICON_FOLDER : CUI_ICON_FILE, 22,
@@ -922,7 +923,6 @@ static void usage_monitor_row(cui_ctx *ui, afe_app *a, int index) {
         }
     }
     cui_card_end(ui);
-    (void)cnt;
     if (clicked) {
         double now = cui_time(ui);
         bool dbl = u->last_click_node == index && now - u->last_click_time <= USAGE_DOUBLE_CLICK_SEC;
@@ -972,13 +972,14 @@ static void usage_monitor_view(cui_ctx *ui, afe_app *a, float height) {
     }
 }
 
-static void usage_loading_view(cui_ctx *ui, float height, const char *label, bool error) {
+static void usage_loading_view(cui_ctx *ui, float height, const char *label, bool error, bool spinning) {
     cui_box(ui, .width = CUI_FILL, .height = CUI_PX(height), .bg = CUI_COLOR_SURFACE,
             .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE, .radius = 7,
             .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
             if (error) cui_icon(ui, CUI_ICON_CIRCLE_ALERT, 16, CUI_COLOR_DANGER);
-            else cui_spinner(ui, 16);
+            else if (spinning) cui_spinner(ui, 16);
+            else cui_icon(ui, CUI_ICON_DATABASE, 16, CUI_COLOR_TEXT_MUTED);
             cui_text(ui, label, .size = 13, .color = error ? CUI_COLOR_DANGER : CUI_COLOR_TEXT_SECONDARY);
         }
     }
@@ -991,7 +992,7 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         char label[96], menu_label[128];
         root_label(a, u, label, sizeof label);
-        snprintf(menu_label, sizeof menu_label, "%s##usage-volume", label);
+        snprintf(menu_label, sizeof menu_label, "%s###usage-volume", label);
         cui_menu(ui, menu_label, .icon = CUI_ICON_DATABASE, .variant = CUI_BUTTON_GHOST) {
             if (u->monitor_count > 0) {
                 if (cui_menu_item(ui, "重点对象", .icon = CUI_ICON_BOOKMARK,
@@ -1008,13 +1009,13 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
             display_root_label(a, def, def_label, sizeof def_label);
             if (cui_menu_item(ui, def_label, .icon = CUI_ICON_DATABASE,
                               .checked = !strcmp(u->root, def) && u->level > 0))
-                afe_usage_set_root(a, def);
+                afe_usage_set_volume_root(a, def);
             for (int i = 0; i < a->sidebar.place_count; i++) {
                 const afe_place *pl = &a->sidebar.places[i];
                 if (!pl->is_volume || !strcmp(pl->path, def)) continue;
                 if (cui_menu_item(ui, pl->label, .icon = CUI_ICON_SERVER,
                                   .checked = !strcmp(u->root, pl->path) && u->level > 0))
-                    afe_usage_set_root(a, pl->path);
+                    afe_usage_set_volume_root(a, pl->path);
             }
         }
         if (vp.x > 900 && u->space_total > 0) {
@@ -1131,6 +1132,10 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
                 cui_icon(ui, CUI_ICON_CIRCLE_ALERT, 12, CUI_COLOR_WARNING);
                 cui_text(ui, "不完整", .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
             }
+            if (u->tree_truncated) {
+                cui_icon(ui, CUI_ICON_LIST, 12, CUI_COLOR_TEXT_MUTED);
+                cui_text(ui, "部分未展开", .size = 11, .color = CUI_COLOR_TEXT_MUTED, .nowrap = true);
+            }
             if (u->view_meta.stale || u->recon_stale) {
                 cui_icon(ui, CUI_ICON_CIRCLE_ALERT, 12, CUI_COLOR_WARNING);
                 cui_text(ui, "数据已过期", .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
@@ -1195,8 +1200,7 @@ static void pick_row(cui_ctx *ui, const afe_usage_pick *p, int index, bool remov
     cui_push_id_int(ui, index);
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER,
             .pad_y = 4, .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE, .radius = 5) {
-        cui_icon(ui, p->protected_path ? CUI_ICON_LOCK : (p->is_dir ? CUI_ICON_FOLDER : CUI_ICON_FILE),
-                 15, p->protected_path ? CUI_COLOR_WARNING : CUI_COLOR_TEXT_SECONDARY);
+        cui_icon(ui, p->is_dir ? CUI_ICON_FOLDER : CUI_ICON_FILE, 15, CUI_COLOR_TEXT_SECONDARY);
         cui_column(ui, .width = CUI_FILL, .gap = 1) {
             cui_text(ui, p->name, .size = 12, .font = CUI_FONT_MEDIUM, .width = CUI_FILL, .nowrap = true);
             cui_text(ui, p->path, .size = 10, .color = CUI_COLOR_TEXT_MUTED, .width = CUI_FILL, .nowrap = true);
@@ -1292,18 +1296,20 @@ void afe_ui_usage_dialog(cui_ctx *ui, afe_app *a) {
     cui_vec2 vp = cui_viewport_size(ui);
     float work_h = AFE_MAX(220.0f, AFE_MIN(560.0f, vp.y - 330.0f));
 
-    cui_dialog(ui, "空间分析", &a->dialogs.usage, .width = USAGE_DIALOG_W, .resizable = true) {
+    cui_dialog(ui, "空间分析", &a->dialogs.usage, .width = USAGE_DIALOG_W) {
         cui_column(ui, .width = CUI_FILL, .gap = 8) {
             usage_toolbar(ui, a);
             usage_filter_bar(ui, a);
             if (busy) {
-                usage_loading_view(ui, work_h, "读取索引…", false);
+                usage_loading_view(ui, work_h, "读取索引…", false, true);
             } else if (u->view_state == 3) {
-                usage_loading_view(ui, work_h, "读取失败", true);
+                usage_loading_view(ui, work_h, "读取失败", true, false);
             } else if (u->level == 0) {
                 usage_monitor_view(ui, a, work_h);
+            } else if (u->tree_index_missing) {
+                usage_loading_view(ui, work_h, "尚无索引", false, false);
             } else if (!u->tree || u->tree_count <= 0 || u->dbg_tree_match == 0) {
-                usage_loading_view(ui, work_h, u->tree ? "无匹配项" : "尚无索引", false);
+                usage_loading_view(ui, work_h, u->tree ? "无匹配项" : "尚无索引", false, false);
             } else {
                 cui_split_begin(ui, "usage-split", &u->split_ratio, &(cui_split_opts){
                     .width = CUI_FILL, .height = CUI_PX(work_h),
