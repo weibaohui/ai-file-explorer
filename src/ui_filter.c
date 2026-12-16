@@ -137,9 +137,11 @@ static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char 
     if (testing)
         for (int i = 0; i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item); i++)
             a->test.filter_item[i] = (cui_rect){0};
+    cui_rect picked_rect = {0};
     for (int i = 0; show && i < count; i++) {
         if (cui_menu_item(ui, items[i], .checked = i == current)) pick = i;
         cui_rect item = cui_get_rect(ui, cui_make_id(ui, items[i]));
+        if (item.h > 0) picked_rect = item;
         if (item.h > 0) {
             if (first.h <= 0) first = item;
             last = item;
@@ -148,9 +150,11 @@ static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char 
             a->test.filter_item[i] = item;
     }
     if (show) cui_popover_end(ui);
-    f->cascade_box = first.h > 0 && last.h > 0
-                   ? (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12}
-                   : (cui_rect){0};
+    if (pick >= 0 && picked_rect.h > 0) f->cascade_box = picked_rect;
+    if (!(pick >= 0 && picked_rect.h > 0))
+        f->cascade_box = first.h > 0 && last.h > 0
+                       ? (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12}
+                       : (cui_rect){0};
     return pick;
 }
 

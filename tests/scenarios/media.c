@@ -209,7 +209,7 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (!strcmp(what, "folderfiltertype")) {
             selftest_click_rect(ui, a->test.filter_type, frame, 55);
             if (a->test.filter_menu)
-                selftest_click_rect(ui, a->test.filter_item[1], frame, 75);
+                selftest_click_rect(ui, a->test.filter_item[1], frame, 76);
         }
         if (!strcmp(what, "folderfilter"))
             selftest_click_rect(ui, a->test.filter_apply, frame, 110);
