@@ -147,6 +147,7 @@ ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式�
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
 usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "${3:-1}"; }   # 空间分析那几行
+rectvalid() { echo "$1" | awk '{ print (($1 > 0) && ($2 > 0) && ($3 > 0) && ($4 > 0)) ? 1 : 0 }'; }   # 选择器上一帧确实摆出来了
 one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
 # 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
 # 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
@@ -1024,7 +1025,7 @@ rm -rf "$SANDBOX/icons"
 out=$(run iconpacknone "$SRC" 180)
 check "$(setting "$out" iconpack)" "pixel|missing|0|1|0" "删除套餐目录后自动回退默认"
 out=$(run iconpackclick "$SRC" 260)
-check "$(setting "$out" settings_open)" "1" "设置 → 外观显示文件图标选择器"
+check "$(setting "$out" settings_open)|$(rectvalid "$(setting "$out" iconpackrect)")" "1|1" "设置 → 外观显示文件图标选择器"
 
 echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
 palette_mode_fixture() {
@@ -2992,6 +2993,7 @@ EOF
     check "$(aist "$out" state) $(aist "$out" n)|$(note_of "$out")" "created 200|一次最多 200 项，略过 55 项" "255 个文件：只带前 200 个，说一声"
 
     echo "  设置框里的「AI」那一栏"
+    if ! only_on iconpack; then
     make_ai
     printf 'ai.url = http://127.0.0.1:%s/v1\nai.model = mock-ok\n' "$(cat "$MOCK/port.txt")" > "$SANDBOX/settings.conf"
     out=$(airun 'aiset-on')
@@ -3000,6 +3002,7 @@ EOF
     check "$(stat -f '%Lp' "$SANDBOX/settings.conf")" "600" "设置文件只有本人读得到（里面要放密钥）"
     ai_settings mock-ok
     aishot 'aiset-ping' 420 aiset                         # 只为截图：AI 那一栏，下面还带着「测试连接」的结果
+    fi
     for u in 'http://example.com/v1;!;不是本机的 http 地址' 'ftp://x.example/v1;!;既不是 http 也不是 https' \
              'https://u:p@example.com/v1;!;带着用户名和密码' 'https://x.example/v1?x=1;!;带着问号' \
              'https://api.minimax.cn/v1;api.minimax.cn;https' 'http://localhost:1/v1;localhost:1;本机上的 http'; do

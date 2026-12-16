@@ -8,6 +8,9 @@
  * 不执行也不解释路径。扫描和尺寸、字节上限检查在后台任务里做；解码完成后在界面线程上传。
  * 只缓存当前套餐当前明暗的一套纹理；目录没了或设置指向的套餐无效时回到 CUI 内置图标。
  */
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 200809L
+#endif
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -18,9 +21,11 @@
 #include <ctype.h>
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include <strings.h>
 #include <sys/stat.h>
 
@@ -64,6 +69,47 @@ static bool valid_id(const char *id) {
     return true;
 }
 
+static bool local_path(const char *root, const char *path, char *out, size_t cap) {
+    char resolved[AFE_PATH_MAX], root_resolved[AFE_PATH_MAX];
+    if (!realpath(path, resolved) || !realpath(root, root_resolved)) return false;
+    size_t n = strlen(root_resolved);
+    if (!n || strncmp(resolved, root_resolved, n) != 0 ||
+        (resolved[n] && resolved[n] != '/'))
+        return false;
+    return snprintf(out, cap, "%s", resolved) < (int)cap;
+}
+
+static bool open_local_file(const char *root, const char *path, int *out) {
+    char resolved[AFE_PATH_MAX];
+    if (!local_path(root, path, resolved, sizeof resolved)) return false;
+    int fd = open(resolved, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return false;
+    }
+    *out = fd;
+    return true;
+}
+
+static bool read_local_file(const char *root, const char *path, uint8_t *out, size_t cap,
+                            size_t *read_n) {
+    int fd;
+    if (!open_local_file(root, path, &fd)) return false;
+    FILE *fp = fdopen(fd, "rb");
+    if (!fp) {
+        close(fd);
+        return false;
+    }
+    size_t n = fread(out, 1, cap - 1, fp);
+    bool complete = !ferror(fp);
+    fclose(fp);
+    out[n] = 0;
+    if (read_n) *read_n = n;
+    return complete;
+}
+
 static int pack_cmp(const void *left, const void *right) {
     const afe_icon_pack *a = left, *b = right;
     return strcmp(a->id, b->id);
@@ -71,12 +117,17 @@ static int pack_cmp(const void *left, const void *right) {
 
 static void load_manifest(afe_icon_pack *pack, const char *slug) {
     char file[AFE_PATH_MAX + 32], icons[AFE_PATH_MAX + 16];
-    struct stat st;
-    snprintf(pack->root, sizeof pack->root, "%s", slug);
-    snprintf(pack->id, sizeof pack->id, "%s", afe_path_last(slug));
+    char resolved_slug[AFE_PATH_MAX];
+    if (!local_path(slug, slug, resolved_slug, sizeof resolved_slug)) {
+        snprintf(pack->error, sizeof pack->error, "套餐路径无效");
+        return;
+    }
+    snprintf(pack->root, sizeof pack->root, "%s", resolved_slug);
+    snprintf(pack->id, sizeof pack->id, "%s", afe_path_last(resolved_slug));
     snprintf(pack->name, sizeof pack->name, "%s", pack->id);
-    snprintf(file, sizeof file, "%s/manifest.json", slug);
-    snprintf(icons, sizeof icons, "%s/icons", slug);
+    snprintf(icons, sizeof icons, "%s/icons", resolved_slug);
+    snprintf(file, sizeof file, "%s/manifest.json", resolved_slug);
+    struct stat st;
     if (stat(file, &st) != 0 || !S_ISREG(st.st_mode)) {
         snprintf(pack->error, sizeof pack->error, "缺少 manifest.json");
         return;
@@ -85,20 +136,22 @@ static void load_manifest(afe_icon_pack *pack, const char *slug) {
         snprintf(pack->error, sizeof pack->error, "manifest.json 太大");
         return;
     }
-    if (stat(icons, &st) != 0 || !S_ISDIR(st.st_mode)) {
+    int root_fd = open(resolved_slug, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (root_fd < 0 ||
+        fstatat(root_fd, "icons", &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) {
+        if (root_fd >= 0) close(root_fd);
         snprintf(pack->error, sizeof pack->error, "缺少 icons 目录");
         return;
     }
-    char json[8192];
-    FILE *fp = fopen(file, "rb");
-    if (!fp) {
+    close(root_fd);
+    uint8_t json[8192];
+    size_t n;
+    if (!read_local_file(resolved_slug, file, json, sizeof json, &n)) {
         snprintf(pack->error, sizeof pack->error, "打不开 manifest.json");
         return;
     }
-    size_t n = fread(json, 1, sizeof json - 1, fp);
-    fclose(fp);
     json[n] = 0;
-    yyjson_doc *doc = yyjson_read(json, n, 0);
+    yyjson_doc *doc = yyjson_read((const char *)json, n, 0);
     yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
     if (!doc || !yyjson_is_obj(root)) {
         yyjson_doc_free(doc);
@@ -141,7 +194,9 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid) {
         char sub[AFE_PATH_MAX];
         if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, de->d_name) >= sizeof sub) continue;
         struct stat st;
-        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (fstatat(dirfd(dp), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
+            !S_ISDIR(st.st_mode))
+            continue;
         afe_icon_pack *pack = &packs[(*count)++];
         memset(pack, 0, sizeof *pack);
         load_manifest(pack, sub);
@@ -185,20 +240,31 @@ static void release_pixels(icon_load *r) {
 static void load_work(afe_job *j) {
     icon_load *r = j->user;
     if (r->selection_index < 0) return;
-    size_t bytes = 0;
+    size_t decoded_bytes = 0;
     for (int kind = 0; kind < AFE_ICON_KIND_COUNT && !afe_job_cancelled(j); kind++) {
         for (int dark = 0; dark < 2 && !afe_job_cancelled(j); dark++) {
             const char *path = r->paths[kind][dark];
             if (!path[0]) continue;
             struct stat st;
-            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size > AFE_ICON_FILE_MAX ||
-                bytes + (size_t)st.st_size > AFE_ICON_BYTES_MAX)
+            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
+                char fallback[AFE_PATH_MAX];
+                const char *ext = strrchr(path, '.');
+                if (!ext) continue;
+                snprintf(fallback, sizeof fallback, "%.*s.png", (int)(ext - path), path);
+                path = fallback;
+                if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+            }
+            if (st.st_size > AFE_ICON_FILE_MAX ||
+                decoded_bytes + (size_t)st.st_size > AFE_ICON_BYTES_MAX)
                 continue;
+            int fd;
+            if (!open_local_file(r->root, path, &fd)) continue;
+            close(fd);
             afe_bitmap *out = &r->bitmaps[kind][dark];
             if (afe_decode_image(path, AFE_ICON_MAX_PIXELS, AFE_MEDIA_THUMBNAIL, out) &&
                 out->pixels && out->w > 0 && out->h > 0 &&
                 (size_t)out->w * (size_t)out->h * 4 <= AFE_ICON_FILE_MAX)
-                bytes += (size_t)out->w * out->h * 4;
+                decoded_bytes += (size_t)out->w * out->h * 4;
             else {
                 free(out->pixels);
                 *out = (afe_bitmap){0};
@@ -223,6 +289,12 @@ static void load_done(afe_job *j) {
     icon_load *r = j->user;
     afe_app *a = r->a;
     if (a->icons.load_job == j) a->icons.load_job = NULL;
+    if (afe_job_cancelled(j)) {
+        if (a->icons.loaded_gen == r->gen) a->icons.loaded_gen = 0;
+        release_pixels(r);
+        free(r);
+        return;
+    }
     if (a->icons.loaded_gen != r->gen) {
         release_pixels(r);
         free(r);
@@ -275,7 +347,7 @@ void afe_icons_tick(cui_ctx *ui, afe_app *a) {
     if (!a->icons.scan_job && a->icons.catalog_gen == 0) afe_icons_refresh(a, false);
     if (a->icons.scan_job || a->icons.load_job) return;
     int index = selected_index(a, a->icons.packs, a->icons.pack_n);
-    uint64_t gen = (a->icons.catalog_gen << 8) | (uint64_t)(index + 1);
+    uint64_t gen = a->icons.catalog_gen * 4096 + (uint64_t)(index + 4097);
     if (gen == a->icons.loaded_gen) return;
     icon_load *r = calloc(1, sizeof *r);
     if (!r) return;
@@ -285,6 +357,7 @@ void afe_icons_tick(cui_ctx *ui, afe_app *a) {
     if (index >= 0) {
         const afe_icon_pack *pack = &a->icons.packs[index];
         snprintf(a->icons.root, sizeof a->icons.root, "%s", pack->root);
+        snprintf(r->root, sizeof r->root, "%s", pack->root);
         for (int kind = 0; kind < AFE_ICON_KIND_COUNT; kind++)
             for (int dark = 0; dark < 2; dark++) {
                 char name[64];
@@ -367,23 +440,35 @@ void afe_icons_init(afe_app *a) {
 void afe_icons_release(afe_app *a) {
     afe_job_detach(&a->icons.scan_job);
     afe_job_detach(&a->icons.load_job);
-    clear_images(a);
 }
 
 int afe_icons_count(const afe_app *a) { return a->icons.valid_n; }
 
+int afe_icons_entry(const afe_app *a, int selection) {
+    if (selection < 0) return -1;
+    int seen = 0;
+    for (int i = 0; i < a->icons.pack_n; i++) {
+        if (!a->icons.packs[i].valid) continue;
+        if (seen++ == selection) return i;
+    }
+    return -1;
+}
+
 int afe_icons_active_ready(const afe_app *a) { return a->icons.active_ready ? 1 : 0; }
 
 const char *afe_icons_id(const afe_app *a, int i) {
-    return i >= 0 && i < a->icons.pack_n && a->icons.packs[i].valid ? a->icons.packs[i].id : "";
+    i = afe_icons_entry(a, i);
+    return i >= 0 ? a->icons.packs[i].id : "";
 }
 
 const char *afe_icons_name(const afe_app *a, int i) {
-    return i >= 0 && i < a->icons.pack_n && a->icons.packs[i].valid ? a->icons.packs[i].name : "";
+    i = afe_icons_entry(a, i);
+    return i >= 0 ? a->icons.packs[i].name : "";
 }
 
 const char *afe_icons_meta(const afe_app *a, int i) {
-    if (i < 0 || i >= a->icons.pack_n || !a->icons.packs[i].valid) return "";
+    i = afe_icons_entry(a, i);
+    if (i < 0) return "";
     const afe_icon_pack *p = &a->icons.packs[i];
     if (p->version[0] && p->author[0]) return "v版本 · 作者";
     if (p->version[0]) return "v版本";
@@ -391,10 +476,22 @@ const char *afe_icons_meta(const afe_app *a, int i) {
     return "";
 }
 
-int afe_icons_selected(const afe_app *a) { return selected_index(a, a->icons.packs, a->icons.pack_n); }
+int afe_icons_selected(const afe_app *a) {
+    int index = selected_index(a, a->icons.packs, a->icons.pack_n);
+    if (index < 0) return -1;
+    int selection = 0;
+    for (int i = 0; i < a->icons.pack_n; i++) {
+        if (!a->icons.packs[i].valid) continue;
+        if (i == index) return selection;
+        selection++;
+    }
+    return -1;
+}
 
 bool afe_icons_set(afe_app *a, int i) {
-    const char *id = i == 0 ? "" : afe_icons_id(a, i - 1);
+    int index = i == 0 ? -1 : afe_icons_entry(a, i - 1);
+    if (i != 0 && index < 0) return false;
+    const char *id = index < 0 ? "" : a->icons.packs[index].id;
     if (i > 0 && !*id) return false;
     if (!afe_settings_set_persistent(a, "icon_pack", id)) {
         afe_note(a, "未能保存文件图标套餐", CUI_TONE_WARNING);

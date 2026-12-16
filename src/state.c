@@ -60,7 +60,6 @@ void afe_app_free(afe_app *a) {
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
     afe_props_release(a);            /* 属性面板的后台任务 */
-    afe_icons_release(a);            /* 文件图标套餐的后台任务和纹理 */
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
     afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */

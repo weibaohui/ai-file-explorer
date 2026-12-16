@@ -90,6 +90,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET iconpack=%s|%s|%d|%d|%d\n", a->icons.active_id[0] ? a->icons.active_id : "-",
                a->icons.active_missing ? "missing" : a->icons.active_default ? "default" : "pack",
                afe_icons_count(a), afe_icons_active_ready(a), loaded);
+        print_rect("iconpackrect", a->test.icon_pack);
         if (p->dir.view_count > 0) {
             const afe_entry *entry = &p->dir.items[p->dir.view[0]];
             printf("SET iconentry=%d|%d\n", afe_entry_pack_texture(a, entry) ? 1 : 0, entry->kind);

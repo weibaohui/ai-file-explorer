@@ -59,6 +59,8 @@ void afe_icons_release(afe_app *a);
 void afe_icons_refresh(afe_app *a, bool manual);
 bool afe_icons_dir_path(char *out, size_t cap);
 int afe_icons_count(const afe_app *a);
+/* UI 序号只数有效套餐；返回值是内部目录里的下标，无效时是 -1。 */
+int afe_icons_entry(const afe_app *a, int selection);
 const char *afe_icons_id(const afe_app *a, int i);
 const char *afe_icons_name(const afe_app *a, int i);
 const char *afe_icons_meta(const afe_app *a, int i);
