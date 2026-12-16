@@ -79,7 +79,8 @@ bool afe_session_restore(afe_app *a) {
     afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
     FILE *fp = fopen(file, "r");
     if (!fp) return false;
-    char line[AFE_PATH_MAX + 16];
+    /* v2 路径里的反斜杠/换行转义后最多变成两倍长：读取行缓冲按两倍留 */
+    char line[AFE_PATH_MAX * 2 + 16];
     int active = 0;
     bool escaped = false;                                   /* v2：路径里的换行是转义过的 */
     while (a->browser.count < AFE_MAX_TABS && fgets(line, sizeof line, fp)) {

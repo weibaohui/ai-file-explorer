@@ -225,14 +225,25 @@ static void reap_later(pid_t pid, int fd) {
     dispatch_resume(pipe_source);
 }
 
+/* 把 l->args 拷进 argv 并补 NULL 结尾；最多 max - 1 个，绝不超过参数表本身能放下的个数。
+ * launch_work 和自测记录共用这一份，自测才能回归参数表容量和 NULL 结尾 */
+static int launch_args_into(const afe_launch *l, char **argv, int max) {
+    int n = 0;
+    while (n < max - 1 && n < (int)(sizeof l->args / sizeof *l->args) - 1 && l->args[n]) {
+        argv[n] = l->args[n];
+        n++;
+    }
+    argv[n] = NULL;
+    return n;
+}
+
 static void launch_work(afe_job *j) {
     afe_launch *l = j->user;
     char buf[16384];
     char *argv[64];
     int argc;
     if (l->args[0]) {
-        for (argc = 0; argc < (int)(sizeof l->args / sizeof *l->args) - 1 && l->args[argc]; argc++)
-            argv[argc] = l->args[argc];
+        argc = launch_args_into(l, argv, 64);
     } else {
         char parent[AFE_PATH_MAX];
         const char *path = l->path;
@@ -326,7 +337,7 @@ static void first_line(char *out, size_t cap, const char *s) {
 }
 
 static void launch_free(afe_launch *l) {
-    for (int i = 0; i < (int)(sizeof l->args / sizeof *l->args) && l->args[i]; i++) free(l->args[i]);
+    for (int i = 0; i < (int)(sizeof l->args / sizeof *l->args); i++) free(l->args[i]);
     free(l);
 }
 
@@ -411,20 +422,22 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
     /* 自测只记下参数，不真的去启动（开访达、开应用都会在用户屏幕上弹出窗口）。启动和等待那一套
      * 同 afe_launch_command，那边有专门的自测 */
     if (a->test.enabled) {
+        /* 走 launch_work 同一个拷贝/NULL 结尾函数，再走 launch_free 释放：参数表容量回归在这里能测到 */
+        char *parsed[64];
+        int n_arg = launch_args_into(l, parsed, 64);
         char text[sizeof a->test.args[0]];
         size_t used = 0;
         text[0] = 0;
-        for (int i = 0; i < argc; i++) {             /* 参数之间用 | 隔开；放不下的就不要了 */
-            int n = snprintf(text + used, sizeof text - used, "%s%s", i ? "|" : "", l->args[i]);
+        for (int i = 0; i < n_arg; i++) {            /* 参数之间用 | 隔开；放不下的就不要了 */
+            int n = snprintf(text + used, sizeof text - used, "%s%s", i ? "|" : "", parsed[i]);
             if (n < 0 || (size_t)n >= sizeof text - used) break;
             used += (size_t)n;
         }
-        a->test.argv = argc;
+        a->test.argv = n_arg;
         a->test.launches++;
         if (a->test.launches == 1) memcpy(a->test.args[0], text, sizeof text);
         memcpy(a->test.args[1], text, sizeof text);
-        for (int i = 0; i < argc; i++) free(l->args[i]);
-        free(l);
+        launch_free(l);
         return;
     }
     launch_submit(a, l);

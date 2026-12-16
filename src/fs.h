@@ -64,6 +64,7 @@ typedef struct afe_dir {
     int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
     int *view_tmp;                                    /* 归并排序用的暂存区 */
     int *row_of;                                      /* 条目下标 -> 视图行（不在视图里是 -1），view 的反查 */
+    unsigned view_revision;                           /* 视图每重建成功一次加一：框选等增量状态据此判断视图换过 */
     int n_dirs, n_files;
     int err;                                          /* 读取失败时的 errno */
     bool loaded;

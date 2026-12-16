@@ -437,6 +437,7 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
         for (int i = 0; i < d->count; i++) d->row_of[i] = -1;
         for (int i = 0; i < n; i++) if (d->view[i] >= 0 && d->view[i] < d->count) d->row_of[d->view[i]] = i;
     }
+    d->view_revision++;
     return true;
 }
 

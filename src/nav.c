@@ -147,7 +147,11 @@ void afe_path_normalize(const char *in, char *out, size_t cap) {
                 int next_cap = seg_cap * 2;
                 char **grown = segs == inline_segs ? malloc((size_t)next_cap * sizeof *grown)
                                                    : realloc(segs, (size_t)next_cap * sizeof *grown);
-                if (!grown) break;
+                if (!grown) {
+                    if (segs != inline_segs) free(segs);
+                    fprintf(stderr, "afe: out of memory\n");
+                    abort();
+                }
                 if (segs == inline_segs) memcpy(grown, inline_segs, (size_t)n * sizeof *grown);
                 segs = grown;
                 seg_cap = next_cap;

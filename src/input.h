@@ -54,6 +54,7 @@ typedef struct {
     float probe;        /* 上一次让它滚到哪：下一帧看它到没到，就知道是哪一种 */
     bool sel_applied;   /* 框选已经开始改选择：上一帧碰到的可见范围记在下面 */
     int sel_first, sel_last;
+    unsigned sel_view_rev;   /* 上一帧的视图版本：排序/筛选/搜索换了视图就从 base 全量重建 */
 } afe_marquee;
 
 enum {

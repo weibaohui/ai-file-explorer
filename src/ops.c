@@ -144,7 +144,8 @@ bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap
     memcpy(head, base, stem);
     head[stem] = 0;
 
-    snprintf(out, cap, "%s", base);
+    int w0 = snprintf(out, cap, "%s", base);
+    if (w0 < 0 || (size_t)w0 >= cap) { if (cap) out[0] = 0; return false; }
     if (!afe_path_join_checked(path, sizeof path, dir, out)) return false;
     if (!afe_op_exists(path)) return true;
 

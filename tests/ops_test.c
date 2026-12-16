@@ -87,6 +87,9 @@ int main(void) {
     huge[sizeof huge - 1] = 0;
     CHECK(!afe_op_unique_name(huge, "a", unique, sizeof unique));
     CHECK(!strcmp(unique, "a"));
+    char tiny[4];
+    CHECK(!afe_op_unique_name(".", "abcdef", tiny, sizeof tiny));
+    CHECK(tiny[0] == 0);
     char joined[8];
     CHECK(!afe_path_join_checked(joined, sizeof joined, "/tmp/abc", "def"));
     CHECK(afe_path_join_checked(joined, sizeof joined, "/tmp", "ab") && !strcmp(joined, "/tmp/ab"));

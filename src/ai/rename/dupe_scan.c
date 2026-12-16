@@ -197,31 +197,33 @@ static ssize_t pread_full(int fd, unsigned char *buf, size_t len, uint64_t off) 
     return (ssize_t)got;
 }
 
-/* 逐字节核对两个同体积的文件（哈希撞车的最后防线）。读不了、打开的不是记下的那两份、没比完都当不同：
- * 宁可漏报不误报 */
-static bool same_bytes(const char *a, const char *b, uint64_t size, afe_job *job,
-                       const scan_item *ia, const scan_item *ib) {
+/* 逐字节核对两个同体积的文件（哈希撞车的最后防线）：1 相同，0 内容不同，-1 没法核对
+ * （打不开、不是记下的那两份、读不了、内存不够）。没法核对的不进组，但要记进 unverified */
+static int same_bytes(const char *a, const char *b, uint64_t size, afe_job *job,
+                      const scan_item *ia, const scan_item *ib) {
     int fa = open(a, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     int fb = open(b, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
-    if (fa < 0 || fb < 0) { if (fa >= 0) close(fa); if (fb >= 0) close(fb); return false; }
-    if (!fd_is_item(fa, ia) || !fd_is_item(fb, ib)) { close(fa); close(fb); return false; }
+    if (fa < 0 || fb < 0) { if (fa >= 0) close(fa); if (fb >= 0) close(fb); return -1; }
+    if (!fd_is_item(fa, ia) || !fd_is_item(fb, ib)) { close(fa); close(fb); return -1; }
     unsigned char *ba = malloc(DUPE_COMPARE_BLOCK), *bb = malloc(DUPE_COMPARE_BLOCK);
-    if (!ba || !bb) { free(ba); free(bb); close(fa); close(fb); return false; }
-    bool same = true;
+    if (!ba || !bb) { free(ba); free(bb); close(fa); close(fb); return -1; }
+    int result = 1;
     uint64_t off = 0;
-    while (off < size && same) {
-        if (job && !afe_job_pause_point(job)) { same = false; break; }   /* 叫停或没比完的不算相同 */
+    while (off < size) {
+        if (job && !afe_job_pause_point(job)) { result = -1; break; }   /* 叫停或没比完的没法核对 */
         size_t want = size - off < DUPE_COMPARE_BLOCK ? (size_t)(size - off) : DUPE_COMPARE_BLOCK;
         ssize_t ka = pread_full(fa, ba, want, off);
         ssize_t kb = pread_full(fb, bb, want, off);
-        if (ka != (ssize_t)want || kb != (ssize_t)want || memcmp(ba, bb, want) != 0) same = false;
-        else off += want;
+        if (ka < 0 || kb < 0) { result = -1; break; }
+        if (ka != (ssize_t)want || kb != (ssize_t)want) { result = 0; break; }   /* 读不满：长度对不上/文件变了 */
+        if (memcmp(ba, bb, want) != 0) { result = 0; break; }
+        off += want;
     }
     free(ba);
     free(bb);
     close(fa);
     close(fb);
-    return same;
+    return result;
 }
 
 static int members_cmp_path(const void *a, const void *b) {
@@ -290,10 +292,13 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
                     for (int q = 0; q < mn && !dup_link; q++)
                         dup_link = members[q].fp.dev == it->dev && members[q].fp.ino == it->ino;
                     if (dup_link) continue;
-                    if (k > s && !same_bytes(scan_full_path(x, seg[s].it->path, full, sizeof full),
-                                              scan_full_path(x, it->path, other, sizeof other), it->size, job,
-                                              seg[s].it, it))
-                        continue;                          /* 哈希撞车内容不同：不进组 */
+                    if (k > s) {
+                        int cmp = same_bytes(scan_full_path(x, seg[s].it->path, full, sizeof full),
+                                             scan_full_path(x, it->path, other, sizeof other), it->size, job,
+                                             seg[s].it, it);
+                        if (cmp < 0) { x->unverified++; continue; }   /* 没法核对：记一笔，说结果不完整 */
+                        if (cmp == 0) continue;                        /* 哈希撞车内容不同：不进组 */
+                    }
                     afe_dupe_member *m = &members[mn++];
                     memset(m, 0, sizeof *m);
                     snprintf(m->path, sizeof m->path, "%s", it->path);
