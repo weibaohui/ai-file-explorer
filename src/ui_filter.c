@@ -134,7 +134,7 @@ static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char 
     if (f->cascade != c->which && cui_popover_is_open(ui, c->popover)) cui_popover_close(ui, c->popover);
     bool show = cui_popover_is_open(ui, c->popover) &&
                 cui_popover_begin(ui, c->popover, &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 });
-    if (testing)
+    if (show && testing)
         for (int i = 0; i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item); i++)
             a->test.filter_item[i] = (cui_rect){0};
     cui_rect picked_rect = {0};
@@ -150,11 +150,13 @@ static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char 
             a->test.filter_item[i] = item;
     }
     if (show) cui_popover_end(ui);
-    if (pick >= 0 && picked_rect.h > 0) f->cascade_box = picked_rect;
-    if (!(pick >= 0 && picked_rect.h > 0))
-        f->cascade_box = first.h > 0 && last.h > 0
-                       ? (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12}
-                       : (cui_rect){0};
+    if (f->cascade == c->which) {
+        if (pick >= 0 && picked_rect.h > 0) f->cascade_box = picked_rect;
+        else
+            f->cascade_box = first.h > 0 && last.h > 0
+                           ? (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12}
+                           : (cui_rect){0};
+    }
     return pick;
 }
 
