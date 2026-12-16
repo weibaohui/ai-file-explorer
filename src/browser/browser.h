@@ -70,6 +70,7 @@ void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last,
                         bool reset, int prev_first, int prev_last, afe_view_hit_fn hit, void *user);
 void afe_restore_selection(afe_app *a, afe_pane *p, const uint8_t *flags, int cursor, int anchor);
 void afe_move_cursor(afe_app *a, int delta_rows, bool extend);
+void afe_move_cursor_spatial(afe_app *a, int dx, int dy, bool extend);
 void afe_cursor_to(afe_app *a, int item, bool extend);
 
 void afe_set_view(afe_app *a, afe_view_mode v);

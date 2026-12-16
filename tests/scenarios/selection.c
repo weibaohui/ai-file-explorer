@@ -126,6 +126,89 @@ bool selftest_selection(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
             if (frame == 5) a->test.dump_after = 260;
             if (frame == 200 || frame == 201) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 200, 0);
         }
+    } else if (!strncmp(what, "gridkeys", 8)) {
+        /* 图标/缩略图视图的方向键按行列移动。默认 1280 宽的文件区正好 7 列：
+         *   选第 1 项 → ↓ 落到第 8 项（下一行同列，+7）→ ↑ 回到第 1 项 → → 右移一格（+1）
+         *   → 第一行最后一格按 → 不动 → 选第 1 项按 Shift+↓：连选到第 8 项 */
+        static int phase = 0;
+        bool thumb = !strcmp(what, "gridkeysthumb");
+        afe_pane *p = afe_active(a);
+        if (frame == 5) {
+            phase = 0;
+            a->test.dump_after = 1000;
+            afe_set_view(a, thumb ? AFE_VIEW_THUMB : AFE_VIEW_GRID);
+        }
+        if (!in_src || frame < 8 || p->loading || p->dir.view_count < 16 || a->filearea.w <= 0) return true;
+        switch (phase) {
+        case 0:
+            a->test.gridkeys[0] = p->grid_cols;
+            afe_select_only(a, p->dir.view[0]);
+            phase = 1;
+            break;
+        case 1:
+            cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+            phase = 2;
+            break;
+        case 2:
+            cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+            phase = 3;
+            break;
+        case 3:
+            a->test.gridkeys[1] = afe_view_row_of_item(&p->dir, p->sel.cursor);
+            cui_input_key(ui, CUI_KEY_UP, true, 0);
+            phase = 4;
+            break;
+        case 4:
+            cui_input_key(ui, CUI_KEY_UP, false, 0);
+            phase = 5;
+            break;
+        case 5:
+            a->test.gridkeys[2] = afe_view_row_of_item(&p->dir, p->sel.cursor);
+            cui_input_key(ui, CUI_KEY_RIGHT, true, 0);
+            phase = 6;
+            break;
+        case 6:
+            cui_input_key(ui, CUI_KEY_RIGHT, false, 0);
+            phase = 7;
+            break;
+        case 7:
+            a->test.gridkeys[3] = afe_view_row_of_item(&p->dir, p->sel.cursor);
+            afe_select_only(a, p->dir.view[6]);              /* 7 列时第一行最后一格 */
+            phase = 8;
+            break;
+        case 8:
+            cui_input_key(ui, CUI_KEY_RIGHT, true, 0);
+            phase = 9;
+            break;
+        case 9:
+            cui_input_key(ui, CUI_KEY_RIGHT, false, 0);
+            phase = 10;
+            break;
+        case 10:
+            a->test.gridkeys[4] = afe_view_row_of_item(&p->dir, p->sel.cursor);
+            afe_select_only(a, p->dir.view[0]);
+            phase = 11;
+            break;
+        case 11:
+            cui_input_key(ui, CUI_KEY_DOWN, true, CUI_MOD_SHIFT);
+            phase = 12;
+            break;
+        case 12:
+            cui_input_key(ui, CUI_KEY_DOWN, false, CUI_MOD_SHIFT);
+            phase = 13;
+            break;
+        case 13:
+            cui_input_key(ui, CUI_KEY_NONE, false, 0);       /* 松开 Shift */
+            phase = 14;
+            break;
+        case 14:
+            a->test.gridkeys[5] = p->sel.count;
+            a->test.gridkeys[6] = afe_view_row_of_item(&p->dir, p->sel.cursor);
+            a->test.dump_after = (int)frame;
+            phase = 15;
+            break;
+        default: break;
+        }
     } else return false;
     return true;
 }
