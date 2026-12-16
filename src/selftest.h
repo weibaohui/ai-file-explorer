@@ -53,7 +53,11 @@ typedef struct {
     int sysopen_calls;           /* 系统发来路径开标签（afe_open_paths_from_system）被调了几次 */
     char sysopen_last[1024];
     int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
-    cui_rect filter_type, filter_apply, sidebar_toggle;
+    cui_rect filter_type;             /* 筛选面板「类型」入口上一帧的矩形 */
+    cui_rect filter_item[8];          /* 类型级联菜单里头几项上一帧的矩形 */
+    bool filter_menu;                 /* 类型级联菜单这次运行里展开过 */
+    int filter_picked;                /* 最近一次从级联菜单里选中的枚举值 */
+    cui_rect filter_apply, sidebar_toggle;
     cui_rect view_mode[AFE_VIEW_COUNT], view_size, view_slider;
     int title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
     cui_rect ctx[5];              /* 自测用：右键菜单里「打开」「在访达中显示」「重命名」「彻底删除…」「属性」上一帧的矩形 */

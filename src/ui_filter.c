@@ -72,10 +72,146 @@ static void open_filter(afe_app *a, const afe_pane *p) {
     }
 }
 
+static bool in_rect(cui_rect r, cui_vec2 m) {
+    return r.w > 0 && r.h > 0 && m.x >= r.x && m.x < r.x + r.w && m.y >= r.y && m.y < r.y + r.h;
+}
+
+/* Hovering another entry closes the submenu only after two consecutive frames,
+ * so diagonal mouse paths into the submenu are not lost to a transient miss. */
+typedef struct {
+    afe_filter_state *state;
+    int which;
+    const char *popover;
+    const char *label;
+} filter_cascade;
+
+static bool cascade_entry(cui_ctx *ui, afe_app *a, filter_cascade *c, bool active) {
+    afe_filter_state *f = c->state;
+    static bool button_down[AFE_FILTER_CASCADE_DATE + 1];
+    uint64_t frame = cui_frame_count(ui);
+    if (frame > f->cascade_last_frame + 1) {
+        f->cascade = AFE_FILTER_CASCADE_NONE;
+        f->cascade_dismiss = false;
+        f->cascade_box = (cui_rect){0};
+    }
+    f->cascade_last_frame = frame;
+
+    cui_vec2 mouse = cui_mouse_pos(ui);
+    cui_rect row = cui_get_rect(ui, cui_make_id(ui, c->label));
+    bool on_row = in_rect(row, mouse);
+    bool on = on_row || (f->cascade == c->which && in_rect(f->cascade_box, mouse));
+    if (!on) f->cascade_dismiss = false;
+    if (on && !f->cascade_dismiss) {
+        f->cascade = c->which;
+        f->cascade_wait = 0;
+    } else if (f->cascade == c->which) {
+        f->cascade_wait++;
+    }
+    if (f->cascade_wait >= 2) f->cascade = AFE_FILTER_CASCADE_NONE;
+    if (f->cascade == c->which && cui_key_pressed(ui, CUI_KEY_ESCAPE)) {
+        f->cascade = AFE_FILTER_CASCADE_NONE;
+        f->cascade_dismiss = true;
+    }
+
+    if (a->test.enabled && c->which == AFE_FILTER_CASCADE_TYPE) a->test.filter_type = row;
+    bool down = cui_mouse_down(ui, CUI_MOUSE_LEFT);
+    bool swallow = !down && button_down[c->which] && on_row;
+    button_down[c->which] = down;
+    if (swallow) cui_push_id_int(ui, 1);
+    cui_canvas(ui, c->label, CUI_PX(0), CUI_PX(0), NULL, NULL, 0);
+    (void)cui_menu_item(ui, c->label, .shortcut = "›", .checked = active);
+    if (swallow) cui_pop_id(ui);
+    return false;
+}
+
+static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char *const *items, int count, int current) {
+    int pick = -1;
+    afe_filter_state *f = c->state;
+    bool testing = a->test.enabled;
+    if (testing && f->cascade == AFE_FILTER_CASCADE_TYPE) a->test.filter_menu = true;
+    if (f->cascade == c->which && !cui_popover_is_open(ui, c->popover)) cui_popover_open(ui, c->popover);
+    if (f->cascade != c->which && cui_popover_is_open(ui, c->popover)) cui_popover_close(ui, c->popover);
+    bool show = cui_popover_is_open(ui, c->popover) &&
+                cui_popover_begin(ui, c->popover, &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 });
+    if (show && testing)
+        for (int i = 0; i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item); i++)
+            a->test.filter_item[i] = (cui_rect){0};
+    for (int i = 0; show && i < count; i++) {
+        if (cui_menu_item(ui, items[i], .checked = i == current)) pick = i;
+        if (testing && i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item))
+            a->test.filter_item[i] = cui_get_rect(ui, cui_make_id(ui, items[i]));
+    }
+    if (show) cui_popover_end(ui);
+    if (testing && f->cascade == c->which) {
+        cui_rect first = {0}, last = {0};
+        for (int i = 0; i < count && i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item); i++) {
+            if (a->test.filter_item[i].h <= 0) continue;
+            if (first.h <= 0) first = a->test.filter_item[i];
+            last = a->test.filter_item[i];
+        }
+        if (first.h > 0 && last.h > 0)
+            f->cascade_box = (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12};
+        else
+            f->cascade_box = (cui_rect){0};
+    }
+    return pick;
+}
+
+static int run_filter_cascade(cui_ctx *ui, afe_app *a, filter_cascade *c, const char *const *items, int count, int current,
+                          bool active) {
+    cascade_entry(ui, a, c, active);
+    return cascade_items(ui, a, c, items, count, current);
+}
+
+static void filter_rows(cui_ctx *ui, afe_app *a, afe_filter *draft, int *picked_type, int *picked_size,
+                        int *picked_date) {
+    static const char *const types[] = {"不限", "文件夹", "文件", "文档", "图片", "音频", "视频",
+                                        "压缩包", "安装包", "自定义扩展名"};
+    static const char *const sizes[] = {"不限", "小于 1 MB", "1–10 MB", "10–100 MB", "100 MB–1 GB",
+                                        "1 GB 及以上", "自定义范围"};
+    static const char *const dates[] = {"不限", "今天", "昨天", "近 7 天", "近 30 天", "近 365 天", "自定义日期"};
+    filter_cascade type_menu = {&a->filter, AFE_FILTER_CASCADE_TYPE, "filter-type-menu", "类型"};
+    filter_cascade size_menu = {&a->filter, AFE_FILTER_CASCADE_SIZE, "filter-size-menu", "大小"};
+    filter_cascade date_menu = {&a->filter, AFE_FILTER_CASCADE_DATE, "filter-date-menu", "修改日期"};
+    int type = (int)draft->type;
+    if (type < 0 || type > AFE_TYPE_EXTENSION) type = AFE_TYPE_ANY;
+    type = run_filter_cascade(ui, a, &type_menu, types, AFE_TYPE_EXTENSION + 1, type, type != AFE_TYPE_ANY);
+    if (type >= 0) *picked_type = type;
+    draft->type = type >= 0 ? (afe_filter_type)type : draft->type;
+    if (draft->type == AFE_TYPE_EXTENSION)
+        cui_input(ui, "filter-ext", draft->extension, sizeof draft->extension, .placeholder = "扩展名，例如 jpg",
+                  .width = CUI_FILL, .clearable = true);
+
+    int size = (int)draft->size;
+    if (size < 0 || size > AFE_SIZE_CUSTOM) size = AFE_SIZE_ANY;
+    size = run_filter_cascade(ui, a, &size_menu, sizes, AFE_SIZE_CUSTOM + 1, size, size != AFE_SIZE_ANY);
+    if (size >= 0) *picked_size = size;
+    draft->size = size >= 0 ? (afe_filter_size)size : draft->size;
+    if (draft->size == AFE_SIZE_CUSTOM)
+        cui_row(ui, .width = CUI_FILL, .gap = 8) {
+            cui_input(ui, "filter-min", a->filter.min, sizeof a->filter.min,
+                      .placeholder = "最小", .suffix = "MB", .width = CUI_FILL);
+            cui_input(ui, "filter-max", a->filter.max, sizeof a->filter.max,
+                      .placeholder = "最大", .suffix = "MB", .width = CUI_FILL);
+        }
+
+    int date = (int)draft->date;
+    if (date < 0 || date > AFE_DATE_CUSTOM) date = AFE_DATE_ANY;
+    date = run_filter_cascade(ui, a, &date_menu, dates, AFE_DATE_CUSTOM + 1, date, date != AFE_DATE_ANY);
+    if (date >= 0) *picked_date = date;
+    draft->date = date >= 0 ? (afe_filter_date)date : draft->date;
+    if (draft->date == AFE_DATE_CUSTOM)
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
+            filter_date_picker(ui, "filter-start", &draft->start, "开始日期");
+            if (draft->start.year && cui_icon_button(ui, CUI_ICON_X, .tooltip = "清除开始日期"))
+                draft->start = (afe_date){0};
+            filter_date_picker(ui, "filter-end", &draft->end, "结束日期");
+            if (draft->end.year && cui_icon_button(ui, CUI_ICON_X, .tooltip = "清除结束日期"))
+                draft->end = (afe_date){0};
+        }
+}
+
 void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    const char *const types[] = {"不限", "文件夹", "文件", "文档", "图片", "音频", "视频", "压缩包", "安装包", "自定义扩展名"};
-    const char *const sizes[] = {"不限", "小于 1 MB", "1–10 MB", "10–100 MB", "100 MB–1 GB", "1 GB 及以上", "自定义范围"};
-    const char *const dates[] = {"不限", "今天", "昨天", "近 7 天", "近 30 天", "近 365 天", "自定义日期"};
     bool active = afe_filter_active(&p->filter);
 
     if (cui_icon_button(ui, CUI_ICON_FILTER, .tooltip = active ? "筛选已启用" : "筛选当前文件夹",
@@ -88,53 +224,13 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
     if (a->filter.open && (a->filter.uid != p->uid || strcmp(a->filter.path, p->dir.path) || afe_any_dialog(a)))
         cui_popover_close(ui, AFE_FILTER_POPOVER);
     bool apply = false, reset = false, was_open = false;
+    int picked_type = -1, picked_size = -1, picked_date = -1;
     afe_filter *draft = &a->filter.draft;
     afe_filter next;
     cui_popover(ui, AFE_FILTER_POPOVER, .placement = CUI_PLACE_BOTTOM_END, .width = 350, .pad = 14, .gap = 8) {
         was_open = cui_popover_is_open(ui, AFE_FILTER_POPOVER);
         cui_text(ui, "筛选当前文件夹", .font = CUI_FONT_MEDIUM);
-        int type = draft->type;
-        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-            cui_text(ui, "类型", .width = CUI_PX(62));
-            if (cui_select(ui, "filter-type", types, AFE_TYPE_EXTENSION + 1, &type, .width = CUI_FILL))
-                draft->type = (afe_filter_type)type;
-            if (a->test.enabled) a->test.filter_type = cui_get_rect(ui, cui_make_id(ui, "filter-type"));
-        }
-        if (draft->type == AFE_TYPE_EXTENSION)
-            cui_input(ui, "filter-ext", draft->extension, sizeof draft->extension, .placeholder = "扩展名，例如 jpg",
-                      .width = CUI_FILL, .clearable = true);
-
-        int size = draft->size;
-        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-            cui_text(ui, "大小", .width = CUI_PX(62));
-            if (cui_select(ui, "filter-size", sizes, AFE_SIZE_CUSTOM + 1, &size, .width = CUI_FILL))
-                draft->size = (afe_filter_size)size;
-        }
-        if (draft->size == AFE_SIZE_CUSTOM) {
-            cui_row(ui, .width = CUI_FILL, .gap = 8) {
-                cui_input(ui, "filter-min", a->filter.min, sizeof a->filter.min,
-                          .placeholder = "最小", .suffix = "MB", .width = CUI_FILL);
-                cui_input(ui, "filter-max", a->filter.max, sizeof a->filter.max,
-                          .placeholder = "最大", .suffix = "MB", .width = CUI_FILL);
-            }
-        }
-
-        int date = draft->date;
-        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-            cui_text(ui, "修改日期", .width = CUI_PX(62));
-            if (cui_select(ui, "filter-date", dates, AFE_DATE_CUSTOM + 1, &date, .width = CUI_FILL))
-                draft->date = (afe_filter_date)date;
-        }
-        if (draft->date == AFE_DATE_CUSTOM) {
-            cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
-                filter_date_picker(ui, "filter-start", &draft->start, "开始日期");
-                if (draft->start.year && cui_icon_button(ui, CUI_ICON_X, .tooltip = "清除开始日期"))
-                    draft->start = (afe_date){0};
-                filter_date_picker(ui, "filter-end", &draft->end, "结束日期");
-                if (draft->end.year && cui_icon_button(ui, CUI_ICON_X, .tooltip = "清除结束日期"))
-                    draft->end = (afe_date){0};
-            }
-        }
+        filter_rows(ui, a, draft, &picked_type, &picked_size, &picked_date);
 
         next = *draft;
         const char *error = validate_filter(&next, a);
@@ -150,10 +246,18 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
     if (reset || apply) {
         afe_set_filter(a, reset ? &(afe_filter){0} : &next);
         cui_popover_close(ui, AFE_FILTER_POPOVER);
-    } else if (was_open && !cui_popover_is_open(ui, AFE_FILTER_POPOVER)) {
+    } else if (picked_type < 0 && picked_size < 0 && picked_date < 0 &&
+               was_open && !cui_popover_is_open(ui, AFE_FILTER_POPOVER)) {
         /* 下拉菜单选中一项时 CUI 会关闭所有弹层，继续显示可编辑的筛选条件。
          * Esc 和点击外面的关闭发生在进入弹层内容之前，不会走到这里。 */
         cui_popover_open(ui, AFE_FILTER_POPOVER);
+    }
+    if (picked_type >= 0 || picked_size >= 0 || picked_date >= 0) {
+        afe_set_filter(a, &next);
+        cui_popover_close(ui, AFE_FILTER_POPOVER);
+        if (picked_type >= 0) a->test.filter_picked = picked_type;
+        else if (picked_size >= 0) a->test.filter_picked = picked_size;
+        else if (picked_date >= 0) a->test.filter_picked = picked_date;
     }
     a->filter.open = cui_popover_is_open(ui, AFE_FILTER_POPOVER);
 }

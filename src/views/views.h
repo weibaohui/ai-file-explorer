@@ -28,10 +28,17 @@
 
 #define AFE_FILTER_POPOVER "folder-filter"
 
+enum { AFE_FILTER_CASCADE_NONE, AFE_FILTER_CASCADE_TYPE, AFE_FILTER_CASCADE_SIZE, AFE_FILTER_CASCADE_DATE };
+
 typedef struct {
     afe_filter draft;
     char min[32], max[32];
     bool open;
+    int cascade;                  /* 当前悬停展开的入口，无则 NONE */
+    bool cascade_dismiss;
+    int cascade_wait;
+    uint64_t cascade_last_frame;
+    cui_rect cascade_box;
 
     uint64_t uid;
     char path[AFE_PATH_MAX];
