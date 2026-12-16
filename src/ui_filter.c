@@ -126,6 +126,7 @@ static bool cascade_entry(cui_ctx *ui, afe_app *a, filter_cascade *c, bool activ
 
 static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char *const *items, int count, int current) {
     int pick = -1;
+    cui_rect first = {0}, last = {0};
     afe_filter_state *f = c->state;
     bool testing = a->test.enabled;
     if (testing && f->cascade == AFE_FILTER_CASCADE_TYPE) a->test.filter_menu = true;
@@ -133,27 +134,23 @@ static int cascade_items(cui_ctx *ui, afe_app *a, filter_cascade *c, const char 
     if (f->cascade != c->which && cui_popover_is_open(ui, c->popover)) cui_popover_close(ui, c->popover);
     bool show = cui_popover_is_open(ui, c->popover) &&
                 cui_popover_begin(ui, c->popover, &(cui_popover_opts){ .placement = CUI_PLACE_RIGHT_START, .pad = 6, .gap = 0 });
-    if (show && testing)
+    if (testing)
         for (int i = 0; i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item); i++)
             a->test.filter_item[i] = (cui_rect){0};
     for (int i = 0; show && i < count; i++) {
         if (cui_menu_item(ui, items[i], .checked = i == current)) pick = i;
+        cui_rect item = cui_get_rect(ui, cui_make_id(ui, items[i]));
+        if (item.h > 0) {
+            if (first.h <= 0) first = item;
+            last = item;
+        }
         if (testing && i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item))
-            a->test.filter_item[i] = cui_get_rect(ui, cui_make_id(ui, items[i]));
+            a->test.filter_item[i] = item;
     }
     if (show) cui_popover_end(ui);
-    if (testing && f->cascade == c->which) {
-        cui_rect first = {0}, last = {0};
-        for (int i = 0; i < count && i < (int)(sizeof a->test.filter_item / sizeof *a->test.filter_item); i++) {
-            if (a->test.filter_item[i].h <= 0) continue;
-            if (first.h <= 0) first = a->test.filter_item[i];
-            last = a->test.filter_item[i];
-        }
-        if (first.h > 0 && last.h > 0)
-            f->cascade_box = (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12};
-        else
-            f->cascade_box = (cui_rect){0};
-    }
+    f->cascade_box = first.h > 0 && last.h > 0
+                   ? (cui_rect){first.x - 8, first.y - 6, first.w + 16, (last.y + last.h) - first.y + 12}
+                   : (cui_rect){0};
     return pick;
 }
 
@@ -176,7 +173,10 @@ static void filter_rows(cui_ctx *ui, afe_app *a, afe_filter *draft, int *picked_
     int type = (int)draft->type;
     if (type < 0 || type > AFE_TYPE_EXTENSION) type = AFE_TYPE_ANY;
     type = run_filter_cascade(ui, a, &type_menu, types, AFE_TYPE_EXTENSION + 1, type, type != AFE_TYPE_ANY);
-    if (type >= 0) *picked_type = type;
+    if (type >= 0) {
+        draft->type = (afe_filter_type)type;
+        if (type != AFE_TYPE_EXTENSION) *picked_type = type;
+    }
     draft->type = type >= 0 ? (afe_filter_type)type : draft->type;
     if (draft->type == AFE_TYPE_EXTENSION)
         cui_input(ui, "filter-ext", draft->extension, sizeof draft->extension, .placeholder = "扩展名，例如 jpg",
@@ -185,8 +185,10 @@ static void filter_rows(cui_ctx *ui, afe_app *a, afe_filter *draft, int *picked_
     int size = (int)draft->size;
     if (size < 0 || size > AFE_SIZE_CUSTOM) size = AFE_SIZE_ANY;
     size = run_filter_cascade(ui, a, &size_menu, sizes, AFE_SIZE_CUSTOM + 1, size, size != AFE_SIZE_ANY);
-    if (size >= 0) *picked_size = size;
-    draft->size = size >= 0 ? (afe_filter_size)size : draft->size;
+    if (size >= 0) {
+        draft->size = (afe_filter_size)size;
+        if (size != AFE_SIZE_CUSTOM) *picked_size = size;
+    }
     if (draft->size == AFE_SIZE_CUSTOM)
         cui_row(ui, .width = CUI_FILL, .gap = 8) {
             cui_input(ui, "filter-min", a->filter.min, sizeof a->filter.min,
@@ -198,8 +200,10 @@ static void filter_rows(cui_ctx *ui, afe_app *a, afe_filter *draft, int *picked_
     int date = (int)draft->date;
     if (date < 0 || date > AFE_DATE_CUSTOM) date = AFE_DATE_ANY;
     date = run_filter_cascade(ui, a, &date_menu, dates, AFE_DATE_CUSTOM + 1, date, date != AFE_DATE_ANY);
-    if (date >= 0) *picked_date = date;
-    draft->date = date >= 0 ? (afe_filter_date)date : draft->date;
+    if (date >= 0) {
+        draft->date = (afe_filter_date)date;
+        if (date != AFE_DATE_CUSTOM) *picked_date = date;
+    }
     if (draft->date == AFE_DATE_CUSTOM)
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_END) {
             filter_date_picker(ui, "filter-start", &draft->start, "开始日期");
@@ -246,18 +250,18 @@ void afe_ui_filter(cui_ctx *ui, afe_app *a, afe_pane *p) {
     if (reset || apply) {
         afe_set_filter(a, reset ? &(afe_filter){0} : &next);
         cui_popover_close(ui, AFE_FILTER_POPOVER);
-    } else if (picked_type < 0 && picked_size < 0 && picked_date < 0 &&
-               was_open && !cui_popover_is_open(ui, AFE_FILTER_POPOVER)) {
+    } else if (picked_type >= 0 || picked_size >= 0 || picked_date >= 0) {
+        if (validate_filter(&next, a) == NULL) {
+            afe_set_filter(a, &next);
+            cui_popover_close(ui, AFE_FILTER_POPOVER);
+            if (picked_type >= 0) a->test.filter_picked = picked_type;
+            else if (picked_size >= 0) a->test.filter_picked = picked_size;
+            else if (picked_date >= 0) a->test.filter_picked = picked_date;
+        }
+    } else if (was_open && !cui_popover_is_open(ui, AFE_FILTER_POPOVER)) {
         /* 下拉菜单选中一项时 CUI 会关闭所有弹层，继续显示可编辑的筛选条件。
          * Esc 和点击外面的关闭发生在进入弹层内容之前，不会走到这里。 */
         cui_popover_open(ui, AFE_FILTER_POPOVER);
-    }
-    if (picked_type >= 0 || picked_size >= 0 || picked_date >= 0) {
-        afe_set_filter(a, &next);
-        cui_popover_close(ui, AFE_FILTER_POPOVER);
-        if (picked_type >= 0) a->test.filter_picked = picked_type;
-        else if (picked_size >= 0) a->test.filter_picked = picked_size;
-        else if (picked_date >= 0) a->test.filter_picked = picked_date;
     }
     a->filter.open = cui_popover_is_open(ui, AFE_FILTER_POPOVER);
 }
