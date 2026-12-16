@@ -177,9 +177,11 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET photocell=%.0f %.0f\n", a->test.photo.w, a->test.photo.h);   /* 照片视图头一张照片的大小 */
     }
     printf("SET key0=%d key1=%d\n", a->test.key[0], a->test.key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
-    /* 图标/缩略图视图方向键（gridkeys 场景）：列数|↓ 后|↑ 后|→ 后|行尾 → 后|Shift+↓ 选中数|Shift+↓ 后 */
-    printf("SET gridkeys=%d|%d|%d|%d|%d|%d|%d\n", a->test.gridkeys[0], a->test.gridkeys[1], a->test.gridkeys[2],
-           a->test.gridkeys[3], a->test.gridkeys[4], a->test.gridkeys[5], a->test.gridkeys[6]);
+    /* 图标/缩略图视图方向键（gridkeys 场景）：列数|↓ 后|↑ 后|→ 后|行尾 → 后|Shift+↓ 选中数|Shift+↓ 后|
+     * 清空后两次 Shift+→ 的选中数|光标行 */
+    printf("SET gridkeys=%d|%d|%d|%d|%d|%d|%d|%d|%d\n", a->test.gridkeys[0], a->test.gridkeys[1], a->test.gridkeys[2],
+           a->test.gridkeys[3], a->test.gridkeys[4], a->test.gridkeys[5], a->test.gridkeys[6],
+           a->test.gridkeys[7], a->test.gridkeys[8]);
     printf("SET filtermenu=%d\n", a->test.filter_menu ? 1 : 0);
     printf("SET filterpicked=%d\n", a->test.filter_picked);
     printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter.open);

@@ -71,9 +71,25 @@ void afe_select_range(afe_app *a, int item) {
     afe_pane *p = afe_active(a);
     if (item < 0 || item >= p->dir.count) return;
     int r1 = afe_view_row_of_item(&p->dir, item);
-    int r0 = p->sel.anchor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.anchor) : r1;
-    if (r0 < 0) r0 = r1;
     if (r1 < 0) return;
+    int anchor = p->sel.anchor;
+    int r0 = anchor >= 0 ? afe_view_row_of_item(&p->dir, anchor) : -1;
+    if (r0 < 0) {
+        /* 还没有有效锚点时，以第一个已选中的项作锚点；一项都没选就以这次的目标作锚点 */
+        anchor = -1;
+        for (int r = 0; r < p->dir.view_count; r++) {
+            int i = p->dir.view[r];
+            if (p->sel.flags && p->sel.flags[i]) {
+                anchor = i;
+                r0 = r;
+                break;
+            }
+        }
+        if (r0 < 0) {
+            anchor = item;
+            r0 = r1;
+        }
+    }
     if (r0 > r1) { int t = r0; r0 = r1; r1 = t; }
     sel_reserve(&p->sel, p->dir.count);
     memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
@@ -81,6 +97,7 @@ void afe_select_range(afe_app *a, int item) {
     p->sel.bytes = 0;
     for (int r = r0; r <= r1; r++) sel_set(p, p->dir.view[r], true);
     p->sel.cursor = item;
+    p->sel.anchor = anchor;
 }
 
 void afe_select_all(afe_app *a) {

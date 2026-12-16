@@ -204,8 +204,36 @@ bool selftest_selection(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
         case 14:
             a->test.gridkeys[5] = p->sel.count;
             a->test.gridkeys[6] = afe_view_row_of_item(&p->dir, p->sel.cursor);
-            a->test.dump_after = (int)frame;
+            afe_clear_selection(a);
             phase = 15;
+            break;
+        case 15:
+            cui_input_key(ui, CUI_KEY_RIGHT, true, CUI_MOD_SHIFT);
+            phase = 16;
+            break;
+        case 16:
+            cui_input_key(ui, CUI_KEY_RIGHT, false, CUI_MOD_SHIFT);
+            phase = 17;
+            break;
+        case 17:
+            cui_input_key(ui, CUI_KEY_RIGHT, true, CUI_MOD_SHIFT);
+            phase = 18;
+            break;
+        case 18:
+            cui_input_key(ui, CUI_KEY_RIGHT, false, CUI_MOD_SHIFT);
+            phase = 19;
+            break;
+        case 19:
+            cui_input_key(ui, CUI_KEY_NONE, false, 0);       /* 松开 Shift */
+            phase = 20;
+            break;
+        case 20:
+            a->test.gridkeys[7] = p->sel.count;
+            a->test.gridkeys[8] = afe_view_row_of_item(&p->dir, p->sel.cursor);
+            afe_select_only(a, p->dir.view[0]);
+            afe_select_range(a, p->dir.view[7]);
+            a->test.dump_after = (int)frame;
+            phase = 21;
             break;
         default: break;
         }
