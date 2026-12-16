@@ -326,8 +326,9 @@ void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_ai *ai = a->ai;
     if (!ai) return;                                      /* 不带 AI 的构建：a->ai 是 NULL */
 
-    if (cui_icon_button(ui, CUI_ICON_SPARKLES, .tooltip = "AI 筛选：用一句话描述想找的文件",
-                        .variant = CUI_BUTTON_GHOST, .selected = cui_popover_is_open(ui, AIFILTER_POPOVER))) {
+    if (cui_button(ui, "AI 筛选", .icon = CUI_ICON_MESSAGE_SQUARE, .size = CUI_SIZE_SM,
+                   .variant = CUI_BUTTON_GHOST, .tooltip = "用一句话描述想找的文件",
+                   .selected = cui_popover_is_open(ui, AIFILTER_POPOVER))) {
         if (!cui_popover_is_open(ui, AIFILTER_POPOVER)) {
             ai->filter_msg[0] = 0;
             if (p) {                                      /* 打开时把当前条件抄进草稿，清除按钮知道有没有 */
@@ -341,7 +342,6 @@ void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {
 
     cui_popover(ui, AIFILTER_POPOVER, .placement = CUI_PLACE_BOTTOM_END, .width = 340, .pad = 14, .gap = 8) {
         cui_text(ui, "AI 筛选", .font = CUI_FONT_MEDIUM);
-        cui_text(ui, "用一句话描述想找的文件，例如「上周改过的 PDF」", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
         (void)cui_input(ui, "aifilter-q", ai->filter_q, sizeof ai->filter_q,
                         .placeholder = "想找什么…", .width = CUI_FILL, .clearable = true);
         ai->dbg_filter_input = cui_get_rect(ui, cui_last_id(ui));

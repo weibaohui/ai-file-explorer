@@ -62,10 +62,13 @@ set(AFE_SOURCES
   tests/scenarios/interaction.c
   tests/scenarios/openwith.c
   tests/scenarios/properties.c
+  tests/scenarios/tasks.c
   tests/scenarios/watch.c
   tests/scenarios/selection.c
   tests/scenarios/media.c
   tests/scenarios/appearance.c
+  tests/scenarios/usage.c
+  tests/scenarios/columns.c
   src/state.c
   src/input.c
   src/browser/selection.c
@@ -79,13 +82,16 @@ set(AFE_SOURCES
   src/ui_entry.c
   src/views/file_area.c
   src/views/view_list.c
+  src/views/view_style.c
   src/views/view_grid.c
   src/views/view_thumb.c
   src/views/view_photos.c
+  src/views/view_columns.c
   src/nav.c
   src/ops.c
   src/watch.c
   src/jobs.c
+  src/tasks.c
   src/bookmarks.c
   src/settings.c
   src/user_data.c
@@ -94,6 +100,8 @@ set(AFE_SOURCES
   src/terminal.c
   src/openwith.c
   src/props.c
+  src/usage.c
+  src/ui_usage.c
   src/res.c
   src/session.c
   src/folder_views.c
@@ -110,6 +118,7 @@ set(AFE_SOURCES
   src/ui_bookmarks.c
   src/ui_openwith.c
   src/ui_props.c
+  src/ui_tasks.c
   src/ui_dialogs.c
   src/ui_settings.c
   src/menu.c
@@ -136,6 +145,9 @@ if(AFE_ENABLE_AI)
     src/ai/rename/task.c
     src/ai/rename/ai_journal.c
     src/ai/rename/dupe.c
+    src/ai/rename/dupe_scan.c
+    src/ai/rename/dupe_advise.c
+    src/ai/rename/dupe_exec.c
     src/ai/core/ai_core.c
     src/ai/ui/ui_ai_menu.c
     src/ai/ui/ui_ai_panel.c
@@ -180,9 +192,12 @@ target_link_libraries(FileExplorer PRIVATE ${AFE_LIBS})
 target_compile_options(FileExplorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 
 # terminal.c 按 bundle id 查"这个应用装了没"，用的是 LaunchServices（纯 C 接口）；
-# quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）
+# quicklook.c 解码图片用 ImageIO、渲染 PDF 用 CoreGraphics（也都是纯 C 接口）；
+# native_mac.m 查/设「打开文件夹」的默认处理人用 UTType（UniformTypeIdentifiers，macOS 11 起自带）
 if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
+  target_link_libraries(FileExplorer PRIVATE "-framework IOKit")
+  target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
   # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
   # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），
   # 所以 native_mac.m 在第一次按空格的时候才 dlopen 它

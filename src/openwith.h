@@ -47,7 +47,7 @@ typedef struct afe_openwith {
 /* 文件的扩展名（换成小写、不带点）。没有扩展名返回 false（".bashrc" 这种开头的点不算）*/
 bool afe_open_ext(const char *name, char *out, size_t cap);
 /* 规则：设置里一行一条，open.<扩展名> = 应用的路径。没有规则返回 NULL。
- * 只管本程序里双击、回车、「打开」，不改系统的默认关联 */
+ * 只管本程序里双击、「打开」，不改系统的默认关联 */
 const char *afe_open_rule(const afe_app *a, const char *ext);
 /* 设规则并存盘（扩展名先规范化）；app 是空的就删掉规则。表满了存不进去返回 false */
 bool afe_open_rule_set(afe_app *a, const char *ext, const char *app);

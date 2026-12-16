@@ -15,7 +15,8 @@
  *   - 菜单会拿锚点上一帧的宽度当自己的最小宽度，整条标签栏那么宽会把菜单撑满一行。
  *     菜单开着的时候锚点换成一个固定的零尺寸画布，就不会了。
  *
- * 颜色画在标签栏正下方的一条细色条上：有颜色的标签页下面各有一段。
+ * 颜色直接铺在标签页本身上（整个标签区域染一层半透明的颜色）。当前标签页的
+ * 标记统一用主题色，不跟着标签页自己的颜色变；标签栏底边只做锚点，不再画色条。
  *
  * 菜单里的「跳转到收藏的文件夹 ›」和它的级联菜单在 ui_favorites.c。级联菜单跟着鼠标停不停在
  * 那一项上开关；鼠标挪到别的菜单项上要收起，这件事在这里数帧数。
@@ -75,7 +76,7 @@ int afe_tab_strip_at(const afe_app *a, cui_vec2 m) {
 }
 
 /* ------------------------------------------------------------------ */
-/* 色条                                                                */
+/* 标签页颜色和当前标签页标记                                           */
 /* ------------------------------------------------------------------ */
 
 typedef struct {
@@ -84,31 +85,34 @@ typedef struct {
     int count, active;
     float center;
     bool show_active;
-} afe_strip_paint;
+} afe_tabs_paint;
 
-static void paint_active_tab(cui_ctx *ui, cui_rect rect, void *user) {
-    const afe_strip_paint *d = user;
-    if (!d->show_active) return;
-    cui_rect mark = { d->center - 20, rect.y, 40, rect.h };
-    cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
-    int color = d->colors[d->active];
-    if (color)
-        cui_draw_rect_border(ui, mark, corners, tab_color(color), cui_color_of(ui, CUI_COLOR_FOREGROUND), 1);
-    else
-        cui_draw_rect(ui, mark, corners, cui_color_of(ui, CUI_COLOR_ACCENT));
-}
+#define TAB_TINT     0.32f   /* 铺满整个标签页的颜色浓度：看得出颜色，文字也还清楚 */
+#define TAB_RADIUS    8.0f   /* 和 CUI 文档标签的圆角一致 */
+#define TAB_MARK_W   40.0f
+#define TAB_MARK_H    3.0f
 
-static void paint_strip(cui_ctx *ui, cui_rect rect, void *user) {
-    const afe_strip_paint *d = user;
+/* 叠在标签控件上面补画：有颜色的标签页整块染上自己的颜色，当前标签页底边中央的
+ * 标记始终用主题色。
+ *
+ * 画布是 0x0 的：全尺寸画布会被 CUI 记成命中区域，挡住标签的点击；0x0 不记命中。
+ * 它自己的裁剪也是 0x0，所以先把这一层弹掉、换回父级裁剪（再推一个足够大的矩形和
+ * 父级求交），画完不 pop——cui__paint_canvas 会在回调返回后替我们弹出，保持配平。 */
+static void paint_tabs(cui_ctx *ui, cui_rect rect, void *user) {
+    const afe_tabs_paint *d = user;
+    (void)rect;
+    cui_pop_clip(ui);
+    cui_push_clip(ui, (cui_rect){ 0, 0, 1e6f, 1e6f });
+    cui_corners tc = { TAB_RADIUS, TAB_RADIUS, 0, 0 };
     for (int i = 0; i < d->count; i++) {
         if (!d->colors[i] || d->rects[i].w <= 0) continue;
-        cui_rect r = { d->rects[i].x + 12, rect.y, d->rects[i].w - 24, rect.h };
-        if (r.w < 8) { r.x = d->rects[i].x + 2; r.w = d->rects[i].w - 4; }   /* 窄标签页少留一点 */
-        cui_corners corners = CUI_CORNERS(rect.h * 0.5f);
-        cui_color color = tab_color(d->colors[i]);
-        cui_draw_rect(ui, r, corners, cui_alpha(color, i == d->active ? 1.0f : 0.5f));
+        cui_draw_rect(ui, d->rects[i], tc, cui_alpha(tab_color(d->colors[i]), TAB_TINT));
     }
-    paint_active_tab(ui, rect, user);
+    if (d->show_active) {
+        cui_rect a = d->rects[d->active];
+        cui_rect mark = { d->center - TAB_MARK_W * 0.5f, a.y + a.h - TAB_MARK_H, TAB_MARK_W, TAB_MARK_H };
+        cui_draw_rect(ui, mark, CUI_CORNERS(TAB_MARK_H * 0.5f), cui_color_of(ui, CUI_COLOR_ACCENT));
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -159,17 +163,15 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
         tabs[i].dirty = false;
     }
     /* 矩形要在动数组之前记：它是按"上一帧的标题"存的，一挪位置，标题里的序号就变了。
-     * 色条这一帧要用的颜色也一起先记下来 */
-    afe_strip_paint d;
+     * 标签颜色和当前标记这一帧要用的位置也一起先记下来 */
+    afe_tabs_paint d;
     memset(&d, 0, sizeof d);
     d.count = a->browser.count;
     d.active = a->browser.active;
-    bool any = false;
     for (int i = 0; i < a->browser.count; i++) {
         a->tabbar.rects[i] = tab_rect(ui, &a->browser.tabs[i]);
         d.rects[i] = a->tabbar.rects[i];
         d.colors[i] = a->browser.tabs[i].color;
-        any |= a->browser.tabs[i].color != 0;
     }
 
     int sel = a->browser.active;
@@ -181,12 +183,10 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
     cui_doc_tabs_result r;
     cui_box(ui, .dir = CUI_STACK, .width = CUI_FILL, .justify = CUI_JUSTIFY_END) {
         r = cui_doc_tabs(ui, "tabs", tabs, a->browser.count, &sel, .shortcuts = false);
-        /* 没有自定义色条时，把标记贴在标签底边，不占布局空间。 */
-        if (!any && d.show_active) {
-            cui_push_disabled(ui, true);
-            cui_canvas(ui, "active-tab-mark", CUI_FILL, CUI_PX(3), paint_active_tab, &d, sizeof d);
-            cui_pop_disabled(ui);
-        }
+        /* 标签颜色和当前标签页的标记都叠在标签控件上面补画；0x0 画布不占布局也不拦点击 */
+        cui_push_disabled(ui, true);
+        cui_canvas(ui, "tabpaint", CUI_PX(0), CUI_PX(0), paint_tabs, &d, sizeof d);
+        cui_pop_disabled(ui);
     }
 
     if (r.changed) afe_switch_tab(a, sel);
@@ -207,8 +207,8 @@ void afe_ui_tabs(cui_ctx *ui, afe_app *a) {
             }
     }
 
-    /* 色条。没有带颜色的标签页时高度是 0，看不出多了一条；它同时是颜色选择的锚点 */
-    cui_canvas(ui, "tabstrip", CUI_FILL, CUI_PX(any ? 3 : 0), any ? paint_strip : NULL, &d, sizeof d);
+    /* 标签栏底边。高度 0 不占位：拖到标签栏空白处的判定和颜色选择框都靠它定位 */
+    cui_canvas(ui, "tabstrip", CUI_FILL, CUI_PX(0), NULL, NULL, 0);
     a->tabbar.strip = cui_get_rect(ui, cui_make_id(ui, "tabstrip"));
 
     /* 颜色选择（从右键菜单的"颜色…"打开）：贴着色条的左端弹出来。点一块就选上并收起。

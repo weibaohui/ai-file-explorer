@@ -36,32 +36,18 @@ static void dialog_entry(cui_ctx *ui, afe_app *a, bool *open, const char *title,
  * 相对路径按当前标签页的文件夹算；一边输入一边把换算出来的绝对路径显示在下面（只是字符串换算，不读盘）*/
 static void dialog_goto(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
-    char resolved[AFE_PATH_MAX], preview[AFE_PATH_MAX + 16];
-    const char *hint = "可以输入 /tmp、~/.ssh 这样的路径，也可以用 ./、../，或者直接写当前文件夹里面的名字";
-    if (afe_path_resolve(p->dir.path, a->dialogs.goto_text, resolved, sizeof resolved)) {
+    char resolved[AFE_PATH_MAX], preview[AFE_PATH_MAX + 16] = "";
+    if (afe_path_resolve(p->dir.path, a->dialogs.goto_text, resolved, sizeof resolved))
         snprintf(preview, sizeof preview, "将打开：%s", resolved);
-        hint = preview;
-    }
-    cui_dialog(ui, "前往文件夹", &a->dialogs.goto_open, .width = 540, .description = "在新标签页里打开") {
+    cui_dialog(ui, "前往文件夹", &a->dialogs.goto_open, .width = 540) {
         int flags = cui_input(ui, "gotopath", a->dialogs.goto_text, sizeof a->dialogs.goto_text,
                               .placeholder = "/tmp、~/.ssh、../ …", .autofocus = true, .clearable = true,
-                              .error = a->dialogs.goto_err[0] ? a->dialogs.goto_err : NULL, .hint = hint);
+                              .error = a->dialogs.goto_err[0] ? a->dialogs.goto_err : NULL,
+                              .hint = preview[0] ? preview : NULL);
         if (flags & CUI_CHANGED) { afe_job_detach(&a->dialogs.goto_job); a->dialogs.goto_err[0] = 0; }    /* 一改输入，上一次的报错就收起来 */
         cui_dialog_footer(ui) {
             if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) a->dialogs.goto_open = false;
             if (cui_button(ui, "打开", .variant = CUI_BUTTON_PRIMARY) || (flags & CUI_SUBMITTED)) afe_goto_submit(a);
-        }
-    }
-}
-
-static void dialog_trash(cui_ctx *ui, afe_app *a) {
-    afe_pane *p = afe_active(a);
-    char desc[256];
-    snprintf(desc, sizeof desc, "将把 %d 个项目移到废纸篓，之后可以在访达里恢复。", p->sel.count);
-    cui_dialog(ui, "移到废纸篓", &a->dialogs.trash, .width = 420, .description = desc) {
-        cui_dialog_footer(ui) {
-            if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) a->dialogs.trash = false;
-            if (cui_button(ui, "移到废纸篓", .variant = CUI_BUTTON_DANGER)) afe_trash_confirm(a);
         }
     }
 }
@@ -136,21 +122,22 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
         /* 和设置框一样，正文放在能滚动的区域里：对话框最高只有窗口减 48，窗口矮的时候下半截会被截掉 */
         cui_scroll(ui, .id = "keys", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 8) {
-                shortcut_row(ui, K_CMD "↑ / " K_CMD "↓", "上一级 / 打开");
+                shortcut_row(ui, K_CMD "↑ / " K_CMD "↓ / " K_CMD "O", "上一级 / 打开");
                 shortcut_row(ui, K_CMD "[ / " K_CMD "]", "后退 / 前进");
                 shortcut_row(ui, "↑ ↓ Home End", "移动光标（加 " K_S " 连选）");
                 shortcut_row(ui, "PgUp PgDn", "翻页");
                 shortcut_row(ui, K_CMD "点 / " K_CTRL "点", "加选一项（再点一下把它去掉）");
                 shortcut_row(ui, K_S "点", "从原来选的那一项连选到点的这一项");
-                shortcut_row(ui, "Enter", "打开（双击同效）");
+                shortcut_row(ui, "Return", "重命名");
                 shortcut_row(ui, "空格 / " K_CMD "Y", "快速预览（面板开着时方向键换项目）");
                 shortcut_row(ui, "Delete", "快速预览的面板里：正在看的这一项移到废纸篓");
                 shortcut_row(ui, K_OPT K_CMD "⌫", "快速预览的面板里：正在看的这一项彻底删除（弹确认框）");
                 shortcut_row(ui, K_OPT "空格", "选中 / 取消选中光标所在的项目");
                 shortcut_row(ui, K_CMD "A / Esc", "全选 / 取消选择");
-                shortcut_row(ui, K_CMD "1 / " K_CMD "2", "列表视图 / 图标视图");
+                shortcut_row(ui, K_CMD "1 / " K_CMD "2 / " K_CMD "3 / " K_CMD "4 / " K_CMD "5",
+                             "列表 / 图标 / 缩略图 / 照片 / 多栏视图");
                 shortcut_row(ui, K_S K_CMD ".", "显示或隐藏隐藏文件");
-                shortcut_row(ui, K_CMD "F", "过滤当前文件夹");
+                shortcut_row(ui, K_CMD "F", "搜索文件名");
                 shortcut_row(ui, K_CMD "R / F5", "重新读取目录");
                 shortcut_row(ui, K_CMD "T / " K_CMD "W", "新建标签页 / 关闭标签页");
                 shortcut_row(ui, K_S K_CMD "N / " K_OPT K_CMD "N", "新建文件夹 / 新建文件");
@@ -160,9 +147,10 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
                 shortcut_row(ui, K_OPT K_CMD "B", "管理收藏夹");
                 shortcut_row(ui, K_S K_CMD "G", "前往文件夹：输入一个路径，在新标签页里打开");
                 shortcut_row(ui, K_OPT K_CMD "C", "拷贝路径");
-                shortcut_row(ui, "F2", "重命名");
+                shortcut_row(ui, "F2", "重命名（兼容别名）");
                 shortcut_row(ui, K_CMD "⌫ / " K_OPT K_CMD "⌫", "移到废纸篓 / 彻底删除");
                 shortcut_row(ui, K_CMD "I", "显示或隐藏内存占用");
+                shortcut_row(ui, K_OPT K_CMD "T", "任务管理器：查看、暂停或停止后台任务");
                 shortcut_row(ui, K_CMD ",", "设置（比如用哪个终端）");
             }
         }
@@ -175,21 +163,8 @@ static void dialog_shortcuts(cui_ctx *ui, afe_app *a) {
 static void dialog_about(cui_ctx *ui, afe_app *a) {
     cui_dialog(ui, "关于 FileExplorer", &a->dialogs.about, .width = 460) {
         cui_column(ui, .width = CUI_FILL, .gap = 10) {
-            cui_text(ui, "一个用 C 写的 macOS 文件管理器，界面由 CUI 即时模式库驱动。",
+            cui_text(ui, "用 C 写的 macOS 文件管理器，界面由 CUI 驱动。",
                      .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
-            cui_text(ui, "省 CPU 的几条约定：", .size = 13);
-            cui_column(ui, .width = CUI_FILL, .gap = 4, .pad_left = 12) {
-                cui_text(ui, "· 目录只在进入或刷新时读一次，不在帧循环里读盘", .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                cui_text(ui, "· 目录读取和排序在后台完成，支持快速切换文件夹", .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                cui_text(ui, "· 拷贝、移动、删除都在后台跑，带进度、可取消", .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                cui_text(ui, "· 只构建可见行，十万级目录也是常数开销", .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-                cui_text(ui, "· 没有常驻动画；后台任务结束后事件循环睡眠，不产生帧", .size = 12,
-                         .color = CUI_COLOR_TEXT_SECONDARY);
-            }
         }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "好", .variant = CUI_BUTTON_PRIMARY)) a->dialogs.about = false;
@@ -204,13 +179,14 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
                                             "在当前文件夹里创建一个空的文件", AFE_ENTRY_FILE);
     if (a->dialogs.rename)     dialog_entry(ui, a, &a->dialogs.rename, "重命名", "新名称", "确定", NULL, AFE_ENTRY_RENAME);
     if (a->dialogs.goto_open)       dialog_goto(ui, a);
-    if (a->dialogs.trash)      dialog_trash(ui, a);
     if (a->dialogs.delete)     dialog_delete(ui, a);
     if (a->dialogs.ql_delete)  dialog_ql_delete(ui, a);
     if (a->dialogs.conflict)   dialog_conflict(ui, a);
     if (a->dialogs.shortcuts)  dialog_shortcuts(ui, a);
     if (a->dialogs.about)      dialog_about(ui, a);
     if (a->dialogs.props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
+    if (a->tasks.open)          afe_ui_tasks_dialog(ui, a);    /* ui_tasks.c */
+    if (a->dialogs.usage)      afe_ui_usage_dialog(ui, a);    /* ui_usage.c */
     afe_ui_bookmarks(ui, a);            /* 「收藏夹」管理窗口（ui_bookmarks.c；没开就什么都不画）*/
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */
     afe_props_frame(ui, a);               /* 属性面板已经关了的话，它的后台任务这一帧就收掉 */

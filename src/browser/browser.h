@@ -45,6 +45,7 @@ void afe_defer_open_selected(afe_app *a); /* 同上，留到下一帧开头（�
 /* 刷新一个页签。select 为 NULL 时尽量保住原来的选中项；不为 NULL 时读完后改选这些名字
  * （函数接管数组，调用后别再用）*/
 void afe_pane_reload(afe_app *a, afe_pane *p, afe_name_list *select);
+void afe_pane_rebuild_uid(afe_app *a, uint64_t uid);       /* 按页签身份重建视图索引（任务管理器重跑 INDEX）*/
 void afe_reload_select(afe_app *a, const char *name);       /* 刷新当前页签并选中这个名字 */
 void afe_pane_reload_uid(afe_app *a, uint64_t uid);         /* 后台任务做完后同步现场 */
 /* 同一路径可打开多次，返回标签栏里第一个匹配项。 */
@@ -68,6 +69,8 @@ void afe_move_cursor(afe_app *a, int delta_rows, bool extend);
 void afe_cursor_to(afe_app *a, int item, bool extend);
 
 void afe_set_view(afe_app *a, afe_view_mode v);
+void afe_columns_open_item(afe_app *a, int item);
+void afe_columns_activate(afe_app *a, int column, int item);
 void afe_toggle_hidden(afe_app *a);
 void afe_set_sort(afe_app *a, afe_sort_key key);
 void afe_sort_click(afe_app *a, afe_sort_key key);

@@ -15,6 +15,14 @@ bool afe_native_clipboard_set(const char *text) {
     return false;
 }
 
+/* 别的平台没有 IOPS：按接电源算（同 native_mac.m 查不到时的保守做法）*/
+bool afe_native_on_power(void) { return true; }
+
+bool afe_native_reduce_motion(void) { return false; }
+
+/* 别的平台还没有接入系统输入状态：让调用方退回本应用记录的活动时间 */
+double afe_native_system_idle_sec(void) { return -1; }
+
 /* 原生快速预览面板（macOS 的 QLPreviewPanel）：别的平台没有，一调就返回失败——
  * afe_quicklook_toggle 看到不支持就走自绘面板（ui_quicklook.c），按键照旧归 afe_quicklook_keys */
 bool afe_native_ql_supported(void) { return false; }
@@ -28,5 +36,21 @@ void afe_native_ql_reload(void) {}
 bool afe_native_eject_volume(const char *path, char *err, size_t errcap) {
     (void)path;
     if (err && errcap) snprintf(err, errcap, "这个平台还不支持推出卷");
+    return false;
+}
+
+/* 自测钩子的空实现（接口在 native.h，⌘H 场景用）：不是 macOS 就说不上身份，返回 -1 */
+int afe_native_activation_policy(void) { return -1; }
+void afe_native_test_status_show(void) {}
+void afe_native_test_hide_app(void) {}
+void afe_native_test_unhide_app(void) {}
+
+/* 系统级的窗口调出和「打开文件夹」默认处理人：别的平台没有这件事（没有 LaunchServices，
+ * 也没有系统发来的打开事件），明说做不了，不装作成功 */
+void afe_native_show_window(void) {}
+void afe_native_register_open_events(void) {}
+bool afe_native_default_folder_app(void) { return false; }
+bool afe_native_set_default_folder_app(bool ours) {
+    (void)ours;
     return false;
 }

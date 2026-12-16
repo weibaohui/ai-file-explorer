@@ -15,6 +15,7 @@
 
 void afe_app_init(afe_app *a, const char *start_path) {
     memset(a, 0, sizeof *a);
+    afe_tasks_init(a);                /* 任务历史：jobs.c 释放任务前把结果抄进来 */
     char start[AFE_PATH_MAX];
     afe_path_normalize(start_path && *start_path ? start_path : getenv("HOME"), start, sizeof start);
 
@@ -35,6 +36,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_places_rebuild(a);
     afe_folder_views_load(a);
     afe_bookmarks_load(a);           /* 上次拖到侧栏里的文件夹 */
+    afe_usage_init(a);               /* 闲时占用索引：监控对象和默认根的 meta */
 
     /* 上次开着的标签页原样恢复。启动时指定了要打开哪个文件夹的话，再在后面给它开一个
      * （和访达一样：原来开着的都留着，不然从终端打开一次，上次的标签页就被冲掉了）*/
@@ -45,6 +47,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 }
 
 void afe_app_free(afe_app *a) {
+    afe_jobs_cancel_all(a);          /* 暂停中的工作线程也醒来收手，退出不会被它卡住 */
     afe_job_detach(&a->dialogs.goto_job);
     afe_job_detach(&a->sidebar.scan_job);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
@@ -58,6 +61,7 @@ void afe_app_free(afe_app *a) {
     afe_props_release(a);            /* 属性面板的后台任务 */
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
+    afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
 }
 
 /* ------------------------------------------------------------------ */
@@ -131,7 +135,11 @@ void afe_open_item(afe_app *a, int item) {
     if (item < 0 || item >= p->dir.count) return;
     char full[AFE_PATH_MAX];
     afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
-    if (p->dir.items[item].is_dir) { afe_go(a, full, true); return; }
+    if (p->dir.items[item].is_dir) {
+        if (p->view == AFE_VIEW_COLUMNS) afe_columns_open_item(a, item);
+        else afe_go(a, full, true);
+        return;
+    }
     char ext[40];
     const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
     const char *path = full;
@@ -265,6 +273,45 @@ static void goto_done(afe_job *j) {
     free(r);
 }
 
+/* 系统送来要打开的路径（设了「打开文件夹的默认应用」之后，LaunchServices 用 odoc Apple Event
+ * 送来）：每个路径开一张新标签页，文件夹直接开，文件开它所在的文件夹并选中它（同 ⌘⇧G 的
+ * 行为）。常驻把窗口收着的时候先把窗口调出来。从 Apple Event 的回调里进来，不在一帧里面，
+ * 直接调 afe_tab_open 安全——视图里要用 afe_defer_tab_open 是因为正在画那一帧 */
+void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n) {
+    bool full = false;
+    for (int i = 0; i < n; i++) {
+        const char *path = paths[i];
+        if (!path || !*path) continue;
+        struct stat st;
+        if (stat(path, &st) != 0) continue;     /* 系统给的一般都在；不在了（刚被删掉）就别开个空标签 */
+        if (a->browser.count >= AFE_MAX_TABS) { full = true; continue; }
+        if (S_ISDIR(st.st_mode)) {
+            afe_tab_open(a, path, NULL);
+        } else {                                /* 是文件：开它所在的文件夹，选中它（同访达）*/
+            char parent[AFE_PATH_MAX];
+            if (!afe_path_parent(path, parent, sizeof parent)) snprintf(parent, sizeof parent, "/");
+            afe_tab_open(a, parent, afe_path_last(path));
+        }
+    }
+    if (full) {
+        char msg[128];
+        snprintf(msg, sizeof msg, "标签页已满（最多 %d 个），先关掉一个再打开", AFE_MAX_TABS);
+        afe_note(a, msg, CUI_TONE_WARNING);
+    }
+    afe_native_show_window();
+    if (a->test.enabled) {
+        a->test.sysopen_calls++;
+        char joined[sizeof a->test.sysopen_last];
+        joined[0] = 0;
+        for (int i = 0; i < n && paths[i] && *paths[i]; i++) {
+            if (joined[0]) strncat(joined, "|", sizeof joined - strlen(joined) - 1);
+            strncat(joined, paths[i], sizeof joined - strlen(joined) - 1);
+        }
+        snprintf(a->test.sysopen_last, sizeof a->test.sysopen_last, "%s", joined);
+    }
+}
+
+
 void afe_goto_submit(afe_app *a) {
     afe_job_detach(&a->dialogs.goto_job);
     a->dialogs.goto_err[0] = 0;
@@ -276,7 +323,7 @@ void afe_goto_submit(afe_app *a) {
     }
     if (r) {
         r->a = a;
-        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_LOAD, goto_work, goto_done, r, "正在检查路径");
+        a->dialogs.goto_job = afe_job_run(a, AFE_JOB_SCAN, goto_work, goto_done, r, "正在检查路径");
     }
     if (!a->dialogs.goto_job) {
         free(r);
@@ -300,7 +347,7 @@ void afe_trash(afe_app *a) {
     if (!afe_directory_ready(a)) return;
     afe_pane *p = afe_active(a);
     if (p->sel.count < 1) { afe_note(a, "没有选中任何项目", CUI_TONE_WARNING); return; }
-    a->dialogs.trash = true;
+    afe_trash_confirm(a);
 }
 
 void afe_copy_path(afe_app *a) {
@@ -397,15 +444,15 @@ void afe_set_resident(afe_app *a, bool on) {
     afe_native_set_resident(on);     /* 当场切换：程序坞图标、状态栏图标、关窗口的行为都跟着变 */
 }
 
-/* 动画：对人默认全关（出现、过渡一步到位），存了 "1" 才开 */
+/* 动画：默认开；存了 "0" 才全关。系统「减少动效」在 main.c 里叠加 */
 bool afe_anim_on(const afe_app *a) {
     const char *v = afe_settings_get(a, "anim");
-    return v && strcmp(v, "1") == 0;
+    return !v || strcmp(v, "0") != 0;
 }
 
 void afe_set_anim(afe_app *a, bool on) {
     afe_settings_set(a, "anim", on ? "1" : "0");
-    cui_set_reduced_motion(a->ui, !on);   /* 当场切换：CUI 的弹簧、渐变、过渡全部一步到位 */
+    cui_set_reduced_motion(a->ui, !on || afe_native_reduce_motion());
 }
 
 void afe_settings_open(afe_app *a) { afe_settings_open_tab(a, AFE_SET_TAB_GENERAL); }
@@ -450,6 +497,7 @@ void afe_note(afe_app *a, const char *msg, cui_tone tone) {
 void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     const double start = afe_diagnostics() ? afe_now_ms() : 0;
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
+    afe_usage_tick(ui, a);                       /* 夜间窗口、电源、用户活动门限和续跑 */
     afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */

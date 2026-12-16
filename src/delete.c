@@ -30,13 +30,13 @@ static void delete_work(afe_job *j) {
     uint64_t bytes = 0;
     int items = r->trash ? r->count : 0;
     for (int i = 0; !r->trash && i < r->count; i++) {
-        if (afe_job_cancelled(j)) break;
+        if (!afe_job_pause_point(j)) break;
         afe_op_measure(r->paths[i], j, &bytes, &items);
     }
     afe_job_set_total(j, bytes, items);
     char err[512];
     for (int i = 0; i < r->count; i++) {
-        if (afe_job_cancelled(j)) break;
+        if (!afe_job_pause_point(j)) break;
         err[0] = 0;
         bool ok = r->trash ? afe_op_trash(r->paths[i], err, sizeof err)
                            : afe_op_delete(r->paths[i], j, err, sizeof err);
@@ -54,6 +54,7 @@ static void delete_done(afe_job *j) {
     afe_delete_req *r = j->user;
     afe_app *a = r->a;
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
+    if (r->trash && p) p->trash_busy = false;
     bool current = p && !strcmp(p->dir.path, r->dir);
     if (current && (!r->trash || r->ok)) afe_pane_reload(a, p, &r->select);
     else afe_names_free(&r->select);
@@ -69,6 +70,7 @@ static void delete_done(afe_job *j) {
     else if (r->ql) snprintf(msg, sizeof msg, "已彻底删除：%s", afe_path_last(r->paths[0]));
     else snprintf(msg, sizeof msg, "已删除 %d 项", r->ok);
     afe_note(a, msg, r->failed ? CUI_TONE_DANGER : afe_job_cancelled(j) ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
+    if (r->failed) afe_job_fail(j);
 
     for (int i = 0; i < r->count; i++) free(r->paths[i]);
     free(r->paths);
@@ -78,7 +80,13 @@ static void delete_done(afe_job *j) {
 static void submit_delete(afe_app *a, afe_delete_req *r, const char *title) {
     snprintf(r->dir, sizeof r->dir, "%s", afe_active(a)->dir.path);
     r->ql_gen = a->ql.gen;
-    if (afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title)) {
+    afe_job *job = afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title);
+    if (job) {
+        char detail[192];
+        snprintf(detail, sizeof detail, "%s：%s", r->trash ? "移到废纸篓" : "彻底删除",
+                 r->count == 1 ? r->paths[0] : r->dir);
+        afe_job_set_detail(job, detail);
+        afe_job_set_target(job, 0, r->count == 1 ? r->paths[0] : NULL);
         if (a->transfers.clip.valid && !strcmp(a->transfers.clip.dir, r->dir)) afe_clip_clear(a);
         return;
     }
@@ -96,9 +104,9 @@ void afe_delete(afe_app *a) {
 
 static void remove_selection(afe_app *a, bool trash) {
     afe_pane *p = afe_active(a);
-    if (trash) a->dialogs.trash = false;
-    else a->dialogs.delete = false;
+    if (!trash) a->dialogs.delete = false;
     if (!afe_directory_ready(a) || !p->sel.count) return;
+    if (trash && p->trash_busy) return;
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
     r->a = a;
@@ -114,6 +122,7 @@ static void remove_selection(afe_app *a, bool trash) {
         r->paths[n++] = xstrdup(full);
     }
     r->count = n;
+    if (trash) p->trash_busy = true;
     afe_selection_capture(&r->select, p);
     char title[96];
     snprintf(title, sizeof title, trash ? "正在移到废纸篓 %d 项" : "正在删除 %d 项", n);

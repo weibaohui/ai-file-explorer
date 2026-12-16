@@ -12,6 +12,39 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                                                    * 内容系的，合成鼠标点击对不上面板，所以不走点击 */
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
         if (frame == 100) afe_set_resident(a, !afe_resident_on(a));   /* 沙盒里种的是关：这一下开起来 */
+    } else if (!strcmp(what, "cmdh")) {           /* 常驻 + ⌘H（系统菜单「隐藏」，和菜单项同一条 sendAction 入路）：
+                                                   * AppKit 直接把应用藏掉，不走我们收窗口的路——DidHide
+                                                   * 观察者补同步，身份换成 accessory。先用测试钩子照状态栏
+                                                   * 「打开」的真实步骤把窗口开起来（自测接管的 show_main_window
+                                                   * 只记账不真显示；随即全透明，不在屏幕上闪）*/
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
+        if (frame == 80) afe_native_test_hide_app();
+    } else if (!strcmp(what, "cmdhshow")) {       /* ⌘H 藏了以后再显示出来（unhide:，和别的应用的
+                                                   * 「显示全部」同一个动作）：DidUnhide 观察者把身份换回 Regular */
+        if (frame == 5) a->test.dump_after = 150;
+        if (frame == 50) { afe_native_test_status_show(); afe_native_test_show_transparent(); }
+        if (frame == 80) afe_native_test_hide_app();
+        if (frame == 100) { a->test.cmdh_mid[0] = afe_native_activation_policy();
+                            a->test.cmdh_mid[1] = afe_native_window_visible(); }   /* 藏住没有，unhide 前记下来 */
+        if (frame == 110) afe_native_test_unhide_app();
+    } else if (!strcmp(what, "defapp")) {         /* 设置里「打开文件夹」的默认处理人：走和按钮同一个入口，
+                                                   * 自测那头只记账不真的改系统（原生层记下要设成谁，查询按记录回答）。
+                                                   * 设置框按时间淡入，先等它稳；截图里应该有那一行和按钮 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 150; }
+        if (frame == 100) afe_native_set_default_folder_app(true);    /* 设成自己 */
+        if (frame == 120) afe_native_set_default_folder_app(false);   /* 再恢复访达 */
+    } else if (!strcmp(what, "sysopen")) {        /* 系统送来的路径（设了默认处理人之后 LaunchServices 用 odoc
+                                                   * Apple Event 送进来的那条路）：文件夹开新标签页，文件开
+                                                   * 它所在的文件夹并选中它；窗口收着的话先把窗口调出来 */
+        if (frame == 5) a->test.dump_after = 170;
+        if (frame == 100) {
+            char folder[AFE_PATH_MAX], file[AFE_PATH_MAX];
+            snprintf(folder, sizeof folder, "%s/sub", paths->in);
+            snprintf(file, sizeof file, "%s/a.txt", paths->in);
+            const char *list[2] = { folder, file };   /* 一个文件夹（$SRC/sub）、一个文件（$SRC/a.txt：开 $SRC 并选中它）*/
+            afe_open_paths_from_system(a, list, 2);
+        }
     } else if (!strcmp(what, "titlehit")) {       /* 没有标题栏：按在标题栏那一行的空白处拖窗口，按在控件上不拖 */
         if (frame == 5) a->test.dump_after = 120;
         if (frame == 60) selftest_title_hits(a);
@@ -41,9 +74,9 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         cui_vec2 to = { area.x + area.w * 0.5f, row0.y + 3 * AFE_ROW_H + AFE_ROW_H * 0.5f };
         uint64_t up = 140;
         if (grid) {                                                /* 终点：第一排的第三个格子 */
-            from = (cui_vec2){ area.x + area.w - 40.0f, area.y + 10.0f + AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f };
-            to = (cui_vec2){ area.x + 10.0f + 2 * (AFE_GRID_CELL_W + AFE_GRID_GAP) + AFE_GRID_CELL_W * 0.5f,
-                             area.y + 10.0f + AFE_GRID_CELL_H * 0.5f };
+            from = (cui_vec2){ area.x + area.w - 40.0f, area.y + AFE_VIEW_MARGIN + AFE_GRID_ROW_H + AFE_GRID_CELL_H * 0.5f };
+            to = (cui_vec2){ area.x + AFE_VIEW_MARGIN + 2 * (AFE_GRID_CELL_W + AFE_GRID_GAP) + AFE_GRID_CELL_W * 0.5f,
+                             area.y + AFE_VIEW_MARGIN + AFE_GRID_CELL_H * 0.5f };
         }
         if (scroll) {                                              /* 大目录：从左边的留白按下去，拖到文件区域下面，列表自己往下滚 */
             from = (cui_vec2){ area.x + 3.0f, area.y + area.h - 60.0f };
@@ -58,6 +91,19 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         bool done = scroll && frame > 110 && frame < 700 && mp->vis_first >= 10;   /* 已经滚出去了 */
         if (!hold && (frame == up || done)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
         if (done) a->test.dump_after = (int)frame + 30;                /* 不用等到第 720 帧 */
+    } else if (!strcmp(what, "keyrename") || !strcmp(what, "keyrenamefolder") || !strcmp(what, "keyopen")) {
+        /* Return 重命名、⌘↓ 打开：Finder 的键盘习惯 */
+        afe_pane *kp = afe_active(a);
+        bool rename = strcmp(what, "keyopen") != 0;
+        bool folder = !strcmp(what, "keyrenamefolder");
+        if (in_src && frame == 5) {
+            a->test.dump_after = 160;
+            afe_select_only(a, kp->dir.view[rename && !folder ? 2 : 0]);
+        }
+        if (in_src && (frame == 100 || frame == 101)) {
+            cui_input_key(ui, rename ? CUI_KEY_ENTER : CUI_KEY_DOWN, frame == 100,
+                          rename ? 0 : CUI_MOD_PRIMARY);
+        }
     } else if (!strncmp(what, "multi", 5) || !strcmp(what, "menurename")) {
         /* 多选以后右键：菜单里的动作作用在全部选中项上。menurename 是对照组：只选一项时「重命名」点得出来 */
         afe_pane *mp = afe_active(a);

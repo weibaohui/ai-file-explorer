@@ -27,6 +27,7 @@ int afe_test_unlink(const char *path) {
 }
 
 bool afe_job_cancelled(const afe_job *j) { return j && j->cancel; }
+bool afe_job_pause_point(afe_job *j) { return !afe_job_cancelled(j); }
 void afe_job_add(afe_job *j, uint64_t bytes, int items) {}
 
 static void write_text(const char *path, const char *text) {

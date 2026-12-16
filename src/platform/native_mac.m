@@ -34,6 +34,9 @@
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
  */
 #import <Cocoa/Cocoa.h>
+#import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   /* UTType：查/设「打开文件夹」的默认处理人（macOS 11 起自带这个框架） */
+#import <IOKit/ps/IOPowerSources.h>
+#import <IOKit/ps/IOPSKeys.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
@@ -70,6 +73,14 @@ static void hide_resident_window(void) {
     [g_access_panel orderOut:nil];
     [g_window orderOut:nil];
     set_menu_bar_visible(false);
+}
+
+/* 身份跟着主窗口走（文件头的注释）：窗口开着（或最小化挂在程序坞里）就是普通应用，收起来
+ * 才算 accessory。开/收窗口的每条路各自调 set_menu_bar_visible；AppKit 自己藏应用的那一条
+ * （⌘H）由 afe_native_init 里装着的隐藏/取消隐藏观察者走到这里来补 */
+static void sync_policy_to_window(void) {
+    if (!NSApp) return;
+    set_menu_bar_visible(!g_resident || g_window.isVisible || g_window.isMiniaturized);
 }
 
 /* menu.c 的修饰键 ↔ NSEvent 的标志 */
@@ -292,18 +303,31 @@ static void install_ctrl_click(void) {
     }];
 }
 
-/* 状态栏图标左键切换窗口，右键显示操作菜单。 */
-@interface AfeStatusTarget : NSObject
-@end
-@implementation AfeStatusTarget
-- (void)showWindow:(id)sender {
-    (void)sender;
+/* 把主窗口调出来（收着的、最小化的都算）：状态栏图标的左键、系统发来路径时都走这一下。
+ * 自测里不真的显示（别的场景都躲在 --hidden 后面跑），记一笔给场景去核对 */
+static void show_main_window(void) {
+    if (g_app && g_app->test.enabled) { g_app->test.show_calls++; return; }
     if (!g_window) return;
     set_menu_bar_visible(true);
     if (g_window.isMiniaturized) [g_window deminiaturize:nil];
     [g_window makeKeyAndOrderFront:nil];
     [NSApp activateIgnoringOtherApps:YES];
     if (g_app && g_app->ui) cui_request_redraw(g_app->ui);    /* 藏了一阵的窗口，回来先画一帧 */
+}
+
+void afe_native_show_window(void) {
+    @autoreleasepool {
+        show_main_window();
+    }
+}
+
+/* 状态栏图标左键切换窗口，右键显示操作菜单。 */
+@interface AfeStatusTarget : NSObject
+@end
+@implementation AfeStatusTarget
+- (void)showWindow:(id)sender {
+    (void)sender;
+    show_main_window();
 }
 - (void)hideWindow:(id)sender {
     (void)sender;
@@ -316,7 +340,7 @@ static void install_ctrl_click(void) {
 - (void)showMenu:(NSStatusBarButton *)button event:(NSEvent *)event {
     NSMenu *menu = [[NSMenu alloc] init];
     bool visible = g_window.isVisible && !g_window.isMiniaturized;
-    NSMenuItem *window = [menu addItemWithTitle:visible ? @"收起文件管理器" : @"打开文件管理器"
+    NSMenuItem *window = [menu addItemWithTitle:visible ? @"收起 FileExplorer" : @"打开 FileExplorer"
                                         action:visible ? @selector(hideWindow:) : @selector(showWindow:)
                                  keyEquivalent:@""];
     window.target = self;
@@ -439,6 +463,12 @@ static AfeQLPanel *ql_panel_if_exists(void) {
 
 @end
 
+bool afe_native_reduce_motion(void) {
+    if (@available(macOS 10.12, *))
+        return NSWorkspace.sharedWorkspace.accessibilityDisplayShouldReduceMotion;
+    return false;
+}
+
 bool afe_native_ql_supported(void) { return g_window != nil; }
 
 void afe_native_ql_open(void) {
@@ -488,7 +518,7 @@ void afe_native_set_resident(bool on) {
     @autoreleasepool {
         if (!NSApp) return;
         g_resident = on;
-        set_menu_bar_visible(!on || g_window.isVisible || g_window.isMiniaturized);
+        sync_policy_to_window();
         if (on && !g_status) {
             g_status = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength];
             NSStatusBarButton *b = g_status.button;
@@ -519,6 +549,108 @@ bool afe_native_window_visible(void) { return g_window.isVisible; }
 
 /* 自测：常驻时状态栏图标有没有装上。 */
 bool afe_native_test_resident_active(void) { return g_resident && g_status != nil; }
+
+/* ---- 系统级的「打开文件夹」默认处理人 ----
+ *
+ * Info.plist 声明了文件夹类型（CFBundleDocumentTypes）之后，访达的「显示简介 › 打开方式」
+ * 里就有本程序了；设置里把它设成默认（macOS 12+ 用 NSWorkspace 的新 API，系统会弹确认框问
+ * 用户；更老的系统退回 LaunchServices 的老 API），再配合下面的 odoc Apple Event，open 命令
+ * 和别的应用的「打开文件夹」就把路径送到本程序。访达窗口里的双击是访达自己的行为，不走
+ * LaunchServices，改不了——所以这只叫「打开文件夹的默认应用」，不叫「替代访达」。 */
+
+static bool g_selftest_def_ours = false;   /* 自测：不真改系统（改了就动到用户的机器了），记下要设成谁，查询按记录回答 */
+
+/* 系统把「打开这些」发过来（odoc Apple Event）：把路径收出来交给 afe 层。回调在主线程上，
+ * 且在一帧之外（Apple 事件在事件循环里派发），直接调 afe_tab_open 安全——视图里要用
+ * afe_defer_tab_open 是因为正在画那一帧 */
+@interface AfeOpenTarget : NSObject
+@end
+@implementation AfeOpenTarget
+- (void)handleOpenEvent:(NSAppleEventDescriptor *)event {
+    @autoreleasepool {
+        if (!g_app) return;
+        NSAppleEventDescriptor *direct = [event paramDescriptorForKeyword:keyDirectObject];
+        if (!direct) return;
+        NSMutableArray<NSURL *> *urls = [NSMutableArray array];
+        if (direct.descriptorType == typeAEList) {          /* 多个一起发来的是一个列表；单个是一份别名 */
+            for (NSInteger i = 1; i <= direct.numberOfItems; i++) {
+                NSAppleEventDescriptor *d = [direct descriptorAtIndex:i];
+                NSURL *u = d.fileURLValue;                  /* 别名和 fileURL 两种都收得了（系统会自己换算）*/
+                if (u.path) [urls addObject:u];
+            }
+        } else {
+            NSURL *u = direct.fileURLValue;
+            if (u.path) [urls addObject:u];
+        }
+        const char *paths[16];                              /* 一次最多收 16 个：系统一般只发一两个 */
+        int n = 0;
+        for (NSURL *u in urls) {
+            if (n >= 16) break;
+            paths[n++] = u.fileSystemRepresentation;
+        }
+        if (n > 0) afe_open_paths_from_system(g_app, paths, n);
+    }
+}
+@end
+
+void afe_native_register_open_events(void) {
+    @autoreleasepool {
+        static AfeOpenTarget *target = nil;
+        if (target) return;
+        target = [[AfeOpenTarget alloc] init];              /* NSAppleEventManager 持有 target，这里也保一份 */
+        [[NSAppleEventManager sharedAppleEventManager] setEventHandler:target
+            andSelector:@selector(handleOpenEvent:)
+            forEventClass:kCoreEventClass andEventID:kAEOpenDocuments];
+    }
+}
+
+bool afe_native_default_folder_app(void) {
+    @autoreleasepool {
+        if (g_app && g_app->test.enabled) return g_selftest_def_ours;
+        NSString *bid = NSBundle.mainBundle.bundleIdentifier;
+        if (!bid) return false;
+        if (@available(macOS 12.0, *)) {
+            NSURL *app = [[NSWorkspace sharedWorkspace] URLForApplicationToOpenContentType:
+                              [UTType typeWithIdentifier:UTTypeFolder.identifier]];
+            if (!app) return false;
+            NSString *found = [NSBundle bundleWithURL:app].bundleIdentifier;
+            return found && [found isEqualToString:bid];
+        }
+        CFStringRef h = LSCopyDefaultRoleHandlerForContentType(CFSTR("public.folder"), kLSRolesAll);
+        bool ours = h && CFEqual(h, (__bridge CFStringRef)bid);
+        if (h) CFRelease(h);
+        return ours;
+    }
+}
+
+bool afe_native_set_default_folder_app(bool ours) {
+    @autoreleasepool {
+        if (g_app && g_app->test.enabled) {                 /* 自测只记账不动系统 */
+            g_selftest_def_ours = ours;
+            g_app->test.defapp_calls++;
+            snprintf(g_app->test.defapp_last, sizeof g_app->test.defapp_last, "%s", ours ? "ours" : "finder");
+            return true;
+        }
+        NSURL *app = ours ? NSBundle.mainBundle.bundleURL
+                          : [[NSWorkspace sharedWorkspace] URLForApplicationWithBundleIdentifier:@"com.apple.finder"];
+        if (!app) return false;
+        if (@available(macOS 12.0, *)) {
+            NSWorkspace *ws = [NSWorkspace sharedWorkspace];
+            void (^done)(NSError *) = ^(NSError *err) {
+                (void)err;    /* 结果在好几帧之后才回来；失败了也只是没设上，下次用访达的「打开方式」手动改 */
+            };
+            [ws setDefaultApplicationAtURL:app toOpenContentType:[UTType typeWithIdentifier:UTTypeFolder.identifier]
+                                         completionHandler:done];
+            [ws setDefaultApplicationAtURL:app toOpenContentType:[UTType typeWithIdentifier:@"public.directory"]
+                                         completionHandler:done];
+            return true;
+        }
+        CFStringRef bid = (__bridge CFStringRef)NSBundle.mainBundle.bundleIdentifier;
+        OSStatus a = LSSetDefaultRoleHandlerForContentType(CFSTR("public.folder"), kLSRolesAll, bid);
+        OSStatus b = LSSetDefaultRoleHandlerForContentType(CFSTR("public.directory"), kLSRolesAll, bid);
+        return a == noErr && b == noErr;
+    }
+}
 
 /* 系统设置接收用户拖入的 .app 文件 URL。 */
 @interface AfeAccessIcon : NSImageView <NSDraggingSource>
@@ -690,6 +822,17 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         g_window = (__bridge NSWindow *)cui_app_native_window(ca);
         g_view = g_window.contentView;
         g_app = a;
+        /* 应用的身份跟着窗口走，开/收窗口的每条路各自调了 sync。应用菜单栏里系统标准的
+         * 「隐藏」（⌘H，@selector(hide:)）不在这几条路里：AppKit 直接把整个应用藏掉，窗口
+         * 没了身份却不会跟着换——藏起来以后程序坞图标还挂着，和「收起来才算 accessory」
+         * 对不上。盯住 AppKit 的这对通知在这里补一次同步，再显示出来（unhide:、状态栏图标
+         * 的「打开」）时换回 Regular。非常驻时 sync 只会把策略按回 Regular，回调等于空转。
+         * 观察者装一次随进程活到头，跟标题拖拽、⌃ 点那两个监视器一样不用摘 */
+        NSNotificationCenter *nc = [NSNotificationCenter defaultCenter];
+        [nc addObserverForName:NSApplicationDidHideNotification object:NSApp queue:nil
+                    usingBlock:^(NSNotification *n) { (void)n; sync_policy_to_window(); }];
+        [nc addObserverForName:NSApplicationDidUnhideNotification object:NSApp queue:nil
+                    usingBlock:^(NSNotification *n) { (void)n; sync_policy_to_window(); }];
         install_menu_bar();
         /* CUI 给窗口设了它自己的代理（windowShouldClose = 退出）。常驻模式要在这一下之前
          * 拦住：换成我们的代理挡在前面，别的代理方法原样转过去。挂在窗口上保住代理 */
@@ -702,6 +845,9 @@ bool afe_native_init(cui_app *ca, afe_app *a) {
         hide_title_bar();
         install_title_drag();
         install_ctrl_click();
+        /* 设了「打开文件夹的默认应用」之后，系统用 odoc Apple Event 把路径送进来：在开始
+         * 泵事件之前注册好，冷启动时排在队列头里的那一条也不会丢 */
+        afe_native_register_open_events();
         return true;
     }
 }
@@ -894,6 +1040,25 @@ bool afe_native_clipboard_set(const char *text) {
     }
 }
 
+/* 现在是不是确定接在电源上。IOPS 的接口很便宜（查系统里的一个摘要），在后台线程上调也没问题。
+ * 取不到供电类型时不要把「不知道」当「接电源」：闲时扫描先等下一次查询，免得电池上误跑 */
+bool afe_native_on_power(void) {
+    CFTypeRef info = IOPSCopyPowerSourcesInfo();
+    if (!info) return false;
+    CFStringRef type = IOPSGetProvidingPowerSourceType(info);
+    bool ac = type && CFStringCompare(type, CFSTR(kIOPSACPowerValue), 0) == kCFCompareEqualTo;
+    CFRelease(info);
+    return ac;
+}
+
+/* 用系统输入状态判断空闲：用户在别的应用里打字、动鼠标也能暂停后台扫描。
+ * 查不到时返回负数，调用方退回本应用自己记录的活动时间 */
+double afe_native_system_idle_sec(void) {
+    CFTimeInterval idle = CGEventSourceSecondsSinceLastEventType(
+        kCGEventSourceStateCombinedSessionState, kCGAnyInputEventType);
+    return idle >= 0 ? idle : -1;
+}
+
 /* 推出一个挂载卷（侧栏卷行上的「推出」）：NSWorkspace 一步完成卸载和弹出，
  * 盘镜像、U 盘、网络卷都走这一个入口。可能卡一两秒，调用方放在后台线程上。
  * 推不出来（卷上的文件还开着之类）把系统给的原因带回去，界面上报给用户 */
@@ -985,6 +1150,34 @@ void afe_native_test_ctrl_click(float x, float y, bool down, bool right) {
 
 /* 自测：⌃ 点被截下来几次（按下、松开各算一次）*/
 int afe_native_test_ctrl_taken(void) { return g_ctrl_taken; }
+
+/* 自测：应用此刻的身份（0 Regular 1 Accessory 2 Prohibited；问不到是 -1）。⌘H 场景用它看
+ * 隐藏/取消隐藏观察者有没有把身份跟着窗口换过去 */
+int afe_native_activation_policy(void) { return NSApp ? (int)NSApp.activationPolicy : -1; }
+
+/* 自测：走系统菜单「隐藏」（⌘H）同一条 sendAction 入路把应用藏起来 */
+void afe_native_test_hide_app(void) {
+    @autoreleasepool { [NSApp sendAction:@selector(hide:) to:nil from:nil]; }
+}
+
+/* 自测：再显示出来（unhide:，和别的应用的「显示全部」同一个动作）*/
+void afe_native_test_unhide_app(void) {
+    @autoreleasepool { [NSApp sendAction:@selector(unhide:) to:nil from:nil]; }
+}
+
+/* 自测：状态栏图标左键的「打开」那几步真实开窗动作（换策略、亮窗、激活）。不走
+ * showWindow → show_main_window：那条路在自测里被接管成只记账（defapp / sysopen 场景要
+ * 确定性），这边要的是真的亮出窗口，才好接着试 ⌘H 的身份切换 */
+void afe_native_test_status_show(void) {
+    @autoreleasepool {
+        if (!g_window) return;
+        set_menu_bar_visible(true);
+        if (g_window.isMiniaturized) [g_window deminiaturize:nil];
+        [g_window makeKeyAndOrderFront:nil];
+        [NSApp activateIgnoringOtherApps:YES];
+        if (g_app && g_app->ui) cui_request_redraw(g_app->ui);
+    }
+}
 
 int afe_native_test_key(const char *key, unsigned mods) {
     @autoreleasepool {

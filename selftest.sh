@@ -51,9 +51,15 @@ pass=0; fail=0
 # 只跑部分场景（改了哪里就测哪里，不用每次全量）：AFE_ONLY=片段1,片段2 ./selftest.sh
 # 场景名（run/airun/aishot 的第一个参数）含其中任一片段才真的启动程序；没命中的场景连同
 # 它的核对一起跳过（不计进通过/失败），被跳过的 run/airun 输出一条占位的 VIEW 行，
-# 下游按 0 解析不会崩。不设就是全量。例：AFE_ONLY=skill,renamemenu ./selftest.sh
-# 段落级的准备（装 DMG、起假模型、造大目录）照旧会跑，只是里面的场景被跳过
+# 下游按 0 解析不会崩。片段是子串匹配，前面加 = 表示精确匹配（=move 不会命中
+# qldeletemoved）。不设就是全量。例：AFE_ONLY=skill,renamemenu ./selftest.sh
+# 重准备（装 DMG、造四万文件、量唤醒频率）也按场景名用 any_on/only_on 圈起来，没选中就不跑
 ONLY=${AFE_ONLY:-}
+# CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
+# 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
+# AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
+CI_ONLY=${AFE_CI_ONLY:-'=move,=cut,conflict,keepboth,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad'}
+if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
 only_on() {
@@ -61,8 +67,17 @@ only_on() {
     local IFS=','
     for pat in $ONLY; do
         [ -z "$pat" ] && continue
-        case "$1" in *"$pat"*) return 0 ;; esac
+        case "$pat" in
+            # = 开头是精确匹配：不加的话 move 会把 qldeletemoved 也命中
+            =*) [ "$1" = "${pat#=}" ] && return 0 ;;
+            *) case "$1" in *"$pat"*) return 0 ;; esac ;;
+        esac
     done
+    return 1
+}
+# 命中其中任意一个（给整段重准备用：一段准备服务好几个场景）
+any_on() {
+    for name in "$@"; do only_on "$name" && return 0; done
     return 1
 }
 ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
@@ -70,17 +85,19 @@ bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
-# 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声
+# 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声。
+# 这是全局检查，不走 ok/bad——AFE_ONLY/AFE_CI 下最后一条场景被跳过会留下 SKIPF，
+# 走 ok/bad 的话这里会被静默吞掉，配置文件真变了也报不出来
 real_same() {
     foreign=$(sort -u "$SANDBOX/foreign.txt" 2>/dev/null | tr '\n' ' ')
-    if [ "$1" = "$real_sum0" ]; then ok "$2"
+    if [ "$1" = "$real_sum0" ]; then
+        pass=$((pass + 1)); echo "  ✓ $2"
     elif [ -n "$foreign" ]; then
         echo "  · 自测跑着的时候别处也开着 ai-file-explorer（PID ${foreign}），它也在写真的配置文件：「$2」比不出来，跳过"
-    else bad "$3（期望 ${real_sum0}，实际 ${1}）"; fi
+    else
+        fail=$((fail + 1)); echo "  ✗ $3（期望 ${real_sum0}，实际 ${1}）"
+    fi
 }
-ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
-bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
-check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
 
 # 跑一个场景并截一张图。程序把当前视图、后台任务进度、收藏夹和设置打到标准输出：第一行是
 # VIEW <项数> <读盘毫秒> <平均帧毫秒> <峰值帧毫秒> <稳定期峰值帧毫秒>，其后每行一个项目，
@@ -117,6 +134,8 @@ run() {
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
     AFE_SKILLS_DIR=$SANDBOX/skills \
+    AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
+    AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
@@ -126,6 +145,7 @@ tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标�
 ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
+usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "${3:-1}"; }   # 空间分析那几行
 one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
 # 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
 # 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
@@ -139,8 +159,8 @@ perm() {
 selfcpu() { echo "$1" | sed -n 's/^SET self=//p'; }             # 「运行状态」小窗里本程序自己的 CPU 占用：百分数乘了 10（-10 是还没量出来）
 pct()    { echo "$(( $1 / 10 )).$(( ${1#-} % 10 ))"; }                           # 乘了 10 的百分数写成小数
 # 转储里的项目：VIEW 之后的那些行里，把不是项目的都去掉
-selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP ' | tr '\n' ' '; }
-sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
+selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM \|^NOTE \|^TAB \|^QL \|^NMENU \|^OW\|^AIOP \|^TASK \|^HIST ' | tr '\n' ' '; }
+sorted()   { (cd "$1" 2>/dev/null && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
     chmod 755 "$SRC/sub/locked" 2>/dev/null   # 属性那一节摆的"没权限"文件夹：先解锁才删得掉
@@ -255,9 +275,9 @@ check "$(setting "$out" sort)|$(selected "$out")" \
       "4 1|sticky dir alias-dir suid run.sh binary alias-run mine open noexec.sh alias-no locked none broken " \
       "再点一次：权限大的在前（文件夹还是在前）"
 out=$(AFE_TEST_SIZE=760x480 run none "$EXE")
-check "$(setting "$out" cols)" "19" "最小的窗口里放不下五列：收起种类和修改时间，名称和权限留着"
+check "$(setting "$out" cols)" "7" "最小的窗口里放不下五列：收起权限和种类，名称、大小和修改时间留着"
 out=$(AFE_TEST_SIZE=900x600 run none "$EXE")
-check "$(setting "$out" cols)" "23" "稍窄一点：只收起种类"
+check "$(setting "$out" cols)" "15" "稍窄一点：收起权限，其余四列留着"
 out=$(run execgrid "$EXE")
 check "$(setting "$out" view)|$(setting "$out" execbadge)" "1|1" "图标视图里：可执行的格子也带徽标"
 out=$(run execclickgrid "$EXE" 200)
@@ -352,9 +372,12 @@ out=$(run deletefolder "$SRC")
 check "$(selected "$out")" "* a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "删完以后光标落到同一位置的项目上（同访达）"
 
 echo "大目录：四万个文件，界面线程不卡，读完自动出现"
-rm -rf "$BIG"
-mkdir -p "$BIG"
-awk 'BEGIN { for (i = 0; i < 40000; i++) { f = sprintf("%s/f%06d.txt", ARGV[1], i); printf "x" > f; close(f) } }' "$BIG"
+# 造这一批要几十秒，只给用到它的场景造（CI 子集里没有它们）
+if any_on big marqueescroll marqueescrollinstant propsbig propsstop propsstopbtn propsrun wakeprops; then
+    rm -rf "$BIG"
+    mkdir -p "$BIG"
+    awk 'BEGIN { for (i = 0; i < 40000; i++) { f = sprintf("%s/f%06d.txt", ARGV[1], i); printf "x" > f; close(f) } }' "$BIG"
+fi
 line=$(run big "$BIG" 200 | head -n 1)
 set -- $line
 check "$2" "40000" "条目数"
@@ -393,6 +416,12 @@ out=$(run multirename "$SRC" 480)                            # 选了两项，�
 check "$(setting "$out" rename_open)" "0" "选了好几项时「重命名」是灰的：点了不出对话框"
 out=$(run menurename "$SRC" 480)                             # 对照：只选一项
 check "$(setting "$out" rename_open)" "1" "只选一项时照旧点得出对话框"
+out=$(run keyrename "$SRC" 200)                              # Finder 习惯：Return 重命名
+check "$(setting "$out" rename_open)" "1" "选中一项按 Return：打开重命名对话框"
+out=$(run keyrenamefolder "$SRC" 200)                        # 文件夹也能用 Return 重命名
+check "$(setting "$out" rename_open)" "1" "选中文件夹按 Return：打开重命名对话框"
+out=$(run keyopen "$SRC" 200)                                # Finder 习惯：⌘↓ 打开
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/f1 " "选中文件夹按 ⌘↓：进入文件夹"
 out=$(run multiopen "$SRC" 480)                              # 两个文件夹一起「打开」
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC/f1 TAB 1 1 0 0 $SRC/f2 " "第一个开在当前标签页里，第二个开成新标签页"
 out=$(run multireveal "$SRC" 480)                            # 「在访达中显示」（自测不真的去开访达）
@@ -429,7 +458,7 @@ check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/a.txt" "�
 check "$(setting "$out" ctx)" "0" "点完菜单收起了"
 check "$(owrule "$out" txt)" "" "只打开这一次，没有设成规则"
 out=$(run owpicklast "$SRC" 480)                            # 点列表里露出来的最后一行
-n=$(setting "$out" owlist); [ "$n" -gt 12 ] && n=12
+n=$(setting "$out" owlist); [ "${n:-0}" -gt 12 ] && n=12
 check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" $((n - 1)))|$SRC/a.txt" "露在最后的那个应用也点得着"
 out=$(run owalways "$SRC" 480)                              # 按住 ⌥ 点头一行：设成 .txt 的默认
 check "$(owrule "$out" txt)" "$(ow "$out" 0)" "按住 ⌥ 点：写成了这种扩展名的规则"
@@ -524,12 +553,16 @@ check "$(propf "$out" prop_info 1)|$(propf "$out" prop_info 10)" "1|0" "基本�
 check "$(propf "$out" prop_info 2)|$(propf "$out" prop_info 3)|$(propf "$out" prop_info 4)" \
       "$(stat -f %Lp "$SRC/sub")|$(stat -f %Su "$SRC/sub")|$(stat -f %Sg "$SRC/sub")" "权限位、所有者、群组同 stat 看到的一样"
 check "$(propf "$out" prop_info 5)|$(propf "$out" prop_info 6)|$(propf "$out" prop_info 7)" "5|0|0" "直接包含 5 项；不隐藏、没锁定"
-[ "$(propf "$out" prop_info 8)" -gt 0 ] && [ "$(propf "$out" prop_info 9)" -gt 0 ] && ok "创建时间、修改时间都读到了" || bad "创建时间、修改时间没读到（$(propf "$out" prop_info 8)、$(propf "$out" prop_info 9)）"
+p8=$(propf "$out" prop_info 8); p9=$(propf "$out" prop_info 9)
+[ "${p8:-0}" -gt 0 ] && [ "${p9:-0}" -gt 0 ] && ok "创建时间、修改时间都读到了" || bad "创建时间、修改时间没读到（${p8:-?}、${p9:-?}）"
 check "$(propf "$out" prop_size 2)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 5)|$(propf "$out" prop_size 6)|$(propf "$out" prop_size 7)" \
       "$want_bytes|$want_files|$dir_n|1|0" "大小是里面所有文件加起来的：$want_bytes 字节、$want_files 个文件（替身各算一个，不跟进去）、$dir_n 个子文件夹；没权限的那个记了一笔"
 out=$(run propsbig "$BIG" 220)                                # 四万个文件的文件夹
-big_files=$(find "$BIG" -type f | wc -l | tr -d ' ')
-big_bytes=$(find "$BIG" -type f -exec stat -f %z {} + | awk '{s+=$1} END{print s+0}')
+big_files=0; big_bytes=0
+if any_on propsbig propsstop propsstopbtn; then
+    big_files=$(find "$BIG" -type f | wc -l | tr -d ' ')
+    big_bytes=$(find "$BIG" -type f -exec stat -f %z {} + | awk '{s+=$1} END{print s+0}')
+fi
 check "$(propf "$out" prop_size 1)|$(propf "$out" prop_size 2)|$(propf "$out" prop_size 4)|$(propf "$out" prop_size 5)|$(propf "$out" prop_size 6)" \
       "2|$big_bytes|$big_files|0|0" "四万个文件：$big_bytes 字节、$big_files 个文件，同 find + stat 数出来的一样"
 check "$(propf "$out" prop_info 5)" "40000" "直接包含 40000 项"
@@ -538,13 +571,13 @@ awk -v m="$peak" 'BEGIN { exit !(m < 25) }' && ok "统计的 $(propf "$out" prop
 out=$(run propsstop "$BIG" 260)                               # 统计拖慢了，进行了 250 毫秒时按 Esc 关掉面板
 check "$(setting "$out" props)|$(propf "$out" prop_size 7)|$(setting "$out" prop_close_watch)" "0|1|0" "关掉面板：统计被叫停，界面也不再等它"
 seen=$(propf "$out" prop_size 8)
-[ "$seen" -gt 0 ] && [ "$seen" -lt "$big_files" ] && ok "停在半路上：看了 $seen 项就收手了（一共 $big_files 项）" || bad "没有停在半路上：看了 $seen 项"
+[ "${seen:-0}" -gt 0 ] && [ "${seen:-0}" -lt "${big_files:-0}" ] && ok "停在半路上：看了 $seen 项就收手了（一共 $big_files 项）" || bad "没有停在半路上：看了 ${seen:-?} 项"
 stopms=$(propf "$out" prop_meas 4)
 awk -v m="$stopms" 'BEGIN { exit !(m >= 0 && m < 200) }' && ok "从关掉面板到统计线程收手只隔了 $stopms 毫秒" || bad "关掉面板以后统计线程过了 $stopms 毫秒才停"
 out=$(run propsstopbtn "$BIG" 450)                           # 点面板上的「停止」，再点「计算大小」
 check "$(propf "$out" prop_first 1)" "1" "点「停止」：这一趟统计被叫停"
 seen=$(propf "$out" prop_first 2)
-[ "$seen" -gt 0 ] && [ "$seen" -lt "$big_files" ] && ok "点「停止」时看了 $seen 项就收手了（一共 $big_files 项）" || bad "点「停止」以后没有停在半路上：看了 $seen 项"
+[ "${seen:-0}" -gt 0 ] && [ "${seen:-0}" -lt "${big_files:-0}" ] && ok "点「停止」时看了 $seen 项就收手了（一共 $big_files 项）" || bad "点「停止」以后没有停在半路上：看了 ${seen:-?} 项"
 check "$(propf "$out" prop_size 1)|$(propf "$out" prop_size 2)" "2|$big_bytes" "面板没关，再点「计算大小」这回算完了"
 out=$(run propsgone "$SRC" 300)                               # 文件夹已经不在了
 check "$(setting "$out" props)|$(propf "$out" prop_info 1)|$(propf "$out" prop_info 10)" "1|2|2" "文件夹已经不在了：面板说明读不到，面板照样开着"
@@ -563,7 +596,10 @@ check "$(propf "$out" prop_info 1)" "1" "文件右键也有「属性」：面板
 check "$(propf "$out" prop_info 13)" "6" "文件的大小是它自己的 6 字节"
 check "$(propf "$out" prop_info 14)" "0" "它是文件不是文件夹"
 check "$(propf "$out" prop_size 1)" "0" "没有「计算大小」：size_state 停在没算"
-# 真实运行时（不带 --shot）界面被叫醒得多勤。这个场景不能挂住自测：最多等 15 秒，没退就按 PID 停掉
+# 真实运行时（不带 --shot）界面被叫醒得多勤。这个场景不能挂住自测：最多等 15 秒，没退就按 PID 停掉。
+# 要等 15 秒、依赖时序，CI 子集不选它
+if only_on wakeprops; then
+rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
 AFE_SELFTEST=wakeprops AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$BIG" >"$SANDBOX/wake.out" 2>/dev/null &
@@ -580,12 +616,151 @@ else
     check "${3:-x}" "1" "线程是叫停的"
     [ "${7:--1}" -ge 0 ] && [ "${7:-99}" -le 20 ] && ok "关掉面板以后的 1 秒里，本程序自己的 CPU 平均只有 $(pct "${7:-0}")%（「运行状态」小窗里 CPU 占用的算法）" || bad "关掉面板以后本程序自己的 CPU 是 ${7:-?}（百分数乘 10；-9 是没量出来），空闲时不该这样"
 fi
+fi   # wakeprops
 echo "    $SHOTS/props.png"
 echo "    $SHOTS/propsbig.png"
 run propsrun "$BIG" 150 >/dev/null                          # 只为截图：统计还在进行中的样子
 echo "    $SHOTS/propsrun.png"
 make_src                                                    # 把没权限的文件夹、替身清掉，下面从干净的开始
 
+echo "任务管理器：列出后台任务，暂停 / 继续 / 停止 / 重新开始"
+out=$(run tasks "$SRC" 520)                                  # 自己起 3 个任务：暂停、继续、停止、重读目录
+check "$(setting "$out" tasks_rows_start)|$(setting "$out" tasks_dialog)" "3|1" "面板打开，三个后台任务都在列表里"
+check "$(setting "$out" tasks_paused)" "1|1|1" "暂停请求被接受、在检查点停住，停住以后进度不再走"
+check "$(setting "$out" tasks_second_pause)" "0" "同一队列第二个暂停被拒绝"
+check "$(setting "$out" tasks_resumed)" "1" "继续以后从原位置接着跑"
+check "$(setting "$out" tasks_stopped_hist)" "1" "停止的任务进了历史，结果是已停止"
+check "$(setting "$out" tasks_restart)" "1|1" "已结束的读目录任务能重新开始，点完又出现在列表里"
+check "$(setting "$out" tasks_caps | grep -o 'LOAD:[^;]*')" "LOAD:list,stop,restart" "读目录：能停止、能重跑，不给暂停"
+check "$(setting "$out" tasks_caps | grep -o 'AI:[^;]*')" "AI:list,stop" "AI 请求：只给停止，不给暂停和重跑"
+check "$(setting "$out" tasks_caps | grep -o 'SCAN:[^;]*')" "SCAN:list,stop" "只读扫描：只给停止"
+check "$(setting "$out" tasks_caps | grep -o 'USAGE:[^;]*')" "USAGE:list,pause,stop" "空间分析：能暂停、能停止"
+hist_n=$(echo "$out" | grep -c '^HIST ')
+[ "$hist_n" -ge 4 ] && ok "历史里留了 $hist_n 条：三个探针任务 + 重跑的目录读取" || bad "历史里只有 $hist_n 条，至少该有 4 条"
+echo "    $SHOTS/tasks.png"
+echo "闲时磁盘占用：后台按目录记索引，没变过的目录靠 mtime 整棵跳过；面板按大小排前排"
+# 夹具：整盘范围指到这个沙盒根（AFE_USAGE_ROOT），窗口设成「现在」，电源和用户活动门限由
+# AFE_USAGE_POWER=1、AFE_USAGE_IDLE_SEC=0 定住。第一遍建立索引，第二遍应当一次 opendir 都不做。
+USAGE_ROOT=$SANDBOX/usage-root
+rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx" "$SANDBOX/usage.txt"
+mkdir -p "$USAGE_ROOT/dirA" "$USAGE_ROOT/dirB"
+head -c 100000 /dev/zero > "$USAGE_ROOT/big.bin"
+head -c 50000  /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+printf 'abc'   > "$USAGE_ROOT/small.txt"
+printf 'hello' > "$USAGE_ROOT/dirA/b.txt"
+head -c 20000  /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+usage_bytes() { find "$1" -type f -exec stat -f %z {} + 2>/dev/null | awk '{s+=$1} END{print s+0}'; }
+usage_disk()  { find "$1" -type f -exec stat -f %b {} + 2>/dev/null | awk '{s+=$1*512} END{print s+0}'; }
+want_bytes=$(usage_bytes "$USAGE_ROOT")
+want_disk=$(usage_disk "$USAGE_ROOT")
+baseline() {
+    local saved=$ONLY
+    ONLY=
+    run usage "$USAGE_ROOT" 200
+    ONLY=$saved
+}
+usage_baseline_on() {
+    local scen
+    for scen in usage usage_baseline usageinc usagedelta usagepanel usagemanual; do
+        only_on "$scen" && return 0
+    done
+    return 1
+}
+if usage_baseline_on; then
+    out=$(baseline)
+    rm -f "$SKIPF"
+    check "$(setting "$out" usage_scans)" "1" "第一遍：后台扫完了一次"
+    check "$(usagef "$out" scan 4)" "1" "这一遍走完了（不是窗口结束/用户操作打断的）"
+    check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" \
+          "1|$want_bytes|$want_disk" "meta 记下了覆盖范围：$want_bytes 字节、磁盘占用 $want_disk"
+    open1=$(usagef "$out" scan 1)
+    open1=${open1:-0}
+    [ "$open1" -gt 0 ] && ok "第一遍 opendir 了 $open1 个目录" || bad "第一遍一次 opendir 都没做"
+fi
+out=$(run usage_baseline "$USAGE_ROOT" 200)
+out=$(run usageinc "$USAGE_ROOT" 160)
+check "$(setting "$out" usage_scans)|$(usagef "$out" scan 1)|$(usagef "$out" scan 2)" "1|0|1" \
+      "第二遍什么都没变：一次 opendir 都不做，整棵子树直接命中"
+check "$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" "$want_bytes|$want_disk" "跳过以后总量还是原来的"
+printf 'new' > "$USAGE_ROOT/new.txt"
+want_bytes2=$(usage_bytes "$USAGE_ROOT")
+want_disk2=$(usage_disk "$USAGE_ROOT")
+out=$(run usagedelta "$USAGE_ROOT" 180)
+check "$(usagef "$out" meta 3)|$(usagef "$out" meta 4)" "$want_bytes2|$want_disk2" \
+      "根目录 mtime 变了：只重扫根，总量跟着新文件长大"
+check "$(usagef "$out" scan 1)|$(usagef "$out" scan 2)" "1|2" "根进去了，两个没变的子文件夹照样跳过"
+out=$(run usagepanel "$USAGE_ROOT" 220)
+check "$(usagef "$out" panel 1)|$(usagef "$out" panel 3)|$(usagef "$out" panel 4)" "1|2|5" \
+      "空间分析面板：默认直接看整盘的下一层，五项目录/文件都列出来了"
+check "$(usagef "$out" top 1)" "big.bin" "排在第一的是最大的那个文件"
+check "$(usagef "$out" meta_view 5)" "0" "数据是新鲜的，面板不报过期"
+printf '%s/dirA\t重点A\n' "$USAGE_ROOT" > "$SANDBOX/usage.txt"
+out=$(run usagepanel "$USAGE_ROOT" 220)
+check "$(usagef "$out" panel 2)|$(usagef "$out" panel 4)" "0|2" "有重点对象时默认停在监控对象这一层：一个对象加整盘"
+rm -f "$SANDBOX/settings.conf"
+printf 'usage.enabled=1\nusage.window=23:59-23:58\n' > "$SANDBOX/settings.conf"
+out=$(run usagemanual "$USAGE_ROOT" 160)
+check "$(usagef "$out" manual_cancel 1)|$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|1|1" \
+      "手动重新分析不会被刚发生的点击或窗口外状态取消，能自己走完"
+
+USAGE_ANALYZER=$USAGE_ROOT
+rm -rf "$USAGE_ANALYZER" "$SANDBOX/usage-idx" "$SANDBOX/usage-trash"
+mkdir -p "$USAGE_ANALYZER/video" "$USAGE_ANALYZER/archive" \
+         "$USAGE_ANALYZER/dev/node_modules/pkg" "$USAGE_ANALYZER/docs" \
+         "$USAGE_ANALYZER/level1/level2/level3/level4/level5" "$USAGE_ANALYZER/.Trash"
+head -c 80000 /dev/zero > "$USAGE_ANALYZER/video/movie.mp4"
+head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/big.zip"
+head -c 50000 /dev/zero > "$USAGE_ANALYZER/dev/node_modules/pkg/data.js"
+head -c 30000 /dev/zero > "$USAGE_ANALYZER/docs/readme.md"
+head -c 20000 /dev/zero > "$USAGE_ANALYZER/level1/level2/level3/level4/file.bin"
+head -c 10000 /dev/zero > "$USAGE_ANALYZER/.Trash/old.bin"
+rm -f "$SANDBOX/usage.txt"
+export AFE_TRASH_DIR="$SANDBOX/usage-trash"
+out=$(run usageanalyzer "$USAGE_ANALYZER" 360)
+unset AFE_TRASH_DIR
+check "$(usagef "$out" checks 1)" "1023" \
+      "空间分析器：树深、树图、保护、分类、搜索、暂存、下钻、分栏和删除都走通"
+check "$(usagef "$out" view 1)|$(usagef "$out" view 2)" "1|0" "最后停在分栏视图，过滤恢复为全部"
+check "$(usagef "$out" picks 1)|$(usagef "$out" picks 2)|$(usagef "$out" picks 3)" "0|0|0" \
+      "删除后暂存篮清空"
+check "$(usagef "$out" cols 1)" "2" "选中 node_modules 后分栏展开到两列"
+check "$(usagef "$out" sel 2)" "$USAGE_ANALYZER/dev/node_modules" "左树和分栏同步选中 node_modules"
+check "$(usagef "$out" debug 3)" "1" "受保护目录没有进入暂存篮"
+final_tree=$(usagef "$out" tree 3)
+[ "${final_tree:-0}" -gt 0 ] && ok "下钻后的树仍有可见节点" || bad "下钻后的树没有可见节点"
+check "$(usagef "$out" root)" "$USAGE_ANALYZER" "分析器以选定的卷根为索引根"
+check "$(usagef "$out" trash 1)|$(usagef "$out" trash 2)" "2|0" "两项都真实移进了废纸篓"
+check "$(usagef "$out" meta_view 5)|$(usagef "$out" meta_view 6)|$(usagef "$out" meta_dirty)" "1|1|1" \
+      "删除后视图标成过期并留下脏标记"
+if [ ! -e "$USAGE_ANALYZER/video" ] && [ ! -e "$USAGE_ANALYZER/archive/big.zip" ]; then
+    ok "已删除的两项不在原处"
+else
+    bad "已删除的项目还在原处"
+fi
+trash_n=$(find "$SANDBOX/usage-trash" -mindepth 1 -maxdepth 1 2>/dev/null | wc -l | tr -d ' ')
+check "$trash_n" "2" "沙盒废纸篓里有两项"
+if grep -q '^dirty=1$' "$SANDBOX/usage-idx"/*.meta 2>/dev/null; then
+    ok "meta 文件里写下了脏标记"
+else
+    bad "meta 文件里没有脏标记"
+fi
+
+USAGE_VOLUME=$SANDBOX/usage-volume
+rm -rf "$USAGE_VOLUME"
+mkdir -p "$USAGE_VOLUME"
+head -c 4096 /dev/zero > "$USAGE_VOLUME/only.bin"
+out=$(run usagevolroot "$USAGE_VOLUME" 200)
+check "$(usagef "$out" checks 1)" "3072" \
+      "卷选择把索引根切到所选卷，没有索引时只显示「尚无索引」"
+check "$(usagef "$out" root)" "$USAGE_VOLUME" "切卷后根路径就是所选卷"
+check "$(usagef "$out" missing)" "1" "所选卷没有索引"
+check "$(usagef "$out" tree 1)" "1" "没有索引时不伪造实时近似树"
+
+out=$(run settab7 "$USAGE_ROOT" 240)
+check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
+rm -f "$SANDBOX/usage.txt"
+echo "    $SHOTS/usage.png"
+rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
 echo "拖到侧栏：文件夹变成书签，下次启动还在"
 make_src
 out=$(run drag "$SRC")                             # 把第一行的 sub 文件夹拖到侧栏上
@@ -614,6 +789,36 @@ out=$(run openthumb "$SRC" 200)                    # 缩略图视图里双击头
 check "$(selected "$out")" "deeper inner.txt " "缩略图视图双击也能打开"
 out=$(run openphoto "$SRC" 200)                    # 照片视图里双击头一张
 check "$(selected "$out")" "deeper inner.txt " "照片视图双击也能打开"
+
+echo "多栏视图：访达式逐级展开，左栏与返回"
+make_src
+out=$(run columnview "$SRC" 120)
+check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" "4|0|$SRC" \
+      "多栏视图：初始只有当前目录一栏"
+out=$(run columnkey "$SRC" 120)
+check "$(setting "$out" view)" "4" "⌘5 切到多栏视图"
+out=$(run columnnav "$SRC" 300)
+check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" \
+      "4|2|$SRC|$SRC/sub|$SRC/sub/deeper" "单击文件夹逐级展开下一栏"
+check "$(selected "$out")" "deep.txt " "最右栏显示当前目录内容"
+out=$(run columnleftdir "$SRC" 300)
+check "$(setting "$out" col_count)|$(setting "$out" col_trail)" "1|$SRC|$SRC/sub" \
+      "点左栏的文件夹：截断右边并切到那个文件夹"
+out=$(run columnleft "$SRC" 300)
+check "$(setting "$out" view)|$(setting "$out" col_count)|$(setting "$out" col_trail)" "4|0|$SRC" \
+      "点左栏的文件：收起右侧各栏并回到那个目录"
+check "$(echo "$out" | sed -n 's/^\* //p' | tr '\n' ' ')" "a.txt " "选中的是点的那一项"
+out=$(run columnfilter "$SRC" 220)
+kv=$(setting "$out" key0)
+v=${kv%% *}; n=${kv##*key1=}
+if [ -n "$kv" ] && [ "${v:-0}" -gt 0 ] && [ "$v" = "$n" ]; then
+    ok "切换目录清除筛选后，保留的左栏也恢复完整列表"
+else
+    bad "左栏索引没有跟着清除筛选：$v/$n"
+fi
+out=$(run columnback "$SRC" 300)
+check "$(setting "$out" col_count)|$(setting "$out" col_trail)" "1|$SRC|$SRC/sub" \
+      "返回上级后右侧栏收拢，左边各栏保留"
 
 echo "设置：用哪个终端、存盘（自测用 touch 代替，不会真的打开终端）"
 make_src
@@ -650,7 +855,7 @@ out=$(run none "$SRC")
 check "$(setting "$out" mempill)|$(setting "$out" status_open)" "1|0" "默认画在状态栏右下角，小窗没开"
 total_mem=$(sysctl -n hw.memsize)                          # 这台机器一共有多少内存（字节）
 m=$(setting "$out" mem)
-if [ "$m" -gt 1048576 ] && [ "$m" -lt "$total_mem" ]; then
+if [ "${m:-0}" -gt 1048576 ] && [ "${m:-0}" -lt "${total_mem:-0}" ]; then
     ok "问到的内存占用量像话（${m} 字节，这台机器一共 ${total_mem} 字节）"
 else
     bad "问到的内存占用量不对劲：${m} 字节（这台机器一共 ${total_mem} 字节）"
@@ -659,16 +864,17 @@ out=$(run statusclick "$SRC" 300)                          # 点那个内存占�
 check "$(setting "$out" status_open)|$(setting "$out" mempill)" "1|1" "点它：弹出「运行状态」"
 check "$(propf "$out" perf 1)|$(propf "$out" perf 2)|$(propf "$out" perf 3)" \
       "$(echo "$out" | head -n 1 | cut -d' ' -f3-5 | tr ' ' '|')" "小窗里的读盘耗时、帧耗时、最慢的一帧，就是转储头一行的那三个数"
-[ "$(propf "$out" perf 4)" -gt 0 ] && ok "可用空间也有一栏" || bad "可用空间那一栏不对劲：$(propf "$out" perf 4)"
+avail=$(propf "$out" perf 4)
+[ "${avail:-0}" -gt 0 ] && ok "可用空间也有一栏" || bad "可用空间那一栏不对劲：${avail:-?}"
 out=$(run statusesc "$SRC" 260)                            # 选着 a.txt，开着小窗按 Esc
 check "$(setting "$out" status_open)|$(selected "$out")" \
       "0|sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "按 Esc：只收起小窗，选中的那一项不取消"
 out=$(run selfres "$SRC" 420)                                # 同样是点开它，但等 CPU 占用量满一个整秒再打（截图 selfres.png）
 cpu=$(selfcpu "$out"); cores=$(sysctl -n hw.ncpu)
-[ "$cpu" -ge 0 ] && [ "$cpu" -le $((cores * 1000 + 100)) ] && ok "小窗里本程序自己的 CPU 占用是 $(pct "$cpu")%（点开以后量的一个整秒的平均，最多不该超过 ${cores} 个核）" || bad "小窗里的 CPU 占用是 ${cpu:-空}（百分数乘 10；-10 是还没量出来），不对"
+[ -n "$cpu" ] && [ "$cpu" -ge 0 ] && [ "$cpu" -le $((cores * 1000 + 100)) ] && ok "小窗里本程序自己的 CPU 占用是 $(pct "$cpu")%（点开以后量的一个整秒的平均，最多不该超过 ${cores} 个核）" || bad "小窗里的 CPU 占用是 ${cpu:-空}（百分数乘 10；-10 是还没量出来），不对"
 out=$(run selfbusy "$SRC" 90)                                # 小窗开着，故意每帧空转 25 毫秒：CPU 占用该跟着上去
 cpu=$(selfcpu "$out")
-[ "$cpu" -ge 200 ] && ok "每帧空转 25 毫秒的时候 CPU 占用跟着上去：$(pct "$cpu")%" || bad "故意空转的时候 CPU 占用只有 $(pct "${cpu:-0}")%，没量准"
+[ -n "$cpu" ] && [ "$cpu" -ge 200 ] && ok "每帧空转 25 毫秒的时候 CPU 占用跟着上去：$(pct "$cpu")%" || bad "故意空转的时候 CPU 占用只有 $(pct "${cpu:-0}")%，没量准"
 make_src
 
 echo "外观：设置里选浅色、深色或跟着系统，再挑一种主题色；改了马上生效，下次启动还在"
@@ -817,8 +1023,12 @@ lsnames() { ls -A "$1" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }   # 一个�
 # 同 run，只是家目录换成上面那个假的，三个文件不给环境变量（给的是空的）：程序就按默认的位置去找。
 # 不指定文件夹启动，为的是看上次的标签页恢复得对不对
 datarun() {
-    HOME=$FAKEHOME AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
-    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= CUI_SCREENSHOT_FRAMES=${2:-90} \
+    if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+    rm -f "$SKIPF"
+    HOME=$FAKEHOME AFE_MIGRATION_SELFTEST=1 AFE_SELFTEST=$1 AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
+    AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf \
+    AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx AFE_USAGE_ROOT=$SANDBOX/usage-root \
+    CUI_SCREENSHOT_FRAMES=${2:-90} \
     "$APP" --hidden --shot "$SHOTS/${3:-$1}.png" 2>/dev/null | sed -n '/^VIEW/,$p'
 }
 echo "  上一版的位置 ~/.ai-file-explorer/：整个目录搬过来（一个文件都不落）"
@@ -1271,7 +1481,7 @@ check "$(setting "$out" nmenu)" "1" "系统菜单栏建出来了"
 check "$(nitem "$out" 文件 新建标签页)" "t | 1 | 1 | 0" "文件 › 新建标签页：⌘T"
 check "$(nitem "$out" 文件 新建文件夹)" "n | 3 | 1 | 0" "新建文件夹：⇧⌘N"
 check "$(nitem "$out" 文件 打开)" "down | 1 | 0 | 0" "什么都没选：打开是灰的"
-check "$(nitem "$out" 文件 重命名（F2）)" "- | 0 | 0 | 0" "重命名也是灰的（F2、Esc 写在标题里，不当菜单的快捷键）"
+check "$(nitem "$out" 文件 重命名（Return）)" "- | 0 | 0 | 0" "重命名也是灰的（Return、F2、Esc 写在标题里，不当菜单的快捷键）"
 check "$(nitem "$out" 文件 关闭标签页)" "w | 1 | 1 | 0" "关闭标签页：⌘W"
 check "$(nitem "$out" 编辑 拷贝)" "c | 1 | 0 | 0" "没选东西：拷贝是灰的"
 check "$(nitem "$out" 编辑 粘贴)" "v | 1 | 0 | 0" "没拷贝过：粘贴是灰的"
@@ -1283,7 +1493,7 @@ check "$(nitem "$out" 帮助 快捷键)" "- | 0 | 1 | 0" "帮助里有快捷键"
 out=$(nrun nmenustate "$SRC" 150)                              # 全选、拷贝以后
 check "$(nitem "$out" 编辑 拷贝)/$(nitem "$out" 编辑 粘贴)/$(nitem "$out" 文件 移到废纸篓)" \
       "c | 1 | 1 | 0/v | 1 | 1 | 0/backspace | 1 | 1 | 0" "选了、拷贝了：这几项能点了"
-check "$(nitem "$out" 文件 重命名（F2）)" "- | 0 | 0 | 0" "选了好几项：重命名还是灰的"
+check "$(nitem "$out" 文件 重命名（Return）)" "- | 0 | 0 | 0" "选了好几项：重命名还是灰的"
 out=$(nrun nmenudialog "$SRC" 150)                             # 设置框开着
 check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
       "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "对话框开着：应用自己的菜单项都灰了（打勾的照旧显示）"
@@ -1294,6 +1504,9 @@ check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "文件 › 新建�
 out=$(nrun nkey "$SRC" 240)                                    # ⌘W、⌘T：各被接走一次
 check "$(keys "$out")" "2 1" "⌘W 归系统菜单，⌘T 归窗口里的界面"
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $HOME " "⌘W 关掉了开着的第二张，⌘T 新开了一张"
+# 关窗口退出依赖窗口/激活策略，CI 子集不选它
+if only_on nkeyclose; then
+rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
 rm -f "$SHOTS/nkeyclose.png" "$SANDBOX/session.txt"          # 从一张标签页开始（上一个场景存下的两张不恢复）
 printf '\nstatusbar = 0\n' >> "$SANDBOX/settings.conf"          # 这一项验证关窗口退出；下面另测常驻
 AFE_SELFTEST=nkeyclose AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
@@ -1304,6 +1517,7 @@ if [ "$rc" = 0 ] && [ ! -f "$SHOTS/nkeyclose.png" ]; then
 else
     bad "只剩一张标签页时按 ⌘W 应该正常退出（退出码 ${rc}）"
 fi
+fi   # nkeyclose
 
 # 常驻状态栏（对人是默认开；这个套件里种成关了，这两个场景自己开起来测）
 echo "常驻状态栏：⌘W 关到最后一页只是把窗口收起来，程序还在；设置里的开关存盘并当场切换"
@@ -1319,6 +1533,36 @@ check "$(echo "$out" | grep -c '^SET dbg_resident')" "1" "设置框里的「常�
 grep -Eq '^statusbar *= *1$' "$SANDBOX/settings.conf" && ok "存盘了（沙盒的 settings.conf 里写着 statusbar = 1）" \
                                                       || bad "没存盘：沙盒的 settings.conf 里没有 statusbar = 1"
 echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
+
+# ⌘H（应用菜单里系统标准的「隐藏」）：AppKit 直接藏应用，不走上面收窗口的路，身份要靠
+# 隐藏/取消隐藏的观察者补同步。转储看 SET policy（0 Regular 1 Accessory）和 winshown。
+# 场景先用状态栏图标把窗口开起来（隐藏模式下窗口本来不显示，转而全透明不在屏幕上闪），
+# 再走菜单项同一条 sendAction 入路藏、unhide: 显。机器忙时 app 收不到激活，hide 可能不动：
+# 失败先单独重跑一次再下结论
+echo "⌘H 藏应用：身份跟着窗口换（藏了 accessory、显了 Regular），不走这两条路的话程序坞图标会挂着"
+echo 'statusbar=1' > "$SANDBOX/settings.conf"
+out=$(run cmdh "$SRC" 300)
+check "$(setting "$out" policy)|$(setting "$out" winshown)" "1|0" "⌘H 藏应用：身份换成 accessory，窗口藏起来了"
+out=$(run cmdhshow "$SRC" 300)
+check "$(setting "$out" cmdh_mid)|$(setting "$out" policy)|$(setting "$out" winshown)" "1|0|0|1" "⌘H 藏了再显示（unhide:）：同一进程里藏住时确实是 accessory+窗口收起，显示后换回 Regular"
+echo 'statusbar=0' > "$SANDBOX/settings.conf"        # 测完还原
+
+# 「打开文件夹」的默认处理人：设置里设成自己、再恢复访达。自测里原生那头只记账（g_selftest_def_ours），
+# 不真的调 NSWorkspace / LaunchServices——那会动到这台机器真的默认关联；查询也按记账回答，
+# 不查真的 LaunchServices（每台机器上的答案不一样，场景要确定性）。走到的是和按钮同一个入口
+echo "打开文件夹的默认处理人：设置里设成本程序又恢复访达（自测只记账，不动系统）"
+out=$(run defapp "$SRC" 400)
+check "$(setting "$out" defset)" "2 finder" "设成自己再恢复访达：调了两次，最后一次是恢复"
+check "$(setting "$out" defapp)" "finder" "恢复之后查询说是访达"
+check "$(echo "$out" | grep -c '^SET dbg_defappbtn')" "1" "设置框里的「设为默认 / 恢复访达」按钮画出来了"
+
+# 系统送来的路径（设了默认处理人之后，LaunchServices 用 odoc Apple Event 送到 afe_open_paths_from_system
+# 的那条路；自测里直接调这个入口）：文件夹开新标签页，文件开它所在的文件夹并选中它，调出主窗口
+echo "系统送来的路径：文件夹开新标签页，文件开所在文件夹并选中，窗口收着先调出来"
+out=$(run sysopen "$SRC" 400)
+check "$(setting "$out" sysopen)" "1 ${SRC}/sub|${SRC}/a.txt" "文件夹和文件一起送来：一次调用，两个路径都记下了"
+check "$(tabs "$out")" "TAB 0 0 0 0 ${SRC} TAB 1 0 0 0 ${SRC}/sub TAB 2 1 0 0 ${SRC} " "起始页 + 文件夹 + 文件所在文件夹（新开的在最后且选中）三张标签页"
+check "$(setting "$out" showreq)" "1" "调出主窗口的请求发出去了（自测里不真的显示）"
 
 echo "没有标题栏的窗口：红黄绿按钮落在最上面，工具栏排在它们右边；按在这一行的空白处拖窗口"
 out=$(run titlehit "$SRC" 160)                              # 原生按钮组的尺寸随 macOS 版本和窗口样式变化
@@ -1441,11 +1685,13 @@ check "$(selected "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1.txt * 3.t
       "挪走的是面板里看着的 2.txt，不是光标所在的 4.txt；接着预览 2.txt 后面的 3.txt"
 for f in 1.txt 2.txt 3.txt 4.txt; do printf '一行\n' > "$SANDBOX/qlfour/$f"; done   # 摆回四项
 # 起始文件夹不是自测指定的那一处（run 会把 AFE_SELFTEST_IN 设成起始文件夹，所以这里直接启动）：预览照常，delete 键不按
+if only_on qldeletemoved; then
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=2.txt AFE_SELFTEST=qldeletemoved AFE_SELFTEST_IN=$SANDBOX/qlthree AFE_SELFTEST_ARG=$SANDBOX/qlthree \
       AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_SELFTEST_FAV=$SANDBOX/fav AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
       AFE_SESSION_FILE=$SANDBOX/session.txt CUI_SCREENSHOT_FRAMES=300 "$APP" --hidden --shot "$SANDBOX/qldeletemoved-off.png" "$SANDBOX/qlfour" 2>/dev/null | sed -n '/^VIEW/,$p')
 check "$(ql "$out")|$(ls -A "$SANDBOX/qlfour" | tr '\n' ' ')" "1 text 2.txt 0 0 0 0 0 0 0 0|1.txt 2.txt 3.txt 4.txt " \
       "起始文件夹不是自测指定的那一处：预览照常，delete 键不按（不在别处动文件）"
+fi
 mkdir -p "$SANDBOX/qlone"
 printf '只有这一项\n' > "$SANDBOX/qlone/only.txt"
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=only.txt run qldeletelast "$SANDBOX/qlone" 300)
@@ -1482,7 +1728,7 @@ make_src
 out=$(run thumb "$SRC" 600)
 check "$(setting "$out" view)" "2" "缩略图视图换过去了（⌘3 或菜单或状态栏）"
 thumb=$(setting "$out" thumb)
-[ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：${thumb}）"
+[ "$(echo "$thumb" | cut -d' ' -f1)" -ge 1 ] 2>/dev/null && ok "图片解码成缩略图了（缓存 $(echo "$thumb" | cut -d' ' -f1) 张，还排着 $(echo "$thumb" | cut -d' ' -f2) 个）" || bad "缩略图没解出来（缓存/队列：${thumb}）"
 check "$(setting "$out" thumbcell)" "128 152" "默认大小 112：格子 128×152"
 out=$(run thumbsizeclick "$SRC" 200)
 check "$(setting "$out" view)" "2" "点右下角的缩略图图标切换视图"
@@ -1504,7 +1750,7 @@ make_src
 out=$(run photos "$SRC" 600)
 check "$(setting "$out" view)" "3" "照片视图换过去了（⌘4 或菜单或状态栏）"
 photo=$(setting "$out" photo)
-[ "$(echo "$photo" | cut -d' ' -f1)" -ge 7 ] && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张；照片.jpg 是文本伪装的假图，读不出尺寸）" || bad "尺寸没扫出来（已扫/共有：${photo}）"
+[ "$(echo "$photo" | cut -d' ' -f1)" -ge 7 ] 2>/dev/null && ok "图片尺寸扫出来了（$(echo "$photo" | cut -d' ' -f1)/$(echo "$photo" | cut -d' ' -f2) 张；照片.jpg 是文本伪装的假图，读不出尺寸）" || bad "尺寸没扫出来（已扫/共有：${photo}）"
 check "$(setting "$out" photocell)" "144 180" "默认行高 180：每行等高，非图片格 144×180"
 out=$(run photosize "$SRC" 600)
 check "$(setting "$out" photocell)" "240 300" "行高调到 300：所有行等高变成 300，非图片格 240×300"
@@ -1513,11 +1759,17 @@ check "$(setting "$out" launches)" "1" "照片视图：双击图片把它打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击打开的是点的那张图"
 ready=$(setting "$out" dbg_imgready)
 [ "${ready:-0}" -gt 0 ] && ok "照片视图：点击时贴图已就绪，测的是画布收点击" || bad "照片视图：点击前贴图一直没就绪（超时没点，没测到画布路径）"
+out=$(run openphotoname "$SRC" 320)                # 照片视图里双击图片下面的文件名
+check "$(setting "$out" launches)" "1" "照片视图：双击文件名也能打开"
+check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击文件名打开的是同一张图"
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。
 # 这一步动到系统级的 /Volumes，是这条测试唯一越出沙盒的地方；测完一定卸掉
 DMG="$SANDBOX/afevol.dmg"
+# 挂卷会动到系统级的 /Volumes，CI 子集不选它就不碰
+if only_on voleject; then
+rm -f "$SKIPF"          # 直接启动/挂卷不经过 run/airun，这里自己清掉跳过的记号
 if hdiutil create -size 2m -fs "HFS+" -volname afevol -ov "$DMG" >/dev/null 2>&1 \
    && hdiutil attach "$DMG" -nobrowse >/dev/null 2>&1 && [ -d /Volumes/afevol ]; then
     n_eject=$(ls /Volumes | grep -vc '^Macintosh HD$')
@@ -1535,9 +1787,13 @@ else
     ok "这台机器挂不了测试卷：跳过（推出按钮的场景没跑）"
 fi
 rm -f "$DMG"
+fi   # voleject
 
 echo "跑在前台不退出的命令：等 3 秒后界面不再守着它，它退出后不留僵尸进程（约 8 秒）"
 make_src
+# 要真等 8 秒并量唤醒次数，CI 子集不选它
+if only_on termfg; then
+rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
 AFE_SELFTEST=termfg AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SESSION_FILE=$SANDBOX/session.txt "$APP" --hidden "$SRC" >"$SANDBOX/fg.out" 2>/dev/null &
 fgpid=$!
@@ -1550,6 +1806,7 @@ check "$1" "1" "过了 3 秒还没退出：标记成不用再等"
 [ "${3:-99}" -le 5 ] && ok "过了 3 秒界面就不再醒（之后 0.9 秒内 $3 帧）" || bad "还在守着它：0.9 秒内醒了 $3 帧，空闲时白占 CPU"
 check "${4:-x}" "0" "它退出后：子进程收掉了，任务从表里摘掉"
 check "$zombies" "0" "进程表里没有僵尸进程"
+fi   # termfg
 
 echo "自测没有动到用户真的配置文件"
 real_same "$(real_sum)" "~/.FileExplorer/（和没挪完的旧位置）里的东西前后一样" \
@@ -1567,6 +1824,7 @@ echo "    $SHOTS/settings.png"
 run statusclick "$SRC" 300 "$SRC" status >/dev/null       # 状态栏右下角的内存占用量，和点开的「运行状态」
 echo "    $SHOTS/status.png"
 for s in click menu open grid hidden query tabs shortcuts sort empty; do
+    only_on "$s" || continue
     AFE_SELFTEST=$s AFE_HIDDEN=1 AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_SESSION_FILE=$SANDBOX/session.txt \
         "$APP" --hidden --shot "$SHOTS/$s.png" >/dev/null 2>&1
     echo "    $SHOTS/$s.png"
@@ -1664,6 +1922,7 @@ echo "    $SHOTS/exec-grid.png"
 (AFE_THEME=light run execgrid "$EXE" 90 "$EXE" exec-grid-light >/dev/null)
 echo "    $SHOTS/exec-grid-light.png"
 for s in tablook tabpick; do                                 # 浅色主题下再看一眼（平时跟着系统）
+    only_on "$s" || continue
     rm -f "$SANDBOX/session.txt"
     frames=90
     if [ "$s" = tabpick ]; then frames=300; fi              # 选择框是从右键菜单里点出来的，第 200 帧以后才开着
@@ -1980,8 +2239,8 @@ else
     check "$(echo "$out" | grep -c '^DUPE .* i=0 keep=1')" "$((40 - listed))" "没列出来的 $((40 - listed)) 组用本地默认：一样旧的留路径排在前面 的 a.txt"
     check "$(echo "$out" | grep -c '^DUPE .* keep=1')" "40" "每组都留着一份（没有哪一组被清空）"
     mockbody 1 | grep -Fq "还有 $((40 - listed)) 组没有列出来" && ok "摘要的结尾注明了还有几组没有列" || bad "摘要的结尾没有注明还有几组没有列"
-    reqbytes=$(wc -c < "$MOCK/$((MOCKN + 1)).json" | tr -d ' ')
-    if [ "$listed" -gt 0 ] && [ "$listed" -lt 40 ] && [ "$reqbytes" -le 20480 ]; then
+    reqbytes=$(wc -c < "$MOCK/$((MOCKN + 1)).json" 2>/dev/null | tr -d ' ')
+    if [ "${listed:-0}" -gt 0 ] && [ "${listed:-0}" -lt 40 ] && [ "${reqbytes:-0}" -le 20480 ]; then
         ok "这个夹具碰到了摘要的上限：只列下 $listed 组，请求 ${reqbytes} 字节（摘要那一段没有越过 16KB）"
     else
         bad "夹具不对或者摘要越了界（列了 $listed 组，请求 ${reqbytes} 字节）"
@@ -2567,6 +2826,10 @@ EOF
     out=$(airun 'airename-sel+begin+start+cancel+retrytask')
     check "$(aist "$out" state)|$(sorted "$AISRC")" "created|$AI_FILES" "取消分析后重试回到选项，不自动改名"
 
+    # 强杀/退出这类要真等线程的场景，CI 子集不选。门控用实际子场景名，
+    # 这样 AFE_ONLY 写全名或片段（如 rename-sel）时也能单跑
+    if only_on 'airename-sel+begin+start+confirm'; then
+    rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
     echo "  改到一半程序被强杀：留下的操作记录同磁盘对得上"
     make_ai; ai_settings mock-ok
     rm -f "$SANDBOX/session.txt"
@@ -2586,7 +2849,9 @@ EOF
         ls -la "$SANDBOX/ai-tasks" 2>&1 | sed 's/^/      /'
         grep -v '^$' "$SANDBOX/kill.err" 2>/dev/null | tail -5 | sed 's/^/      /'
     fi
+    fi   # 强杀
 
+    if only_on 'airename-sel+begin+start+confirm+quit'; then
     echo "  改到一半退出程序：等改名的那一线程把手上的做完、操作记录跟上才走"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+quit' 1800)
@@ -2600,6 +2865,7 @@ EOF
     check "$(pgrep -f "$AISRC" | wc -l | tr -d ' ')" "0" "退出以后没有留着没走的进程"
     check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "partial" "操作记录的最后状态是「改了一部分」，不是还停在「正在改」"
     check "$(journals)" "done:$1 skipped:$((5 - $1)) " "没轮到的几项记成「跳过」，改成的记成「改好了」"
+    fi   # 退出
 
     echo "  没启用、没填密钥：不联网"
     make_ai
@@ -2672,6 +2938,9 @@ EOF
     check "$(setting "$out" ai.ping)|$(echo "$(setting "$out" ai.pingmsg)" | grep -c '密钥不对')" "3|1" "「测试连接」：密钥不对的时候说一声"
     check "$(echo "$out" | grep -c "$AIKEY")" "0" "转储里没有密钥"
 
+    # 量唤醒频率要各等 15 秒，CI 子集不选
+    if any_on wakeai; then
+    rm -f "$SKIPF"          # 直接启动不经过 run/airun，这里自己清掉跳过的记号
     echo "  空闲：没有任务的时候不联网、不空转"
     make_ai; ai_settings mock-ok; mockclear
     rm -f "$SANDBOX/session.txt"
@@ -2707,6 +2976,7 @@ EOF
         [ "${2:-99}" -le 20 ] && ok "那一段时间里本程序自己的 CPU 平均只有 $(pct "${2:-0}")%" || bad "AI 没启用的时候本程序自己的 CPU 是 ${2:-?}（百分数乘 10）"
     fi
     check "$(mockreq)" "0" "AI 没启用的时候更是一个请求都没发"
+    fi   # any_on wakeai
     kill "$MOCKPID" 2>/dev/null; wait "$MOCKPID" 2>/dev/null
 fi
 

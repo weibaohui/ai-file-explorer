@@ -18,6 +18,8 @@
 #include "selftest.h"
 #include "views/views.h"
 #include "jobs.h"
+#include "tasks.h"
+#include "usage.h"
 #include <cui/cui_app.h>
 
 typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
@@ -62,6 +64,8 @@ struct afe_app {
     afe_tabbar_state tabbar;
     afe_dialogs_state dialogs;
     afe_notice_state notice;
+    afe_task_state tasks;             /* 任务管理器：历史、面板开没开 */
+    afe_usage usage;                  /* 闲时磁盘占用索引（usage.c） */
 };
 
 void afe_app_init(afe_app *a, const char *start_path);
@@ -75,9 +79,13 @@ void afe_new_file(afe_app *a);
  * 输入的是文件时，打开它所在的文件夹并选中它；找不到的、不是文件夹也不是文件的，把原因写在对话框里 */
 void afe_goto_open(afe_app *a);
 void afe_goto_submit(afe_app *a);
+/* 系统送来要打开的路径（设了「打开文件夹的默认应用」之后，LaunchServices 用 odoc Apple Event
+ * 送来；open 命令、别的应用的「打开文件夹」都走这条路）：每个路径开一张新标签页，文件夹直接开，
+ * 文件开它所在的文件夹并选中它（同 ⌘⇧G 的行为）；常驻把窗口收着的时候，先把窗口调出来 */
+void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n);
 void afe_rename(afe_app *a);
-void afe_trash(afe_app *a);           /* 移到废纸篓：先弹确认框 */
-void afe_trash_confirm(afe_app *a);   /* 确认框里点了"移到废纸篓" */
+void afe_trash(afe_app *a);           /* 移到废纸篓：直接执行，不弹确认框（可在访达里恢复）*/
+void afe_trash_confirm(afe_app *a);   /* 提交移到废纸篓的后台任务 */
 void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
 void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
 void afe_quicklook_delete(afe_app *a);          /* 快速预览里 ⌥⌘⌫：彻底删除正在预览的这一项，先弹确认框 */

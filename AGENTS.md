@@ -2,6 +2,10 @@
 
 在这个仓库里干活（改代码、修 bug、加功能）要遵守的规则。人也要看的部分写在 README 里，这里只写代理干活时的纪律。
 
+## 界面：不写解释性文案
+
+界面上不要写解释性文本、帮助说明或说明性 label；只保留控件本身和必要的字段名。不要在 UI 里解释功能怎么用，相关说明放到 README 或代码注释里。
+
 ## 测试：改了哪里测哪里，不要全量
 
 每次变更后**不要**跑全量 `./selftest.sh`——全套要几十分钟，绝大部分和你的改动无关。只跑受影响的场景：
@@ -11,9 +15,19 @@
 AFE_ONLY=skill,renamemenu ./selftest.sh      # 只跑场景名含这些片段的
 ```
 
-- 场景名 = `selftest.sh` 里 `run` / `airun` / `aishot` 的第一个参数（如 `skillpanel`、`renamemenu`、`marquee`、`thumb`）。片段是子串匹配，逗号分隔多个。
-- 没命中的场景连同它的核对一起跳过（不计通过/失败），段落级的准备照旧会跑。
+- 场景名 = `selftest.sh` 里 `run` / `airun` / `aishot` 的第一个参数（如 `skillpanel`、`renamemenu`、`marquee`、`thumb`）。片段是子串匹配，逗号分隔多个；前面加 `=` 是精确匹配（`=move` 不会把 `qldeletemoved` 也命中）。
+- 没命中的场景连同它的核对一起跳过（不计通过/失败），段落级的准备照旧会跑（重准备和 CI 子集除外，见下）。被跳过的场景下游仍会执行裸 `grep`/`sed`/数值比较，可能打出 `No such file`、`integer expression expected` 这类无害 stderr；判定以结尾的通过/失败计数和退出码为准。
 - 全量只在两种时候跑：收尾（准备合并 PR 前）一次，和改了测试基础设施（selftest.sh 的公共辅助、jobs/cui 这类公共层）的时候。
+
+### CI 跑的是确定性子集
+
+`.github/workflows/build.yml` 里有一个 `AFE_CI=1 ./selftest.sh` 的步骤，只跑不依赖窗口几何、点击时序、本机已装应用和挂卷的那批场景（名单在 `selftest.sh` 顶部的 `CI_ONLY`）。改了这个名单要本地跑一遍同样的命令确认：
+
+```sh
+AFE_CI=1 ./selftest.sh
+```
+
+新增的不稳定场景**不要**往名单里加；反过来，往 `selftest.sh` 里加会跑很久的重准备（造几万个文件、挂卷、量唤醒频率）时，用 `any_on`/`only_on` 把它圈起来，别让 CI 子集白白等它。
 
 ## 写 selftest.sh 时的坑（踩过的）
 

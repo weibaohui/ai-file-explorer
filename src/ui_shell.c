@@ -22,6 +22,11 @@
 #define AFE_LIGHT_GAP 16.0f    /* 工具栏离红黄绿按钮多远 */
 #define AFE_TITLE_BG  CUI_COLOR_SURFACE_MUTED   /* 这一行的底色 */
 
+/* 工具栏里的分组线：不画外框，让图标按钮和右侧那排控件保持同一层级 */
+static void toolbar_separator(cui_ctx *ui) {
+    cui_box(ui, .width = CUI_PX(1), .height = CUI_PX(20), .bg = CUI_COLOR_BORDER);
+}
+
 /* (x, y) 是不是标题栏那一行的空白处：在整行之内，又不在工具栏、过滤框、设置按钮上。
  * 窗口没有标题栏（native_mac.m），按在这里的那一下鼠标交给系统拖窗口，不送给界面。
  * 有对话框或右键菜单开着的时候照旧送给界面：那一下是去关它们的 */
@@ -63,38 +68,43 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
 
     cui_row(ui, .id = "title", .width = CUI_FILL, .height = CUI_PX(AFE_TITLE_H), .pad_left = left, .pad_right = 10,
             .gap = 10, .align = CUI_ALIGN_CENTER, .bg = AFE_TITLE_BG) {
-        cui_toolbar(ui, "tools", .style = CUI_TOOLBAR_GROUPED) {
-            if (cui_toolbar_button(ui, CUI_ICON_PANEL_LEFT,
-                                   .tooltip = a->sidebar.hidden ? "展开侧栏" : "收起侧栏",
-                                   .toggle = &a->sidebar.hidden))
+        /* 不用 CUI 的 grouped toolbar：它会在 48 点标题栏里叠出外胶囊和内胶囊，几乎顶满行高；
+         * 这里直接用普通图标按钮，靠竖线分组，和右侧的 AI、筛选、设置保持同高同层级。 */
+        cui_row(ui, .id = "tools", .gap = 2, .align = CUI_ALIGN_CENTER) {
+            if (cui_icon_button(ui, CUI_ICON_PANEL_LEFT,
+                                .tooltip = a->sidebar.hidden ? "展开侧栏" : "收起侧栏",
+                                .selected = a->sidebar.hidden)) {
+                a->sidebar.hidden = !a->sidebar.hidden;
                 afe_settings_set(a, "sidebar_hidden", a->sidebar.hidden ? "1" : "");
+            }
             if (a->test.enabled) a->test.sidebar_toggle = cui_get_rect(ui, cui_last_id(ui));
-            cui_toolbar_group(ui) {
-                if (cui_toolbar_button(ui, CUI_ICON_ARROW_LEFT, .tooltip = "后退", .shortcut = K_CMD "[",
-                                       .disabled = !afe_hist_can_back(p))) afe_back(a);
-                if (cui_toolbar_button(ui, CUI_ICON_ARROW_RIGHT, .tooltip = "前进", .shortcut = K_CMD "]",
-                                       .disabled = !afe_hist_can_forward(p))) afe_forward(a);
-                if (cui_toolbar_button(ui, CUI_ICON_ARROW_UP, .tooltip = "上一级", .shortcut = K_CMD "↑")) afe_up(a);
+            toolbar_separator(ui);
+            if (cui_icon_button(ui, CUI_ICON_ARROW_LEFT, .tooltip = "后退",
+                                .shortcut = K_CMD "[", .disabled = !afe_hist_can_back(p))) afe_back(a);
+            if (cui_icon_button(ui, CUI_ICON_ARROW_RIGHT, .tooltip = "前进",
+                                .shortcut = K_CMD "]", .disabled = !afe_hist_can_forward(p))) afe_forward(a);
+            if (cui_icon_button(ui, CUI_ICON_ARROW_UP, .tooltip = "上一级",
+                                .shortcut = K_CMD "↑")) afe_up(a);
+            toolbar_separator(ui);
+            if (cui_icon_button(ui, CUI_ICON_EYE, .tooltip = "显示隐藏文件",
+                                .shortcut = K_S K_CMD ".", .selected = p->show_hidden)) {
+                p->show_hidden = !p->show_hidden;
+                afe_refresh_view(a);
             }
-            cui_toolbar_group(ui) {
-                /* toggle 自己翻转布尔值，这里只重建视图，别再翻一次 */
-                if (cui_toolbar_button(ui, CUI_ICON_EYE, .tooltip = "显示隐藏文件", .shortcut = K_S K_CMD ".",
-                                       .toggle = &p->show_hidden)) afe_refresh_view(a);
-                if (cui_toolbar_button(ui, CUI_ICON_REFRESH_CW, .tooltip = "刷新", .shortcut = K_CMD "R")) afe_reload(a);
-            }
+            if (cui_icon_button(ui, CUI_ICON_REFRESH_CW, .tooltip = "刷新",
+                                .shortcut = K_CMD "R")) afe_reload(a);
         }
         cui_spacer(ui);
         afe_ai_toolbar(ui, a);                   /* AI 面板的开关（不带 AI 的构建里什么都不画）*/
-        /* 窄窗口里过滤框让一让：右边这一串（AI 按钮、过滤框、AI 筛选、漏斗、设置）加起来 760 多点，
-         * 最窄的窗口（760）里放不下会把设置按钮挤出右缘。宽度跟着上一帧这一行的宽度走，最窄 150 */
+        /* 窄窗口里搜索框让一让：右边这一串（AI、搜索、AI 筛选、漏斗、设置）要能放进最窄的 760 宽窗口。 */
         float search_w = 220.0f;
         if (a->title.row.w > 0) {
-            search_w = a->title.row.w - 640.0f;
-            if (search_w < 150.0f) search_w = 150.0f;
+            search_w = a->title.row.w - 700.0f;
+            if (search_w < 120.0f) search_w = 120.0f;
             if (search_w > 220.0f) search_w = 220.0f;
         }
         int flags = cui_search(ui, "search", p->query, sizeof p->query,
-                               .placeholder = "过滤文件名", .width = CUI_PX(search_w),
+                               .placeholder = "搜索文件名", .width = CUI_PX(search_w),
                                .clearable = true, .autofocus = a->focus_search);
         if (flags & CUI_CHANGED) afe_set_query(a, p->query);
         if (flags & CUI_FOCUSED) a->focus_search = false;
@@ -237,12 +247,17 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (j->kind == AFE_JOB_LOAD && afe_job_cancelled(j)) continue;
         if (j->kind == AFE_JOB_INDEX || j->kind == AFE_JOB_LAUNCH || j->kind == AFE_JOB_QUICKLOOK || j->kind == AFE_JOB_PROPS) continue;   /* 启动终端、读预览、读属性这类一闪而过的事，不用画 */
         if (j->kind == AFE_JOB_AI) continue;                   /* AI 的进度画在它自己的面板里 */
+        if (j->kind == AFE_JOB_USAGE) continue;                /* 空间分析的进度画在它自己的面板里 */
         if (j->kind == AFE_JOB_DUPE) continue;                 /* 找重复的扫描也一样：进度和取消都在清理面板里 */
         if (j->kind == AFE_JOB_LOAD) {
             cui_status_bar_text(ui, j->title, .icon = CUI_ICON_FOLDER);
             continue;
         }
         if (++shown > 2) continue;                    /* 同时跑很多个时只画前两个 */
+        if (j->kind == AFE_JOB_SCAN) {                /* 只读扫描没有字节进度：只报标题，别套“统计大小” */
+            cui_status_bar_text(ui, j->title, .icon = CUI_ICON_ACTIVITY);
+            continue;
+        }
         uint64_t done_b = 0, total_b = 0;
         int done_i = 0, total_i = 0;
         bool measured = false;
@@ -270,6 +285,14 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (cui_status_bar_item(ui, "取消", .icon = CUI_ICON_X,
                                 .tooltip = "取消这个任务（已经做完的部分会保留）"))
             afe_job_cancel(j);
+    }
+    int active = afe_tasks_active_count(a), paused = afe_tasks_paused_count(a);
+    if (active > 2 || paused > 0) {
+        char label[64];
+        snprintf(label, sizeof label, "%d 个任务", active);
+        if (cui_status_bar_item(ui, label, .icon = CUI_ICON_ACTIVITY,
+                                .tooltip = "打开任务管理器（" K_OPT K_CMD "T）"))
+            afe_tasks_open(a);
     }
 }
 
@@ -307,9 +330,10 @@ static void status_view_size(cui_ctx *ui, afe_app *a, afe_view_mode view) {
 }
 
 static void status_views(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    static const char *const icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD};
-    static const char *const labels[] = {"列表", "图标", "缩略图", "照片"};
-    static const char *const keys[] = {K_CMD "1", K_CMD "2", K_CMD "3", K_CMD "4"};
+    static const char *const icons[] = {CUI_ICON_LIST, CUI_ICON_GRID_3X3, CUI_ICON_IMAGE, CUI_ICON_LAYOUT_DASHBOARD,
+                                       CUI_ICON_PANEL_LEFT};
+    static const char *const labels[] = {"列表", "图标", "缩略图", "照片", "多栏"};
+    static const char *const keys[] = {K_CMD "1", K_CMD "2", K_CMD "3", K_CMD "4", K_CMD "5"};
     cui_row(ui, .align = CUI_ALIGN_CENTER, .gap = 2) {
         for (int i = 0; i < AFE_VIEW_COUNT; i++) {
             bool selected = p->view == (afe_view_mode)i;
@@ -328,7 +352,7 @@ void afe_ui_status_bar(cui_ctx *ui, afe_app *a) {
 
     cui_status_bar(ui, "status") {
         if (p->loading)
-            snprintf(buf, sizeof buf, "正在读取 %s…", p->dir.path);
+            snprintf(buf, sizeof buf, "正在读取 %s…", p->columns_pending ? p->column_target : p->dir.path);
         else if (p->dir.view_count == p->dir.count)
             snprintf(buf, sizeof buf, "%d 项（%d 个文件夹，%d 个文件）",
                      p->dir.count, p->dir.n_dirs, p->dir.n_files);

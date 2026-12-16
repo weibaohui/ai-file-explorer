@@ -43,6 +43,16 @@ typedef struct {
     cui_rect pathitem[8];
     int pathitem_n, pathitem_checked;    /* 菜单画了几项、哪一项标着当前所在的文件夹（-1 没有） */
     bool pathmenu_open;
+    int cmdh_mid[2];             /* 自测用：cmdhshow 场景在 unhide 之前那一刻记下的 policy 和 winshown——
+                                  * 一起断言才证明这次进程里 hide 真的生效了（不然末态碰巧也是同一个值）*/
+    /* 自测用：「打开文件夹」的默认处理人（ui_settings.c 写矩形；原生层记账，不真的动系统）。
+     * defapp_last 记最后一次要设成谁（ours / finder），sysopen_last 记最近一次系统发来的路径表（| 隔开） */
+    cui_rect set_defaultbtn;     /* 设置框里「设为默认 / 恢复访达」按钮上一帧的矩形（高为 0 是没画出来）*/
+    int defapp_calls;            /* 设默认 / 恢复访达被调了几次 */
+    char defapp_last[8];
+    int sysopen_calls;           /* 系统发来路径开标签（afe_open_paths_from_system）被调了几次 */
+    char sysopen_last[1024];
+    int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
     cui_rect filter_type, filter_apply, sidebar_toggle;
     cui_rect view_mode[AFE_VIEW_COUNT], view_size, view_slider;
     int title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/
@@ -85,7 +95,7 @@ typedef struct {
     cui_rect palette_picker;
     cui_rect palette_save;
     cui_rect palette_reset;
-    cui_rect set_tab[7];         /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
+    cui_rect set_tab[8];         /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
     const char *eject_find;       /* 自测用：要找的卷名，侧栏里对上号的才记 */
     cui_rect eject;               /* 自测用：那个卷行上「推出」按钮上一帧的矩形（本地磁盘不给按钮） */
     int eject_before_click;       /* 推出完成后侧栏会重建，转储时保留点击前的按钮数 */

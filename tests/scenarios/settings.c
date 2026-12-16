@@ -11,15 +11,15 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         int seq[16], n = 0;
         if (what[6] == 's' || what[6] == 'f') {
             for (const char *p = what + 8; *p && n < 16; p++) {
-                if (*p >= '0' && *p <= '6') seq[n++] = *p - '0';
+                if (*p >= '0' && *p <= '7') seq[n++] = *p - '0';
             }
-        } else if (what[6] >= '0' && what[6] <= '6') {
+        } else if (what[6] >= '0' && what[6] <= '7') {
             seq[n++] = what[6] - '0';
         }
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 100 + (uint64_t)n * (what[6] == 'f' ? 3 : 40) + 60; }
         for (int i = 0; i < n; i++)
             selftest_click_rect(ui, a->test.set_tab[seq[i]], frame, 100 + (uint64_t)i * (what[6] == 'f' ? 3 : 40));
-    } else if (!strncmp(what, "settabr", 7) && what[7] >= '0' && what[7] <= '6') {   /* 临时调试：走真的 AppKit 事件队列点第 k 项 */
+    } else if (!strncmp(what, "settabr", 7) && what[7] >= '0' && what[7] <= '7') {   /* 临时调试：走真的 AppKit 事件队列点第 k 项 */
         int k = what[7] - '0';
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 170; }
         if (frame == 20) afe_native_test_show_transparent();

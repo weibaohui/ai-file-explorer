@@ -65,8 +65,10 @@ static bool is_dot(const char *name) { return name[0] == '.' && (name[1] == 0 ||
 static void info_work(afe_job *j) {
     afe_props_req *r = j->user;
     afe_props_info *in = &r->info;
+    if (!afe_job_pause_point(j)) return;
     struct stat st;
     if (lstat(r->path, &st) != 0) { in->err = errno; return; }
+    if (!afe_job_pause_point(j)) return;
     in->is_link = S_ISLNK(st.st_mode);
     if (in->is_link) {
         ssize_t n = readlink(r->path, in->target, sizeof in->target - 1);
@@ -101,10 +103,12 @@ static void info_work(afe_job *j) {
     struct passwd pw, *pw_res = NULL;
     struct group gr, *gr_res = NULL;
     char buf[4096];
+    if (!afe_job_pause_point(j)) return;
     if (getpwuid_r(st.st_uid, &pw, buf, sizeof buf, &pw_res) == 0 && pw_res && pw.pw_name && *pw.pw_name)
         snprintf(in->owner, sizeof in->owner, "%s", pw.pw_name);
     else
         snprintf(in->owner, sizeof in->owner, "%u", (unsigned)st.st_uid);
+    if (!afe_job_pause_point(j)) return;
     if (getgrgid_r(st.st_gid, &gr, buf, sizeof buf, &gr_res) == 0 && gr_res && gr.gr_name && *gr.gr_name)
         snprintf(in->group, sizeof in->group, "%s", gr.gr_name);
     else
@@ -116,7 +120,9 @@ static void info_work(afe_job *j) {
         DIR *dp = opendir(r->path);
         if (dp) {
             int n = 0;
-            while (readdir(dp) != NULL) n++;
+            while (readdir(dp) != NULL) {
+                if ((++n & 255) == 0 && !afe_job_pause_point(j)) { closedir(dp); return; }
+            }
             closedir(dp);
             in->direct = n > 2 ? n - 2 : 0;
         }
@@ -154,7 +160,7 @@ static void size_work(afe_job *j) {
             continue;
         }
         if (is_dot(de->d_name)) continue;
-        if (afe_job_cancelled(j)) { stopped = true; break; }     /* 叫停了：把还开着的关掉就收工 */
+        if (!afe_job_pause_point(j)) { stopped = true; break; }  /* 叫停或暂停：叫停就把还开着的关掉收工 */
         size_t len = stack[top].len, nl = strlen(de->d_name);
         if (len + 1 + nl >= sizeof path) { unreadable++; seen++; continue; }    /* 路径放不下：跳过 */
         path[len] = '/';
@@ -220,9 +226,21 @@ static void info_done(afe_job *j) {
     afe_props *ps = &a->props;
     bool mine = ps->info_job == j;
     if (mine) ps->info_job = NULL;
+    if (r->info.err) afe_job_fail(j);
     if (mine && r->gen == ps->gen) {                  /* 面板还开着才是要用的结果 */
-        ps->info = r->info;
-        ps->state = r->info.err ? AFE_PROPS_FAILED : AFE_PROPS_READY;
+        if (afe_job_cancelled(j)) {
+            ps->state = AFE_PROPS_FAILED;
+            ps->info.err = ECANCELED;
+        } else {
+            ps->info = r->info;
+            ps->state = r->info.err ? AFE_PROPS_FAILED : AFE_PROPS_READY;
+        }
+        if (ps->auto_size) {
+            ps->auto_size = false;
+            /* 停止信息读取后不要再自动起统计；正常读完目录才接着算大小。*/
+            if (!afe_job_cancelled(j) && ps->state == AFE_PROPS_READY && r->info.is_dir)
+                afe_props_size_start(a);
+        }
     }
     free(r);
 }
@@ -263,6 +281,7 @@ void afe_props_show(afe_app *a, const char *path) {
     memset(&ps->size, 0, sizeof ps->size);
     ps->dbg_stopped = ps->dbg_seen = 0;
     ps->dbg_stop_ms = -1.0;
+    ps->auto_size = false;
     a->test.props_cancel_ms = 0.0;
     a->dialogs.props = true;
 
@@ -273,6 +292,13 @@ void afe_props_show(afe_app *a, const char *path) {
     ps->info_job = afe_job_run(a, AFE_JOB_PROPS, info_work, info_done, r, title);   /* 起不了线程也不在界面线程上读 */
     if (!ps->info_job) { free(r); ps->state = AFE_PROPS_FAILED; ps->info.err = EAGAIN; return; }
     ps->info_job->wake_ms = INFO_WAKE_MS;
+    afe_job_set_detail(ps->info_job, ps->path);
+    afe_job_set_target(ps->info_job, 0, ps->path);
+}
+
+void afe_props_show_size(afe_app *a, const char *path) {
+    afe_props_show(a, path);
+    a->props.auto_size = true;
 }
 
 void afe_props_close(afe_app *a) {
@@ -325,6 +351,8 @@ void afe_props_size_start(afe_app *a) {
         return;
     }
     ps->size_job->wake_ms = SIZE_WAKE_MS;
+    afe_job_set_detail(ps->size_job, ps->path);
+    afe_job_set_target(ps->size_job, 0, ps->path);
 }
 
 void afe_props_size_stop(afe_app *a) {

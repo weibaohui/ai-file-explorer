@@ -1,0 +1,200 @@
+#include "internal.h"
+
+static int analyzer_node_path(afe_app *a, const char *path) {
+    for (int i = 0; i < a->usage.tree_count; i++) {
+        char got[AFE_PATH_MAX];
+        if (!afe_usage_node_path(a, i, got, sizeof got)) continue;
+        if (!strcmp(got, path)) return i;
+    }
+    return -1;
+}
+
+static bool analyzer_has_visible_cat(afe_app *a, int cat) {
+    for (int i = 1; i < a->usage.tree_count; i++) {
+        const afe_usage_node *n = &a->usage.tree[i];
+        if (n->visible && !n->removed && n->category == cat) return true;
+    }
+    return false;
+}
+
+static bool analyzer_has_visible_name(afe_app *a, const char *name) {
+    for (int i = 1; i < a->usage.tree_count; i++) {
+        const afe_usage_node *n = &a->usage.tree[i];
+        if (n->visible && !n->removed && !strcmp(n->name, name)) return true;
+    }
+    return false;
+}
+
+bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
+    if (strncmp(what, "usage", 5)) return false;
+    bool panel = !strcmp(what, "usagepanel");
+    bool manual = !strcmp(what, "usagemanual");
+    bool analyzer = !strcmp(what, "usageanalyzer");
+    bool volume = !strcmp(what, "usagevolroot");
+    static int phase;
+    static bool trash_started;
+    if (frame == 5) {
+        a->test.dump_after = 1000000;
+        afe_settings_set(a, "usage.enabled", "1");
+        if (manual) {
+            /* 窗口故意设在两分钟以后：手动重新分析不该被窗口或刚发生的点击取消 */
+            time_t t = time(NULL);
+            struct tm lt;
+            localtime_r(&t, &lt);
+            int now = lt.tm_hour * 60 + lt.tm_min;
+            int start = (now + 2) % (24 * 60), end = (start + 1) % (24 * 60);
+            char win[16];
+            snprintf(win, sizeof win, "%02d:%02d-%02d:%02d",
+                     start / 60, start % 60, end / 60, end % 60);
+            afe_settings_set(a, "usage.window", win);
+        } else {
+            afe_settings_set(a, "usage.window", "00:00-00:00");
+        }
+        afe_settings_set(a, "usage.stale_days", "7");
+        if (analyzer) {
+            a->usage.dbg_scans = 0;
+            a->usage.dbg_workspace_checks = 0;
+            a->usage.dbg_protected_blocked = 0;
+            afe_usage_reanalyze(a);
+        }
+        if (panel || analyzer || volume) afe_usage_open(a);
+        if (volume) afe_usage_set_volume_root(a, paths->in);
+        if (manual) {
+            a->usage.dbg_scans = 0;
+            afe_usage_reanalyze(a);
+            afe_usage_tick(ui, a);
+            a->usage.dbg_manual_cancel =
+                a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
+        }
+    }
+    if (!a->test.dumped) {
+        bool ready = !a->usage.job;
+        if (!volume) ready = ready && a->usage.dbg_scans > 0;
+        if (panel) ready = ready && a->usage.view_state == 2 && a->usage.row_count > 0;
+        if (analyzer || volume)
+            ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
+                    a->usage.tree_count > 0;
+        if (ready && frame > 10 && !analyzer) a->test.dump_after = frame + 2;
+        if (ready && frame > 10 && analyzer && phase == 3)
+            a->test.dump_after = frame + 2;
+        if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
+        if (analyzer) {
+            if (ready && phase == 0 && a->usage.dbg_treemap_tiles > 0) {
+                afe_usage *u = &a->usage;
+                char trash[AFE_PATH_MAX], video[AFE_PATH_MAX], zip[AFE_PATH_MAX];
+                char dev[AFE_PATH_MAX], modules[AFE_PATH_MAX];
+                snprintf(trash, sizeof trash, "%s/.Trash", paths->in);
+                snprintf(video, sizeof video, "%s/video", paths->in);
+                snprintf(zip, sizeof zip, "%s/archive/big.zip", paths->in);
+                snprintf(dev, sizeof dev, "%s/dev", paths->in);
+                snprintf(modules, sizeof modules, "%s/dev/node_modules", paths->in);
+                int ntrash = analyzer_node_path(a, trash);
+                int nvideo = analyzer_node_path(a, video);
+                int nzip = analyzer_node_path(a, zip);
+                int ndev = analyzer_node_path(a, dev);
+
+                char level4[AFE_PATH_MAX], level5[AFE_PATH_MAX];
+                snprintf(level4, sizeof level4, "%s/level1/level2/level3/level4", paths->in);
+                snprintf(level5, sizeof level5, "%s/level1/level2/level3/level4/level5", paths->in);
+                int nlevel4 = analyzer_node_path(a, level4);
+                int nlevel5 = analyzer_node_path(a, level5);
+                if (u->tree_depth == AFE_USAGE_TREE_DEPTH && nlevel4 >= 0 && nlevel5 < 0)
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_TREE_DEPTH;
+                if (u->dbg_treemap_tiles > 0)
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_TREEMAP;
+
+                int before = u->pick_count;
+                int blocked = u->dbg_protected_blocked;
+                if (ntrash >= 0) afe_usage_pick_toggle(a, ntrash);
+                if (ntrash >= 0 && u->pick_count == before &&
+                    u->dbg_protected_blocked == blocked + 1)
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_PROTECTED;
+
+                bool cats = true;
+                static const int filters[] = {
+                    AFE_USAGE_CAT_VIDEO, AFE_USAGE_CAT_ARCHIVE,
+                    AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_DOCS,
+                    AFE_USAGE_CAT_SYSTEM,
+                };
+                static const char *const filter_hidden[] = {
+                    "readme.md", "readme.md", "readme.md", "movie.mp4", "readme.md",
+                };
+                for (size_t i = 0; i < sizeof filters / sizeof filters[0]; i++) {
+                    afe_usage_set_filter(a, filters[i]);
+                    if (!u->tree[0].visible || !analyzer_has_visible_cat(a, filters[i]) ||
+                        analyzer_has_visible_name(a, filter_hidden[i]))
+                        cats = false;
+                }
+                if (cats) u->dbg_workspace_checks |= AFE_USAGE_CHECK_CATEGORIES;
+                afe_usage_set_filter(a, AFE_USAGE_CAT_ALL);
+
+                snprintf(u->search, sizeof u->search, "readme");
+                afe_usage_recompute_filter(a);
+                if (u->tree[0].visible && analyzer_has_visible_name(a, "readme.md") &&
+                    !analyzer_has_visible_name(a, "movie.mp4"))
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_SEARCH;
+                u->search[0] = 0;
+                afe_usage_recompute_filter(a);
+
+                if (nvideo >= 0 && nzip >= 0) {
+                    afe_usage_pick_toggle(a, nvideo);
+                    afe_usage_pick_toggle(a, nzip);
+                }
+                if (u->pick_count == 2 && u->pick_bytes > 0 && u->pick_disk > 0)
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_PICKS;
+
+                phase = 1;
+                if (ndev >= 0) {
+                    afe_usage_drill_node(a, ndev);
+                } else {
+                    phase = 2;
+                }
+            } else if (ready && phase == 1) {
+                afe_usage *u = &a->usage;
+                char dev[AFE_PATH_MAX], modules[AFE_PATH_MAX];
+                snprintf(dev, sizeof dev, "%s/dev", paths->in);
+                snprintf(modules, sizeof modules, "%s/dev/node_modules", paths->in);
+                int nmodules = analyzer_node_path(a, modules);
+                if (!strcmp(u->tree_root, dev) && u->tree_count > 1)
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_DRILL;
+                afe_usage_set_view_mode(a, AFE_USAGE_VIEW_COLUMNS);
+                if (nmodules >= 0) {
+                    afe_usage_col_choose(a, 0, nmodules);
+                    if (u->col_count >= 2 && u->col_stack[1] == nmodules)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_COLUMNS;
+                }
+                phase = 2;
+            } else if (ready && phase == 2) {
+                afe_usage *u = &a->usage;
+                if (!u->trashing) {
+                    if (!trash_started) {
+                        trash_started = true;
+                        afe_usage_trash_picks(a);
+                    } else {
+                        char video[AFE_PATH_MAX], zip[AFE_PATH_MAX];
+                        snprintf(video, sizeof video, "%s/video", paths->in);
+                        snprintf(zip, sizeof zip, "%s/archive/big.zip", paths->in);
+                        if (u->dbg_trash_ok == 2 && u->dbg_trash_failed == 0 &&
+                            u->pick_count == 0 && access(video, F_OK) != 0 &&
+                            access(zip, F_OK) != 0)
+                            u->dbg_workspace_checks |= AFE_USAGE_CHECK_TRASH;
+                        if (u->view_meta.stale && u->view_meta.dirty &&
+                            u->recon_stale)
+                            u->dbg_workspace_checks |= AFE_USAGE_CHECK_STALE;
+                        phase = 3;
+                        a->test.dump_after = frame + 2;
+                    }
+                }
+            }
+        } else if (volume && ready && phase == 0) {
+            afe_usage *u = &a->usage;
+            if (!strcmp(u->root, paths->in))
+                u->dbg_workspace_checks |= AFE_USAGE_CHECK_VOLUME_ROOT;
+            if (u->tree_index_missing && u->tree_count == 1)
+                u->dbg_workspace_checks |= AFE_USAGE_CHECK_INDEX_MISSING;
+            phase = 1;
+            a->test.dump_after = frame + 2;
+        }
+    }
+    return true;
+}

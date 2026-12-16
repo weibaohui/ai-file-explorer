@@ -35,6 +35,7 @@ typedef struct {
     int size_state;                 /* AFE_SIZE_* */
     afe_props_size size;
     afe_job *size_job;              /* 正在后台统计大小，NULL 没在算 */
+    bool auto_size;                 /* 重新开始时：基本信息一读到就自动开始统计大小 */
     /* 自测：最近一次统计被叫停时看到了多少项、从叫停到工作线程收手隔了多少毫秒（-1 没量）*/
     int dbg_stopped, dbg_seen;
     double dbg_stop_ms;
@@ -46,6 +47,7 @@ typedef struct {
 /* ------------------------------------------------------------------ */
 void afe_properties(afe_app *a);                           /* 右键菜单里的「属性」：说的是选中的那个文件夹 */
 void afe_props_show(afe_app *a, const char *path);         /* 打开面板，说的是这个文件夹 */
+void afe_props_show_size(afe_app *a, const char *path);    /* 打开面板并自动开始「计算大小」（任务管理器重跑用）*/
 void afe_props_close(afe_app *a);                          /* 关掉面板；正在统计的话立刻叫停 */
 void afe_props_size_start(afe_app *a);                     /* 「计算大小」 */
 void afe_props_size_stop(afe_app *a);                      /* 「停止」：面板不关，统计不算了 */

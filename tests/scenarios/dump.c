@@ -21,6 +21,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("JOB %s | %llu / %llu 字节 | %d / %d 项 | %s\n", j->title,
                (unsigned long long)db, (unsigned long long)tb, di, ti, measured ? "已统计" : "统计中");
     }
+    afe_tasks_dump(a);             /* SET tasks… / TASK / HIST 行：任务管理器的快照和历史 */
     for (int i = 0; i < a->bookmarks.count; i++) printf("BM %s\n", a->bookmarks.items[i].path);
     for (int i = 0; i < a->bookmarks.count; i++) printf("BMN %d %s\n", i, a->bookmarks.items[i].name);   /* 自己起的名字，没起的是空的 */
     /* 收藏夹的管理窗口（bmgr* 场景）：开没开、选中的是第几个、列出来的是第几个（按顺序，空格隔开）、
@@ -87,6 +88,17 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET anim=%d\n", afe_anim_on(a));                /* 动画开着没有（默认关）*/
     printf("SET residentnat=%d\n", afe_native_test_resident_active());   /* 原生这头真的换过去了没有 */
     printf("SET winshown=%d\n", afe_native_window_visible());   /* 窗口显示着没有（常驻的 residentclose 场景要看）*/
+    printf("SET policy=%d\n", afe_native_activation_policy());   /* 应用此刻的身份：0 Regular 1 Accessory（cmdh 场景要看）*/
+    printf("SET cmdh_mid=%d|%d\n", a->test.cmdh_mid[0], a->test.cmdh_mid[1]);   /* cmdhshow：unhide 前那一刻（证明本进程里 hide 生效过）*/
+    /* 「打开文件夹」的默认处理人（defapp、sysopen 场景）：现在系统把它交给谁（自测那头按记账
+     * 回答，不真的查每台机器不一样的 LaunchServices）、设默认 / 恢复被调了几次和最后一次要设成谁、
+     * 系统发来路径开标签被调了几次和最近一次的路径表（| 隔开）、调出主窗口被要了几次（自测里
+     * 不真的显示）。dbg_defappbtn 是设置框里那个按钮上一帧的矩形 */
+    printf("SET defapp=%s\n", afe_native_default_folder_app() ? "ours" : "finder");
+    printf("SET defset=%d %s\n", a->test.defapp_calls, a->test.defapp_last[0] ? a->test.defapp_last : "-");
+    printf("SET sysopen=%d %s\n", a->test.sysopen_calls, a->test.sysopen_last[0] ? a->test.sysopen_last : "-");
+    printf("SET showreq=%d\n", a->test.show_calls);
+    if (a->test.set_defaultbtn.w > 0) print_rect("dbg_defappbtn", a->test.set_defaultbtn);
     printf("SET pane_loading=%d\n", p->loading);
     printf("SET watch=%ld\n", afe_watch_reload_count());   /* 文件监听（别的程序动文件夹）触发过几次重扫 */
     if (a->test.resident.w > 0) print_rect("dbg_resident", a->test.resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
@@ -132,7 +144,11 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         if (afe_favorite_shown(a, i)) used += (size_t)snprintf(fav + used, sizeof fav - used, "%s%s", used ? "," : "", afe_favorites[i].id);
     printf("SET fav=%s\n", fav);
     printf("SET blankmenu=%d\n", a->test.menu[0].h > 0);         /* 空白处的右键菜单这一帧画出来没有 */
-    printf("SET view=%d\n", (int)p->view);                      /* 0 列表视图，1 图标视图，2 缩略图 */
+    printf("SET view=%d\n", (int)p->view);                      /* 0 列表，1 图标，2 缩略图，3 照片，4 多栏 */
+    printf("SET col_count=%d\n", p->col_count);
+    printf("SET col_trail=");
+    for (int i = 0; i < p->col_count; i++) printf("%s|", p->cols[i].dir.path);
+    printf("%s\n", p->dir.path);
     printf("SET thumb=%d %d\n", a->images.count, a->images.queued);       /* 缓存里几张、还排着几张 */
     printf("SET thumbcell=%.0f %.0f\n", a->test.thumb.w, a->test.thumb.h);   /* 缩略图视图头一个格子的大小 */
     {
@@ -208,6 +224,48 @@ void selftest_dump(afe_app *a, uint64_t frame) {
            a->props.size.dirs, a->props.size.unreadable, a->props.dbg_stopped, a->props.dbg_seen);
     printf("SET prop_meas=%.0f|%d|%.3f|%.1f\n", a->test.props_scan_ms, a->test.props_scan_frames,
            a->test.props_scan_peak_ms, a->props.dbg_stop_ms);
+    /* 闲时占用索引（usage* 场景）：开关、任务状态、最近一次扫描 opendir / 命中跳过的次数、
+     * 索引条数、默认根的 meta（有没有|上次完整遍历|字节|磁盘|不完整）、面板视图（级数|状态|行数|路径|
+     * 第一行的名字和磁盘占用） */
+    printf("SET usage_enabled=%d\n", afe_usage_enabled(a));
+    printf("SET usage_state=%d\n", a->usage.job_kind);
+    printf("SET usage_scans=%d\n", a->usage.dbg_scans);
+    printf("SET usage_manual_cancel=%d\n", a->usage.dbg_manual_cancel);
+    printf("SET usage_scan=%d|%d|%d|%d\n", a->usage.dbg_open_calls, a->usage.dbg_skip_calls,
+           a->usage.dbg_records, a->usage.dbg_finished);
+    printf("SET usage_meta=%d|%lld|%llu|%llu|%d|%d\n", a->usage.meta.present ? 1 : 0,
+           (long long)a->usage.meta.last_complete, (unsigned long long)a->usage.meta.bytes,
+           (unsigned long long)a->usage.meta.disk, a->usage.meta.incomplete ? 1 : 0,
+           a->usage.meta.dirty ? 1 : 0);
+    printf("SET usage_panel=%d|%d|%d|%d|%s\n", a->dialogs.usage ? 1 : 0, a->usage.level,
+           a->usage.view_state, a->usage.row_count, a->usage.path);
+    if (a->usage.row_count > 0)
+        printf("SET usage_top=%s|%llu\n", a->usage.rows[0].name, (unsigned long long)a->usage.rows[0].disk);
+    printf("SET usage_meta_view=%d|%lld|%llu|%llu|%d|%d\n", a->usage.view_meta.present ? 1 : 0,
+           (long long)a->usage.view_meta.last_complete, (unsigned long long)a->usage.view_meta.bytes,
+           (unsigned long long)a->usage.view_meta.disk, a->usage.view_meta.stale ? 1 : 0,
+           a->usage.view_meta.dirty ? 1 : 0);
+    printf("SET usage_root=%s\n", a->usage.root);
+    printf("SET usage_missing=%d\n", a->usage.tree_index_missing ? 1 : 0);
+    printf("SET usage_truncated=%d\n", a->usage.tree_truncated ? 1 : 0);
+    printf("SET usage_meta_dirty=%d\n", a->usage.view_meta.dirty ? 1 : 0);
+    printf("SET usage_tree=%d|%d|%d\n", a->usage.tree_count, a->usage.tree_depth,
+           a->usage.dbg_tree_match);
+    printf("SET usage_view=%d|%d|%s\n", a->usage.view_mode, a->usage.filter, a->usage.search);
+    {
+        char path[AFE_PATH_MAX] = "";
+        afe_usage_node_path(a, a->usage.sel_node, path, sizeof path);
+        printf("SET usage_sel=%d|%s\n", a->usage.sel_node, path);
+    }
+    printf("SET usage_tiles=%d\n", a->usage.dbg_treemap_tiles);
+    printf("SET usage_picks=%d|%llu|%llu\n", a->usage.pick_count,
+           (unsigned long long)a->usage.pick_bytes, (unsigned long long)a->usage.pick_disk);
+    printf("SET usage_trash=%d|%d\n", a->usage.dbg_trash_ok, a->usage.dbg_trash_failed);
+    printf("SET usage_debug=%d|%d|%d\n", a->usage.dbg_filter_match, a->usage.dbg_search_match,
+           a->usage.dbg_protected_blocked);
+    printf("SET usage_cols=%d|%d|%d\n", a->usage.col_count, a->usage.col_stack[0],
+           a->usage.col_stack[1]);
+    printf("SET usage_checks=%d\n", a->usage.dbg_workspace_checks);
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
     printf("SET dbg_eject_n=%d\n", a->test.eject_before_click);
