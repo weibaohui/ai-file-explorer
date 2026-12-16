@@ -129,6 +129,8 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET goto_text=%s\n", a->dialogs.goto_text);
     /* 标签页右键菜单的级联菜单这一帧画出来没有（看它第一项的矩形）；bmname 是每个收藏显示的名字 */
     printf("SET jump=%d\n", a->test.fav[1].h > 0);
+    /* 路径栏的分隔箭头菜单（pathmenu* 场景）：开没开（收起的淡出也算）、画了几项、哪一项标着当前（-1 没有） */
+    printf("SET pathmenu=%d %d %d\n", a->test.pathmenu_open ? 1 : 0, a->test.pathitem_n, a->test.pathitem_checked);
     for (int i = 0; i < a->bookmarks.count; i++) {
         char label[AFE_NAME_MAX + 96];
         afe_bookmark_label(a, i, label, sizeof label);

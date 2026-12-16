@@ -35,6 +35,14 @@ typedef struct {
      *   [3] 级联菜单最底下的「管理收藏夹…」*/
     cui_rect fav[4];
     int key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    /* 自测用：路径栏的分隔箭头和点开它的同级菜单（ui_shell.c 每帧重写）。
+     *   pathsep[k] 第 k 段后面那枚分隔箭头上一帧的矩形（高 0 是没画：路径太短、或那段折叠进「…」了）
+     *   pathitem[i] 同级菜单里头几项上一帧的矩形；pathmenu_open 菜单开没开（收起时的淡出也算开着） */
+    cui_rect pathsep[8];
+    int pathsep_n;
+    cui_rect pathitem[8];
+    int pathitem_n, pathitem_checked;    /* 菜单画了几项、哪一项标着当前所在的文件夹（-1 没有） */
+    bool pathmenu_open;
     int cmdh_mid[2];             /* 自测用：cmdhshow 场景在 unhide 之前那一刻记下的 policy 和 winshown——
                                   * 一起断言才证明这次进程里 hide 真的生效了（不然末态碰巧也是同一个值）*/
     /* 自测用：「打开文件夹」的默认处理人（ui_settings.c 写矩形；原生层记账，不真的动系统）。
