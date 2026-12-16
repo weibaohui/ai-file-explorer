@@ -26,6 +26,7 @@ typedef struct afe_thumb {
     cui_texture tex;              /* 解码好的贴图；0 还没有 */
     int w, h;
     double used;                  /* 上次画到界面上的时间：LRU 放人 */
+    int hash_next;                /* 同一个哈希桶里下一张的槽位 + 1，0 表示没有 */
 } afe_thumb;
 
 typedef struct {
@@ -35,8 +36,11 @@ typedef struct {
     uint8_t kind;
 } afe_thumb_input;
 
+#define AFE_THUMB_BUCKETS 1024    /* 路径哈希的桶数（缓存条数上限 400 的四倍多，冲突很短）*/
+
 typedef struct {
     afe_thumb thumbs[AFE_THUMB_KEEP]; /* 缩略图缓存：按路径+修改时间对上号就用，不重新解码 */
+    int buckets[AFE_THUMB_BUCKETS];   /* 路径哈希桶：存槽位 + 1，0 是空；哈希查找代替线性扫描 */
     int count;
     size_t bytes;
     uint64_t hits, misses, evictions;

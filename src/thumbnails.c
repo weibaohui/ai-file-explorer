@@ -75,9 +75,41 @@ static void thumb_work(afe_job *j) {
 /* 缓存（界面线程）                                                    */
 /* ------------------------------------------------------------------ */
 
+static unsigned thumb_hash(const char *s) {
+    unsigned h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= *p;
+        h *= 16777619u;
+    }
+    return h & (AFE_THUMB_BUCKETS - 1);
+}
+
+static void thumb_unlink(afe_app *a, int slot) {
+    afe_thumb *t = &a->images.thumbs[slot];
+    int *link = &a->images.buckets[thumb_hash(t->path)];
+    while (*link) {
+        int idx = *link - 1;
+        if (idx == slot) { *link = t->hash_next; t->hash_next = 0; return; }
+        link = &a->images.thumbs[idx].hash_next;
+    }
+}
+
+static void thumb_link(afe_app *a, int slot) {
+    afe_thumb *t = &a->images.thumbs[slot];
+    unsigned b = thumb_hash(t->path);
+    t->hash_next = a->images.buckets[b];
+    a->images.buckets[b] = slot + 1;
+}
+
+static int thumb_slot_of(const afe_app *a, const char *path) {
+    for (int link = a->images.buckets[thumb_hash(path)]; link; link = a->images.thumbs[link - 1].hash_next)
+        if (!strcmp(a->images.thumbs[link - 1].path, path)) return link - 1;
+    return -1;
+}
+
 static afe_thumb *thumb_lookup(afe_app *a, const char *path, const afe_entry *e) {
-    for (int i = 0; i < a->images.count; i++) {
-        afe_thumb *t = &a->images.thumbs[i];
+    for (int link = a->images.buckets[thumb_hash(path)]; link; link = a->images.thumbs[link - 1].hash_next) {
+        afe_thumb *t = &a->images.thumbs[link - 1];
         /* tex == 0 是"解失败过的记号"：也在缓存里，免得每帧重排、白解一遍 */
         if (t->mtime == e->mtime && t->size == e->size && !strcmp(t->path, path)) return t;
     }
@@ -90,13 +122,18 @@ static void thumb_remove(afe_app *a, int i) {
         cui_image_destroy(a->ui, t->tex);
         a->images.bytes -= (size_t)t->w * t->h * 4;
     }
-    *t = a->images.thumbs[--a->images.count];
+    thumb_unlink(a, i);
+    int last = --a->images.count;
+    if (i != last) {
+        thumb_unlink(a, last);
+        a->images.thumbs[i] = a->images.thumbs[last];
+        thumb_link(a, i);
+    }
 }
 
 static void thumb_put(afe_app *a, const afe_thumb_req *r, cui_texture tex, int w, int h) {
-    for (int i = 0; i < a->images.count; i++) {
-        if (!strcmp(a->images.thumbs[i].path, r->path)) { thumb_remove(a, i); break; }
-    }
+    int same = thumb_slot_of(a, r->path);
+    if (same >= 0) thumb_remove(a, same);
     size_t bytes = (size_t)w * h * 4;
     if (bytes > AFE_THUMB_BUDGET) { cui_image_destroy(a->ui, tex); return; }
     while (a->images.count >= AFE_THUMB_KEEP || a->images.bytes + bytes > AFE_THUMB_BUDGET) {
@@ -106,7 +143,8 @@ static void thumb_put(afe_app *a, const afe_thumb_req *r, cui_texture tex, int w
         thumb_remove(a, old);
         a->images.evictions++;
     }
-    afe_thumb *t = &a->images.thumbs[a->images.count++];
+    int slot = a->images.count++;
+    afe_thumb *t = &a->images.thumbs[slot];
     a->images.bytes += bytes;
     snprintf(t->path, sizeof t->path, "%s", r->path);
     t->mtime = r->mtime;
@@ -115,6 +153,8 @@ static void thumb_put(afe_app *a, const afe_thumb_req *r, cui_texture tex, int w
     t->w = w;
     t->h = h;
     t->used = cui_time(a->ui);      /* 失败的记号也从现在起算冷却期：5 秒内不重试 */
+    t->hash_next = 0;
+    thumb_link(a, slot);
 }
 
 cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int *w, int *h) {
@@ -185,8 +225,8 @@ static void dim_done(afe_job *j) {
     if (a->images.dim_job == j) a->images.dim_job = NULL;
     afe_pane *p = afe_pane_by_uid(a, r->uid);
     /* 用户从任务管理器停止的：记住这份快照不要再自动排下一批。换目录/换页签时的 detach
-     * 也会取消任务，但那不是用户的意思（foreground 已置位），不能记成停止。*/
-    if (afe_job_cancelled(j) && !__atomic_load_n(&j->foreground, __ATOMIC_RELAXED) &&
+     * 也会取消任务，但那不是用户的意思（unwatched 已置位），不能记成停止。*/
+    if (afe_job_cancelled(j) && !__atomic_load_n(&j->unwatched, __ATOMIC_RELAXED) &&
         p && p->load_gen == r->gen)
         p->photo_stopped = true;
     if (!afe_job_cancelled(j) && p && p->load_gen == r->gen && p->photo_w && p->photo_h) {

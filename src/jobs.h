@@ -39,7 +39,7 @@ struct afe_job {
     volatile int state;           /* AFE_JOB_STATE_*：排队 / 运行 / 暂停 / 收尾 */
     volatile int failed;          /* done 里标一下这一趟算失败（历史记录画「失败」）*/
     volatile int measured;        /* 总量统计出来了（之前进度条是不定的）*/
-    volatile int foreground;      /* 启动类任务：子进程过了等待时间还没退出，界面不用再等它 */
+    volatile int unwatched;      /* 启动类任务：子进程过了等待时间还没退出，界面不用再等它 */
     volatile uint64_t done_bytes, total_bytes;
     volatile int done_items, total_items;
     int wake_ms;                  /* 界面隔多久看它一次进度（毫秒），只有界面线程碰；0 是默认的 16 */
@@ -96,7 +96,7 @@ void afe_job_read(const afe_job *j, uint64_t *done_bytes, uint64_t *total_bytes,
 /* 后台任务跑完后的收尾：在一帧的最开头调用（此时没有任何控件在遍历目录数据）。
  * 有任务在跑时顺带申请下一次唤醒，全部结束后不再申请，事件循环照常睡眠 */
 void afe_jobs_poll(struct cui_ctx *ui, afe_app *a);
-/* 还有没有界面要盯着的任务（启动类任务里等过头的那些不算，见 afe_job.foreground）*/
+/* 还有没有界面要盯着的任务（启动类任务里等过头的那些不算，见 afe_job.unwatched）*/
 bool afe_jobs_waiting(const afe_app *a);
 
 #endif /* AFE_JOBS_H */

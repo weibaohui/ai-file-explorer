@@ -26,6 +26,32 @@ bool afe_session_restore_on(const afe_app *a) {
     return strcmp(afe_settings_get(a, "session_restore"), "0") != 0;
 }
 
+/* 路径里的换行、回车和反斜杠转义成 \n、\r、\\：一条记录永远是一行。
+ * v2 的文件头（下面那行带 "v2"）标明转义过了，老文件按原样读 */
+static void session_write_path(FILE *fp, const char *path) {
+    for (const unsigned char *p = (const unsigned char *)path; *p; p++) {
+        if (*p == '\\') fputs("\\\\", fp);
+        else if (*p == '\n') fputs("\\n", fp);
+        else if (*p == '\r') fputs("\\r", fp);
+        else fputc(*p, fp);
+    }
+}
+
+static void session_decode_path(char *s) {
+    char *out = s;
+    for (char *p = s; *p; p++) {
+        if (*p == '\\' && p[1]) {
+            p++;
+            if (*p == 'n') *out++ = '\n';
+            else if (*p == 'r') *out++ = '\r';
+            else *out++ = *p;
+        } else {
+            *out++ = *p;
+        }
+    }
+    *out = 0;
+}
+
 void afe_session_flush(afe_app *a) {
     if (!a->browser.session_dirty) return;
     if (!afe_session_restore_on(a)) {
@@ -37,9 +63,11 @@ void afe_session_flush(afe_app *a) {
     afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) { afe_save_result(a, SAVE_SESSION, false); return; }
-    fprintf(fp, "# FileExplorer 上次开着的标签页：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删\n");
-    for (int i = 0; i < a->browser.count; i++)
-        fprintf(fp, "%s|%d|%d\n", a->browser.tabs[i].dir.path, a->browser.tabs[i].locked ? 1 : 0, a->browser.tabs[i].color);
+    fprintf(fp, "# FileExplorer 上次开着的标签页 v2：一行一个「路径 | 锁定 0/1 | 颜色序号」，可以手动增删（路径里的换行写成 \\n）\n");
+    for (int i = 0; i < a->browser.count; i++) {
+        session_write_path(fp, a->browser.tabs[i].dir.path);
+        fprintf(fp, "|%d|%d\n", a->browser.tabs[i].locked ? 1 : 0, a->browser.tabs[i].color);
+    }
     fprintf(fp, "active %d\n", a->browser.active);
     bool ok = afe_user_data_end(fp, file, tmp);
     a->browser.session_dirty = !ok;
@@ -51,8 +79,10 @@ bool afe_session_restore(afe_app *a) {
     afe_user_data_file("AFE_SESSION_FILE", "session.txt", file, sizeof file);
     FILE *fp = fopen(file, "r");
     if (!fp) return false;
-    char line[AFE_PATH_MAX + 16];
+    /* v2 路径里的反斜杠/换行转义后最多变成两倍长：读取行缓冲按两倍留 */
+    char line[AFE_PATH_MAX * 2 + 16];
     int active = 0;
+    bool escaped = false;                                   /* v2：路径里的换行是转义过的 */
     while (a->browser.count < AFE_MAX_TABS && fgets(line, sizeof line, fp)) {
         size_t n = strlen(line);
         if (n == sizeof line - 1 && line[n - 1] != '\n') {   /* 比缓冲还长的一行：整个不要 */
@@ -61,6 +91,10 @@ bool afe_session_restore(afe_app *a) {
             continue;
         }
         while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        if (!escaped && line[0] == '#') {
+            if (strstr(line, " v2：") || strstr(line, " v2:")) escaped = true;
+            continue;
+        }
         if (!strncmp(line, "active ", 7)) { active = atoi(line + 7); continue; }
         /* 路径里什么字符都可能有（包括 |），所以从右边拆：最后一段是颜色，再往前一段是锁定 */
         char *color = strrchr(line, '|');
@@ -70,6 +104,7 @@ bool afe_session_restore(afe_app *a) {
         if (!locked || locked == line) continue;
         *locked++ = 0;
         if (line[0] != '/') continue;                        /* 注释、空行、不是绝对路径的都跳过 */
+        if (escaped) session_decode_path(line);
         int c = atoi(color);
         afe_pane *p = &a->browser.tabs[a->browser.count];
         afe_pane_create_async(a, p, line);

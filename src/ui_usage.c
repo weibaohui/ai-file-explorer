@@ -27,17 +27,6 @@ typedef struct {
     afe_usage *u;
 } usage_tm_paint;
 
-static void fmt_count(uint64_t v, char *out, size_t cap) {
-    char digits[32];
-    int n = snprintf(digits, sizeof digits, "%llu", (unsigned long long)v);
-    size_t used = 0;
-    for (int i = 0; i < n && used + 2 < cap; i++) {
-        out[used++] = digits[i];
-        if (i < n - 1 && (n - 1 - i) % 3 == 0) out[used++] = ',';
-    }
-    out[used] = 0;
-}
-
 static void fmt_when(int64_t t, char *out, size_t cap) {
     if (t <= 0) {
         snprintf(out, cap, "—");
@@ -72,7 +61,7 @@ static cui_color size_color(uint64_t value) {
 static const char *cat_name(int cat) {
     switch (cat) {
     case AFE_USAGE_CAT_ALL: return "全部";
-    case AFE_USAGE_CAT_VIDEO: return "视频";
+    case AFE_USAGE_CAT_MEDIA: return "媒体";
     case AFE_USAGE_CAT_ARCHIVE: return "压缩包";
     case AFE_USAGE_CAT_SYSTEM: return "系统";
     case AFE_USAGE_CAT_DOCS: return "文档";
@@ -83,7 +72,7 @@ static const char *cat_name(int cat) {
 
 static const char *cat_icon(int cat) {
     switch (cat) {
-    case AFE_USAGE_CAT_VIDEO: return CUI_ICON_VIDEO;
+    case AFE_USAGE_CAT_MEDIA: return CUI_ICON_VIDEO;
     case AFE_USAGE_CAT_ARCHIVE: return CUI_ICON_ARCHIVE;
     case AFE_USAGE_CAT_SYSTEM: return CUI_ICON_SHIELD;
     case AFE_USAGE_CAT_DOCS: return CUI_ICON_FILE_TEXT;
@@ -95,7 +84,7 @@ static const char *cat_icon(int cat) {
 
 static cui_color cat_color(int cat) {
     switch (cat) {
-    case AFE_USAGE_CAT_VIDEO: return CUI_RGB(0x3B82F6);
+    case AFE_USAGE_CAT_MEDIA: return CUI_RGB(0x3B82F6);
     case AFE_USAGE_CAT_ARCHIVE: return CUI_RGB(0xF59E0B);
     case AFE_USAGE_CAT_SYSTEM: return CUI_RGB(0x10B981);
     case AFE_USAGE_CAT_DOCS: return CUI_RGB(0x8B5CF6);
@@ -108,7 +97,7 @@ static const char *node_icon(const afe_usage_node *n) {
     if (n->protected_path) return CUI_ICON_LOCK;
     if (n->is_dir) return CUI_ICON_FOLDER;
     switch (n->category) {
-    case AFE_USAGE_CAT_VIDEO: return CUI_ICON_VIDEO;
+    case AFE_USAGE_CAT_MEDIA: return CUI_ICON_VIDEO;
     case AFE_USAGE_CAT_ARCHIVE: return CUI_ICON_ARCHIVE;
     case AFE_USAGE_CAT_SYSTEM: return CUI_ICON_SHIELD;
     case AFE_USAGE_CAT_DOCS: return CUI_ICON_FILE_TEXT;
@@ -603,12 +592,12 @@ static void tm_draw_tooltip(cui_ctx *ui, const afe_app *a, const afe_usage *u, i
     char size[32], bytes[32], pct[32], files[32], dirs[32], when[32];
     uint64_t value = metric_value(u, n);
     afe_fmt_size(value, size, sizeof size);
-    fmt_count(value, bytes, sizeof bytes);
+    afe_fmt_count(value, bytes, sizeof bytes);
     uint32_t parent = n->parent;
     uint64_t ptotal = parent < (uint32_t)u->tree_count ? metric_value(u, &u->tree[parent]) : value;
     fmt_pct(value, ptotal ? ptotal : value, pct, sizeof pct);
-    fmt_count(n->files, files, sizeof files);
-    fmt_count(n->dirs, dirs, sizeof dirs);
+    afe_fmt_count(n->files, files, sizeof files);
+    afe_fmt_count(n->dirs, dirs, sizeof dirs);
     fmt_when(n->mtime, when, sizeof when);
 
     char exact[96], counts[96], share[64];
@@ -769,8 +758,8 @@ static void usage_details_column(cui_ctx *ui, afe_app *a) {
             afe_fmt_size(metric_value(u, n), sz, sizeof sz);
             afe_fmt_size(u->by_bytes ? n->disk : n->bytes, disk, sizeof disk);
             fmt_when(n->mtime, when, sizeof when);
-            fmt_count(n->files, files, sizeof files);
-            fmt_count(n->dirs, dirs, sizeof dirs);
+            afe_fmt_count(n->files, files, sizeof files);
+            afe_fmt_count(n->dirs, dirs, sizeof dirs);
 
             cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
                 cui_icon(ui, node_icon(n), 20, n->is_dir ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_SECONDARY);
@@ -1079,7 +1068,7 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
     afe_usage *u = &a->usage;
     bool busy = u->view_state == 1;
     static const int cats[] = {
-        AFE_USAGE_CAT_ALL, AFE_USAGE_CAT_VIDEO, AFE_USAGE_CAT_ARCHIVE,
+        AFE_USAGE_CAT_ALL, AFE_USAGE_CAT_MEDIA, AFE_USAGE_CAT_ARCHIVE,
         AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_SYSTEM, AFE_USAGE_CAT_DOCS,
         AFE_USAGE_CAT_OTHER,
     };
@@ -1112,7 +1101,7 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
             afe_job_read(u->job, &bytes, NULL, &items, NULL, NULL);
             char sz[32], cnt[32];
             afe_fmt_size(bytes, sz, sizeof sz);
-            fmt_count((uint64_t)items, cnt, sizeof cnt);
+            afe_fmt_count((uint64_t)items, cnt, sizeof cnt);
             cui_spinner(ui, 14);
             snprintf(line, sizeof line, "分析中 %s 项 · %s", cnt, sz);
             cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .tabular = true,
@@ -1135,8 +1124,8 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
             char total[32], matched[32], matched_n[32], files[32];
             afe_fmt_size(metric_total(u, root), total, sizeof total);
             afe_fmt_size(metric_value(u, root), matched, sizeof matched);
-            fmt_count(root->match_files, matched_n, sizeof matched_n);
-            fmt_count(root->files, files, sizeof files);
+            afe_fmt_count(root->match_files, matched_n, sizeof matched_n);
+            afe_fmt_count(root->files, files, sizeof files);
             if (constrained)
                 snprintf(line, sizeof line, "匹配 %s / %s · %s 项", matched, total, matched_n);
             else

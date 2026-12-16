@@ -63,6 +63,8 @@ typedef struct afe_dir {
     char *names;       size_t names_len, names_cap;
     int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
     int *view_tmp;                                    /* 归并排序用的暂存区 */
+    int *row_of;                                      /* 条目下标 -> 视图行（不在视图里是 -1），view 的反查 */
+    unsigned view_revision;                           /* 视图每重建成功一次加一：框选等增量状态据此判断视图换过 */
     int n_dirs, n_files;
     int err;                                          /* 读取失败时的 errno */
     bool loaded;
@@ -95,6 +97,12 @@ void afe_fmt_mode(uint16_t mode, char *out, size_t cap);
 /* 权限写成 ls -l 那一串：drwxr-xr-x。setuid、setgid、sticky 写成 s / S / t / T。out 至少 12 个字节 */
 void afe_mode_string(mode_t mode, char out[12]);
 void afe_fmt_size(uint64_t bytes, char *out, size_t cap);
+/* 千分位逗号：1234567 -> "1,234,567"（属性面板、空间分析共用）*/
+void afe_fmt_count(uint64_t v, char *out, size_t cap);
+/* "." 和 ".." 这两个目录项的名字 */
+static inline bool afe_is_dot_name(const char *name) {
+    return name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0));
+}
 void afe_fmt_time(int64_t t, char *out, size_t cap);
 int  afe_view_row_of_item(const afe_dir *d, int item);
 

@@ -183,7 +183,13 @@ void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p) {
     mq_hit h = { ui, p, m->rect };
     int first = p->vis_first, last = p->vis_last;
     if (p->view == AFE_VIEW_GRID && p->grid_cols > 0) { first *= p->grid_cols; last *= p->grid_cols; }
-    afe_select_marquee(a, m->additive ? m->base : NULL, first, last, hit_item, &h);
+    bool same_view = m->sel_applied && m->sel_view_rev == p->dir.view_revision;
+    afe_select_marquee(a, m->additive ? m->base : NULL, first, last,
+                       !same_view, m->sel_first, m->sel_last, hit_item, &h);
+    m->sel_applied = true;
+    m->sel_first = first;
+    m->sel_last = last;
+    m->sel_view_rev = p->dir.view_revision;
 
     autoscroll(ui, a, p, v, y_now, mouse);
 }

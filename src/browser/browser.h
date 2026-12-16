@@ -63,7 +63,11 @@ void afe_select_by_name(afe_app *a, const char *name);
 /* 框选时每一帧调用：选中的 = base（按下那一刻的选择；加选时才带着，否则 NULL）并上 hit 说圈住的那些
  * （视图里的第 first 到 last 个项目）。光标落在圈住的第一项上，锚点在最后一项；一项都没圈住就是 -1 */
 typedef bool (*afe_view_hit_fn)(int view_index, void *user);
-void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last, afe_view_hit_fn hit, void *user);
+/* 框选：selection = base（加选时）并上 [first, last) 里碰到的项目。
+ * reset 为真时整份按 base 重建；否则只把上一帧碰过的 [prev_first, prev_last) 还原成 base 再重算 ——
+ * 框选每帧都调，只碰看得见的那些行，不再整份 memcpy、全量重算 */
+void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last,
+                        bool reset, int prev_first, int prev_last, afe_view_hit_fn hit, void *user);
 void afe_restore_selection(afe_app *a, afe_pane *p, const uint8_t *flags, int cursor, int anchor);
 void afe_move_cursor(afe_app *a, int delta_rows, bool extend);
 void afe_cursor_to(afe_app *a, int item, bool extend);

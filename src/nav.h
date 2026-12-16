@@ -81,6 +81,10 @@ void afe_names_free(afe_name_list *l);
 /* nav.c                                                               */
 /* ------------------------------------------------------------------ */
 void afe_path_join(char *out, size_t cap, const char *dir, const char *name);
+/* 同 afe_path_join，但放不下时返回 false（不悄悄截断）；out 内容未定义 */
+bool afe_path_join_checked(char *out, size_t cap, const char *dir, const char *name);
+/* 路径所在卷的显示名（系统卷名，比如 "Macintosh HD"）；读不到时用默认的 "Macintosh HD" */
+void afe_path_volume_name(const char *path, char *out, size_t cap);
 bool afe_path_parent(const char *path, char *out, size_t cap);
 const char *afe_path_last(const char *path);
 void afe_path_normalize(const char *in, char *out, size_t cap);

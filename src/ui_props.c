@@ -13,17 +13,6 @@
 
 #define LABEL_W 88.0f              /* 左边标签那一栏的宽度 */
 
-static void with_commas(uint64_t v, char *out, size_t cap) {
-    char digits[32];
-    int n = snprintf(digits, sizeof digits, "%llu", (unsigned long long)v);
-    size_t used = 0;
-    for (int i = 0; i < n && used + 2 < cap; i++) {
-        out[used++] = digits[i];
-        if (i < n - 1 && (n - 1 - i) % 3 == 0) out[used++] = ',';   /* 每三位一个逗号 */
-    }
-    out[used] = 0;
-}
-
 /* 权限写成 ls -l 那一串在 fs.c（afe_mode_string），列表视图的提示也用它 */
 
 /* 一类用户（所有者、群组、其他）能干什么，同访达的说法。bits 是 rwx 三位 */
@@ -74,18 +63,18 @@ static void size_section(cui_ctx *ui, afe_app *a) {
                 afe_job_read(ps->size_job, &bytes, NULL, &items, NULL, NULL);
                 char sz[32], cnt[32];
                 afe_fmt_size(bytes, sz, sizeof sz);
-                with_commas((uint64_t)items, cnt, sizeof cnt);
+                afe_fmt_count((uint64_t)items, cnt, sizeof cnt);
                 snprintf(buf2, sizeof buf2, "正在统计…已经看了 %s 项，%s", cnt, sz);
                 cui_text(ui, buf2, .size = 13, .width = CUI_FILL);
             } else if (done) {
                 char sz[32], disk[32], bytes[32], files[32], dirs[32];
                 afe_fmt_size(ps->size.bytes, sz, sizeof sz);
                 afe_fmt_size(ps->size.disk, disk, sizeof disk);
-                with_commas((uint64_t)ps->size.files, files, sizeof files);
-                with_commas((uint64_t)ps->size.dirs, dirs, sizeof dirs);
+                afe_fmt_count((uint64_t)ps->size.files, files, sizeof files);
+                afe_fmt_count((uint64_t)ps->size.dirs, dirs, sizeof dirs);
                 if (ps->size.bytes < 1024) snprintf(buf2, sizeof buf2, "%s（磁盘占用 %s）", sz, disk);
                 else {
-                    with_commas(ps->size.bytes, bytes, sizeof bytes);
+                    afe_fmt_count(ps->size.bytes, bytes, sizeof bytes);
                     snprintf(buf2, sizeof buf2, "%s（%s 字节，磁盘占用 %s）", sz, bytes, disk);
                 }
                 cui_text(ui, buf2, .size = 13, .width = CUI_FILL);
@@ -160,7 +149,7 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                         if (in->direct < 0) snprintf(buf, sizeof buf, "没有权限数");
                         else {
                             char n[24];
-                            with_commas((uint64_t)in->direct, n, sizeof n);
+                            afe_fmt_count((uint64_t)in->direct, n, sizeof n);
                             snprintf(buf, sizeof buf, "直接包含 %s 项", n);
                         }
                         prop_row(ui, "包含", buf, false);
@@ -189,7 +178,7 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
                         if (in->size < 1024) snprintf(buf, sizeof buf, "%s（磁盘占用 %s）", sz, dk);
                         else {
                             char by[32];
-                            with_commas(in->size, by, sizeof by);
+                            afe_fmt_count(in->size, by, sizeof by);
                             snprintf(buf, sizeof buf, "%s（%s 字节，磁盘占用 %s）", sz, by, dk);
                         }
                         prop_row(ui, "大小", buf, false);

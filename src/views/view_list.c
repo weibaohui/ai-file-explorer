@@ -119,25 +119,14 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
     if (e->is_dir) snprintf(size, sizeof size, "—");
 
     cui_push_id_int(ui, view_row);
-    cui_box(ui, .id = "row", .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_PX(AFE_ROW_H)) {
-        if (selected || cursor) {
-            float alpha = selected ? (cursor ? 0.22f : 0.14f) : 0.07f;
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .radius = 6,
-                    .bg = cui_alpha(cui_color_of(ui, CUI_COLOR_ACCENT), alpha));
-        }
-
-        bool clicked = cui_button(ui, "", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
-                                  .full_width = true);
+    float bg_alpha = (selected || cursor) ? (selected ? (cursor ? 0.22f : 0.14f) : 0.07f) : 0.0f;
+    bool clicked = afe_view_row_begin(ui, bg_alpha);
+    {
         afe_ui_item_input(ui, a, p, view_row, clicked, cui_get_rect(ui, cui_last_id(ui)));
 
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
-            cui_color tint = afe_entry_color(ui, e);
-            cui_color fg = e->is_hidden ? cui_color_of(ui, CUI_COLOR_TEXT_MUTED)
-                                        : cui_color_of(ui, CUI_COLOR_FOREGROUND);
-            if (cut) { tint = cui_alpha(tint, 0.45f); fg = cui_alpha(fg, 0.45f); }
-            cui_icon(ui, afe_entry_icon(e), 16, tint);
-            cui_text(ui, name, .size = 13, .nowrap = true, .width = CUI_FILL, .color = fg);
+            afe_view_row_name(ui, e, name, cut);
             if (cols & COL_SIZE)
                 cui_text(ui, size, .size = 12, .tabular = true, .width = CUI_PX(AFE_COL_SIZE_W),
                          .align = CUI_TEXT_RIGHT, .color = CUI_COLOR_TEXT_SECONDARY);
@@ -168,6 +157,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
             }
         }
     }
+    afe_view_row_end(ui);
     /* 只记前两行：test.row 后面几格另有用处（见 selftest.h）*/
     if (a->test.enabled && view_row - first_visible < 2 && view_row - first_visible >= 0) {
         int slot = view_row - first_visible;

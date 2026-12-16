@@ -20,6 +20,7 @@
 #endif
 
 #include "app.h"
+#include "monotonic.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -50,17 +51,9 @@ typedef struct afe_props_req {
     int test_delay_us;            /* 自测：每看 128 项睡这么久，把统计拖慢，好在中途叫停 */
 } afe_props_req;
 
-static double now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1000000.0;
-}
-
 /* ------------------------------------------------------------------ */
 /* 工作线程                                                            */
 /* ------------------------------------------------------------------ */
-
-static bool is_dot(const char *name) { return name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0)); }
 
 static void info_work(afe_job *j) {
     afe_props_req *r = j->user;
@@ -159,7 +152,7 @@ static void size_work(afe_job *j) {
             top--;
             continue;
         }
-        if (is_dot(de->d_name)) continue;
+        if (afe_is_dot_name(de->d_name)) continue;
         if (!afe_job_pause_point(j)) { stopped = true; break; }  /* 叫停或暂停：叫停就把还开着的关掉收工 */
         size_t len = stack[top].len, nl = strlen(de->d_name);
         if (len + 1 + nl >= sizeof path) { unreadable++; seen++; continue; }    /* 路径放不下：跳过 */
@@ -200,7 +193,7 @@ static void size_work(afe_job *j) {
     r->size = (afe_props_size){ bytes, disk, files, dirs, unreadable };
     r->seen = seen;
     r->stopped = stopped;
-    r->end_ms = now_ms();
+    r->end_ms = afe_now_ms();
 }
 
 static void info_done(afe_job *j);
@@ -306,7 +299,7 @@ void afe_props_close(afe_app *a) {
     /* 叫停以后界面不再等它们：收尾那一下不占用空闲时的事件循环 */
     afe_job_detach(&ps->info_job);
     if (ps->size_job) {
-        a->test.props_cancel_ms = now_ms();
+        a->test.props_cancel_ms = afe_now_ms();
         afe_job_detach(&ps->size_job);
         ps->size_state = AFE_SIZE_NONE;
     }
@@ -337,7 +330,7 @@ void afe_props_size_start(afe_app *a) {
     ps->dbg_stopped = ps->dbg_seen = 0;
     ps->dbg_stop_ms = -1.0;
     a->test.props_cancel_ms = 0.0;
-    a->test.props_scan_start_ms = now_ms();
+    a->test.props_scan_start_ms = afe_now_ms();
     a->test.props_scan_frames = (int)a->status.frames;
     a->test.props_scan_peak_ms = a->status.frame_ms_max_steady;
     char title[AFE_NAME_MAX + 32];
@@ -358,7 +351,7 @@ void afe_props_size_start(afe_app *a) {
 void afe_props_size_stop(afe_app *a) {
     afe_props *ps = &a->props;
     if (!ps->size_job) return;
-    a->test.props_cancel_ms = now_ms();
+    a->test.props_cancel_ms = afe_now_ms();
     afe_job_cancel(ps->size_job);
     /* 面板不关：这一趟的结果不要了，按钮变回「计算大小」。线程收手那一下还等着收（最多再看一项），
      * 收完了就不再为它唤醒 */

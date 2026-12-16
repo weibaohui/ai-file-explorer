@@ -4,18 +4,82 @@
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
+#if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE
+#endif
 
 #include "nav.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#if defined(__APPLE__)
+#include <sys/attr.h>
+#include <sys/types.h>
+#include <unistd.h>
+#endif
 
 void afe_path_join(char *out, size_t cap, const char *dir, const char *name) {
     size_t dl = strlen(dir);
     if (dl && dir[dl - 1] == '/') snprintf(out, cap, "%s%s", dir, name);
     else if (dl)                  snprintf(out, cap, "%s/%s", dir, name);
     else                          snprintf(out, cap, "/%s", name);
+}
+
+bool afe_path_join_checked(char *out, size_t cap, const char *dir, const char *name) {
+    if (!out || cap == 0) return false;
+    size_t dl = strlen(dir), nl = strlen(name);
+    bool slash = dl > 0 && dir[dl - 1] == '/';
+    size_t need = (dl ? dl + (slash ? 0 : 1) : 1) + nl + 1;
+    if (need > cap) { out[0] = 0; return false; }
+    afe_path_join(out, cap, dir, name);
+    return true;
+}
+
+/* 卷名：macOS 用 getattrlist 的 ATTR_VOL_NAME 问系统；读不到（或别的平台）用默认的 */
+static void query_volume_name(const char *path, char *out, size_t cap) {
+    out[0] = 0;
+#if defined(__APPLE__)
+    struct {
+        uint32_t length;
+        attrreference_t name;
+        char data[256];
+    } __attribute__((aligned(4), packed)) buf;
+    struct attrlist al;
+    memset(&al, 0, sizeof al);
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.volattr = ATTR_VOL_INFO | ATTR_VOL_NAME;
+    if (path && *path && getattrlist(path, &al, &buf, sizeof buf, 0) == 0 &&
+        buf.name.attr_length > 0) {
+        /* attr_dataoffset 是相对于 attrreference_t 自己（不是缓冲区开头）的偏移 */
+        const char *name = (const char *)&buf.name + buf.name.attr_dataoffset;
+        size_t len = buf.name.attr_length;
+        if (name >= (const char *)&buf && name <= (const char *)&buf + sizeof buf &&
+            (size_t)((const char *)&buf + sizeof buf - name) >= len) {
+            if (len && name[len - 1] == 0) len--;
+            if (len >= cap) len = cap - 1;
+            memcpy(out, name, len);
+            out[len] = 0;
+        }
+    }
+#endif
+    if (!out[0]) snprintf(out, cap, "Macintosh HD");
+}
+
+/* 根卷的名字面包屑、标题栏、侧栏每帧都要用：问一次系统记下来，不在每帧里做系统调用 */
+static char g_root_volume[96];
+static pthread_once_t g_root_volume_once = PTHREAD_ONCE_INIT;
+static void root_volume_init(void) { query_volume_name("/", g_root_volume, sizeof g_root_volume); }
+
+void afe_path_volume_name(const char *path, char *out, size_t cap) {
+    if (!out || !cap) return;
+    if (path && !strcmp(path, "/")) {
+        pthread_once(&g_root_volume_once, root_volume_init);
+        snprintf(out, cap, "%s", g_root_volume);
+        return;
+    }
+    query_volume_name(path, out, cap);
 }
 
 const char *afe_path_last(const char *path) {
@@ -60,7 +124,10 @@ void afe_path_normalize(const char *in, char *out, size_t cap) {
         snprintf(buf, sizeof buf, "%s", src);
     }
 
-    char *segs[256];
+    /* 段数按实际需要长：以前固定 256 段，超出的段被悄悄丢掉 */
+    char *inline_segs[64];
+    char **segs = inline_segs;
+    int seg_cap = (int)(sizeof inline_segs / sizeof *inline_segs);
     int n = 0;
     bool absolute = buf[0] == '/';
     char *p = buf;
@@ -75,7 +142,20 @@ void afe_path_normalize(const char *in, char *out, size_t cap) {
             /* 当前目录，跳过 */
         } else if (len == 2 && start[0] == '.' && start[1] == '.') {
             if (n > 0) n--;
-        } else if (n < (int)(sizeof segs / sizeof *segs)) {
+        } else {
+            if (n == seg_cap) {
+                int next_cap = seg_cap * 2;
+                char **grown = segs == inline_segs ? malloc((size_t)next_cap * sizeof *grown)
+                                                   : realloc(segs, (size_t)next_cap * sizeof *grown);
+                if (!grown) {
+                    if (segs != inline_segs) free(segs);
+                    fprintf(stderr, "afe: out of memory\n");
+                    abort();
+                }
+                if (segs == inline_segs) memcpy(grown, inline_segs, (size_t)n * sizeof *grown);
+                segs = grown;
+                seg_cap = next_cap;
+            }
             *p = 0;
             segs[n++] = start;
         }
@@ -94,6 +174,7 @@ void afe_path_normalize(const char *in, char *out, size_t cap) {
         memcpy(out + used, segs[i], len);
         used += len;
     }
+    if (segs != inline_segs) free(segs);
     if (used == 0) out[used++] = absolute ? '/' : '.';
     out[used] = 0;
 }
@@ -119,10 +200,10 @@ bool afe_path_resolve(const char *base, const char *in, char *out, size_t cap) {
     return out[0] == '/';
 }
 
-/* 把路径切成面包屑段：第 0 段是根（"Macintosh HD"），其后依次是各级目录 */
+/* 把路径切成面包屑段：第 0 段是根（系统卷名），其后依次是各级目录 */
 int afe_path_segments(const char *path, char segs[][96], int max) {
     if (max <= 0) return 0;
-    snprintf(segs[0], sizeof segs[0], "Macintosh HD");
+    afe_path_volume_name("/", segs[0], sizeof segs[0]);
     int n = 1;
     const char *p = path;
     while (*p && n < max) {

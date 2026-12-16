@@ -350,24 +350,37 @@ void afe_trash(afe_app *a) {
     afe_trash_confirm(a);
 }
 
+/* 按实际内容长：选中几千项时是一份完整的路径列表，不悄悄截掉后面的
+ *（剪贴板接口要一整段文本，所以最后还是一次性传进去）*/
 void afe_copy_path(afe_app *a) {
     afe_pane *p = afe_active(a);
-    char buf[AFE_PATH_MAX * 2];
+    size_t cap = AFE_PATH_MAX * 2, used = 0;
+    char *buf = malloc(cap);
+    if (!buf) return;
     buf[0] = 0;
     if (p->sel.count < 1) {
-        snprintf(buf, sizeof buf, "%s", p->dir.path);
+        snprintf(buf, cap, "%s", p->dir.path);
     } else {
-        size_t used = 0;
+        char full[AFE_PATH_MAX];
         for (int i = 0; i < p->dir.count; i++) {
             if (!p->sel.flags[i]) continue;
-            char full[AFE_PATH_MAX];
             afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));
-            int n = snprintf(buf + used, sizeof buf - used, "%s%s", used ? "\n" : "", full);
-            if (n < 0 || (size_t)n >= sizeof buf - used) break;
-            used += (size_t)n;
+            size_t len = strlen(full);
+            size_t need = (used ? 1 : 0) + len;
+            if (used + need + 1 > cap) {
+                while (used + need + 1 > cap) cap *= 2;
+                char *grown = realloc(buf, cap);
+                if (!grown) { free(buf); return; }
+                buf = grown;
+            }
+            if (used) buf[used++] = '\n';
+            memcpy(buf + used, full, len);
+            used += len;
+            buf[used] = 0;
         }
     }
     cui_set_clipboard_text(a->ui, buf);
+    free(buf);
     afe_note(a, "路径已拷贝", CUI_TONE_SUCCESS);
 }
 

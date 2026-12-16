@@ -63,11 +63,15 @@ static void index_done(afe_job *j) {
         if (p->load_gen == r->gen && !afe_job_cancelled(j)) {
             free(p->dir.view);
             free(p->dir.view_tmp);
+            free(p->dir.row_of);
             p->dir.view = r->dir.view;
             p->dir.view_tmp = r->dir.view_tmp;
+            p->dir.row_of = r->dir.row_of;
             p->dir.view_count = r->dir.view_count;
             p->dir.view_cap = r->dir.view_cap;
+            p->dir.view_revision = r->dir.view_revision;
             r->dir.view = r->dir.view_tmp = NULL;
+            r->dir.row_of = NULL;
             p->ctx_row = -1;
             p->scroll_to_cursor = true;
             fix_cursor(p);
@@ -80,11 +84,15 @@ static void index_done(afe_job *j) {
                     if (strcmp(dst->path, src->path) || dst->items != src->items) continue;
                     free(dst->view);
                     free(dst->view_tmp);
+                    free(dst->row_of);
                     dst->view = src->view;
                     dst->view_tmp = src->view_tmp;
+                    dst->row_of = src->row_of;
                     dst->view_count = src->view_count;
                     dst->view_cap = src->view_cap;
+                    dst->view_revision = src->view_revision;
                     src->view = src->view_tmp = NULL;
+                    src->row_of = NULL;
                 }
             }
         }

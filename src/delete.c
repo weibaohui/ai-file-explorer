@@ -31,7 +31,8 @@ static void delete_work(afe_job *j) {
     int items = r->trash ? r->count : 0;
     for (int i = 0; !r->trash && i < r->count; i++) {
         if (!afe_job_pause_point(j)) break;
-        afe_op_measure(r->paths[i], j, &bytes, &items);
+        /* 统计只为进度条：测不出来的项由后面删除阶段自己报错，不占用删除失败的错误槽位 */
+        (void)afe_op_measure(r->paths[i], j, &bytes, &items, NULL, 0);
     }
     afe_job_set_total(j, bytes, items);
     char err[512];

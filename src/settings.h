@@ -7,7 +7,7 @@
 /* 设置项由字符串键和值组成，读写由 settings.c 负责。 */
 #define AFE_SETTINGS_MAX   64       /* 最多记这么多项（打开方式的规则一条占一项）*/
 #define AFE_SET_VALUE_MAX 256       /* 一项的值最长这么多字符 */
-typedef struct afe_setting { char key[32]; char value[AFE_SET_VALUE_MAX]; } afe_setting;
+typedef struct afe_setting { char key[40]; char value[AFE_SET_VALUE_MAX]; } afe_setting;   /* 键够长：open.<27 字符扩展名> 连同 NUL 是 33 字节 */
 
 typedef struct {
     afe_setting items[AFE_SETTINGS_MAX];

@@ -24,6 +24,19 @@ void afe_view_cell_end(cui_ctx *ui, afe_view_cell cell);
  * item_rect 是整行/整格的矩形：拖动浮标靠它保留抓取点，不能用最后一个内部控件的矩形。 */
 bool afe_ui_item_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, bool clicked, cui_rect item_rect);
 
+/* 图标、缩略图格子共用的内容：名字 +「可执行」徽标（cut 时跟图标一样变淡；徽标矩形记进自测）*/
+void afe_view_cell_name(cui_ctx *ui, afe_app *a, const afe_entry *e, const char *name, bool cut);
+/* 图标、缩略图格子共用的收尾：点击交给视图 + 悬停提示（名字、种类、权限）。返回是否悬停 */
+bool afe_view_cell_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, const afe_entry *e,
+                         const char *name, bool clicked, cui_rect rect);
+
+/* 列表、多栏视图的行外壳：选中/强调底色 + 整行透明的 ghost 按钮。begin 打开行盒子并返回按钮是否被点，
+ * 画完内容后调 end。bg_alpha 为 0 时不铺底色 */
+bool afe_view_row_begin(cui_ctx *ui, float bg_alpha);
+void afe_view_row_end(cui_ctx *ui);
+/* 行里的图标 + 名字（cut 时变淡）。列表在多栏的基础上继续加列，多栏在后面加展开箭头 */
+void afe_view_row_name(cui_ctx *ui, const afe_entry *e, const char *name, bool cut);
+
 /* 已绘制加载、错误或空状态时返回 true，本帧无需再绘制条目。 */
 bool afe_ui_directory_placeholder(cui_ctx *ui, afe_app *a, afe_pane *p);
 /* 只画占位内容，不包文件区域外壳（多栏视图在右栏里用）。 */

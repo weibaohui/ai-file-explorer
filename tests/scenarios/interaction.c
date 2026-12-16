@@ -104,6 +104,11 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
             cui_input_key(ui, rename ? CUI_KEY_ENTER : CUI_KEY_DOWN, frame == 100,
                           rename ? 0 : CUI_MOD_PRIMARY);
         }
+    } else if (!strcmp(what, "reveal60")) {
+        /* 选中 60 项「在访达中显示」：一条 open -R 命令正好 62 个参数（命令 + -R + 60 个路径），
+         * 参数表要放得下末尾的 NULL，不能越界 */
+        if (in_src && frame == 5) a->test.dump_after = 120;
+        if (in_src && frame == 60) { afe_select_all(a); afe_reveal(a); }
     } else if (!strncmp(what, "multi", 5) || !strcmp(what, "menurename")) {
         /* 多选以后右键：菜单里的动作作用在全部选中项上。menurename 是对照组：只选一项时「重命名」点得出来 */
         afe_pane *mp = afe_active(a);

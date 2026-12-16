@@ -238,6 +238,7 @@ static void skill_work(afe_job *j) {
                 bool wok = true;
                 while (written < mn) {
                     ssize_t k = write(out_fd, md + written, mn - written);
+                    if (k < 0 && errno == EINTR) continue;
                     if (k <= 0) { wok = false; break; }
                     written += (size_t)k;
                 }
