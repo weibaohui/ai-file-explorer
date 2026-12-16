@@ -37,7 +37,7 @@ typedef struct {
 
 typedef struct {
     cui_rect rects[AFE_MAX_TABS]; /* 每个标签页上一帧的矩形（ui_tabs.c 写）：右键点的是哪个、拖放落在哪个上 */
-    cui_rect strip;               /* 标签栏下面那条色条上一帧的矩形，横贯整个窗口 */
+    cui_rect strip;               /* 标签栏底边（高 0）上一帧的矩形，横贯整个窗口 */
     int menu;                     /* 标签栏右键菜单说的是第几个标签页，-1 没开 */
     uint64_t menu_frame;          /* 右键菜单是哪一帧打开的 */
     uint64_t color_uid;           /* 正在给哪个标签页挑颜色（页签的稳定身份），0 没有。认身份不认下标：挑到一半
@@ -82,7 +82,7 @@ cui_color   afe_entry_color(cui_ctx *ui, const afe_entry *e);
  * AFE_TAB_STRIP_NONE 是不在标签栏上 */
 #define AFE_TAB_STRIP_NONE  -1
 #define AFE_TAB_STRIP_EMPTY -2
-#define AFE_TAB_ZONE_H  40.0f    /* 标签栏下面那条色条往上这么高算标签栏（标签高 32，加上下留白）*/
+#define AFE_TAB_ZONE_H  40.0f    /* 标签栏底边往上这么高算标签栏（标签高 32，加上下留白）*/
 int  afe_tab_strip_at(const afe_app *a, cui_vec2 m);
 /* 标签栏的右键菜单：每帧最后在窗口最上层调用（它要自己放菜单的锚点）*/
 void afe_ui_tab_menu(cui_ctx *ui, afe_app *a);

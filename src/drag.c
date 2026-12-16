@@ -291,7 +291,7 @@ void afe_drag_overlay(cui_ctx *ui, afe_app *a) {
     memset(&d, 0, sizeof d);
     d.sidebar = a->sidebar.hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
     d.tabs = a->tabbar.strip;
-    d.tabs.y -= AFE_TAB_ZONE_H;                   /* 色条往上这一段是标签栏 */
+    d.tabs.y -= AFE_TAB_ZONE_H;                   /* 底边往上这一段是标签栏 */
     d.tabs.h += AFE_TAB_ZONE_H + a->tabbar.strip.h;
     cui_vec2 m = cui_mouse_pos(ui);
     d.mx = m.x;
