@@ -208,12 +208,10 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
         if (!strcmp(what, "folderfiltertype")) {
             selftest_click_rect(ui, a->test.filter_type, frame, 55);
-            if (frame == 75) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
-            if (frame == 76) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
-            if (frame == 82) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
-            if (frame == 83) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+            if (a->test.filter_menu)
+                selftest_click_rect(ui, a->test.filter_item[1], frame, 76);
         }
-        if (!strcmp(what, "folderfilter") || !strcmp(what, "folderfiltertype"))
+        if (!strcmp(what, "folderfilter"))
             selftest_click_rect(ui, a->test.filter_apply, frame, 110);
         if (!strcmp(what, "folderfilterreset")) {
             if (frame == 100) afe_set_filter(a, &(afe_filter){.type = AFE_TYPE_IMAGE});

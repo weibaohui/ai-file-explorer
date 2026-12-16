@@ -1723,7 +1723,7 @@ out=$(run folderfilter "$SRC" 220)
 check "$(setting "$out" filter)" "9 1 1 0" "从顶部按钮打开筛选并应用自定义扩展名、大小、日期"
 check "$(selected "$out")" "报告.pdf " "文件名、扩展名、大小、日期取交集，应用后清除旧选择"
 out=$(run folderfiltertype "$SRC" 220)
-check "$(setting "$out" filter)|$(selected "$out")" "1 0 0 0|sub " "从类型下拉菜单选中文件夹并应用"
+check "$(setting "$out" filtermenu)|$(setting "$out" filterpicked)|$(setting "$out" filter)|$(selected "$out")" "1|1|1 0 0 0|sub " "悬停类型入口展开菜单，点文件夹后立即应用并关闭面板"
 printf '目标目录文件\n' > "$DST/target.txt"
 out=$(run folderfilterreset "$SRC" 220)
 check "$(setting "$out" filter)|$(selected "$out")" "0 0 0 0|target.txt " "切换目录时清除上一目录的筛选"

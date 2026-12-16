@@ -163,6 +163,8 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET photocell=%.0f %.0f\n", a->test.photo.w, a->test.photo.h);   /* 照片视图头一张照片的大小 */
     }
     printf("SET key0=%d key1=%d\n", a->test.key[0], a->test.key[1]);  /* ⌘ 键被谁接走了（nkey 场景）*/
+    printf("SET filtermenu=%d\n", a->test.filter_menu ? 1 : 0);
+    printf("SET filterpicked=%d\n", a->test.filter_picked);
     printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter.open);
     printf("SET sidebar=%d %.0f\n", a->sidebar.hidden, a->filearea.x);
     printf("SET nmenu=%d\n", a->menu.native);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
