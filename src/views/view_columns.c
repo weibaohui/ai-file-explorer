@@ -78,9 +78,9 @@ static void center_row(cui_ctx *ui, int row, int page) {
     cui_scroll_to(ui, "rows", y < 0 ? 0 : y);
 }
 
-static void row_content(cui_ctx *ui, const afe_dir *d, int item, bool cut) {
+static void row_content(cui_ctx *ui, afe_app *a, const afe_dir *d, int item, bool cut) {
     const afe_entry *e = &d->items[item];
-    afe_view_row_name(ui, e, afe_entry_name(d, item), cut);
+    afe_view_row_name(ui, a, e, afe_entry_name(d, item), cut);
     if (e->is_dir)
         cui_icon(ui, CUI_ICON_CHEVRON_RIGHT, 12, CUI_COLOR_TEXT_MUTED);
 }
@@ -101,7 +101,7 @@ static void column_row_left(cui_ctx *ui, afe_app *a, afe_pane *p, int column, in
         }
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
-            row_content(ui, d, item, false);
+            row_content(ui, a, d, item, false);
         }
     }
     afe_view_row_end(ui);
@@ -122,7 +122,7 @@ static void column_row_right(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row,
         afe_ui_item_input(ui, a, p, view_row, clicked, cui_get_rect(ui, cui_last_id(ui)));
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
-            row_content(ui, &p->dir, item, cut);
+            row_content(ui, a, &p->dir, item, cut);
         }
     }
     afe_view_row_end(ui);

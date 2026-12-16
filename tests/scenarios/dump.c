@@ -82,6 +82,20 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         cui_color bg = cui_token_color(ui, CUI_TOKEN_BACKGROUND);
         printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(afe_theme_preset(a)), bg.r, bg.g, bg.b);
     }
+    {
+        bool dark = cui_get_theme_mode(a->ui) == CUI_THEME_DARK;
+        int loaded = 0;
+        for (int kind = 0; kind < AFE_ICON_KIND_COUNT; kind++)
+            loaded += a->icons.images[kind][dark].tex ? 1 : 0;
+        printf("SET iconpack=%s|%s|%d|%d|%d\n", a->icons.active_id[0] ? a->icons.active_id : "-",
+               a->icons.active_missing ? "missing" : a->icons.active_default ? "default" : "pack",
+               afe_icons_count(a), afe_icons_active_ready(a), loaded);
+        print_rect("iconpackrect", a->test.icon_pack);
+        if (p->dir.view_count > 0) {
+            const afe_entry *entry = &p->dir.items[p->dir.view[0]];
+            printf("SET iconentry=%d|%d\n", afe_entry_pack_texture(a, entry) ? 1 : 0, entry->kind);
+        }
+    }
     printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
     printf("SET show_perf=%d\n", a->status.show_perf);
     printf("SET resident=%d\n", afe_resident_on(a));        /* 常驻状态栏开着没有 */

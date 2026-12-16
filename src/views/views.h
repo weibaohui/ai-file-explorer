@@ -81,6 +81,9 @@ typedef struct {
 
 /* ------------------------------------------------------------------ */
 /* ui_entry.c */
+/* 文件身份图标：套餐里给当前明暗准备的纹理（0 是没有，继续用下面的 CUI 图标）。 */
+cui_texture afe_kind_pack_texture(afe_app *a, afe_kind k);
+cui_texture afe_entry_pack_texture(afe_app *a, const afe_entry *e);
 const char *afe_kind_icon(afe_kind k);
 cui_color   afe_kind_color(cui_ctx *ui, afe_kind k);
 /* 图标和颜色按种类来，只有可执行文件例外：换成终端的图标、用醒目的颜色（两个视图共用）*/

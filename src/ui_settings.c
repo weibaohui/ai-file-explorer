@@ -10,6 +10,8 @@
 #endif
 
 #include "app.h"
+
+#include <sys/stat.h>
 #include "platform/native.h"
 #include "ai/ai.h"
 
@@ -159,6 +161,49 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
     preset = afe_theme_preset(a);
     accent_section(ui, a, preset);
     palette_editor(ui, a, preset);
+
+    int icons = afe_icons_selected(a) + 1;
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        int count = afe_icons_count(a) + 1;
+        const char *labels[count];
+        for (int i = 0; i < count; i++)
+            labels[i] = i == 0 ? "默认" : afe_icons_name(a, i - 1);
+        cui_label(ui, "文件图标");
+        if (cui_select(ui, "icon-pack", labels, count, &icons, .width = CUI_PX(160)))
+            afe_icons_set(a, icons);
+        if (a->test.enabled) a->test.icon_pack = cui_get_rect(ui, cui_make_id(ui, "icon-pack"));
+        cui_push_disabled(ui, true);
+        cui_row(ui, .gap = 4, .align = CUI_ALIGN_CENTER) {
+            int samples[3] = { AFE_KIND_FOLDER, AFE_KIND_DOC, AFE_KIND_IMAGE };
+            for (int i = 0; i < 3; i++) {
+                afe_kind kind = (afe_kind)samples[i];
+                cui_texture tex = afe_kind_pack_texture(a, kind);
+                if (tex) cui_image(ui, tex, .width = CUI_PX(20), .height = CUI_PX(20));
+                else cui_icon(ui, afe_kind_icon(kind), 20, afe_kind_color(ui, kind));
+            }
+        }
+        cui_pop_disabled(ui);
+    }
+    const char *selected_id = afe_settings_get(a, "icon_pack");
+    if (*selected_id && afe_icons_selected(a) < 0)
+        cui_text(ui, selected_id, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        char dir[AFE_PATH_MAX];
+        bool has_dir = afe_icons_dir_path(dir, sizeof dir);
+        if (has_dir) cui_text(ui, dir, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+        cui_spacer(ui);
+        if (cui_button(ui, "打开目录", .icon = CUI_ICON_FOLDER_OPEN, .size = CUI_SIZE_SM,
+                       .disabled = !has_dir)) {
+            char buf[AFE_PATH_MAX];
+            snprintf(buf, sizeof buf, "%s", dir);
+            for (char *path = buf + 1; *path; path++)
+                if (*path == '/') { *path = 0; mkdir(buf, 0755); *path = '/'; }
+            mkdir(buf, 0755);
+            afe_reveal_path(a, dir);
+        }
+        if (cui_button(ui, "重新扫描", .icon = CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM))
+            afe_icons_refresh(a, true);
+    }
 }
 
 static void general_section(cui_ctx *ui, afe_app *a) {

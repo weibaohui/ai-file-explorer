@@ -126,7 +126,7 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
 
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
-            afe_view_row_name(ui, e, name, cut);
+            afe_view_row_name(ui, a, e, name, cut);
             if (cols & COL_SIZE)
                 cui_text(ui, size, .size = 12, .tabular = true, .width = CUI_PX(AFE_COL_SIZE_W),
                          .align = CUI_TEXT_RIGHT, .color = CUI_COLOR_TEXT_SECONDARY);

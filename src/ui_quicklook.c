@@ -312,7 +312,9 @@ static void folder_view(cui_ctx *ui, afe_app *a) {
                     afe_kind kind = (afe_kind)q->dir.items[item].kind;
                     cui_column(ui, .width = CUI_PX(cell_w), .height = CUI_FILL, .gap = 6,
                                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
-                        cui_icon(ui, afe_kind_icon(kind), 30, afe_kind_color(ui, kind));
+                        cui_texture pack = afe_kind_pack_texture(a, kind);
+                        if (pack) cui_image(ui, pack, .width = CUI_PX(30), .height = CUI_PX(30));
+                        else cui_icon(ui, afe_kind_icon(kind), 30, afe_kind_color(ui, kind));
                         cui_text(ui, afe_entry_name(&q->dir, item), .size = 12, .nowrap = true,
                                  .align = CUI_TEXT_CENTER, .width = CUI_FILL, .line_height = 1.3f);
                     }
@@ -339,10 +341,12 @@ static void info_card(cui_ctx *ui, afe_app *a) {
     char sz[32], tm[32];
     afe_fmt_size(q->size, sz, sizeof sz);
     afe_fmt_time(q->mtime, tm, sizeof tm);
+    cui_texture pack = afe_kind_pack_texture(a, kind);
     afe_ql_bigicon bi = { afe_kind_icon(kind), afe_kind_color(ui, kind) };
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                .justify = CUI_JUSTIFY_CENTER, .gap = 6, .pad = 24) {
-        cui_canvas(ui, "qlbigicon", CUI_PX(84), CUI_PX(84), paint_big_icon, &bi, sizeof bi);
+        if (pack) cui_image(ui, pack, .width = CUI_PX(84), .height = CUI_PX(84));
+        else cui_canvas(ui, "qlbigicon", CUI_PX(84), CUI_PX(84), paint_big_icon, &bi, sizeof bi);
         cui_text(ui, afe_kind_label(kind), .font = CUI_FONT_MEDIUM, .size = 15, .color = CUI_COLOR_TEXT_SECONDARY);
         if (kind != AFE_KIND_FOLDER) cui_textf(ui, "大小 %s · 修改 %s", sz, tm);
         else cui_textf(ui, "修改 %s", tm);

@@ -28,8 +28,8 @@ if(APPLE)
   enable_language(OBJC)
 endif()
 
-# AI 文件管理（右键菜单里的「AI 智能操作」）。关掉（cmake -DAFE_ENABLE_AI=OFF）就不编 AI 的代码
-# 和 yyjson，右键菜单、工具栏、设置框里都没有 AI 的入口，普通浏览不受影响
+# AI 文件管理（右键菜单里的「AI 智能操作」）。关掉（cmake -DAFE_ENABLE_AI=OFF）就不编 AI 的代码，
+# 右键菜单、工具栏、设置框里都没有 AI 的入口；yyjson 还要给文件图标套餐读 manifest
 option(AFE_ENABLE_AI "带上 AI 文件管理功能（智能重命名）" ON)
 
 # 目录快照和排序筛选独立编译，不继承 CUI 的头文件和链接依赖。
@@ -97,6 +97,7 @@ set(AFE_SOURCES
   src/user_data.c
   src/save_retry.c
   src/theme.c
+  src/icons.c
   src/terminal.c
   src/openwith.c
   src/props.c
@@ -126,10 +127,13 @@ set(AFE_SOURCES
 
 set(AFE_LIBS afe_fs cui Threads::Threads)
 
+add_subdirectory(third_party/yyjson)
+list(APPEND AFE_LIBS yyjson)
+
 if(AFE_ENABLE_AI)
   # AI 模块：src/ai/ 里是模型请求、方案校验、执行和日志；src/ai/ui/ui_ai_*.c 是界面。
   # 网络用系统自带的 NSURLSession（src/ai/client/ai_http_mac.m，Objective-C），不多装 libcurl；
-  # JSON 用带进仓库的 yyjson。不带 AI 的构建里这些都不编，换成 ai_stub.c 里的空实现
+  # JSON 用带进仓库的 yyjson；AI 关掉时换成 ai_stub.c 里的空实现
   list(APPEND AFE_SOURCES
     tests/scenarios/ai.c
     src/ai/core/ai_config.c
@@ -154,8 +158,6 @@ if(AFE_ENABLE_AI)
     src/ai/ui/ui_ai_settings.c
     src/ai/ui/ui_ai_menus.c
     src/ai/ui/ui_ai_filter.c)
-  add_subdirectory(third_party/yyjson)
-  list(APPEND AFE_LIBS yyjson)
   if(APPLE)
     # 比较文件名用不用分大小写的写法（CoreFoundation）；系统自带的，不用另外装
     list(APPEND AFE_LIBS "-framework CoreFoundation")
@@ -196,6 +198,7 @@ target_compile_options(FileExplorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 # native_mac.m 查/设「打开文件夹」的默认处理人用 UTType（UniformTypeIdentifiers，macOS 11 起自带）
 if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
+  target_link_libraries(FileExplorer PRIVATE "-framework CoreFoundation")
   target_link_libraries(FileExplorer PRIVATE "-framework IOKit")
   target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
   # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞

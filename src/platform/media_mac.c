@@ -1,11 +1,14 @@
 #include "media.h"
 #include "../base.h"
 #include <math.h>
+#include <sys/stat.h>
+#include <unistd.h>
 #include <stdlib.h>
 #include <string.h>
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>
 #include <ImageIO/ImageIO.h>
+#include <fcntl.h>
 
 /* 把一张 CGImage 画进一块 RGBA 内存（不预乘 alpha）。成功时 *out 是 malloc 出来的，
  * 用完要 free */

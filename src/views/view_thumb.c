@@ -45,9 +45,12 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
             if (a->test.enabled && a->test.thumb_img.w == 0) a->test.thumb_img = img.rect;   /* 解出贴图的头一个格子：记下画布矩形（自测等它就绪）*/
         } else {
             /* 还在解码（或者解不出来）：先画种类图标顶着，解好了下一帧自己换上来 */
+            cui_texture pack = afe_entry_pack_texture(a, e);
             cui_color tint = afe_entry_color(ui, e);
             if (dim) tint = cui_alpha(tint, 0.45f);
-            cui_icon(ui, afe_entry_icon(e), 36, tint);
+            if (pack) cui_image(ui, pack, .width = CUI_PX(36), .height = CUI_PX(36),
+                                .tint = dim ? (cui_color){ 255, 255, 255, 115 } : (cui_color){ 255, 255, 255, 255 });
+            else cui_icon(ui, afe_entry_icon(e), 36, tint);
         }
         afe_view_cell_name(ui, a, e, name, cut);
     }

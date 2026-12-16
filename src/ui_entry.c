@@ -1,5 +1,14 @@
 /* 列表、卡片、预览和属性面板共用的文件图标与颜色。 */
 #include "views/views.h"
+#include "icons.h"
+
+cui_texture afe_kind_pack_texture(afe_app *a, afe_kind k) {
+    return afe_kind_texture(a, k);
+}
+
+cui_texture afe_entry_pack_texture(afe_app *a, const afe_entry *e) {
+    return afe_entry_texture(a, e);
+}
 
 const char *afe_kind_icon(afe_kind k) {
     switch (k) {

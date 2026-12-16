@@ -58,7 +58,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=move,=cut,conflict,keepboth,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -134,6 +134,7 @@ run() {
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
     AFE_SKILLS_DIR=$SANDBOX/skills \
+    AFE_ICONS_DIR=$SANDBOX/icons \
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
@@ -146,6 +147,7 @@ ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式�
 owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规则：这个扩展名用哪个应用（OWRULE 行）
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
 usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "${3:-1}"; }   # 空间分析那几行
+rectvalid() { echo "$1" | awk '{ print (($1 > 0) && ($2 > 0) && ($3 > 0) && ($4 > 0)) ? 1 : 0 }'; }   # 选择器上一帧确实摆出来了
 one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
 # 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
 # 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
@@ -959,6 +961,71 @@ check "$(setting "$out" theme)|$(sed -n 's/^theme = //p' "$SANDBOX/settings.conf
 out=$(run themesystem "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
+
+echo "文件图标套餐：内置默认、用户目录扫描、明暗变体、缺失回退和无效设置回退"
+make_src
+rm -rf "$SANDBOX/icons"
+out=$(run iconpack "$SRC" 120)
+check "$(setting "$out" iconpack)" "-|default|0|1|0" "没有扩展目录：用内置默认，不算加载失败"
+out=$(run iconpackgrid "$SRC" 120)
+check "$(setting "$out" iconentry)" "0|0" "默认套餐继续用 CUI 图标"
+
+make_icons() {
+    rm -rf "$SANDBOX/icons"
+    mkdir -p "$SANDBOX/icons/pixel/icons"
+    cat > "$SANDBOX/icons/pixel/manifest.json" <<'JSON'
+{
+  "id": "pixel",
+  "name": "Pixel",
+  "version": "1.0.0",
+  "author": "Selftest",
+  "description": "Test icon pack"
+}
+JSON
+}
+make_png() {   # 一张 1×1 不透明 PNG：由 BMP 转 PNG，保留 PNG/JPEG 边界
+    name=$1; red=$2; green=$3; blue=$4
+    tmp=$SANDBOX/icon.bmp
+    printf 'BM' > "$tmp"
+    printf '\x46\x00\x00\x00' >> "$tmp"
+    printf '\x00\x00\x00\x00\x36\x00\x00\x00' >> "$tmp"
+    printf '\x28\x00\x00\x00\x01\x00\x00\x00\x01\x00\x00\x00\x01\x00\x18\x00' >> "$tmp"
+    printf '\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00' >> "$tmp"
+    printf '\x00\x00\x00\x00\x00\x00\x00\x00' >> "$tmp"
+    printf "\\x${blue}\\x${green}\\x${red}" >> "$tmp"
+    sips -s format png "$tmp" --out "$name" >/dev/null 2>&1
+}
+make_icons
+make_png "$SANDBOX/icons/pixel/icons/file-light.png" 5 5 5
+make_png "$SANDBOX/icons/pixel/icons/file-dark.png" 6 6 6
+make_png "$SANDBOX/icons/pixel/icons/folder-light.png" 11 22 33
+make_png "$SANDBOX/icons/pixel/icons/folder-dark.png" 44 55 66
+make_png "$SANDBOX/icons/pixel/icons/doc-light.png" 77 88 99
+make_png "$SANDBOX/icons/pixel/icons/doc-dark.png" 10 20 30
+printf 'not an image' > "$SANDBOX/icons/pixel/icons/image-light.png"
+printf 'not an image' > "$SANDBOX/icons/pixel/icons/image-dark.png"
+rm -rf "$SANDBOX/icons/broken"; mkdir -p "$SANDBOX/icons/broken"
+printf '{invalid' > "$SANDBOX/icons/broken/manifest.json"
+printf 'icon_pack = pixel\n' > "$SANDBOX/settings.conf"
+out=$(run iconpack "$SRC" 180)
+check "$(setting "$out" iconpack)" "pixel|pack|1|1|3" "识别有效套餐；损坏图片和非法 JSON 都不挡住其余图标"
+out=$(run iconpackgrid "$SRC" 180)
+check "$(setting "$out" iconentry)" "1|0" "列表头一项是文件夹：用了当前明暗的套餐纹理"
+rm -rf "$SRC"; mkdir "$SRC"
+printf 'not a real png' > "$SRC/image.png"
+out=$(run iconpackdefault "$SRC" 180)
+check "$(setting "$out" iconentry)" "0|2" "缺失 kind 回退到默认 CUI 图标"
+printf 'theme = light\nicon_pack = pixel\n' > "$SANDBOX/settings.conf"
+out=$(run iconpacklight "$SRC" 180)
+check "$(setting "$out" iconpack)" "pixel|pack|1|1|3" "浅色模式加载浅色变体"
+check "$(sed -n 's/^icon_pack = //p' "$SANDBOX/settings.conf")" "pixel" "设置保留在设置文件里"
+out=$(run iconpackdark "$SRC" 180)
+check "$(setting "$out" iconpack)" "pixel|pack|1|1|3" "深色模式换用深色变体"
+rm -rf "$SANDBOX/icons"
+out=$(run iconpacknone "$SRC" 180)
+check "$(setting "$out" iconpack)" "pixel|missing|0|1|0" "删除套餐目录后自动回退默认"
+out=$(run iconpackclick "$SRC" 260)
+check "$(setting "$out" settings_open)|$(rectvalid "$(setting "$out" iconpackrect)")" "1|1" "设置 → 外观显示文件图标选择器"
 
 echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
 palette_mode_fixture() {
@@ -2926,6 +2993,7 @@ EOF
     check "$(aist "$out" state) $(aist "$out" n)|$(note_of "$out")" "created 200|一次最多 200 项，略过 55 项" "255 个文件：只带前 200 个，说一声"
 
     echo "  设置框里的「AI」那一栏"
+    if ! only_on iconpack; then
     make_ai
     printf 'ai.url = http://127.0.0.1:%s/v1\nai.model = mock-ok\n' "$(cat "$MOCK/port.txt")" > "$SANDBOX/settings.conf"
     out=$(airun 'aiset-on')
@@ -2934,6 +3002,7 @@ EOF
     check "$(stat -f '%Lp' "$SANDBOX/settings.conf")" "600" "设置文件只有本人读得到（里面要放密钥）"
     ai_settings mock-ok
     aishot 'aiset-ping' 420 aiset                         # 只为截图：AI 那一栏，下面还带着「测试连接」的结果
+    fi
     for u in 'http://example.com/v1;!;不是本机的 http 地址' 'ftp://x.example/v1;!;既不是 http 也不是 https' \
              'https://u:p@example.com/v1;!;带着用户名和密码' 'https://x.example/v1?x=1;!;带着问号' \
              'https://api.minimax.cn/v1;api.minimax.cn;https' 'http://localhost:1/v1;localhost:1;本机上的 http'; do

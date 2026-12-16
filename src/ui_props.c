@@ -116,7 +116,10 @@ void afe_ui_props_dialog(cui_ctx *ui, afe_app *a) {
         cui_scroll(ui, .id = "propsbody", .width = CUI_FILL, .height = CUI_FILL, .pad = 0, .fade_edges = true) {
             cui_column(ui, .width = CUI_FILL, .gap = 10) {
                 cui_row(ui, .width = CUI_FILL, .gap = 12, .align = CUI_ALIGN_CENTER) {
-                    cui_icon(ui, afe_kind_icon((afe_kind)in->kind), 34, afe_kind_color(ui, (afe_kind)in->kind));
+                    cui_texture pack = afe_kind_pack_texture(a, (afe_kind)in->kind);
+                    if (pack) cui_image(ui, pack, .width = CUI_PX(34), .height = CUI_PX(34));
+                    else cui_icon(ui, afe_kind_icon((afe_kind)in->kind), 34,
+                                  afe_kind_color(ui, (afe_kind)in->kind));
                     cui_column(ui, .width = CUI_FILL, .gap = 2) {
                         cui_label(ui, afe_path_last(ps->path));
                         cui_text(ui, afe_kind_label((afe_kind)in->kind), .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
