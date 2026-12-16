@@ -35,6 +35,8 @@ typedef struct {
      *   [3] 级联菜单最底下的「管理收藏夹…」*/
     cui_rect fav[4];
     int key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    int gridkeys[9];             /* 自测用：gridkeys 场景记下的列数，↓、↑、→、行尾 →、Shift+↓ 后的光标和选中数，
+                                  * 以及清空后两次 Shift+→ 的选中数和光标行 */
     /* 自测用：路径栏的分隔箭头和点开它的同级菜单（ui_shell.c 每帧重写）。
      *   pathsep[k] 第 k 段后面那枚分隔箭头上一帧的矩形（高 0 是没画：路径太短、或那段折叠进「…」了）
      *   pathitem[i] 同级菜单里头几项上一帧的矩形；pathmenu_open 菜单开没开（收起时的淡出也算开着） */

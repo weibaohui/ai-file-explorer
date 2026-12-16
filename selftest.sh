@@ -546,6 +546,16 @@ out=$(run modclickoutside "$SRC" 400)                          # 选着 a.txt，
 check "$(setting "$out" ctrl)|$(setting "$out" menuseen)" "0|0" "文件区域外面（状态栏上）的 ⌃ 点不拦，照旧交给界面"
 check "$(selected "$out")" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "选择没变"
 
+echo "图标/缩略图视图：方向键按行列移动（7 列）"
+make_src
+rm -rf "$SANDBOX/gridkeys"; mkdir -p "$SANDBOX/gridkeys"
+i=1; while [ "$i" -le 16 ]; do : > "$SANDBOX/gridkeys/$(printf 'f%02d.txt' "$i")"; i=$((i + 1)); done
+out=$(run gridkeys "$SANDBOX/gridkeys" 200)
+check "$(setting "$out" gridkeys)" "7|7|0|1|6|8|7|2|1" "图标视图：↓ 下一行同列（+7）、↑ 回到第 1 项、→ 右移一格（+1）、行尾 → 不动、⇧↓ 连选 8 项、清空后两次 ⇧→ 保留前两项"
+check "$(selected "$out")" "* f01.txt * f02.txt * f03.txt * f04.txt * f05.txt * f06.txt * f07.txt * f08.txt f09.txt f10.txt f11.txt f12.txt f13.txt f14.txt f15.txt f16.txt " "⇧↓ 从第 1 项连续选到第 8 项（视图序号 0 到 7）"
+out=$(run gridkeysthumb "$SANDBOX/gridkeys" 200)
+check "$(setting "$out" gridkeys)" "7|7|0|1|6|8|7|2|1" "缩略图视图：方向键同样按行列移动"
+
 echo "文件夹的属性：右键「属性」看位置、权限、时间；点「计算大小」在后台统计，关掉面板就停"
 make_src
 # sub 里摆上：一个没权限的文件夹、两个替身（其中一个指回 sub 自己，统计不能跟进去）

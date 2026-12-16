@@ -204,9 +204,11 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
     if (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_BACKSPACE) ||
         cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_DELETE))      { afe_trash(a); return; }
 
-    /* 列表键盘导航 */
-    if (cui_key_pressed(ui, CUI_KEY_DOWN))       { afe_move_cursor(a, 1, shift); return; }
-    if (cui_key_pressed(ui, CUI_KEY_UP))         { afe_move_cursor(a, -1, shift); return; }
+    /* 键盘导航：图标/缩略图按行列移动，别的视图照旧按序号 */
+    if (cui_key_pressed(ui, CUI_KEY_DOWN))       { afe_move_cursor_spatial(a, 0, 1, shift); return; }
+    if (cui_key_pressed(ui, CUI_KEY_UP))         { afe_move_cursor_spatial(a, 0, -1, shift); return; }
+    if (cui_key_pressed(ui, CUI_KEY_LEFT))       { afe_move_cursor_spatial(a, -1, 0, shift); return; }
+    if (cui_key_pressed(ui, CUI_KEY_RIGHT))      { afe_move_cursor_spatial(a, 1, 0, shift); return; }
     if (cui_key_pressed(ui, CUI_KEY_PAGE_DOWN))  { afe_move_cursor(a, p->page_rows > 0 ? p->page_rows : 10, shift); return; }
     if (cui_key_pressed(ui, CUI_KEY_PAGE_UP))    { afe_move_cursor(a, -(p->page_rows > 0 ? p->page_rows : 10), shift); return; }
     if (cui_key_pressed(ui, CUI_KEY_HOME))       { afe_move_cursor(a, -1000000, shift); return; }

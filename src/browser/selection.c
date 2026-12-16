@@ -71,9 +71,25 @@ void afe_select_range(afe_app *a, int item) {
     afe_pane *p = afe_active(a);
     if (item < 0 || item >= p->dir.count) return;
     int r1 = afe_view_row_of_item(&p->dir, item);
-    int r0 = p->sel.anchor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.anchor) : r1;
-    if (r0 < 0) r0 = r1;
     if (r1 < 0) return;
+    int anchor = p->sel.anchor;
+    int r0 = anchor >= 0 ? afe_view_row_of_item(&p->dir, anchor) : -1;
+    if (r0 < 0) {
+        /* 还没有有效锚点时，以第一个已选中的项作锚点；一项都没选就以这次的目标作锚点 */
+        anchor = -1;
+        for (int r = 0; r < p->dir.view_count; r++) {
+            int i = p->dir.view[r];
+            if (p->sel.flags && p->sel.flags[i]) {
+                anchor = i;
+                r0 = r;
+                break;
+            }
+        }
+        if (r0 < 0) {
+            anchor = item;
+            r0 = r1;
+        }
+    }
     if (r0 > r1) { int t = r0; r0 = r1; r1 = t; }
     sel_reserve(&p->sel, p->dir.count);
     memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
@@ -81,6 +97,7 @@ void afe_select_range(afe_app *a, int item) {
     p->sel.bytes = 0;
     for (int r = r0; r <= r1; r++) sel_set(p, p->dir.view[r], true);
     p->sel.cursor = item;
+    p->sel.anchor = anchor;
 }
 
 void afe_select_all(afe_app *a) {
@@ -159,6 +176,45 @@ void afe_move_cursor(afe_app *a, int delta_rows, bool extend) {
     else next = row + delta_rows;
     if (next < 0) next = 0;
     if (next >= n) next = n - 1;
+    afe_cursor_to(a, p->dir.view[next], extend);
+}
+
+/* 方向键按行列移动：只有图标和缩略图视图按格子排，用 grid_cols 换算行列。
+ * 列表、多栏、照片视图保持原来的行为（照片是变高瀑布，不属于格子布局）。 */
+void afe_move_cursor_spatial(afe_app *a, int dx, int dy, bool extend) {
+    afe_pane *p = afe_active(a);
+    if (p->view != AFE_VIEW_GRID && p->view != AFE_VIEW_THUMB) {
+        if (dy != 0) afe_move_cursor(a, dy, extend);
+        return;
+    }
+    int n = p->dir.view_count;
+    if (n <= 0) return;
+    int cols = p->grid_cols;
+    if (cols < 1) {                        /* 首帧布局还没算出来：退回按序号挪 */
+        int delta = dx != 0 ? dx : dy;
+        if (delta != 0) afe_move_cursor(a, delta, extend);
+        return;
+    }
+    int view_row = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
+    if (view_row < 0) {
+        int next = (dx > 0 || dy > 0) ? 0 : n - 1;
+        afe_cursor_to(a, p->dir.view[next], extend);
+        return;
+    }
+    int row = view_row / cols, col = view_row % cols;
+    int next;
+    if (dx != 0) {
+        int next_col = col + dx;
+        if (next_col < 0 || next_col >= cols) return;     /* 行首/行尾：留在原处 */
+        next = row * cols + next_col;
+    } else if (dy != 0) {
+        int next_row = row + dy;
+        if (next_row < 0) return;                          /* 第一行再往上：留在原处 */
+        next = next_row * cols + col;
+    } else {
+        return;
+    }
+    if (next < 0 || next >= n) return;                     /* 下一行没有这一列：留在原处 */
     afe_cursor_to(a, p->dir.view[next], extend);
 }
 
