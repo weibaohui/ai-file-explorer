@@ -22,6 +22,7 @@ typedef struct afe_column {
     afe_dir dir;                /* 上层目录的快照（条目表和视图索引都留着）*/
     int lead_item;              /* 下一栏对应的是这个目录里的哪一项 */
     bool reveal;                /* 下一帧把这个 lead_item 滚进可见范围 */
+    float width;                /* 用户拖出来的栏宽；0 表示还没拖过，用默认宽度 */
 } afe_column;
 
 typedef struct afe_pane {
@@ -51,6 +52,10 @@ typedef struct afe_pane {
     float photo_content_h;           /* 照片视图整个瀑布的内容高度（每帧分区算出，框选自动滚动用） */
     afe_column cols[AFE_COLUMN_MAX]; /* 多栏视图左边各栏；最右栏就是上面的 dir */
     int col_count;
+    int column_resize;               /* 正在拖哪一栏右边界的分隔条，-1 表示没有 */
+    int column_resize_first;         /* 拖动开始时可见的第一栏（拖动期间不改变可见栏数） */
+    float column_resize_x0;          /* 按下时鼠标的横坐标 */
+    float column_resize_w0;          /* 按下时那一栏的宽度 */
     bool columns_pending;            /* 正在为多栏视图读取新的一栏，读取成功前 dir/cols 保持不变 */
     int column_from;                 /* 多栏读取的来源：-1 当前目录，>= 0 左边第几栏 */
     int column_item;                 /* 来源目录里的哪个条目打开了这一栏 */
