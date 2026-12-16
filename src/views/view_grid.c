@@ -30,8 +30,11 @@ static void grid_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         cui_color tint = afe_entry_color(ui, e);
+        cui_texture pack = afe_entry_pack_texture(a, e);
         if (cut) tint = cui_alpha(tint, 0.45f);
-        cui_icon(ui, afe_entry_icon(e), 32, tint);
+        if (pack) cui_image(ui, pack, .width = CUI_PX(32), .height = CUI_PX(32),
+                            .tint = cut ? (cui_color){ 255, 255, 255, 115 } : (cui_color){ 255, 255, 255, 255 });
+        else cui_icon(ui, afe_entry_icon(e), 32, tint);
         afe_view_cell_name(ui, a, e, name, cut);
     }
     afe_view_cell_end(ui, cell);

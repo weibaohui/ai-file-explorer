@@ -85,9 +85,12 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
                 img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
                 if (a->test.enabled && a->test.photo_img.w == 0) a->test.photo_img = img.rect;
             } else {
+                cui_texture pack = afe_entry_pack_texture(a, e);
                 cui_color tint = afe_entry_color(ui, e);
                 if (dim) tint = cui_alpha(tint, 0.45f);
-                cui_icon(ui, afe_entry_icon(e), 36, tint);
+                if (pack) cui_image(ui, pack, .width = CUI_PX(36), .height = CUI_PX(36),
+                                    .tint = dim ? (cui_color){ 255, 255, 255, 115 } : (cui_color){ 255, 255, 255, 255 });
+                else cui_icon(ui, afe_entry_icon(e), 36, tint);
             }
         }
         image_rect = cui_get_rect(ui, cui_make_id(ui, "photoimgarea"));

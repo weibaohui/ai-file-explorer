@@ -122,6 +122,17 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     const char *in = paths->in;
     bool in_src = paths->in_src;
     bool in_dst = paths->in_dst;
+    if (!strncmp(what, "iconpack", 8)) {
+        if (frame == 5) {
+            if (strstr(what, "dark")) afe_theme_set(a, AFE_THEME_DARK);
+            else if (strstr(what, "light")) afe_theme_set(a, AFE_THEME_LIGHT);
+            if (!strcmp(what, "iconpackclick")) afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
+            else if (strcmp(what, "iconpack")) afe_set_view(a, AFE_VIEW_GRID);
+            a->test.dump_after = !strcmp(what, "iconpackclick") ? 220 : 80;
+        }
+        if (!strcmp(what, "iconpackclick")) selftest_click_rect(ui, a->test.icon_pack, frame, 130);
+        return true;
+    }
     /* 快速预览：选中一项按空格，弹的是系统自带的那一个面板（QLPreviewPanel）。样本文件由
      * selftest_make_media 造（只造在沙盒里）。面板的内容、缩放、翻页都归系统管，这里验的是
      * 应用这一头：开、关、换项目、删掉正在看的那一项 */

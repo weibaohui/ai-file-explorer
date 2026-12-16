@@ -83,11 +83,14 @@ bool afe_view_row_begin(cui_ctx *ui, float bg_alpha) {
 
 void afe_view_row_end(cui_ctx *ui) { cui_box_end(ui); }
 
-void afe_view_row_name(cui_ctx *ui, const afe_entry *e, const char *name, bool cut) {
+void afe_view_row_name(cui_ctx *ui, afe_app *a, const afe_entry *e, const char *name, bool cut) {
+    cui_texture pack = afe_entry_pack_texture(a, e);
     cui_color tint = afe_entry_color(ui, e);
     cui_color fg = e->is_hidden ? cui_color_of(ui, CUI_COLOR_TEXT_MUTED)
                                 : cui_color_of(ui, CUI_COLOR_FOREGROUND);
     if (cut) { tint = cui_alpha(tint, 0.45f); fg = cui_alpha(fg, 0.45f); }
-    cui_icon(ui, afe_entry_icon(e), 16, tint);
+    if (pack) cui_image(ui, pack, .width = CUI_PX(16), .height = CUI_PX(16),
+                        .tint = cut ? (cui_color){ 255, 255, 255, 115 } : (cui_color){ 255, 255, 255, 255 });
+    else cui_icon(ui, afe_entry_icon(e), 16, tint);
     cui_text(ui, name, .size = 13, .nowrap = true, .width = CUI_FILL, .color = fg);
 }

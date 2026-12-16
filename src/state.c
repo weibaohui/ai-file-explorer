@@ -22,6 +22,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
     afe_theme_palette_load(a);
+    afe_icons_init(a);
     a->sidebar.hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
     a->images.thumb_size = afe_settings_thumb_size(a);
     a->images.photo_size = afe_settings_photo_size(a);
@@ -59,6 +60,7 @@ void afe_app_free(afe_app *a) {
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
     afe_props_release(a);            /* 属性面板的后台任务 */
+    afe_icons_release(a);            /* 文件图标套餐的后台任务和纹理 */
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
     afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
@@ -513,6 +515,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     afe_usage_tick(ui, a);                       /* 夜间窗口、电源、用户活动门限和续跑 */
     afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
+    afe_icons_tick(ui, a);                       /* 图标套餐：目录扫描完成后换上当前明暗的一套纹理 */
     afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
     afe_menu_run(a);                             /* 系统菜单里选中的动作（它可能还要攒一个动作，排在下面兑现）*/
     afe_input_frame(ui, a);

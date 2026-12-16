@@ -35,7 +35,7 @@ bool afe_view_cell_input(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, con
 bool afe_view_row_begin(cui_ctx *ui, float bg_alpha);
 void afe_view_row_end(cui_ctx *ui);
 /* 行里的图标 + 名字（cut 时变淡）。列表在多栏的基础上继续加列，多栏在后面加展开箭头 */
-void afe_view_row_name(cui_ctx *ui, const afe_entry *e, const char *name, bool cut);
+void afe_view_row_name(cui_ctx *ui, afe_app *a, const afe_entry *e, const char *name, bool cut);
 
 /* 已绘制加载、错误或空状态时返回 true，本帧无需再绘制条目。 */
 bool afe_ui_directory_placeholder(cui_ctx *ui, afe_app *a, afe_pane *p);

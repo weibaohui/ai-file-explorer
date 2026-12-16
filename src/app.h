@@ -8,6 +8,7 @@
 #include "bookmarks.h"
 #include "settings.h"
 #include "theme.h"
+#include "icons.h"
 #include "terminal.h"
 #include "props.h"
 #include "openwith.h"
@@ -51,6 +52,7 @@ struct afe_app {
     afe_browser_state browser;
     afe_sidebar_state sidebar;
     afe_images_state images;
+    afe_icons_state icons;
     afe_transfers_state transfers;
     afe_bookmarks_state bookmarks;
     afe_settings_state settings;
