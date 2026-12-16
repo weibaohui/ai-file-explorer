@@ -59,10 +59,6 @@ static bool name_ok(const char *name, char *err, size_t errcap) {
     return true;
 }
 
-static bool is_dot_entry(const char *name) {
-    return name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0));
-}
-
 bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap) {
     if (!name_ok(name, err, errcap)) return false;
     char path[AFE_PATH_MAX];
@@ -138,8 +134,8 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
 #endif
 }
 
-void afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap) {
-    char path[AFE_PATH_MAX], head[AFE_NAME_MAX], ext[64];
+bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap) {
+    char path[AFE_PATH_MAX], head[AFE_NAME_MAX], ext[AFE_NAME_MAX];
     /* base 和 out 经常是同一块缓冲（就地改名）：先把两半拆下来，再往 out 里写 */
     const char *dot = afe_name_ext(base);
     size_t stem = dot ? (size_t)(dot - base) : strlen(base);
@@ -149,16 +145,18 @@ void afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap
     head[stem] = 0;
 
     snprintf(out, cap, "%s", base);
-    afe_path_join(path, sizeof path, dir, out);
-    if (!afe_op_exists(path)) return;
+    if (!afe_path_join_checked(path, sizeof path, dir, out)) return false;
+    if (!afe_op_exists(path)) return true;
 
     /* 文件名把序号插在扩展名前面：报告 2.pdf（同访达）*/
     for (int n = 2; n < 100000; n++) {
         int w = dot ? snprintf(out, cap, "%s %d%s", head, n, ext) : snprintf(out, cap, "%s %d", head, n);
-        if (w < 0 || (size_t)w >= cap) { snprintf(out, cap, "%s", base); return; }   /* 放不下就别改名了 */
-        afe_path_join(path, sizeof path, dir, out);
-        if (!afe_op_exists(path)) return;
+        if (w < 0 || (size_t)w >= cap) break;                /* 放不下就别改名了 */
+        if (!afe_path_join_checked(path, sizeof path, dir, out)) break;
+        if (!afe_op_exists(path)) return true;
     }
+    snprintf(out, cap, "%s", base);
+    return false;
 }
 
 /* 同名预检和实际移动之间目标仍可能出现，不能让 rename 静默覆盖。 */
@@ -180,7 +178,10 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
             return false;
         }
         char name[AFE_NAME_MAX], target[AFE_PATH_MAX];
-        afe_op_unique_name(override, afe_path_last(path), name, sizeof name);
+        if (!afe_op_unique_name(override, afe_path_last(path), name, sizeof name)) {
+            snprintf(err, errcap, "找不到可用的新名字：%s", afe_path_last(path));
+            return false;
+        }
         afe_path_join(target, sizeof target, override, name);
         if (move_exclusive(path, target) != 0) {
             snprintf(err, errcap, "移到废纸篓失败：%s", strerror(errno));
@@ -230,7 +231,10 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
         return false;
     }
     char name[AFE_NAME_MAX], target[AFE_PATH_MAX];
-    afe_op_unique_name(trash, afe_path_last(path), name, sizeof name);
+    if (!afe_op_unique_name(trash, afe_path_last(path), name, sizeof name)) {
+        snprintf(err, errcap, "找不到可用的新名字：%s", afe_path_last(path));
+        return false;
+    }
     afe_path_join(target, sizeof target, trash, name);
     if (move_exclusive(path, target) != 0) {
         snprintf(err, errcap, "移到废纸篓失败：%s", strerror(errno));
@@ -363,7 +367,7 @@ static bool copy_tree(const char *src, const char *dst, afe_job *j, char *err, s
             if (errno) { snprintf(err, errcap, "无法读取目录：%s", strerror(errno)); ok = false; }
             break;
         }
-        if (is_dot_entry(de->d_name)) continue;
+        if (afe_is_dot_name(de->d_name)) continue;
         if (!afe_job_pause_point(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
         if (strlen(src) + strlen(de->d_name) + 2 > sizeof sub_src ||
             strlen(dst) + strlen(de->d_name) + 2 > sizeof sub_dst) {
@@ -562,32 +566,45 @@ bool afe_op_move(const char *src, const char *dst, afe_job *j, char *err, size_t
     return publish_copy(src, dst, true, NULL, j, err, cap);
 }
 
-static void measure_dir(const char *dir, afe_job *j, uint64_t *bytes, int *items, int depth) {
+static bool measure_dir(const char *dir, afe_job *j, uint64_t *bytes, int *items, int depth,
+                        char *err, size_t errcap) {
     (*items)++;                                    /* 文件夹自己也算一项 */
-    if (depth > MAX_DEPTH) return;
+    if (depth > MAX_DEPTH) return true;
     DIR *dp = opendir(dir);
-    if (!dp) return;
+    if (!dp) return true;
     struct dirent *de;
     char sub[AFE_PATH_MAX];
     long seen = 0;
+    bool ok = true;
     while ((de = readdir(dp)) != NULL) {
-        if (is_dot_entry(de->d_name)) continue;
+        if (afe_is_dot_name(de->d_name)) continue;
         if ((++seen & 255) == 0 && !afe_job_pause_point(j)) break;
-        afe_path_join(sub, sizeof sub, dir, de->d_name);
+        if (!afe_path_join_checked(sub, sizeof sub, dir, de->d_name)) {
+            if (err && !err[0]) snprintf(err, errcap, "路径过长：%s", dir);
+            ok = false;
+            break;
+        }
         struct stat st;
         if (lstat(sub, &st) != 0) continue;
-        if (S_ISDIR(st.st_mode)) measure_dir(sub, j, bytes, items, depth + 1);
-        else { *bytes += (uint64_t)st.st_size; (*items)++; }
+        if (S_ISDIR(st.st_mode)) {
+            if (!measure_dir(sub, j, bytes, items, depth + 1, err, errcap)) { ok = false; break; }
+        } else { *bytes += (uint64_t)st.st_size; (*items)++; }
     }
     closedir(dp);
+    return ok;
 }
 
-void afe_op_measure(const char *path, afe_job *j, uint64_t *bytes, int *items) {
+bool afe_op_measure(const char *path, afe_job *j, uint64_t *bytes, int *items, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
     struct stat st;
-    if (lstat(path, &st) != 0) return;
-    if (S_ISDIR(st.st_mode)) { measure_dir(path, j, bytes, items, 0); return; }
+    if (lstat(path, &st) != 0) {
+        if (err && errcap) snprintf(err, errcap, "无法读取 %s：%s", path, strerror(errno));
+        return false;
+    }
+    if (S_ISDIR(st.st_mode)) return measure_dir(path, j, bytes, items, 0, err, errcap);
     *bytes += (uint64_t)st.st_size;
     (*items)++;
+    return true;
 }
 
 static bool delete_tree(const char *path, afe_job *j, char *err, size_t errcap, int depth) {
@@ -621,7 +638,7 @@ static bool delete_tree(const char *path, afe_job *j, char *err, size_t errcap, 
     char sub[AFE_PATH_MAX];
     struct dirent *de;
     while (ok && (de = readdir(dp)) != NULL) {
-        if (is_dot_entry(de->d_name)) continue;
+        if (afe_is_dot_name(de->d_name)) continue;
         if (!afe_job_pause_point(j)) { if (!err[0]) snprintf(err, errcap, "已取消"); ok = false; break; }
         if (strlen(path) + strlen(de->d_name) + 2 > sizeof sub) {
             snprintf(err, errcap, "子项路径过长"); ok = false; break;

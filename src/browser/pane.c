@@ -10,7 +10,9 @@
 
 void afe_pane_refresh_title(afe_pane *p, int index) {
     const char *last = afe_path_last(p->dir.path);
-    snprintf(p->title, sizeof p->title, "%s##%d", strcmp(last, "/") ? last : "Macintosh HD", index);
+    char root_name[96];
+    if (!strcmp(last, "/")) afe_path_volume_name("/", root_name, sizeof root_name);
+    snprintf(p->title, sizeof p->title, "%s##%d", strcmp(last, "/") ? last : root_name, index);
 }
 
 static void load_notes(afe_app *a, const afe_pane *p) {

@@ -2,6 +2,7 @@
 #undef renamex_np
 #undef unlink
 #include "../src/ops.h"
+#include "../src/nav.h"
 #include "../src/jobs.h"
 #include <dirent.h>
 #include <errno.h>
@@ -72,6 +73,33 @@ int main(void) {
     CHECK(!lstat("dst/a", &old));
     CHECK(afe_op_replace("src/a", "dst/a", true, &old, NULL, err, sizeof err));
     CHECK(contains("dst/a", "new") && contains(".Trash/a", "late") && access("src/a", F_OK));
+
+    /* 唯一名：长扩展名不被截断；路径放不下时明确失败 */
+    char long_name[AFE_NAME_MAX], unique[AFE_NAME_MAX], expect[AFE_NAME_MAX];
+    snprintf(long_name, sizeof long_name, "report.%s", "012345678901234567890123456789012345678901234567890123456789012345678901234567890");
+    CHECK(strlen(long_name) < 200);
+    write_text(long_name, "x");
+    CHECK(afe_op_unique_name(".", long_name, unique, sizeof unique));
+    snprintf(expect, sizeof expect, "report 2.%s", "012345678901234567890123456789012345678901234567890123456789012345678901234567890");
+    CHECK(!strcmp(unique, expect));
+    char huge[AFE_PATH_MAX];
+    memset(huge, 'd', sizeof huge - 1);
+    huge[sizeof huge - 1] = 0;
+    CHECK(!afe_op_unique_name(huge, "a", unique, sizeof unique));
+    CHECK(!strcmp(unique, "a"));
+    char joined[8];
+    CHECK(!afe_path_join_checked(joined, sizeof joined, "/tmp/abc", "def"));
+    CHECK(afe_path_join_checked(joined, sizeof joined, "/tmp", "ab") && !strcmp(joined, "/tmp/ab"));
+    /* 超过 256 段的路径不再被悄悄丢掉 */
+    char many[AFE_PATH_MAX], norm[AFE_PATH_MAX];
+    size_t used = 0;
+    for (int i = 0; i < 300 && used + 2 < sizeof many; i++) { many[used++] = '/'; many[used++] = 'a'; }
+    many[used] = 0;
+    afe_path_normalize(many, norm, sizeof norm);
+    CHECK(strlen(norm) == used);
+    err[0] = 0;
+    CHECK(!afe_op_measure("no-such-path-afe", NULL, &(uint64_t){0}, &(int){0}, err, sizeof err));
+    CHECK(err[0] != 0);
 
     cross = "src/c";
     deny_cleanup = true;

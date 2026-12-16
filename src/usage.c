@@ -182,10 +182,6 @@ static void usage_list_path(char *out, size_t cap) {
     afe_user_data_file("AFE_USAGE_LIST", "usage.txt", out, cap);
 }
 
-static bool is_dot(const char *name) {
-    return name[0] == '.' && (name[1] == 0 || (name[1] == '.' && name[2] == 0));
-}
-
 static int64_t mtime_ns(const struct stat *st) {
 #if defined(__APPLE__)
     return (int64_t)st->st_mtimespec.tv_sec * 1000000000LL + st->st_mtimespec.tv_nsec;
@@ -737,7 +733,7 @@ static void scan_walk(usage_scan *c, int64_t root_mtime) {
             frame_finish(c);
             continue;
         }
-        if (is_dot(de->d_name)) continue;
+        if (afe_is_dot_name(de->d_name)) continue;
         /* 默认范围是整盘：外置卷、网络卷都挂在 /Volumes 下面，默认不跟进去；
          * 用户要盯的话，把那个卷加成重点对象（这时 root 不是 /，照常扫） */
         if (!strcmp(r->root, "/") && f->len == 1 && !strcmp(de->d_name, "Volumes")) continue;
@@ -1014,7 +1010,8 @@ static uint8_t classify_file(const char *name) {
     const char *dot = afe_name_ext(name);
     if (!dot || !dot[1]) return AFE_USAGE_CAT_OTHER;
     const char *ext = dot + 1;
-    static const char *const video[] = { "mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "wmv", "mpg", "mpeg", "ts", "3gp",
+    /* 图片、音频、视频放在同一个「媒体」分类里 */
+    static const char *const media[] = { "mp4", "mov", "mkv", "avi", "webm", "m4v", "flv", "wmv", "mpg", "mpeg", "ts", "3gp",
                                          "jpg", "jpeg", "png", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff", "svg",
                                          "mp3", "wav", "flac", "aac", "m4a", "ogg", "opus" };
     static const char *const archive[] = { "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "dmg", "iso", "img",
@@ -1027,7 +1024,7 @@ static uint8_t classify_file(const char *name) {
                                         "scss", "sh", "bash", "zsh", "go", "rs", "java", "rb", "php", "sql", "swift", "kt",
                                         "vue", "svelte", "lua", "pl" };
     static const char *const cache[] = { "tmp", "cache", "log", "pyc", "pyo" };
-    if (ext_in(ext, video, sizeof video / sizeof video[0])) return AFE_USAGE_CAT_VIDEO;
+    if (ext_in(ext, media, sizeof media / sizeof media[0])) return AFE_USAGE_CAT_MEDIA;
     if (ext_in(ext, archive, sizeof archive / sizeof archive[0])) return AFE_USAGE_CAT_ARCHIVE;
     if (ext_in(ext, system, sizeof system / sizeof system[0])) return AFE_USAGE_CAT_SYSTEM;
     if (ext_in(ext, docs, sizeof docs / sizeof docs[0])) return AFE_USAGE_CAT_DOCS;
@@ -1196,7 +1193,7 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
             }
             break;
         }
-        if (is_dot(de->d_name)) continue;
+        if (afe_is_dot_name(de->d_name)) continue;
         if (++entries % 64 == 0) {
             if (b->j && !afe_job_pause_point(b->j)) {
                 b->r->view_state = 3;
@@ -1306,7 +1303,7 @@ static void tree_sum_missing(tree_build *b, const uint8_t *no_rec) {
         if (n->category == 255) {
             uint8_t best = AFE_USAGE_CAT_OTHER;
             uint64_t best_v = 0;
-            for (int c = AFE_USAGE_CAT_VIDEO; c < AFE_USAGE_CAT_COUNT; c++) {
+            for (int c = AFE_USAGE_CAT_MEDIA; c < AFE_USAGE_CAT_COUNT; c++) {
                 if (cat_disk[c] > best_v) { best_v = cat_disk[c]; best = (uint8_t)c; }
             }
             n->category = best;
@@ -1981,7 +1978,7 @@ void afe_usage_tick(cui_ctx *ui, afe_app *a) {
     if (a->usage.job) {
         usage_req *req = a->usage.job->user;
         bool manual = req && req->kind == 1 && req->manual;
-        if (a->usage.job_kind == 1 && !manual && !a->usage.job->foreground) {
+        if (a->usage.job_kind == 1 && !manual && !a->usage.job->unwatched) {
             int idle_sec = usage_idle_sec();
             int64_t idle = usage_idle_ms(a);
             bool allow = true;

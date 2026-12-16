@@ -112,7 +112,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
 
                 bool cats = true;
                 static const int filters[] = {
-                    AFE_USAGE_CAT_VIDEO, AFE_USAGE_CAT_ARCHIVE,
+                    AFE_USAGE_CAT_MEDIA, AFE_USAGE_CAT_ARCHIVE,
                     AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_DOCS,
                     AFE_USAGE_CAT_SYSTEM,
                 };

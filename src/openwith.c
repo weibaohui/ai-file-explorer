@@ -20,6 +20,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "alloc.h"
 #include "app.h"
 #include "platform/native.h"
 
@@ -31,7 +32,7 @@
 #include <unistd.h>
 
 #define OW_PREFIX   "open."       /* 设置里的键：open.<扩展名> */
-#define OW_EXT_MAX  27            /* 扩展名最长这么多字符（加上 open. 刚好是键的上限 31）*/
+#define OW_EXT_MAX  27            /* 扩展名最长这么多字符（设置键 open.<ext> 连同 NUL 最多 33 字节，settings.h 的键有 40）*/
 #define OW_STALE    60.0          /* 结果过了这么多秒，下次用到时在后台重新问一遍 */
 #define OW_LIST_MAX 128           /* 一种文件最多记这么多应用 */
 #define OW_INSTALLED_MAX 256      /* 最多记这么多装了的应用 */
@@ -40,12 +41,6 @@ static double now_s(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec + (double)ts.tv_nsec / 1e9;
-}
-
-static void *xmalloc(size_t n) {
-    void *p = malloc(n);
-    if (!p) { fprintf(stderr, "afe: out of memory\n"); abort(); }
-    return p;
 }
 
 /* ------------------------------------------------------------------ */

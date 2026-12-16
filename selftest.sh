@@ -425,6 +425,12 @@ out=$(run multiopen "$SRC" 480)                              # 两个文件夹�
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC/f1 TAB 1 1 0 0 $SRC/f2 " "第一个开在当前标签页里，第二个开成新标签页"
 out=$(run multireveal "$SRC" 480)                            # 「在访达中显示」（自测不真的去开访达）
 check "$(setting "$out" reveal)" "4" "一条命令带上两个路径：访达里一次都选中"
+rm -rf "$SANDBOX/many"; mkdir -p "$SANDBOX/many"
+i=1; while [ "$i" -le 60 ]; do : > "$SANDBOX/many/f$i.txt"; i=$((i + 1)); done
+out=$(run reveal60 "$SANDBOX/many" 360)                      # 选中 60 项：参数表正好 62 个参数（回归：末尾要放得下 NULL）
+check "$(setting "$out" reveal)|$(setting "$out" launches)" "62|1" "选中 60 项在访达中显示：62 个参数，整条命令被接受"
+check "$(note_of "$out")" "" "没有报错提示"
+rm -rf "$SANDBOX/many"
 
 echo "打开方式：右键菜单里的「打开方式 ›」，设置里按扩展名指定用哪个应用打开"
 # 拿系统自带的「文本编辑」（/System/Applications/TextEdit.app，哪台 Mac 上都有）当对照。
@@ -481,6 +487,10 @@ check "$(setting "$out" launches)|$(echo "$out" | grep -c '^OWRULE')" "1|0" "打
 out=$(run owmany "$SRC" 480)                                # 选了 a.txt、b.txt、照片.jpg，右键 a.txt →「打开方式」点头一行
 check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/a.txt|$SRC/b.txt" "作用在选中的同类项目上：同扩展名的两个文件一条命令"
 check "$(setting "$out" launches)" "1" "扩展名不同的照片.jpg 不跟着打开"
+out=$(run owextlong "$SRC" 640)                             # 26 / 27 个字符的扩展名都能存进规则
+check "$(owrule "$out" aaaaaaaaaaaaaaaaaaaaaaaaaa)" "/System/Applications/TextEdit.app" "26 字符扩展名的规则存进去了"
+check "$(owrule "$out" bbbbbbbbbbbbbbbbbbbbbbbbbbb)" "/System/Applications/TextEdit.app" "27 字符扩展名的规则也存进去了"
+check "$(grep -c '^open\.aaaaaaaaaaaaaaaaaaaaaaaaaa = ' "$SANDBOX/settings.conf")|$(grep -c '^open\.bbbbbbbbbbbbbbbbbbbbbbbbbbb = ' "$SANDBOX/settings.conf")" "1|1" "设置文件里的键完整、没有被截断"
 out=$(run owunknown "$SRC" 640)                             # 系统不认识的扩展名：列装了的应用
 check "$(echo "$out" | head -n 1 | cut -d' ' -f2)" "10" "现建的 a.zzqq 读进来了（原来 9 项）"
 n=$(setting "$out" owlist)

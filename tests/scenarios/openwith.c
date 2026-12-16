@@ -3,6 +3,16 @@
 bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     const char *in = paths->in;
     bool in_src = paths->in_src;
+    if (!strcmp(what, "owextlong")) {
+        /* 26 / 27 个字符的扩展名：open.<ext> 的键连同 NUL 分别是 32 / 33 字节，
+         * 设置键要放得下（上限 27 个字符），不能保存失败或者被截断 */
+        if (in_src && frame == 5) {
+            a->test.dump_after = 100;
+            afe_open_rule_set(a, "aaaaaaaaaaaaaaaaaaaaaaaaaa", "/System/Applications/TextEdit.app");
+            afe_open_rule_set(a, "bbbbbbbbbbbbbbbbbbbbbbbbbbb", "/System/Applications/TextEdit.app");
+        }
+        return true;
+    }
     if (!strncmp(what, "ow", 2)) {
         /* 打开方式（openwith.c）。自测里启动命令只记下参数（SET args0 / args1），不会真的去开应用。
          *   owmenu            右键 →「打开方式」：列表的样子（截图）。owpick / owpicklast 点头一行 / 最后一行

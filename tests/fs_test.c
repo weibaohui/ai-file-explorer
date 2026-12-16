@@ -67,7 +67,19 @@ int main(void) {
     CHECK(dir.view_count == 1 && dir.view[0] == 4);
     afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, NULL, true, NULL);
     CHECK(dir.view_count == dir.count);
+    CHECK(afe_view_row_of_item(&dir, 0) >= 0);
+    CHECK(afe_view_row_of_item(&dir, dir.count) == -1);
+    CHECK(afe_view_row_of_item(&dir, dir.view[0]) == 0);
+    char cnt[32];
+    afe_fmt_count(0, cnt, sizeof cnt); CHECK(!strcmp(cnt, "0"));
+    afe_fmt_count(999, cnt, sizeof cnt); CHECK(!strcmp(cnt, "999"));
+    afe_fmt_count(1000, cnt, sizeof cnt); CHECK(!strcmp(cnt, "1,000"));
+    afe_fmt_count(123456789ull, cnt, sizeof cnt); CHECK(!strcmp(cnt, "123,456,789"));
+    afe_fmt_count(123456789ull, cnt, 5); CHECK(!strcmp(cnt, "123,"));
+    CHECK(afe_is_dot_name(".") && afe_is_dot_name(".."));
+    CHECK(!afe_is_dot_name("...") && !afe_is_dot_name(".a") && !afe_is_dot_name("a"));
     free(dir.view);
     free(dir.view_tmp);
+    free(dir.row_of);
     return 0;
 }

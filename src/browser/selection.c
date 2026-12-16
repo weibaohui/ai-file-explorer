@@ -28,6 +28,15 @@ static void sel_recount(afe_pane *p) {
     }
 }
 
+/* 改一项的选中状态，顺带增量维护选中数和字节数（O(1)，不用每次全量重算）*/
+static void sel_set(afe_pane *p, int item, bool on) {
+    afe_sel *s = &p->sel;
+    if (item < 0 || item >= p->dir.count || s->flags[item] == on) return;
+    s->flags[item] = on;
+    if (on) { s->count++; s->bytes += p->dir.items[item].size; }
+    else { s->count--; s->bytes -= p->dir.items[item].size; }
+}
+
 void afe_selection_reset(afe_pane *p) {
     afe_sel *s = &p->sel;
     sel_reserve(s, p->dir.count);
@@ -46,16 +55,16 @@ void afe_select_only(afe_app *a, int item) {
     memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
     p->sel.flags[item] = true;
     p->sel.cursor = p->sel.anchor = item;
-    sel_recount(p);
+    p->sel.count = 1;
+    p->sel.bytes = p->dir.items[item].size;
 }
 
 void afe_select_toggle(afe_app *a, int item) {
     afe_pane *p = afe_active(a);
     if (item < 0 || item >= p->dir.count) return;
     sel_reserve(&p->sel, p->dir.count);
-    p->sel.flags[item] = !p->sel.flags[item];
+    sel_set(p, item, !p->sel.flags[item]);
     p->sel.cursor = p->sel.anchor = item;
-    sel_recount(p);
 }
 
 void afe_select_range(afe_app *a, int item) {
@@ -68,37 +77,50 @@ void afe_select_range(afe_app *a, int item) {
     if (r0 > r1) { int t = r0; r0 = r1; r1 = t; }
     sel_reserve(&p->sel, p->dir.count);
     memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
-    for (int r = r0; r <= r1; r++) p->sel.flags[p->dir.view[r]] = true;
+    p->sel.count = 0;
+    p->sel.bytes = 0;
+    for (int r = r0; r <= r1; r++) sel_set(p, p->dir.view[r], true);
     p->sel.cursor = item;
-    sel_recount(p);
 }
 
 void afe_select_all(afe_app *a) {
     afe_pane *p = afe_active(a);
     sel_reserve(&p->sel, p->dir.count);
     memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
-    for (int r = 0; r < p->dir.view_count; r++) p->sel.flags[p->dir.view[r]] = true;
+    p->sel.count = 0;
+    p->sel.bytes = 0;
+    for (int r = 0; r < p->dir.view_count; r++) sel_set(p, p->dir.view[r], true);
     p->sel.cursor = p->dir.view_count ? p->dir.view[p->dir.view_count - 1] : -1;
     p->sel.anchor = p->dir.view_count ? p->dir.view[0] : -1;
-    sel_recount(p);
 }
 
-void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last, afe_view_hit_fn hit, void *user) {
+void afe_select_marquee(afe_app *a, const uint8_t *base, int first, int last,
+                        bool reset, int prev_first, int prev_last, afe_view_hit_fn hit, void *user) {
     afe_pane *p = afe_active(a);
     sel_reserve(&p->sel, p->dir.count);
-    if (base) memcpy(p->sel.flags, base, (size_t)p->dir.count * sizeof *p->sel.flags);
-    else memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
-    p->sel.cursor = p->sel.anchor = -1;
     if (first < 0) first = 0;
     if (last > p->dir.view_count) last = p->dir.view_count;
+    if (last < first) last = first;
+    if (reset) {
+        if (base) memcpy(p->sel.flags, base, (size_t)p->dir.count * sizeof *p->sel.flags);
+        else memset(p->sel.flags, 0, (size_t)p->dir.count * sizeof *p->sel.flags);
+        sel_recount(p);
+    } else {
+        if (prev_first < 0) prev_first = 0;
+        if (prev_last > p->dir.view_count) prev_last = p->dir.view_count;
+        for (int r = prev_first; r < prev_last; r++) {
+            int i = p->dir.view[r];
+            sel_set(p, i, base && base[i]);
+        }
+    }
+    p->sel.cursor = p->sel.anchor = -1;
     for (int r = first; r < last; r++) {
         if (!hit(r, user)) continue;
         int i = p->dir.view[r];
-        p->sel.flags[i] = true;
+        sel_set(p, i, true);
         if (p->sel.cursor < 0) p->sel.cursor = i;
         p->sel.anchor = i;
     }
-    sel_recount(p);
 }
 
 void afe_restore_selection(afe_app *a, afe_pane *p, const uint8_t *flags, int cursor, int anchor) {

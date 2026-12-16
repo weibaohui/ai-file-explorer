@@ -37,13 +37,7 @@ static void center_row(cui_ctx *ui, int row, int page) {
 
 static void row_content(cui_ctx *ui, const afe_dir *d, int item, bool cut) {
     const afe_entry *e = &d->items[item];
-    const char *name = afe_entry_name(d, item);
-    cui_color tint = afe_entry_color(ui, e);
-    cui_color fg = e->is_hidden ? cui_color_of(ui, CUI_COLOR_TEXT_MUTED)
-                                : cui_color_of(ui, CUI_COLOR_FOREGROUND);
-    if (cut) { tint = cui_alpha(tint, 0.45f); fg = cui_alpha(fg, 0.45f); }
-    cui_icon(ui, afe_entry_icon(e), 16, tint);
-    cui_text(ui, name, .size = 13, .nowrap = true, .width = CUI_FILL, .color = fg);
+    afe_view_row_name(ui, e, afe_entry_name(d, item), cut);
     if (e->is_dir)
         cui_icon(ui, CUI_ICON_CHEVRON_RIGHT, 12, CUI_COLOR_TEXT_MUTED);
 }
@@ -56,13 +50,8 @@ static void column_row_left(cui_ctx *ui, afe_app *a, afe_pane *p, int column, in
     bool lead = c->lead_item == item;
 
     cui_push_id_int(ui, view_row);
-    cui_box(ui, .id = "row", .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_PX(AFE_ROW_H)) {
-        if (lead) {
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .radius = 6,
-                    .bg = cui_alpha(cui_color_of(ui, CUI_COLOR_ACCENT), COL_BG_ALPHA_LEAD));
-        }
-        bool clicked = cui_button(ui, "", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
-                                  .full_width = true);
+    {
+        bool clicked = afe_view_row_begin(ui, lead ? COL_BG_ALPHA_LEAD : 0.0f);
         if (clicked) {
             p->row_clicked = true;
             if (!p->loading) afe_defer_column_activate(a, column, item);
@@ -72,6 +61,7 @@ static void column_row_left(cui_ctx *ui, afe_app *a, afe_pane *p, int column, in
             row_content(ui, d, item, false);
         }
     }
+    afe_view_row_end(ui);
     cui_pop_id(ui);
 }
 
@@ -83,20 +73,16 @@ static void column_row_right(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row,
     bool cut = afe_clip_cut_item(a, p, name);
 
     cui_push_id_int(ui, view_row);
-    cui_box(ui, .id = "row", .dir = CUI_STACK, .width = CUI_FILL, .height = CUI_PX(AFE_ROW_H)) {
-        if (selected || cursor) {
-            float alpha = selected ? (cursor ? 0.22f : 0.14f) : 0.07f;
-            cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .radius = 6,
-                    .bg = cui_alpha(cui_color_of(ui, CUI_COLOR_ACCENT), alpha));
-        }
-        bool clicked = cui_button(ui, "", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
-                                  .full_width = true);
+    {
+        float bg_alpha = (selected || cursor) ? (selected ? (cursor ? 0.22f : 0.14f) : 0.07f) : 0.0f;
+        bool clicked = afe_view_row_begin(ui, bg_alpha);
         afe_ui_item_input(ui, a, p, view_row, clicked, cui_get_rect(ui, cui_last_id(ui)));
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_CENTER,
                 .pad_x = 10, .gap = 8) {
             row_content(ui, &p->dir, item, cut);
         }
     }
+    afe_view_row_end(ui);
     if (a->test.enabled && view_row - first_visible >= 0 && view_row - first_visible < 2) {
         int slot = view_row - first_visible;
         a->test.row[slot] = cui_get_rect(ui, cui_make_id(ui, "row"));

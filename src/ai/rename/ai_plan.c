@@ -170,17 +170,10 @@ static char *first_object(const char *s) {
     return NULL;
 }
 
-/* files 是这一批文件的清单（n 个），base 是 files[0] 在整份清单里的下标 */
-int afe_ai_plan_parse(const char *text, const afe_ai_file *files, int n, int base,
-                      afe_ai_sugg *out, int max, char *err, size_t errcap) {
-    if (err && errcap) err[0] = 0;
-    if (!text || !*text) return reject(err, errcap, "模型没有回答");
-    if (max <= 0) return reject(err, errcap, "内存不够，放不下模型的建议");
-
-    /* 模型爱不听话：把思考过程包在 <think> … </think> 里放在回答前头（MiniMax 的 M 系列就这样）、
-     * 前后带几句客套话、JSON 包在 ```json … ``` 里。只把最外面这一层剥掉（去掉思考那一段；取头一个代码块
-     * 里面的东西；再不行从头一个 { 起取一段括号配平、读得出来的对象），里面照旧严格地读——
-     * 剥不剥都不影响安全，影响的只是用户看不看得到一句「不是 JSON」*/
+/* 把模型的回答剥掉最外面的一层再读成 JSON：<think> … </think> 那段思考不要；包在 ``` 代码块里的取块内；
+ * 前后带客套话的从头一个 { 起取一段括号配平、读得出来的对象。读不出来返回 NULL。
+ * 改名和组织两份解析器共用，保证对模型各种不听话的写法处理一致 */
+static yyjson_doc *extract_json(const char *text) {
     const char *p = text;
     while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
     if (!strncmp(p, "<think>", 7)) {
@@ -208,10 +201,22 @@ int afe_ai_plan_parse(const char *text, const afe_ai_file *files, int n, int bas
             free(obj);
         }
     }
-    if (!doc) {
-        free(buf);
-        return reject(err, errcap, "模型的回答不是一段完整的 JSON，这份方案不要了");
-    }
+    free(buf);
+    return doc;
+}
+
+/* files 是这一批文件的清单（n 个），base 是 files[0] 在整份清单里的下标 */
+int afe_ai_plan_parse(const char *text, const afe_ai_file *files, int n, int base,
+                      afe_ai_sugg *out, int max, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+    if (!text || !*text) return reject(err, errcap, "模型没有回答");
+    if (max <= 0) return reject(err, errcap, "内存不够，放不下模型的建议");
+
+    /* 模型爱不听话：把思考过程包在 <think> … </think> 里放在回答前头（MiniMax 的 M 系列就这样）、
+     * 前后带几句客套话、JSON 包在 ```json … ``` 里。只把最外面这一层剥掉，里面照旧严格地读——
+     * 剥不剥都不影响安全，影响的只是用户看不看得到一句「不是 JSON」*/
+    yyjson_doc *doc = extract_json(text);
+    if (!doc) return reject(err, errcap, "模型的回答不是一段完整的 JSON，这份方案不要了");
 
     int count = -1;
     yyjson_val *root = yyjson_doc_get_root(doc), *ops = yyjson_obj_get(root, "operations");
@@ -255,7 +260,6 @@ int afe_ai_plan_parse(const char *text, const afe_ai_file *files, int n, int bas
     }
 out:
     yyjson_doc_free(doc);
-    free(buf);
     return count;
 }
 
@@ -268,37 +272,11 @@ int afe_ai_plan_parse_organize(const char *text, const afe_ai_file *files, int n
     if (!text || !*text) return reject(err, errcap, "模型没有回答");
     if (max <= 0) return reject(err, errcap, "内存不够，放不下模型的建议");
 
-    const char *p = text;
-    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
-    if (!strncmp(p, "<think>", 7)) {
-        const char *end = strstr(p + 7, "</think>");
-        if (end) p = end + 8;
-    }
-    char *buf = NULL;
-    const char *fence = strstr(p, "```");
-    if (fence) {
-        const char *start = strchr(fence, '\n');
-        const char *end = start ? strstr(start, "```") : NULL;
-        if (start && end > start) {
-            size_t len = (size_t)(end - start - 1);
-            buf = malloc(len + 1);
-            if (buf) { memcpy(buf, start + 1, len); buf[len] = 0; }
-        }
-    }
-    while (*p == ' ' || *p == '\n' || *p == '\r' || *p == '\t') p++;
-    const char *json = buf ? buf : p;
-    yyjson_doc *doc = yyjson_read(json, strlen(json), 0);
-    if (!doc && !buf) {
-        char *obj = first_object(p);
-        if (obj) {
-            doc = yyjson_read(obj, strlen(obj), 0);
-            free(obj);
-        }
-    }
-    if (!doc) {
-        free(buf);
-        return reject(err, errcap, "模型的回答不是一段完整的 JSON，这份方案不要了");
-    }
+    /* 模型爱不听话：把思考过程包在 <think> … </think> 里放在回答前头（MiniMax 的 M 系列就这样）、
+     * 前后带几句客套话、JSON 包在 ```json … ``` 里。只把最外面这一层剥掉，里面照旧严格地读——
+     * 剥不剥都不影响安全，影响的只是用户看不看得到一句「不是 JSON」*/
+    yyjson_doc *doc = extract_json(text);
+    if (!doc) return reject(err, errcap, "模型的回答不是一段完整的 JSON，这份方案不要了");
 
     int count = -1;
     yyjson_val *root = yyjson_doc_get_root(doc), *ops = yyjson_obj_get(root, "operations");
@@ -362,7 +340,6 @@ int afe_ai_plan_parse_organize(const char *text, const afe_ai_file *files, int n
     }
 out:
     yyjson_doc_free(doc);
-    free(buf);
     return count;
 }
 

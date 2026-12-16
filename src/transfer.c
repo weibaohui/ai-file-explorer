@@ -160,18 +160,26 @@ static void transfer_work(afe_job *j) {
     bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
     uint64_t bytes = 0;
     int items = 0;
+    char merr[256] = "";
     for (int i = 0; i < t->count; i++) {
         if (!afe_job_pause_point(j)) break;
-        afe_path_join(src, sizeof src, t->src_dir, t->names[i]);
-        afe_op_measure(src, j, &bytes, &items);
+        if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i])) {
+            if (!t->error[0]) snprintf(t->error, sizeof t->error, "路径过长：%s", t->names[i]);
+            continue;
+        }
+        afe_op_measure(src, j, &bytes, &items, merr, sizeof merr);
     }
     afe_job_set_total(j, t->move && !cross ? 0 : bytes, cross ? items * 2 : items);
 
     for (int i = 0; i < t->count; i++) {
         if (!afe_job_pause_point(j)) break;
-        afe_path_join(src, sizeof src, t->src_dir, t->names[i]);
         snprintf(name, sizeof name, "%s", t->names[i]);
-        afe_path_join(dst, sizeof dst, t->dst_dir, name);
+        if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i]) ||
+            !afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
+            t->failed++;
+            if (!t->error[0]) snprintf(t->error, sizeof t->error, "路径过长：%s", t->names[i]);
+            continue;
+        }
 
         struct stat expected;
         bool replace = false;
@@ -185,8 +193,16 @@ static void transfer_work(afe_job *j) {
                 }
                 replace = true;
             } else {
-                afe_op_unique_name(t->dst_dir, t->names[i], name, sizeof name);
-                afe_path_join(dst, sizeof dst, t->dst_dir, name);
+                if (!afe_op_unique_name(t->dst_dir, t->names[i], name, sizeof name)) {
+                    t->failed++;
+                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "找不到可用的新名字：%s", t->names[i]);
+                    continue;
+                }
+                if (!afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
+                    t->failed++;
+                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "路径过长：%s", name);
+                    continue;
+                }
             }
         }
 

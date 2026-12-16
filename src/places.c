@@ -122,7 +122,7 @@ static void places_work(afe_job *j) {
     }
     if (afe_job_cancelled(j)) return;
     afe_place *root = &r->places[r->count++];
-    snprintf(root->label, sizeof root->label, "Macintosh HD");
+    afe_path_volume_name("/", root->label, sizeof root->label);
     snprintf(root->path, sizeof root->path, "/");
     root->icon = CUI_ICON_SERVER;
     root->is_volume = true;

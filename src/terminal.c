@@ -18,6 +18,7 @@
 #endif
 
 #include "app.h"
+#include "monotonic.h"
 #include "ops.h"
 
 #include <CoreServices/CoreServices.h>
@@ -197,14 +198,8 @@ typedef struct afe_launch {
     int missing;                   /* status 为 -4 时：afe_terminals 里的序号 */
     char output[512];              /* 它写到输出上的头一段 */
     bool terminal;
-    char *args[62];                /* afe_launch_argv 给的参数表（每个都是拷贝，launch_done 里放掉）；args[0] 为 NULL 时走上面的 command */
+    char *args[63];                /* afe_launch_argv 给的参数表：最多 62 个参数 + 末尾的 NULL（每个都是拷贝，launch_done 里放掉）；args[0] 为 NULL 时走上面的 command */
 } afe_launch;
-
-static double now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
 
 /* 长驻程序改由系统事件收尾，避免 waitpid 长期占用有限的工作线程。 */
 static void reap_later(pid_t pid, int fd) {
@@ -236,7 +231,8 @@ static void launch_work(afe_job *j) {
     char *argv[64];
     int argc;
     if (l->args[0]) {
-        for (argc = 0; l->args[argc]; argc++) argv[argc] = l->args[argc];
+        for (argc = 0; argc < (int)(sizeof l->args / sizeof *l->args) - 1 && l->args[argc]; argc++)
+            argv[argc] = l->args[argc];
     } else {
         char parent[AFE_PATH_MAX];
         const char *path = l->path;
@@ -244,6 +240,7 @@ static void launch_work(afe_job *j) {
         argc = split_command(l->command, path, argv, 64, buf, sizeof buf);
     }
     if (argc <= 0) { l->status = -2; return; }
+    argv[argc] = NULL;
     snprintf(l->prog, sizeof l->prog, "%s", argv[0]);
 
     /* 是表里某个终端的默认命令：先看那个应用还在不在。不在就不用去启动了，
@@ -276,7 +273,7 @@ static void launch_work(afe_job *j) {
     /* 等它退出。管道要一直读到完为止：读到一半不读了，写得多的程序会卡在写上 */
     size_t n = 0;
     bool eof = false;
-    double deadline = now_ms() + LAUNCH_WAIT_MS;
+    double deadline = afe_now_ms() + LAUNCH_WAIT_MS;
     for (;;) {
         if (piped && !eof) {
             struct pollfd pf = { fds[0], POLLIN, 0 };
@@ -291,7 +288,7 @@ static void launch_work(afe_job *j) {
         } else {
             usleep(20 * 1000);
         }
-        if (now_ms() > deadline) {
+        if (afe_now_ms() > deadline) {
             afe_job_unwatch(j);
             reap_later(pid, piped ? fds[0] : -1);
             return;
@@ -329,14 +326,14 @@ static void first_line(char *out, size_t cap, const char *s) {
 }
 
 static void launch_free(afe_launch *l) {
-    for (int i = 0; i < 62 && l->args[i]; i++) free(l->args[i]);
+    for (int i = 0; i < (int)(sizeof l->args / sizeof *l->args) && l->args[i]; i++) free(l->args[i]);
     free(l);
 }
 
 static void launch_done(afe_job *j) {
     afe_launch *l = j->user;
     afe_app *a = l->a;
-    if (!j->foreground) {                        /* 等过头的任务不报结果（见 launch_work）*/
+    if (!j->unwatched) {                        /* 等过头的任务不报结果（见 launch_work）*/
         if (l->status == 0) {
             if (l->success_msg) afe_note(a, "命令执行成功", CUI_TONE_SUCCESS);
         } else {

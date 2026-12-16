@@ -49,18 +49,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
             if (dim) tint = cui_alpha(tint, 0.45f);
             cui_icon(ui, afe_entry_icon(e), 36, tint);
         }
-        cui_color fg = e->is_hidden ? cui_color_of(ui, CUI_COLOR_TEXT_MUTED)
-                                    : cui_color_of(ui, CUI_COLOR_FOREGROUND);
-        if (cut) fg = cui_alpha(fg, 0.45f);
-        cui_text(ui, name, .size = 12, .nowrap = true, .align = CUI_TEXT_CENTER,
-                 .width = CUI_FILL, .line_height = 1.3f, .color = fg);
-        /* 外面套一层是为了自测：记下徽标上一帧的矩形（同列表视图和图标视图）*/
-        if (e->is_exec) {
-            cui_box(ui, .id = "exec") {
-                cui_badge(ui, "可执行", .size = CUI_SIZE_SM, .tone = cut ? CUI_TONE_NEUTRAL : CUI_TONE_SUCCESS);
-            }
-            if (a->test.enabled && a->test.exec.h == 0) a->test.exec = cui_get_rect(ui, cui_make_id(ui, "exec"));
-        }
+        afe_view_cell_name(ui, a, e, name, cut);
     }
     afe_view_cell_end(ui, cell);
 
@@ -68,19 +57,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
 
     /* 解出贴图的格子，图片那块画的是 canvas：它也是交互控件，压在格子上面，点在图片上的
      * 那一下是它收的，格子收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
-    bool hovered = afe_ui_item_input(ui, a, p, view_row, cell.clicked || img.clicked, cell.rect);
-    /* 鼠标停在上面时的提示：名字（格子里放不下长的名字），再加上种类和权限——格子小，权限只在这儿显示。
-     * 文字只在真停在上面时才拼：每帧给几十个格子各拼一遍是白费 */
-    if (hovered) {
-        char mode[16], rwx[12], tip[AFE_NAME_MAX + 96];
-        afe_fmt_mode(e->mode, mode, sizeof mode);
-        afe_mode_string(e->mode, rwx);
-        if (e->mode) snprintf(tip, sizeof tip, "%s · %s · 权限 %s（%s）", name, afe_kind_label((afe_kind)e->kind), mode, rwx);
-        else snprintf(tip, sizeof tip, "%s · %s", name, afe_kind_label((afe_kind)e->kind));
-        cui_tooltip(ui, tip);
-    } else {
-        cui_tooltip(ui, name);     /* 没停在上面：它只拿这一下认出"鼠标已经离开" */
-    }
+    afe_view_cell_input(ui, a, p, view_row, e, name, cell.clicked || img.clicked, cell.rect);
     cui_pop_id(ui);
 }
 

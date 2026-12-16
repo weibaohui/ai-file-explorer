@@ -163,7 +163,7 @@ const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job 
 }
 
 bool afe_job_cancelled(const afe_job *j) { return j && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED) != 0; }
-void afe_job_unwatch(afe_job *j)         { if (j) __atomic_store_n(&j->foreground, 1, __ATOMIC_RELAXED); }
+void afe_job_unwatch(afe_job *j)         { if (j) __atomic_store_n(&j->unwatched, 1, __ATOMIC_RELAXED); }
 int  afe_job_state_of(const afe_job *j)  { return j ? __atomic_load_n(&j->state, __ATOMIC_RELAXED) : AFE_JOB_STATE_QUEUED; }
 bool afe_job_paused(const afe_job *j)    { return j && __atomic_load_n(&j->paused, __ATOMIC_RELAXED) != 0; }
 bool afe_job_failed(const afe_job *j)    { return j && __atomic_load_n(&j->failed, __ATOMIC_RELAXED) != 0; }
@@ -280,7 +280,7 @@ void afe_job_read(const afe_job *j, uint64_t *done_bytes, uint64_t *total_bytes,
 static double next_wake(const afe_app *a) {
     double best = -1.0;
     for (afe_job *j = a->jobs; j; j = j->app_next) {
-        if (__atomic_load_n(&j->foreground, __ATOMIC_RELAXED)) continue;
+        if (__atomic_load_n(&j->unwatched, __ATOMIC_RELAXED)) continue;
         int state = __atomic_load_n(&j->state, __ATOMIC_RELAXED);
         /* DONE 还要让界面再跑一帧来摘完成链；只跳过真正暂停住的任务。*/
         if (state == AFE_JOB_STATE_PAUSED) continue;

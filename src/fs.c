@@ -12,6 +12,7 @@
 #endif
 
 #include "fs.h"
+#include "monotonic.h"
 
 #include <dirent.h>
 #include <ctype.h>
@@ -44,6 +45,7 @@ void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
     *out = *source;
     out->view = out->view_tmp = NULL;
     out->view_count = out->view_cap = 0;
+    out->row_of = NULL;
 }
 
 void afe_dir_free(afe_dir *d) {
@@ -57,6 +59,7 @@ void afe_dir_free(afe_dir *d) {
     d->names = NULL; d->names_len = d->names_cap = 0;
     free(d->view);     d->view = NULL;     d->view_count = d->view_cap = 0;
     free(d->view_tmp); d->view_tmp = NULL;
+    free(d->row_of);   d->row_of = NULL;
     d->n_dirs = d->n_files = 0;
     d->loaded = false;
     d->have_space = false;
@@ -156,12 +159,6 @@ const char *afe_kind_label(afe_kind k) {
 /* 读目录                                                              */
 /* ------------------------------------------------------------------ */
 
-static double now_ms(void) {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (double)ts.tv_sec * 1000.0 + (double)ts.tv_nsec / 1e6;
-}
-
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
     return afe_dir_load_cancelable(d, path, budget_ms, NULL);
 }
@@ -176,13 +173,13 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     if (!path || !*path) path = "/";
     /* 重新加载当前目录时 path 可以直接指向 d->path。 */
     if (path != d->path) snprintf(d->path, sizeof d->path, "%s", path);
-    double t0 = now_ms();
+    double t0 = afe_now_ms();
 
     DIR *dp = opendir(d->path);
     if (!dp) {
         d->err = errno;
         d->loaded = true;
-        d->load_ms = now_ms() - t0;
+        d->load_ms = afe_now_ms() - t0;
         return AFE_LOAD_ERROR;
     }
     /* 条目的属性用目录句柄去取（fstatat），比逐个拼完整路径再 stat 少走一遍路径解析；
@@ -232,9 +229,9 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
 
         /* 界面线程上的时间预算：每 64 项看一次表，超了就把读了一半的丢掉，
          * 让调用方转给后台线程从头读（刚才读过的都还在系统缓存里，不亏）*/
-        if (budget_ms >= 0 && (++checked & 63) == 0 && now_ms() - t0 > budget_ms) {
+        if (budget_ms >= 0 && (++checked & 63) == 0 && afe_now_ms() - t0 > budget_ms) {
             closedir(dp);
-            double spent = now_ms() - t0;
+            double spent = afe_now_ms() - t0;
             afe_dir_free(d);
             d->load_ms = spent;
             return AFE_LOAD_SLOW;
@@ -255,7 +252,7 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
 
     d->loaded = true;
     d->err = 0;
-    d->load_ms = now_ms() - t0;
+    d->load_ms = afe_now_ms() - t0;
     return AFE_LOAD_OK;
 }
 
@@ -435,17 +432,34 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
     }
     if (n > 1 && !sort_view(d, n, key, desc, cancel)) return false;
     d->view_count = n;
+    if (d->count > 0 && !d->row_of) d->row_of = xrealloc(NULL, (size_t)d->count * sizeof *d->row_of);
+    if (d->row_of) {
+        for (int i = 0; i < d->count; i++) d->row_of[i] = -1;
+        for (int i = 0; i < n; i++) if (d->view[i] >= 0 && d->view[i] < d->count) d->row_of[d->view[i]] = i;
+    }
     return true;
 }
 
 int afe_view_row_of_item(const afe_dir *d, int item) {
-    for (int i = 0; i < d->view_count; i++) if (d->view[i] == item) return i;
-    return -1;
+    if (!d->row_of || item < 0 || item >= d->count || d->view_count <= 0) return -1;
+    int row = d->row_of[item];
+    return row >= 0 && row < d->view_count ? row : -1;
 }
 
 /* ------------------------------------------------------------------ */
 /* 文本格式化                                                          */
 /* ------------------------------------------------------------------ */
+
+void afe_fmt_count(uint64_t v, char *out, size_t cap) {
+    char digits[32];
+    int n = snprintf(digits, sizeof digits, "%llu", (unsigned long long)v);
+    size_t used = 0;
+    for (int i = 0; i < n && used + 2 < cap; i++) {
+        out[used++] = digits[i];
+        if (i < n - 1 && (n - 1 - i) % 3 == 0) out[used++] = ',';   /* 每三位一个逗号 */
+    }
+    out[used] = 0;
+}
 
 void afe_fmt_size(uint64_t bytes, char *out, size_t cap) {
     const double kb = 1024.0, mb = kb * 1024, gb = mb * 1024, tb = gb * 1024;

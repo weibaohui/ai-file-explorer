@@ -52,6 +52,8 @@ typedef struct {
     bool instant;       /* 列表的滚动是一步到位的（系统设了"减少动效"）；不然是平滑过去的 */
     bool probe_set;     /* probe 记上了（没到头、下一帧看得出它到没到的时候才是 true）*/
     float probe;        /* 上一次让它滚到哪：下一帧看它到没到，就知道是哪一种 */
+    bool sel_applied;   /* 框选已经开始改选择：上一帧碰到的可见范围记在下面 */
+    int sel_first, sel_last;
 } afe_marquee;
 
 enum {

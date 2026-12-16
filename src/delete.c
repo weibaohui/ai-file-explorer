@@ -29,9 +29,11 @@ static void delete_work(afe_job *j) {
     afe_delete_req *r = j->user;
     uint64_t bytes = 0;
     int items = r->trash ? r->count : 0;
+    char merr[256];
     for (int i = 0; !r->trash && i < r->count; i++) {
         if (!afe_job_pause_point(j)) break;
-        afe_op_measure(r->paths[i], j, &bytes, &items);
+        if (!afe_op_measure(r->paths[i], j, &bytes, &items, merr, sizeof merr) && !r->error[0])
+            snprintf(r->error, sizeof r->error, "%s", merr[0] ? merr : "路径过长");
     }
     afe_job_set_total(j, bytes, items);
     char err[512];
