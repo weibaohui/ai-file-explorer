@@ -110,6 +110,75 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
 /* 路径栏                                                              */
 /* ------------------------------------------------------------------ */
 
+/* 分隔箭头菜单里列的同级文件夹：菜单点开的那一帧把父目录读好、过滤排序好，存在这儿按帧复用
+ * （列表上百项时每帧重读一遍就浪费了；读一次没读成的也不再重试，别在界面线程上反复耗）。
+ * 菜单一关就作废：下次点开重读一遍，别人在外面动了文件夹也看得见。
+ * 排序、降序、隐藏开关也是缓存键的一部分：跟着页签现在的设置走 */
+static struct {
+    afe_dir dir;                 /* 父目录的全部条目；view 是按页签的排序过滤好的下标 */
+    char path[AFE_PATH_MAX];     /* dir 读的是哪个文件夹 */
+    afe_sort_key sort;
+    bool desc, hidden;
+    bool fresh;                  /* dir 对下面这组键来说是新的：键没变就不重读 */
+    bool ok, err, slow;          /* 读成功了 / 读不了 / 太大没读完（后两者菜单给空态） */
+} sib;
+
+/* 第 seg 段后面的分隔箭头点开了：菜单列出段 seg 底下的直接子文件夹——就是排在它后面那一段
+ * 可以换去的地方，现在所在的那个（段 seg+1）打勾。只列文件夹；点一项，这个页签就过去
+ * （走正常导航，历史可后退） */
+static void path_bar_siblings(cui_ctx *ui, afe_app *a, afe_pane *p, const char (*segs)[96], int n, int seg) {
+    char parent[AFE_PATH_MAX];
+    afe_path_prefix(p->dir.path, seg + 1, parent, sizeof parent);
+
+    if (!sib.fresh || strcmp(sib.path, parent) || sib.sort != p->sort ||
+        sib.desc != p->sort_desc || sib.hidden != p->show_hidden) {
+        afe_dir_free(&sib.dir);
+        memset(&sib.dir, 0, sizeof sib.dir);
+        snprintf(sib.path, sizeof sib.path, "%s", parent);
+        sib.sort = p->sort;
+        sib.desc = p->sort_desc;
+        sib.hidden = p->show_hidden;
+        sib.ok = sib.err = sib.slow = false;
+        /* 给个时间预算：特别大的文件夹读不完就算了（也不重试），不在界面线程上耗着 */
+        afe_load_status st = afe_dir_load(&sib.dir, parent, 120.0);
+        if (st == AFE_LOAD_ERROR) sib.err = true;
+        else if (st == AFE_LOAD_SLOW) sib.slow = true;
+        else {
+            afe_dir_rebuild_view(&sib.dir, p->sort, p->sort_desc, "", p->show_hidden, NULL);
+            sib.ok = true;
+        }
+        sib.fresh = true;
+    }
+
+    int drawn = 0;
+    if (sib.ok) {
+        for (int v = 0; v < sib.dir.view_count; v++) {
+            int i = sib.dir.view[v];
+            if (!sib.dir.items[i].is_dir) continue;
+            const char *name = afe_entry_name(&sib.dir, i);
+            bool here = seg + 1 < n && !strcmp(name, segs[seg + 1]);
+            cui_push_id_int(ui, i);
+            if (cui_menu_item(ui, name, .icon = CUI_ICON_FOLDER, .checked = here)) {
+                char target[AFE_PATH_MAX];
+                afe_path_join(target, sizeof target, parent, name);
+                afe_defer_go(a, target);
+            }
+            if (a->test.enabled && drawn < (int)(sizeof a->test.pathitem / sizeof a->test.pathitem[0])) {
+                a->test.pathitem[drawn] = cui_get_rect(ui, cui_make_id(ui, name));
+                if (here) a->test.pathitem_checked = drawn;
+            }
+            cui_pop_id(ui);
+            drawn++;
+        }
+    }
+    if (a->test.enabled) a->test.pathitem_n = drawn;
+    if (!drawn) {                       /* 空态：一句话说清为什么没有 */
+        if (sib.err) cui_menu_label(ui, "读不了这个文件夹");
+        else if (sib.slow) cui_menu_label(ui, "文件夹太大，没有列出来");
+        else cui_menu_label(ui, "没有子文件夹");
+    }
+}
+
 void afe_ui_path_bar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
     char segs[32][96];
@@ -117,16 +186,42 @@ void afe_ui_path_bar(cui_ctx *ui, afe_app *a) {
     int n = afe_path_segments(p->dir.path, segs, 32);
     for (int i = 0; i < n; i++) ptrs[i] = segs[i];
 
+    if (a->test.enabled) {      /* 矩形说的是「上一帧画没画」，每帧开头清掉，场景代码下一帧才用 */
+        memset(a->test.pathsep, 0, sizeof a->test.pathsep);
+        memset(a->test.pathitem, 0, sizeof a->test.pathitem);
+        a->test.pathsep_n = a->test.pathitem_n = 0;
+        a->test.pathitem_checked = -1;
+        a->test.pathmenu_open = false;
+    }
+
     cui_row(ui, .width = CUI_FILL, .pad_x = 10, .pad_y = 6) {
         cui_path_bar_result r = cui_path_bar(ui, "path", ptrs, n,
-                                             .icon = CUI_ICON_FOLDER,
+                                             .icon = CUI_ICON_FOLDER, .menus = true,
                                              .placeholder = "输入路径后回车");
+        if (a->test.enabled)    /* 段 k 后面那枚分隔箭头（CUI 就是按这个编号建的，见 cui__pb_item_id） */
+            for (int k = 0; k + 1 < n && k < (int)(sizeof a->test.pathsep / sizeof a->test.pathsep[0]); k++) {
+                cui_push_id(ui, "path");
+                cui_push_id_int(ui, k);
+                a->test.pathsep[k] = cui_get_rect(ui, cui_make_id(ui, "sep"));
+                cui_pop_id(ui);
+                cui_pop_id(ui);
+                a->test.pathsep_n = k + 1;
+            }
         if (r.clicked >= 0 && r.clicked < n - 1) {
             char target[AFE_PATH_MAX];
             afe_path_prefix(p->dir.path, r.clicked + 1, target, sizeof target);
             afe_go(a, target, true);
         } else if (r.submitted) {
             afe_go(a, r.submitted, true);
+        }
+
+        int seg;
+        if (cui_path_bar_menu_begin(ui, "path", &seg)) {
+            if (a->test.enabled) a->test.pathmenu_open = true;
+            path_bar_siblings(ui, a, p, segs, n, seg);
+            cui_path_bar_menu_end(ui);
+        } else {
+            sib.fresh = false;          /* 菜单关了：下次点开重读一遍，里面可能多了少了东西 */
         }
     }
 }

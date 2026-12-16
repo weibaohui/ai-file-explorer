@@ -35,6 +35,14 @@ typedef struct {
      *   [3] 级联菜单最底下的「管理收藏夹…」*/
     cui_rect fav[4];
     int key[2];                  /* 自测用：⌘ 键被谁接走了（afe_native_test_key 的返回值：1 窗口里的视图，2 系统菜单）*/
+    /* 自测用：路径栏的分隔箭头和点开它的同级菜单（ui_shell.c 每帧重写）。
+     *   pathsep[k] 第 k 段后面那枚分隔箭头上一帧的矩形（高 0 是没画：路径太短、或那段折叠进「…」了）
+     *   pathitem[i] 同级菜单里头几项上一帧的矩形；pathmenu_open 菜单开没开（收起时的淡出也算开着） */
+    cui_rect pathsep[8];
+    int pathsep_n;
+    cui_rect pathitem[8];
+    int pathitem_n, pathitem_checked;    /* 菜单画了几项、哪一项标着当前所在的文件夹（-1 没有） */
+    bool pathmenu_open;
     cui_rect filter_type, filter_apply, sidebar_toggle;
     cui_rect view_mode[AFE_VIEW_COUNT], view_size, view_slider;
     int title;                   /* 自测用：标题栏那一行上几个地方按鼠标，哪些算空白处（titlehit 场景）*/

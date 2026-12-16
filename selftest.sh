@@ -144,6 +144,7 @@ sorted()   { (cd "$1" && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
     chmod 755 "$SRC/sub/locked" 2>/dev/null   # 属性那一节摆的"没权限"文件夹：先解锁才删得掉
+    chmod 755 "$SRC/noperm" 2>/dev/null       # 路径栏那一节摆的"能穿过、不能列表"的文件夹：同上
     chflags nouchg "$SRC/.vault" 2>/dev/null  # 那一节还锁了一个文件夹：先解开
     rm -rf "$SRC" "$DST"
     rm -f "$SANDBOX/bookmarks.txt" "$SANDBOX/settings.conf" "$SANDBOX/session.txt"   # 每一节都从没有书签、默认设置、一张标签页开始
@@ -1195,6 +1196,39 @@ out=$(run gotoempty "$SRC" 260)
 check "$(setting "$out" goto_err)" "请输入一个路径" "什么都没输：说一声"
 out=$(run gotofull "$SRC" 260)                               # 标签页已经开满
 check "$(setting "$out" goto_err)" "标签页已满（最多 8 个），先关掉一个再打开" "标签页开满了：在对话框里说，不关"
+
+echo "路径栏的分隔箭头：点开弹同级文件夹的菜单，点一项页签就过去（look 只开着看；menu/back/key/esc 各走一条真的跳转）"
+make_src
+mkdir -p "$SRC/menu/alpha" "$SRC/menu/bravo" "$SRC/menu/.secret" "$SRC/solo/inside" "$SRC/noperm/x"
+printf 'f\n' > "$SRC/menu/便签.txt"                          # 菜单只列文件夹：普通文件不出现
+printf 'f\n' > "$SRC/solo/哑.txt"                           # solo 里只有一个文件夹：菜单里只有它
+chmod 111 "$SRC/noperm"                                     # 只许穿过、不许列表：箭头的菜单读不了它（跑完 make_src 解锁）
+MNU=$SRC/menu
+out=$(run pathmenulook "$MNU/bravo" 200)                     # 点开「menu」段后面的箭头：菜单开着的时候转储和截图
+check "$(setting "$out" pathmenu)" "1 3 2" "同级菜单开着，列了 3 个文件夹，当前所在的 bravo（第 3 项）打着勾"
+echo "    $SHOTS/pathmenulook.png"
+out=$(run pathmenu "$MNU/bravo" 200)                         # 点菜单里的 alpha
+check "$(tabs "$out")" "TAB 0 1 0 0 $MNU/alpha " "点菜单里另一个文件夹：这个页签直接过去"
+check "$(setting "$out" pathmenu)" "0 0 -1" "跳过去以后菜单就收起来了"
+out=$(run pathmenuback "$MNU/bravo" 300)                     # 同上，160 帧时按后退（转储等到 220，跳转和后退都赶在它前头）
+check "$(tabs "$out")" "TAB 0 1 0 0 $MNU/bravo " "跳过去再后退：回到原来的文件夹（菜单跳转记了历史）"
+out=$(run pathmenukey "$MNU/bravo" 200)                      # ↓ 移到 alpha 回车
+check "$(tabs "$out")" "TAB 0 1 0 0 $MNU/alpha " "方向键加回车一样跳"
+out=$(run pathmenuesc "$MNU/bravo" 240)                      # Esc 收起
+check "$(setting "$out" pathmenu)" "0 0 -1" "Esc 收起菜单"
+check "$(tabs "$out")" "TAB 0 1 0 0 $MNU/bravo " "哪儿也没去"
+out=$(run pathmenuhidden "$MNU/bravo" 200)                   # 同一夹具，但「显示隐藏文件」关着（默认）
+check "$(setting "$out" pathmenu)" "1 2 1" "隐藏开关跟着页签走：关着时 .secret 不列，bravo 是第 2 项"
+out=$(run pathmenuonly "$SRC/solo/inside" 200)
+check "$(setting "$out" pathmenu)" "1 1 0" "上一级里的普通文件不进菜单：只有 inside 一项，打着勾"
+out=$(run pathmenuperm "$SRC/noperm/x" 200)
+check "$(setting "$out" pathmenu)" "1 0 -1" "上一级读不了：菜单开着但什么都没有，给一句空态"
+out=$(run pathmenuroot "/Users" 200)                         # 根卷那枚箭头：列根目录下的文件夹
+rpm=$(setting "$out" pathmenu)
+check "$(echo "$rpm" | awk '{print ($1==1 && $2>=3 && $3>=0) ? "y" : "n"}')" "y" \
+      "根卷的箭头列根目录下的文件夹（$(echo "$rpm" | awk '{print $2}') 个），当前所在的 Users 打着勾"
+(AFE_THEME=light run pathmenulook "$MNU/bravo" 200 "$MNU/bravo" pathmenulook-light >/dev/null)
+echo "    $SHOTS/pathmenulook-light.png"
 
 echo "文件区域空白处的右键菜单（新建文件夹……）"
 make_src

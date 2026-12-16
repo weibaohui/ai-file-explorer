@@ -43,6 +43,51 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         } else {
             selftest_goto(ui, a, frame, armed ? text : "");
         }
+    } else if (!strcmp(what, "pathmenu") || !strcmp(what, "pathmenulook") || !strcmp(what, "pathmenuback") ||
+               !strcmp(what, "pathmenuhidden") || !strcmp(what, "pathmenuonly") || !strcmp(what, "pathmenukey") ||
+               !strcmp(what, "pathmenuesc") || !strcmp(what, "pathmenuperm") || !strcmp(what, "pathmenuroot")) {
+        /* 路径栏分隔箭头的同级菜单。夹具由 selftest.sh 造好，起点和看点：
+         *   pathmenu、look、back、key 从 $SRC/menu/bravo 起步，先开「显示隐藏文件」：
+         *     点开「menu」段后面那枚箭头，菜单里 .secret、alpha、bravo 三项，bravo（第 3 项）打着勾
+         *   pathmenuhidden 同一夹具但保持隐藏开关关着：只有 alpha、bravo 两项（隐藏的 .secret 不列）
+         *   pathmenuonly 从 $SRC/solo/inside 起步：上一级里只有一个文件夹和一个文件，菜单只列前者
+         *   pathmenuperm 从 $SRC/noperm/x 起步：上一级没有读权限，菜单给空态
+         *   pathmenuroot 从 /Users 起步：根卷那枚箭头列根目录下的文件夹，谁也不打勾
+         * look 只开着看（转储在菜单开着的时候打，截图给肉眼核勾）；menu/…/key 各走一条真的跳转 */
+        static int sep_seg = -2;                 /* 要点开的箭头在第几段后面（夹具段名在路径里只出现一次） */
+        const char *want = !strcmp(what, "pathmenuperm") ? "noperm"
+                         : !strcmp(what, "pathmenuonly") ? "solo"
+                         : !strcmp(what, "pathmenuroot") ? "Macintosh HD" : "menu";
+        bool show_all = !strcmp(what, "pathmenu") || !strcmp(what, "pathmenulook") ||
+                        !strcmp(what, "pathmenuback") || !strcmp(what, "pathmenukey");
+        if (frame == 5) {
+            sep_seg = -2;
+            afe_pane *p = afe_active(a);
+            p->show_hidden = show_all;           /* 工具栏那只眼睛做的事：按场景的要求拨隐藏开关 */
+            afe_refresh_view(a);
+            a->test.dump_after = !strcmp(what, "pathmenuesc") ? 200
+                               : !strcmp(what, "pathmenuback") ? 220 : 160;   /* 转储在场景代码之前打：后退要赶在它前头 */
+        }
+        if (sep_seg == -2) {
+            char sg[32][96];
+            int sn = afe_path_segments(afe_active(a)->dir.path, sg, 32);
+            for (int i = 0; i + 1 < sn; i++)
+                if (!strcmp(sg[i], want)) { sep_seg = i; break; }
+            if (sep_seg == -2) sep_seg = -1;                 /* 路径里没有那段：这步作废，别点别的 */
+        }
+        if (sep_seg >= 0 && a->test.pathsep[sep_seg].w > 0)
+            selftest_click_rect(ui, a->test.pathsep[sep_seg], frame, 100);
+        if ((!strcmp(what, "pathmenu") || !strcmp(what, "pathmenuback")) && a->test.pathitem[1].w > 0)
+            selftest_click_rect(ui, a->test.pathitem[1], frame, 140);    /* 菜单第二项 alpha（开隐藏后 .secret 排第一） */
+        if (!strcmp(what, "pathmenukey")) {                  /* 菜单刚开时谁也没高亮：↓↓ 移到 alpha，回车也算数 */
+            if (frame == 120 || frame == 122) cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+            if (frame == 121 || frame == 123) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+            if (frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+            if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+        }
+        if (!strcmp(what, "pathmenuesc") && frame == 140) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+        if (!strcmp(what, "pathmenuesc") && frame == 141) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+        if (!strcmp(what, "pathmenuback") && frame == 160) afe_back(a);  /* 跳过去再后退：回来（转储另等到 220） */
     } else if (!strcmp(what, "gotodotdot")) {     /* 在起始文件夹的 sub 里输入 ..：开的是上一级 */
         static bool armed = false;
         if (in_src && frame == 5) {                /* 进了 sub 以后当前目录就不是起始文件夹了，先把许可记下来 */
