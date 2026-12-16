@@ -829,6 +829,11 @@ fi
 out=$(run columnback "$SRC" 300)
 check "$(setting "$out" col_count)|$(setting "$out" col_trail)" "1|$SRC|$SRC/sub" \
       "返回上级后右侧栏收拢，左边各栏保留"
+out=$(run columnresize "$SRC" 220)
+kv=$(setting "$out" key0)
+w0=${kv%% *}; w1=${kv##*key1=}
+check "${w0:-0}|${w1:-0}|$(setting "$out" col_trail)" \
+      "320|120|$SRC|$SRC/sub" "拖动栏间分隔条：自由调宽，窄到最小宽度就停住"
 
 echo "设置：用哪个终端、存盘（自测用 touch 代替，不会真的打开终端）"
 make_src

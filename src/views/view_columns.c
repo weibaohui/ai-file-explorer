@@ -9,7 +9,8 @@
  *
  * 读取新的一栏期间，p->dir 和 cols 保持原样，成功后才统一提交；失败时
  * 原来的栏都还在。栏数超过 AFE_COLUMN_MAX 时淘汰最旧的一栏；窗口宽度
- * 放不下所有栏时，只画最后几栏（最右栏占满剩下的宽度）。
+ * 放不下所有栏时，只画最后几栏（最右栏占满剩下的宽度）。栏间的分隔条可以
+ * 左右拖动来改变左栏宽度；拖动期间固定当前可见范围，松手后再按新宽度重排。
  * 每栏只构建可见行（cui_virtual_list），栏里的滚动位置按目录路径做身份。
  * 多栏视图不框选，点空白只取消选择。
  */
@@ -28,6 +29,48 @@ static int page_rows_for(cui_rect area) {
     float h = area.h > 0 ? area.h - 8.0f : 600.0f;
     int n = (int)(h / AFE_ROW_H);
     return n > 0 ? n : 1;
+}
+
+static float column_width(const afe_column *c) {
+    return c->width > 0 ? AFE_MAX(c->width, AFE_COLUMN_MIN_W) : AFE_COLUMN_W;
+}
+
+/* 从最右栏往左装：每栏按自己的宽度算，最右栏至少留出 AFE_COLUMN_MIN_W。 */
+static int columns_first_visible(const afe_pane *p, float area_w) {
+    int first = p->col_count;
+    float used = AFE_COLUMN_MIN_W;
+    while (first > 0) {
+        float next = used + AFE_COLUMN_HANDLE_W + column_width(&p->cols[first - 1]);
+        if (next > area_w) break;
+        used = next;
+        first--;
+    }
+    return first;
+}
+
+/* 拖动 column 右边的分隔条时，column 最多能到多宽：其他可见栏和分隔条都不缩，最右栏留最小值。 */
+static float columns_resize_max(const afe_pane *p, int column, int first, float area_w) {
+    int logical = p->col_count + 1;
+    float used = (float)(logical - first - 1) * AFE_COLUMN_HANDLE_W + AFE_COLUMN_MIN_W;
+    for (int k = first; k < p->col_count; k++)
+        if (k != column) used += column_width(&p->cols[k]);
+    float max_w = area_w - used;
+    return max_w > AFE_COLUMN_MIN_W ? max_w : AFE_COLUMN_MIN_W;
+}
+
+static void columns_resize_tick(cui_ctx *ui, afe_pane *p, float area_w, int *first) {
+    if (p->column_resize < 0) return;
+    int column = p->column_resize;
+    if (column < 0 || column >= p->col_count || !cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+        p->column_resize = -1;
+        return;
+    }
+    int frozen = p->column_resize_first;
+    if (frozen < 0 || frozen > column) frozen = column;
+    *first = frozen;
+    float max_w = columns_resize_max(p, column, frozen, area_w);
+    float width = p->column_resize_w0 + (cui_mouse_pos(ui).x - p->column_resize_x0);
+    p->cols[column].width = AFE_MIN(AFE_MAX(width, AFE_COLUMN_MIN_W), max_w);
 }
 
 static void center_row(cui_ctx *ui, int row, int page) {
@@ -100,7 +143,7 @@ static void column_left(cui_ctx *ui, afe_app *a, afe_pane *p, int column, int pa
         if (row >= 0) center_row(ui, row, page);
         c->reveal = false;
     }
-    cui_box(ui, .id = "col", .width = CUI_PX(AFE_COLUMN_W), .height = CUI_FILL,
+    cui_box(ui, .id = "col", .width = CUI_PX(column_width(c)), .height = CUI_FILL,
             .pad_y = 4, .clip = true) {
         int first, last;
         cui_virtual_list(ui, "rows", d->view_count, AFE_ROW_H, CUI_FILL, &first, &last) {
@@ -137,6 +180,45 @@ static void column_right(cui_ctx *ui, afe_app *a, afe_pane *p, int page, bool *r
     cui_pop_id(ui);
 }
 
+typedef struct {
+    afe_pane *p;
+    int column;
+} column_split_paint;
+
+static void paint_column_split(cui_ctx *ui, cui_rect rect, void *user) {
+    const column_split_paint *s = user;
+    cui_vec2 m = cui_mouse_pos(ui);
+    bool hovered = m.x >= rect.x && m.x < rect.x + rect.w && m.y >= rect.y && m.y < rect.y + rect.h;
+    bool active = s->p->column_resize == s->column;
+    float thickness = active || hovered ? 2.0f : 1.0f;
+    cui_color color = active ? cui_color_of(ui, CUI_COLOR_ACCENT)
+                            : hovered ? cui_color_of(ui, CUI_COLOR_BORDER_STRONG)
+                                      : cui_color_of(ui, CUI_COLOR_BORDER);
+    cui_rect line = { rect.x + (rect.w - thickness) * 0.5f, rect.y, thickness, rect.h };
+    cui_draw_rect(ui, line, CUI_CORNERS(thickness * 0.5f), color);
+}
+
+static bool column_splitter(cui_ctx *ui, afe_pane *p, int column, int first) {
+    cui_push_id(ui, "colsplit");
+    cui_push_id_int(ui, column);
+    column_split_paint paint = { p, column };
+    cui_canvas_result r = cui_canvas(ui, "handle", CUI_PX(AFE_COLUMN_HANDLE_W), CUI_FILL,
+                                     paint_column_split, &paint, sizeof paint);
+    cui_pop_id(ui);
+    cui_pop_id(ui);
+    bool active = p->column_resize == column;
+    if (r.hovered || r.pressed || active) cui_set_cursor(ui, CUI_CURSOR_RESIZE_EW);
+    bool hit = r.hovered || r.pressed || active;
+    if (r.hovered && cui_mouse_clicked(ui, CUI_MOUSE_LEFT) && p->column_resize < 0 &&
+        column >= 0 && column < p->col_count) {
+        p->column_resize = column;
+        p->column_resize_first = first;
+        p->column_resize_x0 = cui_mouse_pos(ui).x;
+        p->column_resize_w0 = column_width(&p->cols[column]);
+    }
+    return hit;
+}
+
 void afe_ui_columns(cui_ctx *ui, afe_app *a, afe_pane *p) {
     a->test.row_count = 0;
     a->test.exec = (cui_rect){0};
@@ -145,18 +227,16 @@ void afe_ui_columns(cui_ctx *ui, afe_app *a, afe_pane *p) {
     float w = area.w > 0 ? area.w : 800.0f;
     int page = page_rows_for(area);
     int logical = p->col_count + 1;
-    int fit = (int)((w + 1.0f) / (AFE_COLUMN_W + 1.0f));
-    if (fit < 1) fit = 1;
-    int show = logical < fit ? logical : fit;
-    int first = logical - show;
-    if (first < 0) first = 0;
+    int first = columns_first_visible(p, w);
+    columns_resize_tick(ui, p, w, &first);
 
     bool retry = false;
     int action = 0;
+    bool split_hit = p->column_resize >= 0;
     afe_ui_file_area_begin(ui, a);
     cui_row(ui, .id = "columns", .width = CUI_FILL, .height = CUI_FILL, .clip = true) {
         for (int k = first; k < logical; k++) {
-            if (k > first) cui_separator(ui);
+            if (k > first && column_splitter(ui, p, k - 1, first)) split_hit = true;
             if (k < p->col_count) column_left(ui, a, p, k, page);
             else column_right(ui, a, p, page, &retry, &action);
         }
@@ -164,5 +244,5 @@ void afe_ui_columns(cui_ctx *ui, afe_app *a, afe_pane *p) {
     afe_ui_file_area_end(ui, a, p);
     if (retry) afe_reload(a);
     else if (action) afe_ui_placeholder_resolve(a, action);
-    else afe_file_area_mouse(ui, a, p);
+    else if (!split_hit) afe_file_area_mouse(ui, a, p);
 }

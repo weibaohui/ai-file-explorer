@@ -64,6 +64,7 @@ static void columns_clear(afe_pane *p) {
         memset(&p->cols[i], 0, sizeof p->cols[i]);
     }
     p->col_count = 0;
+    p->column_resize = -1;
     p->columns_pending = false;
     p->column_from = -1;
     p->column_item = -1;
@@ -257,6 +258,7 @@ static void afe_pane_init(afe_pane *p, const char *path, int index) {
     p->ctx_row = -1;
     p->column_from = -1;
     p->column_item = -1;
+    p->column_resize = -1;
     p->sel.cursor = p->sel.anchor = -1;
     p->grid_cols = 1;
     p->page_rows = 20;
@@ -411,6 +413,7 @@ static void columns_push_current(afe_pane *p, int lead_item) {
     p->cols[p->col_count].dir = p->dir;
     p->cols[p->col_count].lead_item = lead_item;
     p->cols[p->col_count].reveal = true;
+    p->cols[p->col_count].width = AFE_COLUMN_W;
     p->col_count++;
     memset(&p->dir, 0, sizeof p->dir);
 }
