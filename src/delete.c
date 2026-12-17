@@ -116,7 +116,8 @@ static void remove_selection(afe_app *a, bool trash) {
     r->count = p->sel.count;
     r->paths = xmalloc((size_t)r->count * sizeof *r->paths);
     int n = 0;
-    for (int i = 0; i < p->dir.count; i++) {
+    for (int view_row = 0; view_row < p->dir.view_count; view_row++) {
+        int i = p->dir.view[view_row];
         if (!p->sel.flags[i]) continue;
         char full[AFE_PATH_MAX];
         afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));

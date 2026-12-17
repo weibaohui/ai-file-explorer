@@ -44,6 +44,15 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 5) afe_toggle_hidden(a);
     } else if (!strcmp(what, "query")) {
         if (frame == 5) afe_set_query(a, "e");
+    } else if (!strcmp(what, "queryprune") || !strcmp(what, "queryprunerestore")) {
+        if (in_src && frame == 5) {
+            afe_select_by_name(a, "a.txt");
+            for (int i = 0; i < afe_active(a)->dir.count; i++)
+                if (!strcmp(afe_entry_name(&afe_active(a)->dir, i), "b.txt")) afe_select_toggle(a, i);
+            afe_set_query(a, "a.txt");
+            if (!strcmp(what, "queryprune")) afe_set_query(a, "");
+            a->test.dump_after = 60;
+        }
     } else if (!strcmp(what, "dialog")) {
         if (frame == 5) afe_new_folder(a);
     } else if (!strcmp(what, "tabs")) {

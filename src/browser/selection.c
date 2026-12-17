@@ -46,6 +46,22 @@ void afe_selection_reset(afe_pane *p) {
     s->bytes = 0;
 }
 
+void afe_selection_prune_to_view(afe_pane *p) {
+    for (int i = 0; i < p->dir.count; i++)
+        if (p->sel.flags[i] && afe_view_row_of_item(&p->dir, i) < 0)
+            sel_set(p, i, false);
+
+    if (p->dir.view_count <= 0) {
+        if (p->sel.cursor >= 0) p->sel.cursor = -1;
+        if (p->sel.anchor >= 0) p->sel.anchor = -1;
+        return;
+    }
+    if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
+        p->sel.cursor = p->dir.view[0];
+    if (p->sel.anchor >= 0 && afe_view_row_of_item(&p->dir, p->sel.anchor) < 0)
+        p->sel.anchor = p->dir.view[0];
+}
+
 void afe_clear_selection(afe_app *a) { afe_selection_reset(afe_active(a)); }
 
 void afe_select_only(afe_app *a, int item) {

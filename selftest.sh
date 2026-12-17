@@ -388,6 +388,12 @@ awk -v m="$6" 'BEGIN { exit !(m < 25) }' && ok "最慢的一帧不到 25 ms：�
 
 echo "框选：在文件区域的空白处按下左键、拖出一个矩形，碰到的项目被选中"
 make_src
+out=$(run queryprune "$SRC" 60)
+out=$(run queryprunerestore "$SRC" 60)
+check "$(selected "$out")|$(setting "$out" sel)" "* a.txt |1" "搜索隐藏已选项后只留看得见的选中"
+out=$(run queryprune "$SRC" 60)
+check "$(selected "$out")|$(setting "$out" sel)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg |1" "清空搜索不恢复原来的多选"
+
 out=$(run marquee "$SRC" 240)                                # 从下面的空白拖到第四行上
 check "$(selected "$out")" "sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "列表视图：矩形碰到的行从第四行往下都选中了"
 check "$(setting "$out" mq)$(setting "$out" sel)" "06" "松手以后矩形没了，选着的留着"
