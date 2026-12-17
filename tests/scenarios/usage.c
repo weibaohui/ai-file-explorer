@@ -31,6 +31,10 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
     bool volume = !strcmp(what, "usagevolroot");
+    bool refresh_tree = !strcmp(what, "usagerefresh");
+    bool refresh_file = !strcmp(what, "usagerefreshfile");
+    bool refresh_removed = !strcmp(what, "usagerefreshremoved");
+    bool refresh = refresh_tree || refresh_file || refresh_removed;
     static int phase;
     static bool trash_started;
     if (frame == 5) {
@@ -57,7 +61,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             a->usage.dbg_protected_blocked = 0;
             afe_usage_reanalyze(a);
         }
-        if (panel || analyzer || volume) afe_usage_open(a);
+        if (panel || analyzer || volume || refresh) afe_usage_open(a);
         if (volume) afe_usage_set_volume_root(a, paths->in);
         if (manual) {
             a->usage.dbg_scans = 0;
@@ -70,6 +74,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     if (!a->test.dumped) {
         bool ready = !a->usage.job;
         if (!volume) ready = ready && a->usage.dbg_scans > 0;
+        if (refresh && phase == 2) ready = ready && a->usage.view_state == 2;
         if (panel) ready = ready && a->usage.view_state == 2 && a->usage.row_count > 0;
         if (analyzer || volume)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
@@ -193,6 +198,74 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             if (u->tree_index_missing && u->tree_count == 1)
                 u->dbg_workspace_checks |= AFE_USAGE_CHECK_INDEX_MISSING;
             phase = 1;
+            a->test.dump_after = frame + 2;
+        }
+        if (refresh && ready && phase == 0 && frame > 40) {
+            afe_usage *u = &a->usage;
+            char target[AFE_PATH_MAX];
+            snprintf(target, sizeof target, "%s%s",
+                     paths->in, refresh_tree ? "/dirA" : refresh_file ? "/dirA/a.bin" : "/dirA");
+            int node = analyzer_node_path(a, target);
+            if (frame > 40 && node < 0) u->dbg_refresh_open_calls = -2;
+            if (frame > 40 && node >= 0) u->dbg_refresh_open_calls = 0;
+            if (node >= 0) {
+                if (refresh_tree) {
+                    char file[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA/a.bin", paths->in);
+                    FILE *fp = fopen(file, "wb");
+                    if (fp) {
+                        fputs("12345", fp);
+                        fclose(fp);
+                    }
+                } else if (refresh_file) {
+                    char file[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA/a.bin", paths->in);
+                    FILE *fp = fopen(file, "wb");
+                    if (fp) {
+                        fputs("12345", fp);
+                        fclose(fp);
+                    }
+                } else {
+                    char file[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA", paths->in);
+                    (void)rmdir(file);
+                }
+                afe_usage_refresh_node(a, node);
+                phase = 1;
+            } else {
+                phase = 2;
+            }
+        } else if (refresh && phase == 1 && !a->usage.job && !a->usage.refreshing) {
+            afe_usage *u = &a->usage;
+            int node = analyzer_node_path(a, paths->in);
+            if (node == 0) {
+                uint64_t other = refresh_tree || refresh_removed ? 20000u : 0u;
+                uint64_t target = refresh_tree ? 50005u : refresh_file ? 10000u : 0u;
+                bool totals = u->tree[0].bytes == 50000u || u->tree[0].bytes == other + target;
+                if (refresh_tree) {
+                    char path[AFE_PATH_MAX];
+                    snprintf(path, sizeof path, "%s/dirA", paths->in);
+                    int sub = analyzer_node_path(a, path);
+                    totals = totals && sub >= 0 && u->tree[sub].bytes == target;
+                } else if (refresh_file) {
+                    char path[AFE_PATH_MAX];
+                    snprintf(path, sizeof path, "%s/dirA/a.bin", paths->in);
+                    int sub = analyzer_node_path(a, path);
+                    totals = totals && sub >= 0 && u->tree[sub].bytes == target &&
+                             u->tree[sub].files == 1;
+                } else {
+                    char path[AFE_PATH_MAX];
+                    snprintf(path, sizeof path, "%s/dirA", paths->in);
+                    totals = totals && analyzer_node_path(a, path) < 0 &&
+                             !a->usage.refreshing;
+                }
+                if (u->tree[0].bytes == 50000u) {
+                    if (refresh_tree) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_TREE;
+                    else if (refresh_file) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_FILE;
+                    else u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_REMOVED;
+                }
+            }
+            phase = 2;
             a->test.dump_after = frame + 2;
         }
     }

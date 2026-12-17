@@ -252,6 +252,13 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET usage_state=%d\n", a->usage.job_kind);
     printf("SET usage_scans=%d\n", a->usage.dbg_scans);
     printf("SET usage_manual_cancel=%d\n", a->usage.dbg_manual_cancel);
+    printf("SET usage_refresh_open=%d\n", a->usage.dbg_refresh_open_calls);
+    printf("SET usage_refresh_ready=%d|%d|%d|%d\n", a->dialogs.usage,
+           a->usage.view_state, a->usage.tree_count, a->usage.dbg_scans);
+    printf("SET usage_refresh_phase=%llu\n", (unsigned long long)frame);
+    printf("SET usage_refresh_checks=%d\n", a->usage.dbg_workspace_checks);
+    printf("SET usage_refresh_state=%d|%d|%d\n", a->usage.job_kind, a->usage.refreshing ? 1 : 0,
+           a->usage.refresh_node);
     printf("SET usage_scan=%d|%d|%d|%d\n", a->usage.dbg_open_calls, a->usage.dbg_skip_calls,
            a->usage.dbg_records, a->usage.dbg_finished);
     printf("SET usage_meta=%d|%lld|%llu|%llu|%d|%d\n", a->usage.meta.present ? 1 : 0,

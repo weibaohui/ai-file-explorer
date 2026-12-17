@@ -230,6 +230,8 @@ static void usage_node_menu(cui_ctx *ui, afe_app *a, int node) {
                       .icon = picked ? CUI_ICON_CHECK : CUI_ICON_PLUS,
                       .disabled = node == 0 || n->removed || n->protected_path))
         afe_usage_pick_toggle(a, node);
+    if (cui_menu_item(ui, "刷新", .icon = CUI_ICON_REFRESH_CW))
+        afe_usage_refresh_node(a, node);
     cui_menu_separator(ui);
     if (cui_menu_item(ui, "在访达中显示", .icon = CUI_ICON_FOLDER_OPEN))
         afe_usage_reveal_node(a, node);
@@ -787,6 +789,8 @@ static void usage_details_column(cui_ctx *ui, afe_app *a) {
             if (n->is_dir && node > 0 &&
                 cui_button(ui, "进入", .icon = CUI_ICON_CHEVRON_RIGHT, .full_width = true))
                 afe_usage_drill_node(a, node);
+            if (cui_button(ui, "刷新", .icon = CUI_ICON_REFRESH_CW, .full_width = true))
+                afe_usage_refresh_node(a, node);
             bool picked = afe_usage_node_picked(a, node);
             if (cui_button(ui, picked ? "移出待删列表" : "移入待删列表",
                            .icon = picked ? CUI_ICON_CHECK : CUI_ICON_PLUS, .full_width = true,
@@ -1103,7 +1107,8 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
             afe_fmt_size(bytes, sz, sizeof sz);
             afe_fmt_count((uint64_t)items, cnt, sizeof cnt);
             cui_spinner(ui, 14);
-            snprintf(line, sizeof line, "分析中 %s 项 · %s", cnt, sz);
+            snprintf(line, sizeof line, "%s %s 项 · %s",
+                     u->refreshing ? "刷新中" : "分析中", cnt, sz);
             cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .tabular = true,
                      .nowrap = true);
             cui_progress(ui, 0.0f, .indeterminate = true, .width = CUI_PX(72), .height = 4);

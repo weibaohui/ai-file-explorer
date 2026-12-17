@@ -53,7 +53,8 @@ pass=0; fail=0
 # 它的核对一起跳过（不计进通过/失败），被跳过的 run/airun 输出一条占位的 VIEW 行，
 # 下游按 0 解析不会崩。片段是子串匹配，前面加 = 表示精确匹配（=move 不会命中
 # qldeletemoved）。不设就是全量。例：AFE_ONLY=skill,renamemenu ./selftest.sh
-# 重准备（装 DMG、造四万文件、量唤醒频率）也按场景名用 any_on/only_on 圈起来，没选中就不跑
+# 重准备（装 DMG、造四万文件、量唤醒频率）也按场景名用 any_on/only_on 圈起来，没选中就不跑。
+# 这里 any_on 的意思是准备工作跟着几个下游场景走：AFE_ONLY 只选下游时，它前面的基线 run 仍照常跑。
 ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：

@@ -41,6 +41,9 @@ enum {
     AFE_USAGE_CHECK_STALE = 1 << 9,
     AFE_USAGE_CHECK_VOLUME_ROOT = 1 << 10,
     AFE_USAGE_CHECK_INDEX_MISSING = 1 << 11,
+    AFE_USAGE_CHECK_REFRESH_TREE = 1 << 12,
+    AFE_USAGE_CHECK_REFRESH_FILE = 1 << 13,
+    AFE_USAGE_CHECK_REFRESH_REMOVED = 1 << 14,
 };
 
 typedef struct {
@@ -131,6 +134,7 @@ typedef struct {
     int dbg_records;              /* 索引里有多少条目录记录 */
     int dbg_finished;             /* 最近一次扫描是不是走完了 */
     int dbg_manual_cancel;        /* 自测：手动扫描刚启动时有没有被 tick 取消 */
+    int dbg_refresh_open_calls;   /* 自测：局部刷新实际 opendir 的次数 */
 
     /* 空间分析工作区：当前目录的树、选择、过滤、视图和待删列表 */
     afe_usage_node *tree;
@@ -147,6 +151,8 @@ typedef struct {
     int hover_node;               /* 树图上鼠标底下的节点，-1 没有 */
     int reveal_node;              /* 下一帧把树表滚到这一行（从树图点过来时用） */
     int ctx_node;                 /* 右键菜单正在说的节点，-1 没有 */
+    bool refreshing;              /* 当前后台任务是选中节点局部刷新 */
+    int refresh_node;             /* 刷新发起时的树节点下标 */
     bool expanded[AFE_USAGE_TREE_MAX];
     int view_mode;                /* AFE_USAGE_VIEW_TREEMAP / AFE_USAGE_VIEW_COLUMNS */
     int filter;                   /* afe_usage_cat */
@@ -196,6 +202,7 @@ void afe_usage_open(afe_app *a);                          /* 文件 → 空间�
 void afe_usage_close(afe_app *a);
 void afe_usage_reanalyze(afe_app *a);                     /* 面板上的「重新分析」：不等窗口和电源 */
 void afe_usage_stop(afe_app *a);
+void afe_usage_refresh_node(afe_app *a, int node);
 void afe_usage_drill(afe_app *a, int row);
 void afe_usage_up(afe_app *a);
 void afe_usage_open_selected(afe_app *a);
