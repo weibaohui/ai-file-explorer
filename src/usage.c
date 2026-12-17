@@ -2141,6 +2141,7 @@ void afe_usage_init(afe_app *a) {
     a->usage.dbg_protected_blocked = 0;
     a->usage.dbg_treemap_tiles = 0;
     a->usage.dbg_trash_ok = a->usage.dbg_trash_failed = 0;
+    a->usage.dbg_start_disabled = -1;
     a->usage.dbg_workspace_checks = 0;
     a->usage.tree_truncated = false;
     a->usage.tree_index_missing = false;
@@ -2381,6 +2382,7 @@ void afe_usage_open(afe_app *a) {
         a->usage.last_click_time = 0;
         a->usage.tree_truncated = false;
         a->usage.tree_index_missing = false;
+        a->usage.dbg_start_disabled = -1;
         if (a->usage.split_ratio <= 0.0f) a->usage.split_ratio = 0.38f;
         /* 没有重点对象时直接看整盘的下一层：一打开就是「谁最占空间」 */
         a->usage.level = a->usage.monitor_count > 0 ? 0 : 1;

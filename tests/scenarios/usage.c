@@ -109,7 +109,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
         if (firstrun) {
             if (phase == 0) {
-                if (!a->usage.job && a->usage.view_state == 2 && a->usage.tree_index_missing) {
+                if (!a->usage.job && a->usage.view_state == 2 && a->usage.tree_index_missing &&
+                    a->usage.dbg_start_disabled >= 0) {
                     afe_usage *u = &a->usage;
                     if (a->dialogs.usage && !afe_usage_enabled(a) &&
                         !u->view_meta.present && !u->view_meta.stale &&
@@ -117,6 +118,9 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                         u->tree_index_missing && u->tree_count == 1 && !u->tree_truncated &&
                         u->level == 1)
                         u->dbg_workspace_checks |= AFE_USAGE_CHECK_FIRST_RUN_EMPTY;
+                    if (a->dialogs.usage && !afe_usage_enabled(a) && !u->view_meta.present &&
+                        u->dbg_start_disabled == 0)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_FIRST_RUN_BUTTON;
                     afe_usage_reanalyze(a);
                     afe_usage_tick(ui, a);
                     u->dbg_manual_cancel =

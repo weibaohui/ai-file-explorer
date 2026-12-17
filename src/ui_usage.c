@@ -1195,10 +1195,13 @@ static void usage_footer(cui_ctx *ui, afe_app *a) {
         }
         cui_spacer(ui);
         if (u->job && u->job_kind == 1) {
+            u->dbg_start_disabled = -1;
             if (cui_button(ui, "停止", .variant = CUI_BUTTON_SECONDARY)) afe_usage_stop(a);
-        } else if (cui_button(ui, u->view_meta.present ? "重新分析" : "现在开始",
-                              .disabled = busy)) {
-            afe_usage_reanalyze(a);
+        } else {
+            cui_button_opts start_opts = { .disabled = busy };
+            u->dbg_start_disabled = start_opts.disabled ? 1 : 0;
+            if (cui_button_ex(ui, u->view_meta.present ? "重新分析" : "现在开始", &start_opts))
+                afe_usage_reanalyze(a);
         }
         if (cui_button(ui, "关闭", .variant = CUI_BUTTON_PRIMARY)) a->dialogs.usage = false;
     }

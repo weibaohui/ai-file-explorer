@@ -932,8 +932,8 @@ if only_on usagefirstrun; then
     head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/b.bin"
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"   # 默认设置：不写 usage.enabled
     out=$(run usagefirstrun "$USAGE_ROOT" 220)
-    check "$(usagef "$out" checks 1)" "98304" \
-          "默认关闭打开面板：无索引空态不报过期/不完整；面板开始会自动启用并扫完一次"
+    check "$(usagef "$out" checks 1)" "229376" \
+          "默认关闭打开面板：无索引空态不报过期/不完整，底部「现在开始」按钮可用；面板开始会自动启用并扫完一次"
     check "$(usagef "$out" panel 1)|$(usagef "$out" enabled)|$(setting "$out" usage_scans)" "1|1|1" \
           "面板打开后从「现在开始」走通：启用闲时统计并完成手动扫描"
     check "$(usagef "$out" manual_cancel 1)" "0" "面板开始的手动扫描不会被窗口外状态取消"

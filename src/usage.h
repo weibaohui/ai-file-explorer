@@ -46,6 +46,7 @@ enum {
     AFE_USAGE_CHECK_REFRESH_REMOVED = 1 << 14,
     AFE_USAGE_CHECK_FIRST_RUN_EMPTY = 1 << 15,
     AFE_USAGE_CHECK_FIRST_RUN_START = 1 << 16,
+    AFE_USAGE_CHECK_FIRST_RUN_BUTTON = 1 << 17,
 };
 
 typedef struct {
@@ -181,6 +182,7 @@ typedef struct {
     int dbg_protected_blocked;
     int dbg_treemap_tiles;
     int dbg_trash_ok, dbg_trash_failed;
+    int dbg_start_disabled;       /* 自测：底部「现在开始 / 重新分析」按钮最近一帧的禁用状态（-1 没画出来） */
     int dbg_workspace_checks;
     uint64_t space_total, space_free;
 } afe_usage;
