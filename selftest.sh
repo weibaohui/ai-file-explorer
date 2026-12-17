@@ -59,7 +59,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -134,6 +134,7 @@ run() {
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
+    AFE_EXTENSIONS_DIR=$SANDBOX/extensions \
     AFE_SKILLS_DIR=$SANDBOX/skills \
     AFE_ICONS_DIR=$SANDBOX/icons \
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
@@ -957,7 +958,15 @@ make_src
 
 echo "外观：设置里选浅色、深色或跟着系统，再挑一种主题色；改了马上生效，下次启动还在"
 make_src                                                   # 从默认的开始：跟着系统、蓝色
-sys=$(setting "$(run none "$SRC")" theme)                  # 没设置过：跟着系统走，界面是系统此刻的明暗
+run_sys_baseline() {
+    local saved_only=$ONLY
+    ONLY=
+    out=$(run none "$SRC")                                 # 被跳过的 run 输出占位行：不能拿它覆盖基准
+    sys=$(setting "$out" theme)
+    ONLY=$saved_only
+    rm -f "$SKIPF"
+}
+run_sys_baseline
 case "$sys" in
     "system 0"|"system 1") ok "没设置过：跟着系统走（这台机器此刻是$([ "$sys" = "system 1" ] && echo 深 || echo 浅)色）";;
     *) bad "没设置过：应该跟着系统走（期望「system 0」或「system 1」，实际「${sys}」）";;
@@ -1087,45 +1096,165 @@ out=$(run iconpacknone "$SRC" 180)
 check "$(setting "$out" iconpack)" "pixel|missing|0|1|0" "删除套餐目录后自动回退默认"
 out=$(run iconpackclick "$SRC" 260)
 check "$(setting "$out" settings_open)|$(rectvalid "$(setting "$out" iconpackrect)")" "1|1" "设置 → 外观显示文件图标选择器"
-
 echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
 palette_mode_fixture() {
     sed "s/^theme = .*/theme = $1/" "$SANDBOX/settings.conf" > "$SANDBOX/palette-mode.conf"
     mv "$SANDBOX/palette-mode.conf" "$SANDBOX/settings.conf"
 }
 printf 'theme = light\naccent = green\nanim = 1\nstatusbar = 0\n' > "$SANDBOX/settings.conf"
-out=$(run palettechoose "$SRC" 220)
-check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
-check "$(sed -n 's/^theme_preset = //p' "$SANDBOX/settings.conf")" "sea-mist" "预设名字存进设置文件"
-if ! only_on palettechoose; then
-    printf 'theme_preset = sea-mist\n' >> "$SANDBOX/settings.conf"
+if any_on palettechoose paletteedit palettestart palettedark palettelight palettereset palettedefault; then
+    rm -rf "$SANDBOX/extensions"
+    out=$(run palettechoose "$SRC" 220)
+    check "$(setting "$out" palette)" "海雾|eaf4f2" "在设置里选择海雾，浅色配色生效"
+    check "$(sed -n 's/^theme_preset = //p' "$SANDBOX/settings.conf")" "sea-mist" "预设名字存进设置文件"
+    if ! only_on palettechoose; then
+        printf 'theme_preset = sea-mist\n' >> "$SANDBOX/settings.conf"
+    fi
+    if only_on paletteedit; then
+        (full_conf 59) >> "$SANDBOX/settings.conf"
+    fi
+    out=$(run paletteedit "$SRC" 220)
+    check "$(setting "$out" palette)" "海雾|111111" "从颜色选择器保存窗口背景"
+    check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/theme-colors.conf")" "111111" "设置已满时仍能把覆盖存进独立配色文件"
+    check "$(grep -c '^palette\.' "$SANDBOX/settings.conf")" "0" "自定义配色不占设置条目"
+    if ! only_on paletteedit; then
+        printf 'palette.sea-mist.light = 111111\n' > "$SANDBOX/theme-colors.conf"
+    fi
+    out=$(run palettestart "$SRC" 90)
+    check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义背景"
+    out=$(run palettedark "$SRC" 120)
+    check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预设的深色配色"
+    if ! only_on palettedark && only_on palettelight; then
+        palette_mode_fixture dark
+    fi
+    out=$(run palettelight "$SRC" 120)
+    check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
+    if only_on palettedark && ! only_on palettelight; then
+        palette_mode_fixture light
+    fi
+    out=$(run palettereset "$SRC" 220)
+    check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/theme-colors.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
+    out=$(run palettedefault "$SRC" 120)
+    check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
 fi
-if only_on paletteedit; then
-    (full_conf 59) >> "$SANDBOX/settings.conf"
+
+echo "主题扩展：原生 JSON、终端配色、回退、下载按钮"
+set_theme_fixture() {
+    printf 'theme = light\naccent = green\nanim = 0\nstatusbar = 0\ntheme_preset = %s\n' "$1" > "$SANDBOX/settings.conf"
+}
+if any_on extthemeopen exttheme extthemedown extthemesurface extthemegone extscript extescape extconflict extterm extghost extbuttons; then
+    rm -f "$SANDBOX/theme-colors.conf"
+    set_theme_fixture native
 fi
-out=$(run paletteedit "$SRC" 220)
-check "$(setting "$out" palette)" "海雾|111111" "从颜色选择器保存窗口背景"
-check "$(sed -n 's/^palette\.sea-mist\.light = //p' "$SANDBOX/theme-colors.conf")" "111111" "设置已满时仍能把覆盖存进独立配色文件"
-check "$(grep -c '^palette\.' "$SANDBOX/settings.conf")" "0" "自定义配色不占设置条目"
-if ! only_on paletteedit; then
-    printf 'palette.sea-mist.light = 111111\n' > "$SANDBOX/theme-colors.conf"
+rm -rf "$SANDBOX/extensions"; mkdir -p "$SANDBOX/extensions/theme"
+cat > "$SANDBOX/extensions/theme/native.json" <<'EOF'
+{"id":"native","name":"原生","version":"1.0.0","author":"测试",
+ "light":{"background":"#fff7f0","foreground":"#241a12","accent":"#b45309"},
+ "dark":{"background":"#201a14","foreground":"#f5ede4","accent":"#fbbf24"}}
+EOF
+cat > "$SANDBOX/extensions/theme/term.itermcolors" <<'EOF'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>Background Color</key><dict><key>Red Component</key><real>0.04</real><key>Green Component</key><real>0.06</real><key>Blue Component</key><real>0.07</real></dict>
+<key>Foreground Color</key><dict><key>Red Component</key><real>0.93</real><key>Green Component</key><real>0.94</real><key>Blue Component</key><real>0.95</real></dict>
+<key>Cursor Color</key><dict><key>Red Component</key><real>1</real><key>Green Component</key><real>0.8</real><key>Blue Component</key><real>0.3</real></dict>
+<key>Selection Color</key><dict><key>Red Component</key><real>0.2</real><key>Green Component</key><real>0.3</real><key>Blue Component</key><real>0.4</real></dict>
+<key>Selected Text Color</key><dict><key>Red Component</key><real>1</real><key>Green Component</key><real>1</real><key>Blue Component</key><real>1</real></dict>
+<key>Ansi 4 Color</key><dict><key>Red Component</key><real>0.3</real><key>Green Component</key><real>0.6</real><key>Blue Component</key><real>1</real></dict>
+<key>Ansi 2 Color</key><dict><key>Red Component</key><real>0.2</real><key>Green Component</key><real>0.8</real><key>Blue Component</key><real>0.4</real></dict>
+<key>Ansi 3 Color</key><dict><key>Red Component</key><real>0.95</real><key>Green Component</key><real>0.8</real><key>Blue Component</key><real>0.3</real></dict>
+<key>Ansi 1 Color</key><dict><key>Red Component</key><real>0.9</real><key>Green Component</key><real>0.3</real><key>Blue Component</key><real>0.3</real></dict>
+<key>Ansi 6 Color</key><dict><key>Red Component</key><real>0.3</real><key>Green Component</key><real>0.9</real><key>Blue Component</key><real>0.9</real></dict>
+<key>Ansi 5 Color</key><dict><key>Red Component</key><real>0.8</real><key>Green Component</key><real>0.4</real><key>Blue Component</key><real>1</real></dict>
+<key>Ansi 0 Color</key><dict><key>Red Component</key><real>0.1</real><key>Green Component</key><real>0.1</real><key>Blue Component</key><real>0.1</real></dict>
+</dict></plist>
+EOF
+cat > "$SANDBOX/extensions/theme/ghost.ghostty" <<'EOF'
+background = #333333
+foreground = #d8dee9
+cursor-color = #d8dee9
+selection-background = #434c5e
+selection-foreground = #d8dee9
+palette = 4=#81a1c1
+palette = 2=#a3be8c
+palette = 3=#ebcb8b
+palette = 1=#bf616a
+palette = 6=#88c0d0
+palette = 5=#b48ead
+palette = 0=#111111
+EOF
+cat > "$SANDBOX/extensions/theme/bad.json" <<'EOF'
+{"id":"bad","light":{"background":"#not-a-color","foreground":"#241a12","accent":"#b45309"}, "dark":{"background":"#201a14","foreground":"#f5ede4","accent":"#fbbf24"}}
+EOF
+cat > "$SANDBOX/outside-theme.json" <<'EOF'
+{"id":"evil","name":"越界","light":{"background":"#112233"},"dark":{"background":"#112233"}}
+EOF
+ln -s "$SANDBOX/outside-theme.json" "$SANDBOX/extensions/theme/evil.json"
+if any_on extthemeopen exttheme extthemedown extthemesurface extthemegone; then
+    out=$(run extthemeopen "$SRC" 220)
+    check "$(setting "$out" settings_open)|$(rectvalid "$(setting "$out" themeopen)")|$(setting "$out" palette)" "1|1|原生|fff7f0" "主题扩展控件画在设置框里"
 fi
-out=$(run palettestart "$SRC" 90)
-check "$(setting "$out" palette)" "海雾|111111" "重新启动仍用自定义背景"
-out=$(run palettedark "$SRC" 120)
-check "$(setting "$out" palette)" "海雾|141e1d" "切到深色，用同名预设的深色配色"
-if ! only_on palettedark && only_on palettelight; then
-    palette_mode_fixture dark
+printf 'PROMPT=%%F{blue}not-a-color-scheme%%f\nbackground = #ff00ff\nforeground = #000000\n' > "$SANDBOX/extensions/theme/prompt.zsh-theme"
+printf '{"id":"sea-mist","name":"覆盖内置","light":{"background":"#ff00ff"},"dark":{"background":"#ff00ff"}}\n' > "$SANDBOX/extensions/theme/sea-mist.json"
+out=$(run exttheme "$SRC" 220)
+check "$(setting "$out" palette)|$(setting "$out" surface)" "原生|fff7f0|ffffff" "原生扩展主题进入预设，缺省 token 用内置默认"
+if only_on extscript; then
+    set_theme_fixture prompt
 fi
-out=$(run palettelight "$SRC" 120)
-check "$(setting "$out" palette)" "海雾|111111" "切回浅色，恢复浅色自定义背景"
-if only_on palettedark && ! only_on palettelight; then
-    palette_mode_fixture light
+out=$(run extscript "$SRC" 120)
+check "$(setting "$out" palette)" "默认|ffffff" "提示符脚本不会被读取成主题"
+if only_on extescape; then
+    set_theme_fixture evil
 fi
-out=$(run palettereset "$SRC" 220)
-check "$(setting "$out" palette)|$(grep -c '^palette\.sea-mist\.light = ' "$SANDBOX/theme-colors.conf")" "海雾|eaf4f2|0" "恢复此项后回到预设颜色，并移除空覆盖"
-out=$(run palettedefault "$SRC" 120)
-check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
+out=$(run extescape "$SRC" 120)
+check "$(setting "$out" palette)" "默认|ffffff" "符号链接指向目录外文件时跳过"
+if only_on extconflict; then
+    set_theme_fixture sea-mist
+fi
+out=$(run extconflict "$SRC" 120)
+check "$(setting "$out" palette)" "海雾|eaf4f2" "扩展主题不能覆盖内置主题"
+if only_on extthemedown; then
+    printf 'theme = light\naccent = green\nanim = 0\nstatusbar = 0\ntheme_preset = bad\n' > "$SANDBOX/settings.conf"
+fi
+out=$(run extthemedown "$SRC" 120)
+check "$(setting "$out" palette)" "默认|ffffff" "失效扩展主题回退内置默认"
+if any_on extthemesurface extthemegone; then
+    cat > "$SANDBOX/extensions/theme/native.json" <<'EOF'
+{"id":"native","name":"原生","version":"1.0.0","author":"测试","light":{"surface":"#654321","background":"#123456","foreground":"#241a12","accent":"#b45309"},"dark":{"background":"#201a14","foreground":"#f5ede4","accent":"#fbbf24"}}
+EOF
+    set_theme_fixture native
+    out=$(run extthemesurface "$SRC" 220)
+    check "$(setting "$out" palette)|$(setting "$out" surface)" "原生|123456|654321" "原生 JSON 覆盖 token 并生效"
+    rm "$SANDBOX/extensions/theme/native.json"
+    out=$(run extthemegone "$SRC" 120)
+    check "$(setting "$out" palette)" "默认|ffffff" "当前扩展主题删除后回退默认"
+fi
+if only_on extterm; then
+    set_theme_fixture term
+    printf 'theme = dark\n' >> "$SANDBOX/settings.conf"
+fi
+rm -f "$SANDBOX/theme-colors.conf"
+out=$(run extterm "$SRC" 220)
+check "$(setting "$out" palette)" "term|0a0f12" "iTerm2 配色映射为深色界面背景"
+if only_on extterm; then
+    set_theme_fixture term
+fi
+if only_on extghost; then
+    set_theme_fixture ghost
+    printf 'theme = dark\n' >> "$SANDBOX/settings.conf"
+fi
+rm -f "$SANDBOX/theme-colors.conf"
+out=$(run extghost "$SRC" 220)
+check "$(setting "$out" palette)" "ghost|333333" "Ghostty 配色映射为界面背景"
+if only_on extghost; then
+    set_theme_fixture ghost
+fi
+out=$(run extbuttons "$SRC" 220)
+check "$(setting "$out" launches)|$(setting "$out" args0)" \
+      "1|/usr/bin/open|https://github.com/weibaohui/ai-file-explorer/releases" "外观页的下载主题按钮打开 Releases"
+rm -rf "$SANDBOX/extensions"
+make_src
 if only_on paletteunreadable; then
     printf 'theme = light\ntheme_preset = sea-mist\n' > "$SANDBOX/settings.conf"
     printf 'palette.sea-mist.light = 245678\n' > "$SANDBOX/theme-colors.conf"
@@ -2144,6 +2273,7 @@ else
           echo "ai.model = $1"
           echo "ai.key = ${AIKEY}"
         } > "$SANDBOX/settings.conf"
+        printf 'ai.pack_overrides =\nai.skill_overrides =\n' >> "$SANDBOX/settings.conf"
         mkdir -p "$SANDBOX/skills/rename-skill"
         printf '{"name":"智能重命名","kind":"rename"}\n' > "$SANDBOX/skills/rename-skill/manifest.json"
         printf '自测标志：重命名契约来自 SKILL.md。\n请给每个文件建议更规范的名字。\n' > "$SANDBOX/skills/rename-skill/SKILL.md"
@@ -2187,6 +2317,7 @@ else
         AFE_SELFTEST=$1 AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_AI_EARLY=1 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
         AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=${AFE_AI_TASKS_DIR:-$SANDBOX/ai-tasks} \
+        AFE_EXTENSIONS_DIR=${AFE_EXTENSIONS_DIR:-$SANDBOX/extensions} \
         AFE_SKILLS_DIR=${AFE_SKILLS_DIR:-$SANDBOX/skills} \
         CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/ai-work.png" "$AISRC" 2>/dev/null | sed -n '/^VIEW/,$p'
     }
@@ -2740,6 +2871,37 @@ EOF
     check "$(setting "$out" ai.skills)|$(setting "$out" ai.submenu)|$(setting "$out" ai.menuskills)" \
           "1|1|0" "技能包禁用后仍被扫描到，级联菜单已打开但不显示技能"
     rm -rf "$SANDBOX/skills"
+    printf 'ai.enabled = 1\nai.pack_overrides =\nai.skill_overrides =\n' > "$SANDBOX/settings.conf"
+    ai_settings mock-ok; mockclear
+
+    echo "技能扩展目录：扩展优先、旧目录兼容、冲突和危险项跳过、下载按钮"
+    make_ai; ai_settings mock-ok; mockclear
+    rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
+    mkdir -p "$SANDBOX/extensions/skills/ext-pack/skills/ext-skill" "$SANDBOX/extensions/skills/ext-alone" \
+             "$SANDBOX/skills/old-pack/skills/old-skill" "$SANDBOX/skills/old-alone"
+    printf '{"id":"ext-pack","name":"扩展技能包"}\n' > "$SANDBOX/extensions/skills/ext-pack/meta.json"
+    printf '{"name":"扩展包技能"}\n' > "$SANDBOX/extensions/skills/ext-pack/skills/ext-skill/manifest.json"
+    printf '扩展包技能说明。\n' > "$SANDBOX/extensions/skills/ext-pack/skills/ext-skill/SKILL.md"
+    printf '{"name":"扩展独立技能"}\n' > "$SANDBOX/extensions/skills/ext-alone/manifest.json"
+    printf '扩展独立技能说明。\n' > "$SANDBOX/extensions/skills/ext-alone/SKILL.md"
+    printf '{"id":"ext-pack","name":"旧目录同名包"}\n' > "$SANDBOX/skills/old-pack/meta.json"
+    printf '{"name":"旧包技能"}\n' > "$SANDBOX/skills/old-pack/skills/old-skill/manifest.json"
+    printf '旧包技能说明。\n' > "$SANDBOX/skills/old-pack/skills/old-skill/SKILL.md"
+    mkdir -p "$SANDBOX/skills/ext-alone"
+    printf '{"name":"扩展同名独立"}\n' > "$SANDBOX/skills/ext-alone/manifest.json"
+    printf '旧目录重复技能。\n' > "$SANDBOX/skills/ext-alone/SKILL.md"
+    printf '{"name":"旧独立技能"}\n' > "$SANDBOX/skills/old-alone/manifest.json"
+    printf '旧独立技能说明。\n' > "$SANDBOX/skills/old-alone/SKILL.md"
+    ln -s "$SRC/a.txt" "$SANDBOX/extensions/skills/ext-link"
+    mkdir -p "$SANDBOX/extensions/skills/link-pack/skills/link-skill"
+    ln -s "$SRC/a.txt" "$SANDBOX/extensions/skills/link-pack/skills/link-skill/SKILL.md"
+    out=$(airun aiextskills)
+    check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)" "2|3" \
+          "扩展包、扩展独立和旧目录不冲突的技能都加载，重复与符号链接跳过"
+    out=$(airun aiextbuttons)
+    check "$(setting "$out" launches)|$(setting "$out" args0)" \
+          "1|/usr/bin/open|https://github.com/weibaohui/ai-file-explorer/releases" "AI 菜单页的下载技能按钮打开 Releases"
+    rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
 
 
     echo "  撤销：倒着改回去，一个不少"

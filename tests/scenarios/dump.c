@@ -80,7 +80,15 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         cui_color sw = afe_theme_swatch(ui, acc), used = cui_token_color(ui, CUI_TOKEN_ACCENT);
         printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
         cui_color bg = cui_token_color(ui, CUI_TOKEN_BACKGROUND);
-        printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(afe_theme_preset(a)), bg.r, bg.g, bg.b);
+        printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(a, afe_theme_preset(a)), bg.r, bg.g, bg.b);
+        cui_color surface = cui_token_color(ui, CUI_TOKEN_SURFACE);
+        printf("SET surface=%02x%02x%02x\n", surface.r, surface.g, surface.b);
+        print_rect("themeopen", a->test.theme_open);
+        print_rect("themerescan", a->test.theme_rescan);
+        print_rect("themedownload", a->test.theme_download);
+        print_rect("aiskillsopen", a->test.ai_skills_open);
+        print_rect("aiskillsrescan", a->test.ai_skills_rescan);
+        print_rect("aiskillsdownload", a->test.ai_skills_download);
     }
     {
         bool dark = cui_get_theme_mode(a->ui) == CUI_THEME_DARK;

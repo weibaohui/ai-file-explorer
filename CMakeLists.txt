@@ -97,6 +97,7 @@ set(AFE_SOURCES
   src/user_data.c
   src/save_retry.c
   src/theme.c
+  src/extensions.c
   src/icons.c
   src/terminal.c
   src/openwith.c

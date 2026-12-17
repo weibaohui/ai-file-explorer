@@ -81,7 +81,7 @@
 | AI 整理此文件夹 | 空白处右键 | 模型提议「建哪些文件夹、挪什么进去」，确认后先建后挪、都不覆盖，可一键撤销 |
 | 查找重复文件 | 空白处右键 | 本地查找；启用了 AI 再请模型建议每组保留哪一份（只是建议，默认保留最旧的） |
 | AI 筛选 | 过滤框旁 ✦ | 一句话（「上周改过的 PDF」）翻成筛选条件当场应用，和漏斗面板里手选的是同一套，能看能改能重置；只读，不动任何文件 |
-| 声明式技能 | `~/.FileExplorer/skills/` | 一个技能一个文件夹（`manifest.json` + `SKILL.md`），右键「AI 智能操作」菜单里就多一项；放进去立刻生效，不用重启 |
+| 声明式技能 | `~/.FileExplorer/extensions/skills/`（兼容 `~/.FileExplorer/skills/`） | 一个技能一个文件夹（`manifest.json` + `SKILL.md`），右键「AI 智能操作」菜单里就多一项；放进去立刻生效，不用重启 |
 
 <p align="center">
   <img src="docs/shots/menu-light.png" alt="右键菜单" width="480">
@@ -110,7 +110,7 @@
 
 ## 下载
 
-GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。
+GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。标签构建同时上传 `FileExplorer-theme-v<版本>.zip` 和 `FileExplorer-skills-v<版本>.zip`，分别解压到 `~/.FileExplorer/extensions/`。
 
 zip 解压后把 FileExplorer.app 拖进「应用程序」就能用。构建没有苹果开发者签名（ad-hoc 签名），第一次打开被拦就右键点它选「打开」，或者：
 
@@ -250,11 +250,11 @@ build/FileExplorer [要打开的文件夹]
 <details>
 <summary><b>声明式技能与 AI 菜单包</b></summary>
 
-在 `~/.FileExplorer/skills/` 中既可以放**技能包**（推荐，方便整套分发与管理），也兼容直接放**独立技能**：
+在 `~/.FileExplorer/extensions/skills/` 中既可以放**技能包**（推荐，方便整套分发与管理），也兼容直接放**独立技能**；旧目录 `~/.FileExplorer/skills/` 继续扫描，扩展目录优先：
 
 - **技能包**：一个子文件夹内包含 `meta.json` 与 `skills/` 目录：
   ```
-  ~/.FileExplorer/skills/<包名>/
+  ~/.FileExplorer/extensions/skills/<包名>/
   ├── meta.json
   └── skills/
       └── <技能名>/
@@ -263,7 +263,7 @@ build/FileExplorer [要打开的文件夹]
   ```
   `meta.json` 示例：`{"id":"office-pack","name":"办公文档工具","description":"常用文档处理菜单","version":"1.0.0","author":"...","enabled":true}`（`id`、`description`、`version`、`author`、`enabled` 均为可选）。
   可在「设置 → AI 菜单」中查看已识别的技能包、单独启用/禁用、打开扩展目录或重新扫描。
-- **独立技能**：直接在 `~/.FileExplorer/skills/<技能名>/` 下放置 `manifest.json` + `SKILL.md`。
+- **独立技能**：直接在 `~/.FileExplorer/extensions/skills/<技能名>/` 下放置 `manifest.json` + `SKILL.md`。
 
 每个技能目录下的 `manifest.json` 描述它，`SKILL.md` 是发给模型的
 任务说明（当 system 消息）。`manifest.json` 必填的只有 `name`（菜单文案）和 `accept`（适用的扩展名数组，`"*"` 是任意文件，
@@ -295,7 +295,7 @@ build/FileExplorer [要打开的文件夹]
   不写模板的话，默认消息是「文件夹名：…」加上这份清单。只读名字和属性，不读里面任何一个文件的内容
 - `"kind"`：写 `"rename"` 是任务型技能——回答不当「一段话」处理，走重命名方案的全套（清单、面板里逐条
   勾选确认、操作记录、撤销），`SKILL.md` 就是发给模型的 system 提示词。菜单项对「选中 ≥1」显示（替身不算），
-  不按扩展名过滤。内置的「智能重命名」现在就是这个形态：`skills/智能重命名/`，装进 `~/.FileExplorer/skills/`
+  不按扩展名过滤。内置的「智能重命名」现在就是这个形态：`extensions/skills/智能重命名/`，装进 `~/.FileExplorer/extensions/skills/`
   才有（删掉这个文件夹，菜单里就没有它了）
 
 例（右键 txt 和 md 时出现的「摘出要点」，回答进剪贴板）：
@@ -304,16 +304,30 @@ build/FileExplorer [要打开的文件夹]
 {"name":"摘出要点","accept":["txt","md"],"user":"请把 {{filename}} 的要点整理成 Markdown：\n{{content}}","output":"clipboard"}
 ```
 
-仓库里的 `skills/` 文件夹放了三个常驻测试用的技能，装进 `~/.FileExplorer/skills/`（整个文件夹拷过去）就能用：
+仓库里的 `extensions/skills/` 文件夹放了三个常驻测试用的技能，装进 `~/.FileExplorer/extensions/skills/`（整个文件夹拷过去）就能用：
 「总结文件内容」（任意单个文件，摘要进 AI 面板）、「识别图片内容」（`"input":"image"`，png/jpg/gif/webp/bmp，
 描述进 AI 面板）和「智能重命名」（`"kind":"rename"`，对选中的项目改名）。
 
-另有一套技能包「AI 助手包」（`skills/AI 助手包/`，整个文件夹拷进 `~/.FileExplorer/skills/` 就有），里面五个技能：
+另有一套技能包「AI 助手包」（`extensions/skills/AI 助手包/`，整个文件夹拷进 `~/.FileExplorer/extensions/skills/` 就有），里面五个技能：
 「写提交信息」（代码文件，回答进剪贴板）、「解释代码」（代码文件，回答进 AI 面板）、「翻译成中文」（md / txt / rst，进剪贴板）、
 「文件夹体检」（选中一个文件夹，回答进 AI 面板）和「生成目录说明」（选中一个文件夹，存成这个文件夹旁边的 `<文件夹名>.md`）。
 后两个是文件夹技能（`"input":"dirlisting"`），就是上面说的 `{{dirlisting}}` 那一路。
 
 技能只是一段提示词加一条菜单文案：执行不了代码，也扩大不了这个应用自己的权限；密钥照旧只在请求头里，不进请求正文。
+
+</details>
+
+<details>
+<summary><b>主题扩展</b></summary>
+
+主题放在 `~/.FileExplorer/extensions/theme/`，设置 → 外观里可以重新扫描或打开目录；「下载主题」打开 GitHub Releases。
+
+- 原生 JSON：一个主题一个 `<id>.json`，`id` 必填，`name`、`version`、`author` 可选；`light`、`dark` 两组可选，缺的那组由另一组推导。键名使用 CUI 的 34 个 token（`background`、`surface`、`accent`、`series_1` 等），值为 `#RRGGBB`；缺省 token 回退到内置默认。
+- 终端配色：`.itermcolors` 和 Ghostty 文本可直接导入。背景、前景、光标、选区和 16 个 ANSI 色映射到界面色；其余层级、控件和图表色按亮度、混合与对比度推导，并根据背景亮度生成浅色 / 深色两套。
+- 提示符脚本（`.zsh-theme`、Oh My Posh、Starship 等）不会读取或执行。
+- 自定义覆盖保存在 `theme-colors.conf`，按主题 id 区分；当前选中的扩展主题被删除或失效时，下次启动回退到默认主题。
+
+发布包由 `./pack-extensions.sh` 从 `extensions/theme/` 和 `extensions/skills/` 生成，压缩包顶层分别是 `theme/` 和 `skills/`；`theme-colors.conf` 的旧预设项继续兼容。
 
 </details>
 

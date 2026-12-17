@@ -9,12 +9,13 @@
 !/CMakeLists.txt
 !/build.sh
 !/pack.sh
+!/pack-extensions.sh
 !/selftest.sh
 !/.github/
 !/assets/
 !/src/
-# 声明式技能的源文件夹：智能重命名、总结文件内容、识别图片内容（装到 ~/.FileExplorer/skills/ 用）
-!/skills/
+# 主题和技能的发行源：一个压缩包顶层是 theme/，另一个顶层是 skills/
+!/extensions/
 # 自测用的假模型服务（tests/mock_llm.c），只在本机回环地址上听
 !/tests/
 # 已知失败与偶发抖动：给跑自测的人看的公开说明

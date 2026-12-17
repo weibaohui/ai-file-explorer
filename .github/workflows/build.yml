@@ -92,9 +92,16 @@ jobs:
             exit 1
           fi
 
+      - name: Test extension packaging
+        if: matrix.name == 'macos-universal'
+        run: sh tests/pack_test.sh
+
       # 字体缺失时 pack.sh 会自己下载；打包出来的 .app 里带上字体和图标。
       # PKG_REF 由上面的步骤写进 $GITHUB_ENV，pack.sh 直接读环境变量
       - name: Package .app
+        env:
+          # 主题/技能包与架构无关，只在 universal 那一份里打一次，避免三个 job 并发上传同名 Release 资产
+          AFE_PACK_EXTENSIONS: ${{ matrix.name == 'macos-universal' && '1' || '0' }}
         run: ./pack.sh
 
       # 冒烟：用 .app 里的那个可执行文件离屏截一张图——证明 bundle 里的
