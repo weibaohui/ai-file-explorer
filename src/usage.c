@@ -2571,7 +2571,7 @@ void afe_usage_pick_toggle(afe_app *a, int node) {
     for (int i = 0; i < u->pick_count; i++)
         if (path_within(u->picks[i].path, path)) replaced++;
     if (u->pick_count - replaced >= AFE_USAGE_PICK_MAX) {
-        afe_note(a, "暂存篮已经到上限了", CUI_TONE_WARNING);
+        afe_note(a, "待删列表已经到上限了", CUI_TONE_WARNING);
         return;
     }
     char *copy = strdup(path);
