@@ -11,6 +11,7 @@ bool afe_ext_theme_dir(char *out, size_t cap);
 bool afe_ext_skills_dir(char *out, size_t cap);
 bool afe_ext_ensure_dir(const char *path);
 bool afe_ext_valid_id(const char *id, size_t max);
+bool afe_ext_sanitize_native_id(const char *id, char *out, size_t cap);
 
 /* 打开一个目录（目录本身可以是符号链接，但打开后不跟随里面的符号链接）。 */
 bool afe_ext_open_dir(const char *path, int *fd);

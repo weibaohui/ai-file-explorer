@@ -69,10 +69,11 @@ jobs:
       - name: Test directory sorting, filters and background jobs
         if: matrix.name == 'macos-universal'
         run: |
-          cmake --build build --target afe-fs-test afe-jobs-test
+          cmake --build build --target afe-fs-test afe-jobs-test afe-theme-test
           ./build/afe-jobs-test
           TZ=Asia/Shanghai ./build/afe-fs-test
           TZ=America/New_York ./build/afe-fs-test
+          ./build/afe-theme-test
 
       # 端到端自测的一个确定性子集：文件操作、属性、设置、排序筛选、技能和重复清理。
       # 只挑不依赖窗口几何、点击时序和本机已装应用的场景，见 selftest.sh 里的 AFE_CI。

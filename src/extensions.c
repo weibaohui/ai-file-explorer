@@ -60,6 +60,19 @@ bool afe_ext_valid_id(const char *id, size_t max) {
     return true;
 }
 
+bool afe_ext_sanitize_native_id(const char *id, char *out, size_t cap) {
+    if (!id || !out || cap < 2) return false;
+    if (snprintf(out, cap, "%s", id) >= (int)cap) return false;
+    char *start = out;
+    while (*start && (unsigned char)*start <= ' ') start++;
+    if (start != out) memmove(out, start, strlen(start) + 1);
+    size_t n = strlen(out);
+    while (n && (unsigned char)out[n - 1] <= ' ') out[--n] = 0;
+    for (char *p = out; *p; p++)
+        if ((unsigned char)*p <= ' ' || *p == 127 || *p == '/' || *p == '\\' || *p == '=') *p = '-';
+    return afe_ext_valid_id(out, cap);
+}
+
 bool afe_ext_open_dir(const char *path, int *fd) {
     if (fd) *fd = -1;
     if (!path || !*path) return false;

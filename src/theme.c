@@ -787,11 +787,12 @@ static bool parse_native_theme(const char *json, size_t len, const cui_color bas
         return false;
     }
     yyjson_val *vid = yyjson_obj_get(root, "id");
-    if (!yyjson_is_str(vid) || !afe_ext_valid_id(yyjson_get_str(vid), AFE_THEME_ID_MAX)) {
+    char sanitized_id[AFE_THEME_ID_MAX];
+    if (!yyjson_is_str(vid) || !afe_ext_sanitize_native_id(yyjson_get_str(vid), sanitized_id, AFE_THEME_ID_MAX)) {
         yyjson_doc_free(doc);
         return false;
     }
-    snprintf(ext->id, sizeof ext->id, "%s", yyjson_get_str(vid));
+    snprintf(ext->id, sizeof ext->id, "%s", sanitized_id);
     yyjson_val *vname = yyjson_obj_get(root, "name");
     if (yyjson_is_str(vname) && yyjson_get_len(vname) > 0)
         snprintf(ext->name, sizeof ext->name, "%s", yyjson_get_str(vname));

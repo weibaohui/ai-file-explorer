@@ -1221,7 +1221,7 @@ out=$(run extthemedown "$SRC" 120)
 check "$(setting "$out" palette)" "默认|ffffff" "失效扩展主题回退内置默认"
 if any_on extthemesurface extthemegone; then
     cat > "$SANDBOX/extensions/theme/native.json" <<'EOF'
-{"id":"native","name":"原生","version":"1.0.0","author":"测试","light":{"surface":"#654321","background":"#123456","foreground":"#241a12","accent":"#b45309"},"dark":{"background":"#201a14","foreground":"#f5ede4","accent":"#fbbf24"}}
+{"id":"\tnative\r","name":"原生","version":"1.0.0","author":"测试","light":{"surface":"#654321","background":"#123456","foreground":"#241a12","accent":"#b45309"},"dark":{"background":"#201a14","foreground":"#f5ede4","accent":"#fbbf24"}}
 EOF
     set_theme_fixture native
     out=$(run extthemesurface "$SRC" 220)

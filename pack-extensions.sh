@@ -23,12 +23,14 @@ fi
 rm -rf dist/theme
 mkdir -p dist/theme
 cp -R "$THEME_SRC/" dist/theme/
+rm -f "dist/FileExplorer-theme-${VERSION}.zip"
 ditto -c -k --keepParent --norsrc dist/theme "dist/FileExplorer-theme-${VERSION}.zip"
 echo "theme zip: dist/FileExplorer-theme-${VERSION}.zip"
 
 rm -rf dist/skills
 mkdir -p dist/skills
 cp -R "$SKILLS_SRC/" dist/skills/
+rm -f "dist/FileExplorer-skills-${VERSION}.zip"
 ditto -c -k --keepParent --norsrc dist/skills "dist/FileExplorer-skills-${VERSION}.zip"
 echo "skills zip: dist/FileExplorer-skills-${VERSION}.zip"
 
