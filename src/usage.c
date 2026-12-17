@@ -1498,11 +1498,11 @@ static bool view_build_tree(usage_req *r, afe_job *j) {
 
     usage_rec *rec = db_find(r->db, r->path);
     if (!strcmp(r->path, r->root) && !rec) {
-        root->incomplete = 1;
+        root->incomplete = 0;
         r->tree = nodes;
         r->tree_count = 1;
         r->tree_depth = 0;
-        r->tree_incomplete = true;
+        r->tree_incomplete = false;
         r->tree_truncated = false;
         r->tree_index_missing = true;
         free(no_rec);
@@ -1599,7 +1599,7 @@ static void view_roots(usage_req *r) {
                 row->disk = mm.disk;
                 row->incomplete = mm.incomplete;
             } else {
-                row->incomplete = true;
+                row->incomplete = false;
             }
         }
         total += row->disk;
@@ -1622,7 +1622,7 @@ static void view_roots(usage_req *r) {
             row->disk = r->meta.disk;
             row->incomplete = r->meta.incomplete;
         } else {
-            row->incomplete = true;
+            row->incomplete = false;
         }
         total += row->disk;
     }
@@ -1653,8 +1653,9 @@ static void view_run(usage_req *r, afe_job *j) {
     db_use_root(r->db, r->root);
     if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     meta_load(r->root, &r->meta);
-    r->meta.stale = !r->meta.present || r->meta.dirty ||
-                    now_sec() - r->meta.last_complete > (int64_t)r->stale_days * 86400;
+    r->meta.stale = r->meta.present &&
+                    (r->meta.dirty ||
+                     now_sec() - r->meta.last_complete > (int64_t)r->stale_days * 86400);
     {
         struct statvfs sv;
         const char *vp = r->path[0] ? r->path : r->root;
@@ -2407,6 +2408,7 @@ void afe_usage_close(afe_app *a) {
 }
 
 void afe_usage_reanalyze(afe_app *a) {
+    if (!afe_usage_enabled(a)) afe_usage_set_enabled(a, true);
     char root[AFE_PATH_MAX];
     if (a->usage.level == 0) usage_root(a, root, sizeof root);
     else snprintf(root, sizeof root, "%s", a->usage.root);

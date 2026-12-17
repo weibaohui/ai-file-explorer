@@ -280,6 +280,8 @@ void selftest_dump(afe_app *a, uint64_t frame) {
            a->usage.view_meta.dirty ? 1 : 0);
     printf("SET usage_root=%s\n", a->usage.root);
     printf("SET usage_missing=%d\n", a->usage.tree_index_missing ? 1 : 0);
+    printf("SET usage_tree_incomplete=%d\n", a->usage.tree_incomplete ? 1 : 0);
+    printf("SET usage_view_incomplete=%d\n", a->usage.view_meta.incomplete ? 1 : 0);
     printf("SET usage_truncated=%d\n", a->usage.tree_truncated ? 1 : 0);
     printf("SET usage_meta_dirty=%d\n", a->usage.view_meta.dirty ? 1 : 0);
     printf("SET usage_tree=%d|%d|%d\n", a->usage.tree_count, a->usage.tree_depth,

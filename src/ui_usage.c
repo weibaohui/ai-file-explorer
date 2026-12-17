@@ -1123,7 +1123,7 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
             snprintf(line, sizeof line, "重点对象 %d", u->monitor_count);
             cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .tabular = true,
                      .nowrap = true);
-        } else if (u->tree && u->tree_count > 0) {
+        } else if (u->tree && u->tree_count > 0 && !u->tree_index_missing) {
             const afe_usage_node *root = &u->tree[0];
             bool constrained = u->filter != AFE_USAGE_CAT_ALL || u->search[0];
             char total[32], matched[32], matched_n[32], files[32];
@@ -1197,7 +1197,7 @@ static void usage_footer(cui_ctx *ui, afe_app *a) {
         if (u->job && u->job_kind == 1) {
             if (cui_button(ui, "停止", .variant = CUI_BUTTON_SECONDARY)) afe_usage_stop(a);
         } else if (cui_button(ui, u->view_meta.present ? "重新分析" : "现在开始",
-                              .disabled = !afe_usage_enabled(a))) {
+                              .disabled = busy)) {
             afe_usage_reanalyze(a);
         }
         if (cui_button(ui, "关闭", .variant = CUI_BUTTON_PRIMARY)) a->dialogs.usage = false;

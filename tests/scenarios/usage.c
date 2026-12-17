@@ -25,12 +25,27 @@ static bool analyzer_has_visible_name(afe_app *a, const char *name) {
     return false;
 }
 
+static void usage_window_outside(afe_app *a) {
+    /* 窗口故意设在两分钟以后：手动重新分析不该被窗口或刚发生的点击取消 */
+    time_t t = time(NULL);
+    struct tm lt;
+    localtime_r(&t, &lt);
+    int now = lt.tm_hour * 60 + lt.tm_min;
+    int start = (now + 2) % (24 * 60), end = (start + 1) % (24 * 60);
+    char win[16];
+    snprintf(win, sizeof win, "%02d:%02d-%02d:%02d",
+             start / 60, start % 60, end / 60, end % 60);
+    afe_settings_set(a, "usage.window", win);
+}
+
 bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     if (strncmp(what, "usage", 5)) return false;
     bool panel = !strcmp(what, "usagepanel");
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
     bool volume = !strcmp(what, "usagevolroot");
+    bool firstrun = !strcmp(what, "usagefirstrun");
+    bool warn = !strcmp(what, "usagewarn");
     bool refresh_tree = !strcmp(what, "usagerefresh");
     bool refresh_file = !strcmp(what, "usagerefreshfile");
     bool refresh_removed = !strcmp(what, "usagerefreshremoved");
@@ -39,41 +54,49 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     static bool trash_started;
     if (frame == 5) {
         a->test.dump_after = 1000000;
-        afe_settings_set(a, "usage.enabled", "1");
-        if (manual) {
-            /* 窗口故意设在两分钟以后：手动重新分析不该被窗口或刚发生的点击取消 */
-            time_t t = time(NULL);
-            struct tm lt;
-            localtime_r(&t, &lt);
-            int now = lt.tm_hour * 60 + lt.tm_min;
-            int start = (now + 2) % (24 * 60), end = (start + 1) % (24 * 60);
-            char win[16];
-            snprintf(win, sizeof win, "%02d:%02d-%02d:%02d",
-                     start / 60, start % 60, end / 60, end % 60);
-            afe_settings_set(a, "usage.window", win);
+        if (firstrun) {
+            /* 默认配置：usage.enabled 不写；窗口放到两分钟以后，验证面板开始不等窗口 */
+            usage_window_outside(a);
+            afe_settings_set(a, "usage.stale_days", "7");
+            afe_usage_open(a);
+        } else if (warn) {
+            afe_settings_set(a, "usage.enabled", "1");
+            usage_window_outside(a);
+            afe_settings_set(a, "usage.stale_days", "7");
+            afe_usage_open(a);
         } else {
-            afe_settings_set(a, "usage.window", "00:00-00:00");
-        }
-        afe_settings_set(a, "usage.stale_days", "7");
-        if (analyzer) {
-            a->usage.dbg_scans = 0;
-            a->usage.dbg_workspace_checks = 0;
-            a->usage.dbg_protected_blocked = 0;
-            afe_usage_reanalyze(a);
-        }
-        if (panel || analyzer || volume || refresh) afe_usage_open(a);
-        if (volume) afe_usage_set_volume_root(a, paths->in);
-        if (manual) {
-            a->usage.dbg_scans = 0;
-            afe_usage_reanalyze(a);
-            afe_usage_tick(ui, a);
-            a->usage.dbg_manual_cancel =
-                a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
+            afe_settings_set(a, "usage.enabled", "1");
+            if (manual) {
+                usage_window_outside(a);
+            } else {
+                afe_settings_set(a, "usage.window", "00:00-00:00");
+            }
+            afe_settings_set(a, "usage.stale_days", "7");
+            if (analyzer) {
+                a->usage.dbg_scans = 0;
+                a->usage.dbg_workspace_checks = 0;
+                a->usage.dbg_protected_blocked = 0;
+                afe_usage_reanalyze(a);
+            }
+            if (panel || analyzer || volume || refresh) afe_usage_open(a);
+            if (volume) afe_usage_set_volume_root(a, paths->in);
+            if (manual) {
+                a->usage.dbg_scans = 0;
+                afe_usage_reanalyze(a);
+                afe_usage_tick(ui, a);
+                a->usage.dbg_manual_cancel =
+                    a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
+            }
         }
     }
     if (!a->test.dumped) {
         bool ready = !a->usage.job;
-        if (!volume) ready = ready && a->usage.dbg_scans > 0;
+        if (firstrun)
+            ready = ready && a->dialogs.usage && a->usage.view_state == 2 && phase == 2;
+        else if (warn)
+            ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
+                    a->usage.tree_count > 0;
+        else if (!volume) ready = ready && a->usage.dbg_scans > 0;
         if (refresh && phase == 2) ready = ready && a->usage.view_state == 2;
         if (panel) ready = ready && a->usage.view_state == 2 && a->usage.row_count > 0;
         if (analyzer || volume)
@@ -84,7 +107,36 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (ready && frame > 10 && analyzer && phase == 3)
             a->test.dump_after = frame + 2;
         if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
-        if (analyzer) {
+        if (firstrun) {
+            if (phase == 0) {
+                if (!a->usage.job && a->usage.view_state == 2 && a->usage.tree_index_missing) {
+                    afe_usage *u = &a->usage;
+                    if (a->dialogs.usage && !afe_usage_enabled(a) &&
+                        !u->view_meta.present && !u->view_meta.stale &&
+                        !u->view_meta.incomplete && !u->tree_incomplete &&
+                        u->tree_index_missing && u->tree_count == 1 && !u->tree_truncated &&
+                        u->level == 1)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_FIRST_RUN_EMPTY;
+                    afe_usage_reanalyze(a);
+                    afe_usage_tick(ui, a);
+                    u->dbg_manual_cancel =
+                        u->job && afe_job_cancelled(u->job) ? 1 : 0;
+                    phase = 1;
+                }
+            } else if (phase == 1) {
+                if (!a->usage.job && a->usage.dbg_scans > 0 &&
+                    a->usage.view_state == 2 && !a->usage.tree_index_missing &&
+                    a->usage.view_meta.present && a->usage.tree_count > 1) {
+                    afe_usage *u = &a->usage;
+                    if (afe_usage_enabled(a) && u->view_meta.present && !u->view_meta.stale &&
+                        !u->view_meta.incomplete && !u->tree_incomplete &&
+                        u->tree_count > 1)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_FIRST_RUN_START;
+                    phase = 2;
+                    a->test.dump_after = frame + 2;
+                }
+            }
+        } else if (analyzer) {
             if (ready && phase == 0 && a->usage.dbg_treemap_tiles > 0) {
                 afe_usage *u = &a->usage;
                 char trash[AFE_PATH_MAX], video[AFE_PATH_MAX], zip[AFE_PATH_MAX];
