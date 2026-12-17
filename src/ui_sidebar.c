@@ -99,7 +99,6 @@ static void sidebar_splitter(cui_ctx *ui, afe_app *a) {
 
 void afe_ui_sidebar_splitter(cui_ctx *ui, afe_app *a) {
     sidebar_splitter(ui, a);
-    if (a->sidebar.split_drag && a->sidebar.split_click_t > 0) a->sidebar.split_click_t = 0;
 }
 
 float afe_ui_sidebar_width(cui_ctx *ui, const afe_app *a) {

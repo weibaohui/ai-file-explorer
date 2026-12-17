@@ -206,10 +206,14 @@ out=$(run sidebarsplit "$SRC" 500)
 check "$(setting "$out" sidebarwidth)" "1 296 1" "拖宽度把手：侧栏跟着鼠标变宽，文件区域同步收窄"
 split_rect=$(setting "$out" filearea)
 check "$(rectvalid "$split_rect")" "1" "拖宽后文件区域矩形有效"
-check "$(awk '{ print ($1 + $3 >= 360) ? 1 : 0 }' <<<"$split_rect")" "1" "拖到上限时文件区域仍至少 360 点"
+check "$(awk '{ print ($3 >= 360) ? 1 : 0 }' <<<"$split_rect")" "1" "文件区域宽度始终至少 360 点"
 check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "296" "拖动释放后 sidebar_w 写进配置"
 out=$(run sidebarpersist "$SRC" 500)
 check "$(setting "$out" sidebarwidth)" "1 296 1" "重新启动后还是拖出来的宽度"
+make_src
+out=$(run sidebarsplitdragclick "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 336 1" "先拖动再单击不会误触双击复位"
+make_src
 out=$(run sidebarsplitdefault "$SRC" 500)
 check "$(setting "$out" sidebarwidth)" "1 216 1" "双击宽度把手恢复默认宽度"
 check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "216" "双击恢复默认后也写回配置"
@@ -220,6 +224,11 @@ fi
 out=$(run sidebarrestore "$SRC" 500)
 check "$(setting "$out" sidebarwidth)" "1 216 0" "收起侧栏不改变记住的宽度"
 check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "$before_hidden" "收起侧栏不会重写 sidebar_w"
+make_src
+out=$(run sidebarsplitmax "$SRC" 500)
+max_rect=$(setting "$out" filearea)
+check "$(setting "$out" sidebarwidth)" "1 393 1" "窄窗口里侧栏宽度被上限截住"
+check "$(awk '{ print ($3 >= 360) ? 1 : 0 }' <<<"$max_rect")" "1" "拖到上限时文件区域宽度仍至少 360 点"
 
 echo "侧栏宽度存盘失败"
 make_src
