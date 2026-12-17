@@ -186,6 +186,10 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET filterpicked=%d\n", a->test.filter_picked);
     printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter.open);
     printf("SET sidebar=%d %.0f\n", a->sidebar.hidden, a->filearea.x);
+    {
+        printf("SET sidebarwidth=%d %.0f %.0f\n", a->sidebar.width > 0, a->sidebar.width,
+               a->sidebar.hidden ? 0.0f : (a->test.list.w > 0 ? 1.0f : 0.0f));
+    }
     printf("SET nmenu=%d\n", a->menu.native);                        /* 屏幕顶上的系统菜单栏建出来了没有 */
     /* 没有标题栏的窗口：红黄绿按钮占的那块地方（没有就是 none），标题栏那一行和里面三个控件上一帧的矩形，
      * 以及那一行上几个地方按鼠标算不算空白处（titlehit 场景写进 dbg_title）*/

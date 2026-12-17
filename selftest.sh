@@ -194,6 +194,21 @@ make_src
 out=$(run order "$SRC")
 check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
 
+echo "侧栏宽度"
+make_src
+out=$(run sidebarwidth "$SRC")
+check "$(setting "$out" sidebarwidth)" "0 0 1" "没拖过时侧栏用默认宽度，文件区域仍看得到"
+out=$(run sidebarsplit "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 296 1" "拖宽度把手：侧栏跟着鼠标变宽，文件区域同步收窄"
+out=$(run sidebarsplitdefault "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 1" "双击宽度把手恢复默认宽度"
+printf 'sidebar_w = 300\nsidebar_hidden = 1\n' > "$SANDBOX/settings.conf"
+out=$(run sidebarhidden "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 300 0" "收起侧栏不改变记住的宽度"
+printf 'sidebar_w = 300\n' > "$SANDBOX/settings.conf"
+out=$(run sidebarrestore "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 300 1" "重新启动后侧栏还是拖过的宽度"
+
 echo "恢复标签页后立即切换目录：旧后台读取不能盖掉同步结果"
 make_src
 printf target > "$DST/target.txt"

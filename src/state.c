@@ -24,6 +24,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_theme_palette_load(a);
     afe_icons_init(a);
     a->sidebar.hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
+    a->sidebar.width = (float)atoi(afe_settings_get(a, "sidebar_w"));
     a->images.thumb_size = afe_settings_thumb_size(a);
     a->images.photo_size = afe_settings_photo_size(a);
     afe_ai_init(a);                   /* AI 文件管理（不带 AI 的构建里什么都不做）*/
@@ -532,6 +533,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
         cui_row(ui, .width = CUI_FILL, .height = CUI_FILL, .align = CUI_ALIGN_STRETCH) {
             if (!a->sidebar.hidden) {
                 afe_ui_sidebar(ui, a);
+                afe_ui_sidebar_splitter(ui, a);
                 cui_separator(ui);
             }
             cui_column(ui, .width = CUI_FILL, .height = CUI_FILL) {

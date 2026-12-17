@@ -96,6 +96,23 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         }
     } else if (!strcmp(what, "placesall")) {      /* 个人收藏全关掉：连「个人收藏」这个标题也不显示（截图）*/
         if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
+    } else if (!strncmp(what, "sidebarsplit", 12)) { /* 拖侧栏右缘的把手；default 后缀改回双击还原默认 */
+        bool dbl = !strcmp(what, "sidebarsplitdefault");
+        float target = 300.0f;
+        cui_rect sidebar = a->sidebar.hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+        cui_rect handle = cui_get_rect(ui, cui_make_id(ui, "sidebarsplit"));
+        if (handle.w <= 0) handle = (cui_rect){ sidebar.x + sidebar.w + 1.0f, sidebar.y, 6.0f, sidebar.h };
+        if (frame == 5) a->test.dump_after = 320;
+        if (frame == 100) cui_input_mouse_move(ui, handle.x + handle.w * 0.5f, handle.y + handle.h * 0.5f);
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (!dbl && frame == 102) cui_input_mouse_move(ui, target, handle.y + handle.h * 0.5f);
+        if (frame == 120) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        if (dbl && frame == 130) {
+            cui_input_mouse_move(ui, handle.x + handle.w * 0.5f, handle.y + handle.h * 0.5f);
+            a->sidebar.split_click_t = cui_time(ui) - 0.2;
+        }
+        if (dbl && frame == 131) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (dbl && frame == 132) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     } else if (!strcmp(what, "setsessionclick")) {   /* 在设置框里点掉"启动时恢复上次的标签页"（同 setpick，要等淡入结束）*/
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 110; }
         if (frame == 100) {
