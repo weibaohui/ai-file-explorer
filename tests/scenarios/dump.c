@@ -186,6 +186,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET filterpicked=%d\n", a->test.filter_picked);
     printf("SET filter=%d %d %d %d\n", p->filter.type, p->filter.size, p->filter.date, a->filter.open);
     printf("SET sidebar=%d %.0f\n", a->sidebar.hidden, a->filearea.x);
+    print_rect("filearea", a->filearea);
     {
         printf("SET sidebarwidth=%d %.0f %.0f\n", a->sidebar.width > 0, a->sidebar.width,
                a->sidebar.hidden ? 0.0f : (a->test.list.w > 0 ? 1.0f : 0.0f));

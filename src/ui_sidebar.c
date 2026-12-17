@@ -26,8 +26,14 @@
 #define SIDEBAR_W_KEY   "sidebar_w"
 #define SIDEBAR_DRAG_THRESHOLD 6.0f
 
+/* 右缘把手 6 点、分隔线 1 点：这三百六十点留给文件区域，和 AI 面板的规则一致 */
+#define SIDEBAR_FILE_AREA_MIN  360.0f
+#define SIDEBAR_EDGE_CHROME    7.0f
+
 static float sidebar_width_max(cui_ctx *ui) {
-    return AFE_MAX(SIDEBAR_W_MIN, AFE_MIN(SIDEBAR_W_MAX, cui_viewport_size(ui).x - 366.0f));
+    return AFE_MAX(SIDEBAR_W_MIN,
+                   AFE_MIN(SIDEBAR_W_MAX,
+                           cui_viewport_size(ui).x - SIDEBAR_FILE_AREA_MIN - SIDEBAR_EDGE_CHROME));
 }
 
 static float sidebar_width(cui_ctx *ui, const afe_app *a) {
@@ -35,12 +41,13 @@ static float sidebar_width(cui_ctx *ui, const afe_app *a) {
     return AFE_MIN(AFE_SIDEBAR_W, sidebar_width_max(ui));
 }
 
-static void save_sidebar_width(afe_app *a, float width) {
+static bool save_sidebar_width(afe_app *a, float width) {
     char value[24];
     snprintf(value, sizeof value, "%d", (int)width);
-    if (afe_settings_set_persistent(a, SIDEBAR_W_KEY, value)) return;
-    /* 已有的项照常能覆盖；插不进去说明设置表满了：这一下宽度和界面不一致，直说 */
-    if (!afe_settings_get(a, SIDEBAR_W_KEY)[0]) afe_note(a, "设置存满了，侧栏宽度没有存上", CUI_TONE_WARNING);
+    bool ok = afe_settings_set_persistent(a, SIDEBAR_W_KEY, value);
+    if (!ok && !afe_settings_get(a, SIDEBAR_W_KEY)[0])
+        afe_note(a, "设置存满了，侧栏宽度没有存上", CUI_TONE_WARNING);
+    return ok;
 }
 
 static void paint_sidebar_split(cui_ctx *ui, cui_rect rect, void *user) {
@@ -67,8 +74,7 @@ static void sidebar_splitter(cui_ctx *ui, afe_app *a) {
         bool dbl = a->sidebar.split_click_t > 0 && now - a->sidebar.split_click_t <= 0.4;
         a->sidebar.split_click_t = dbl ? 0 : now;
         if (dbl) {
-            a->sidebar.width = AFE_SIDEBAR_W;
-            save_sidebar_width(a, AFE_SIDEBAR_W);
+            if (save_sidebar_width(a, AFE_SIDEBAR_W)) a->sidebar.width = AFE_SIDEBAR_W;
         } else {
             a->sidebar.split_drag = true;
             a->sidebar.split_w0 = sidebar_width(ui, a);
@@ -85,7 +91,8 @@ static void sidebar_splitter(cui_ctx *ui, afe_app *a) {
         a->sidebar.width = AFE_MIN(AFE_MAX(width, SIDEBAR_W_MIN), sidebar_width_max(ui));
         if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
             a->sidebar.split_drag = false;
-            save_sidebar_width(a, a->sidebar.width);
+            float width = a->sidebar.width;
+            if (!save_sidebar_width(a, width)) a->sidebar.width = a->sidebar.split_w0;
         }
     }
 }

@@ -96,6 +96,23 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         }
     } else if (!strcmp(what, "placesall")) {      /* 个人收藏全关掉：连「个人收藏」这个标题也不显示（截图）*/
         if (frame == 5) for (int i = 0; i < afe_favorite_count; i++) afe_set_place_hidden(a, i, true);
+    } else if (!strcmp(what, "sidebarfaildrag")) { /* 磁盘存不上：设置表塞满后，界面宽度要回滚 */
+        if (frame == 5) {
+            a->test.dump_after = 320;
+            while (a->settings.count < AFE_SETTINGS_MAX) {
+                afe_setting *filler = &a->settings.items[a->settings.count];
+                snprintf(filler->key, sizeof filler->key, "filler%d", a->settings.count);
+                snprintf(filler->value, sizeof filler->value, "1");
+                a->settings.count++;
+            }
+        }
+        cui_rect sidebar = a->sidebar.hidden ? (cui_rect){0} : cui_get_rect(ui, cui_make_id(ui, "sidebar"));
+        cui_rect handle = cui_get_rect(ui, cui_make_id(ui, "sidebarsplit"));
+        if (handle.w <= 0) handle = (cui_rect){ sidebar.x + sidebar.w + 1.0f, sidebar.y, 6.0f, sidebar.h };
+        if (frame == 100) cui_input_mouse_move(ui, handle.x + handle.w * 0.5f, handle.y + handle.h * 0.5f);
+        if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+        if (frame == 102) cui_input_mouse_move(ui, 300.0f, handle.y + handle.h * 0.5f);
+        if (frame == 120) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
     } else if (!strcmp(what, "sidebarpersist")) {  /* 什么都不做：确认上一次拖出来的宽度真的落盘 */
     } else if (!strncmp(what, "sidebarsplit", 12)) { /* 拖侧栏右缘的把手；default 后缀改回双击还原默认 */
         bool dbl = !strcmp(what, "sidebarsplitdefault");
