@@ -119,6 +119,9 @@ typedef struct {
     uint64_t old_bytes, old_disk;
     uint32_t old_files, old_dirs;
     bool index_updated;
+    char keep_sel[AFE_PATH_MAX];
+    char keep_expand[AFE_PATH_MAX];
+    bool keep_expand_on;
 
     int view_state;
     int row_count;
@@ -861,12 +864,46 @@ static void partial_index_update(usage_req *r, afe_usage_db *db) {
     }
 }
 
+static bool partial_merge_subtree(afe_usage_db *shared, afe_usage_db *sub, const char *target) {
+    for (int i = 0; i < shared->count; i++) {
+        usage_rec *rec = &shared->rec[i];
+        if (rec->dead || !path_under(rec_path(shared, rec), target)) continue;
+        rec->dead = true;
+    }
+    for (int i = 0; i < sub->count; i++) {
+        usage_rec *rec = &sub->rec[i];
+        if (rec->dead) continue;
+        if (!db_set(shared, rec_path(sub, rec), rec->mtime, rec->bytes, rec->disk,
+                    rec->files, rec->dirs, rec->flags))
+            return false;
+    }
+    return true;
+}
+
 static bool partial_save_index(usage_req *r, afe_usage_db *db) {
     char file[AFE_PATH_MAX];
     idx_path(r->root, file, sizeof file);
     if (!db_compact(db, file)) return false;
-    r->meta.last_complete = now_sec();
+    db_reset(db);
+    db_load(db, file);
+    usage_rec *rootrec = db_find(db, r->root);
+    if (!rootrec) return false;
+    r->meta.bytes = rootrec->bytes;
+    r->meta.disk = rootrec->disk;
+    r->meta.files = rootrec->files;
+    r->meta.dirs = rootrec->dirs;
+    r->meta.incomplete = rootrec->flags != REC_COMPLETE;
+    struct statvfs vfs;
+    if (statvfs(r->root, &vfs) == 0) {
+        r->meta.space_total = (uint64_t)vfs.f_blocks * (uint64_t)vfs.f_frsize;
+        r->meta.space_free = (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize;
+    }
     r->meta.present = true;
+    if (!strcmp(r->path, r->root)) {
+        r->meta.last_complete = now_sec();
+        r->meta.last_full = r->meta.last_complete;
+        r->meta.dirty = false;
+    }
     return meta_save(r->root, &r->meta);
 }
 
@@ -874,6 +911,8 @@ static void partial_scan(usage_req *r, afe_job *j) {
     double t0 = now_ms();
     usage_scan c;
     memset(&c, 0, sizeof c);
+    afe_usage_db *sub = NULL;
+    bool is_dir = false;
     c.r = r;
     c.j = j;
     if (!r->db) { r->db = db_new(); r->db_owned = true; }
@@ -881,12 +920,10 @@ static void partial_scan(usage_req *r, afe_job *j) {
     scan_prepare(&c);
     if (r->stopped) goto out;
     db_use_root(r->db, r->root);
-    c.db = r->db;
     snprintf(c.path, sizeof c.path, "%s", r->path);
     size_t n = strlen(c.path);
     while (n > 1 && c.path[n - 1] == '/') c.path[--n] = 0;
     snprintf(r->path, sizeof r->path, "%s", c.path);
-    c.last_flush = now_ms();
 
     struct stat st;
     if (lstat(c.path, &st) != 0) {
@@ -894,11 +931,6 @@ static void partial_scan(usage_req *r, afe_job *j) {
         r->err = errno ? errno : ENOTDIR;
         goto out;
     }
-    usage_rec *old = db_find(c.db, c.path);
-    r->old_bytes = old ? old->bytes : 0;
-    r->old_disk = old ? old->disk : 0;
-    r->old_files = old ? old->files : 0;
-    r->old_dirs = old ? old->dirs : 0;
     if (!S_ISDIR(st.st_mode)) {
         r->bytes = (uint64_t)st.st_size;
         r->disk = (uint64_t)st.st_blocks * 512;
@@ -906,16 +938,16 @@ static void partial_scan(usage_req *r, afe_job *j) {
         r->dirs = 0;
         r->unreadable = 0;
         r->finished = true;
-        usage_rec *saved = db_set(c.db, c.path, mtime_ns(&st), r->bytes, r->disk, 1, 0,
-                                  REC_COMPLETE);
-    if (!saved) {
+        goto out;
+    }
+    is_dir = true;
+    sub = db_new();
+    if (!sub) {
         r->failed = true;
         r->err = ENOMEM;
-        r->finished = false;
+        goto out;
     }
-            goto out;
-    }
-    db_kill(c.db, c.path);
+    c.db = sub;
     scan_walk(&c, mtime_ns(&st));
 
 out:
@@ -923,11 +955,30 @@ out:
     r->records = c.db ? db_live_count(c.db) : 0;
     r->scan_ms = now_ms() - t0;
     ino_free(&c.inos);
-    if (r->finished && !r->stopped) {
-        partial_index_update(r, c.db);
-        if (partial_save_index(r, c.db)) r->index_updated = true;
-        else { r->failed = true; r->err = EIO; }
+    if (r->finished && !r->stopped && !r->failed) {
+        bool merged = true;
+        if (is_dir) {
+            if (!partial_merge_subtree(r->db, sub, r->path)) {
+                r->failed = true;
+                r->err = ENOMEM;
+                merged = false;
+            }
+        } else {
+            db_kill(r->db, r->path);
+        }
+        if (merged) {
+            partial_index_update(r, r->db);
+            if (partial_save_index(r, r->db)) r->index_updated = true;
+            else { r->failed = true; r->err = EIO; }
+        }
+        if (!r->index_updated) {
+            char file[AFE_PATH_MAX];
+            idx_path(r->root, file, sizeof file);
+            db_reset(r->db);
+            db_load(r->db, file);
+        }
     }
+    db_free(sub);
 }
 
 static void scan_run(usage_req *r, afe_job *j) {
@@ -1641,11 +1692,15 @@ static void usage_job_work(afe_job *j) {
 }
 
 static void usage_start_view(afe_app *a, int level, const char *path);
+static void usage_start_view_state(afe_app *a, int level, const char *path,
+                                   const char *keep_sel, const char *keep_expand,
+                                   bool keep_expand_on);
 static void usage_start_scan(afe_app *a, const char *root, bool manual);
 static void usage_sync_picked(afe_app *a);
 static void usage_sync_cols(afe_app *a);
 static void usage_dirty_add(afe_app *a, const char *root);
 static void usage_flush_dirty(afe_app *a);
+static void tree_subtract_path(afe_app *a, const char *path);
 
 static void usage_reset_tree_view(afe_app *a) {
     memset(a->usage.expanded, 0, sizeof a->usage.expanded);
@@ -1675,6 +1730,17 @@ static void usage_reset_tree_view(afe_app *a) {
             a->usage.expanded[p] = true;
 }
 
+static int usage_find_node_path(afe_app *a, const char *path) {
+    afe_usage *u = &a->usage;
+    if (!u->tree || !path || !*path) return -1;
+    for (int i = 0; i < u->tree_count; i++) {
+        char got[AFE_PATH_MAX];
+        node_path_in(u->tree_root, u->tree, i, got, sizeof got);
+        if (!strcmp(got, path)) return i;
+    }
+    return -1;
+}
+
 static void usage_done(afe_job *j) {
     usage_req *r = j->user;
     afe_app *a = r->a;
@@ -1698,47 +1764,70 @@ static void usage_done(afe_job *j) {
         u->refreshing = false;
         u->dbg_refresh_open_calls = r->open_calls;
         u->dbg_finished = r->finished ? 1 : 0;
-        bool found = u->refresh_node >= 0 && u->refresh_node < u->tree_count;
         if (u->refresh_node < 0) u->dbg_refresh_open_calls = -1;
-        if (r->index_updated && dialog_open && found && !u->tree[u->refresh_node].removed) {
-            afe_usage_node *n = &u->tree[u->refresh_node];
-            uint64_t old_bytes = n->bytes, old_disk = n->disk;
-            uint32_t old_files = n->files;
-            uint32_t old_dirs = n->dirs;
-            n->bytes = r->bytes;
-            n->disk = r->disk;
-            n->files = r->files;
-            n->dirs = r->dirs;
-            n->incomplete = r->unreadable > 0 ? 1 : 0;
-            for (int at = (int)n->parent; at >= 0; at = (int)u->tree[at].parent) {
-                u->tree[at].bytes = u->tree[at].bytes > old_bytes ? u->tree[at].bytes - old_bytes : 0;
-                u->tree[at].disk = u->tree[at].disk > old_disk ? u->tree[at].disk - old_disk : 0;
-                u->tree[at].files = u->tree[at].files > old_files ? u->tree[at].files - old_files : 0;
-                u->tree[at].dirs = u->tree[at].dirs > old_dirs ? u->tree[at].dirs - old_dirs : 0;
-                u->tree[at].bytes += r->bytes;
-                u->tree[at].disk += r->disk;
-                u->tree[at].files += r->files;
-                u->tree[at].dirs += r->dirs;
+        bool cancelled = afe_job_cancelled(j) || r->stopped;
+        int node = u->refresh_node;
+        bool found = node >= 0 && node < u->tree_count && !u->tree[node].removed;
+        if (r->index_updated) {
+            char def[AFE_PATH_MAX];
+            usage_root(a, def, sizeof def);
+            if (!strcmp(def, r->root)) u->meta = r->meta;
+            if (dialog_open) {
+                char sel_path[AFE_PATH_MAX] = "";
+                if (u->sel_node >= 0 && u->sel_node < u->tree_count)
+                    node_path_in(u->tree_root, u->tree, u->sel_node, sel_path, sizeof sel_path);
+                bool keep_expanded = false;
+                if (found) {
+                    afe_usage_node *n = &u->tree[node];
+                    uint64_t old_bytes = n->bytes, old_disk = n->disk;
+                    uint32_t old_files = n->files, old_dirs = n->dirs;
+                    n->bytes = r->bytes;
+                    n->disk = r->disk;
+                    n->files = r->files;
+                    n->dirs = r->dirs;
+                    n->incomplete = r->unreadable > 0 ? 1 : 0;
+                    for (int at = (int)n->parent; at >= 0; at = (int)u->tree[at].parent) {
+                        u->tree[at].bytes = u->tree[at].bytes > old_bytes ? u->tree[at].bytes - old_bytes : 0;
+                        u->tree[at].disk = u->tree[at].disk > old_disk ? u->tree[at].disk - old_disk : 0;
+                        u->tree[at].files = u->tree[at].files > old_files ? u->tree[at].files - old_files : 0;
+                        u->tree[at].dirs = u->tree[at].dirs > old_dirs ? u->tree[at].dirs - old_dirs : 0;
+                        u->tree[at].bytes += r->bytes;
+                        u->tree[at].disk += r->disk;
+                        u->tree[at].files += r->files;
+                        u->tree[at].dirs += r->dirs;
+                    }
+                    u->total_bytes = u->total_bytes > old_bytes ? u->total_bytes - old_bytes + r->bytes : r->bytes;
+                    u->total_disk = u->total_disk > old_disk ? u->total_disk - old_disk + r->disk : r->disk;
+                    u->view_meta.bytes = u->view_meta.bytes > old_bytes ? u->view_meta.bytes - old_bytes + n->bytes : n->bytes;
+                    u->view_meta.disk = u->view_meta.disk > old_disk ? u->view_meta.disk - old_disk + n->disk : n->disk;
+                    u->view_meta.files = u->view_meta.files > old_files ? u->view_meta.files - old_files + n->files : n->files;
+                    u->view_meta.dirs = u->view_meta.dirs > old_dirs ? u->view_meta.dirs - old_dirs + n->dirs : n->dirs;
+                    u->view_meta.last_complete = r->meta.last_complete;
+                    u->view_meta.incomplete = r->meta.incomplete;
+                    keep_expanded = u->expanded[node];
+                    afe_note(a, "已刷新", CUI_TONE_SUCCESS);
+                }
+                afe_usage_recompute_filter(a);
+                usage_sync_picked(a);
+                u->refresh_node = -1;
+                if (u->want_view) usage_start_view(a, u->want_level, u->want_path);
+                else usage_start_view_state(a, u->level, u->path, sel_path, r->path, keep_expanded);
             }
-            u->total_bytes = u->total_bytes > old_bytes ? u->total_bytes - old_bytes + r->bytes : r->bytes;
-            u->total_disk = u->total_disk > old_disk ? u->total_disk - old_disk + r->disk : r->disk;
-            u->view_meta.bytes = u->view_meta.bytes > old_bytes ? u->view_meta.bytes - old_bytes + n->bytes : n->bytes;
-            u->view_meta.disk = u->view_meta.disk > old_disk ? u->view_meta.disk - old_disk + n->disk : n->disk;
-            u->view_meta.files = u->view_meta.files > old_files ? u->view_meta.files - old_files + n->files : n->files;
-            u->view_meta.dirs = u->view_meta.dirs > old_dirs ? u->view_meta.dirs - old_dirs + n->dirs : n->dirs;
-            u->view_meta.last_complete = r->meta.last_complete;
-            u->view_meta.dirty = false;
-            afe_usage_recompute_filter(a);
-            usage_sync_picked(a);
-            afe_note(a, "已刷新", CUI_TONE_SUCCESS);
-        } else if (dialog_open) {
-            usage_dirty_add(a, r->root);
-            usage_flush_dirty(a);
-            if (u->tree) { afe_usage_recompute_filter(a); usage_sync_picked(a); }
-            bool cancelled = afe_job_cancelled(j) || r->stopped;
-            bool missing = !cancelled && r->err == ENOENT;
-            if (!cancelled)
-                afe_note(a, missing ? "路径已不存在" : "刷新失败", CUI_TONE_WARNING);
+        } else if (dialog_open && !cancelled) {
+            if (r->err == ENOENT) {
+                tree_subtract_path(a, r->path);
+                usage_dirty_add(a, r->root);
+                usage_flush_dirty(a);
+                u->view_meta.dirty = true;
+                u->view_meta.stale = true;
+                if (u->tree) {
+                    afe_usage_recompute_filter(a);
+                    usage_sync_picked(a);
+                }
+                afe_note(a, "路径已不存在", CUI_TONE_WARNING);
+            } else {
+                afe_note(a, "刷新失败", CUI_TONE_WARNING);
+            }
         }
         u->refresh_node = -1;
         free(r);
@@ -1794,6 +1883,20 @@ static void usage_done(afe_job *j) {
             a->usage.tree_seq++;
             if (a->usage.view_state == 2 && a->usage.tree_count > 0) {
                 usage_reset_tree_view(a);
+                if (r->keep_sel[0] || r->keep_expand[0]) {
+                    int sel = usage_find_node_path(a, r->keep_sel);
+                    if (sel >= 0 && a->usage.tree[sel].visible) {
+                        a->usage.sel_node = sel;
+                        for (int p = (int)a->usage.tree[sel].parent; p > 0; p = (int)a->usage.tree[p].parent) {
+                            a->usage.expanded[p] = true;
+                            if ((uint32_t)a->usage.tree[p].parent >= (uint32_t)a->usage.tree_count) break;
+                        }
+                    }
+                    int ex = usage_find_node_path(a, r->keep_expand);
+                    if (ex >= 0 && r->keep_expand_on && a->usage.tree[ex].is_dir)
+                        a->usage.expanded[ex] = true;
+                    usage_sync_cols(a);
+                }
                 usage_sync_picked(a);
             }
         } else if (a->usage.view_state == 1) {
@@ -1843,7 +1946,9 @@ static void usage_apply_request(afe_app *a, int level, const char *path) {
     a->usage.level = level;
 }
 
-static void usage_start_view(afe_app *a, int level, const char *path) {
+static void usage_start_view_state(afe_app *a, int level, const char *path,
+                                   const char *keep_sel, const char *keep_expand,
+                                   bool keep_expand_on) {
     if (!a->dialogs.usage) {
         a->usage.want_view = false;
         return;
@@ -1865,6 +1970,11 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     r->monitor_count = AFE_MIN(a->usage.monitor_count, AFE_USAGE_MONITORS_MAX);
     memcpy(r->monitors, a->usage.monitors, (size_t)r->monitor_count * sizeof r->monitors[0]);
     snprintf(r->path, sizeof r->path, "%s", path ? path : r->root);
+    if (keep_sel && *keep_sel) snprintf(r->keep_sel, sizeof r->keep_sel, "%s", keep_sel);
+    if (keep_expand && *keep_expand) {
+        snprintf(r->keep_expand, sizeof r->keep_expand, "%s", keep_expand);
+        r->keep_expand_on = keep_expand_on;
+    }
     r->db = a->usage.db;
     r->db_owned = false;
     a->usage.want_view = false;
@@ -1873,6 +1983,10 @@ static void usage_start_view(afe_app *a, int level, const char *path) {
     if (!usage_submit(a, r, "正在读取占用索引")) {
         a->usage.view_state = 3;
     }
+}
+
+static void usage_start_view(afe_app *a, int level, const char *path) {
+    usage_start_view_state(a, level, path, NULL, NULL, false);
 }
 
 static void usage_start_scan(afe_app *a, const char *root, bool manual) {
@@ -1891,8 +2005,8 @@ static void usage_start_scan(afe_app *a, const char *root, bool manual) {
         r->end_min = 300;
     }
     snprintf(r->root, sizeof r->root, "%s", root);
-    size_t n = strlen(r->root);
-    while (n > 1 && r->root[n - 1] == '/') r->root[--n] = 0;
+    size_t root_len = strlen(r->root);
+    while (root_len > 1 && r->root[root_len - 1] == '/') r->root[--root_len] = 0;
     meta_load(r->root, &r->meta);
     r->force_full = manual || r->meta.dirty || !r->meta.last_full ||
                     now_sec() - r->meta.last_full > USAGE_FULL_RESCAN_SEC;
@@ -1904,7 +2018,7 @@ static void usage_start_scan(afe_app *a, const char *root, bool manual) {
     }
 }
 
-static void usage_start_node_refresh(afe_app *a, const char *path) {
+static void usage_start_node_refresh(afe_app *a, const char *path, const afe_usage_node *node) {
     if (a->usage.job) return;
     usage_req *r = calloc(1, sizeof *r);
     if (!r) return;
@@ -1915,9 +2029,15 @@ static void usage_start_node_refresh(afe_app *a, const char *path) {
     r->fast = a->test.enabled;
     snprintf(r->root, sizeof r->root, "%s",
              a->usage.tree_index_root[0] ? a->usage.tree_index_root : a->usage.root);
-    size_t n = strlen(r->root);
-    while (n > 1 && r->root[n - 1] == '/') r->root[--n] = 0;
+    size_t root_len = strlen(r->root);
+    while (root_len > 1 && r->root[root_len - 1] == '/') r->root[--root_len] = 0;
     snprintf(r->path, sizeof r->path, "%s", path);
+    if (node) {
+        r->old_bytes = node->bytes;
+        r->old_disk = node->disk;
+        r->old_files = node->files;
+        r->old_dirs = node->dirs;
+    }
     meta_load(r->root, &r->meta);
     r->db = a->usage.db;
     r->db_owned = false;
@@ -2309,7 +2429,7 @@ void afe_usage_refresh_node(afe_app *a, int node) {
     if (!afe_usage_node_path(a, node, path, sizeof path)) return;
     u->refreshing = true;
     u->refresh_node = node;
-    usage_start_node_refresh(a, path);
+    usage_start_node_refresh(a, path, &u->tree[node]);
     if (!u->job) { u->refreshing = false; u->refresh_node = -1; }
 }
 

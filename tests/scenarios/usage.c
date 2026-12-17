@@ -79,7 +79,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (analyzer || volume)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
                     a->usage.tree_count > 0;
-        if (ready && frame > 10 && !analyzer) a->test.dump_after = frame + 2;
+        if (ready && frame > 10 && !analyzer && (!refresh || phase == 2))
+            a->test.dump_after = frame + 2;
         if (ready && frame > 10 && analyzer && phase == 3)
             a->test.dump_after = frame + 2;
         if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
@@ -209,14 +210,13 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             if (frame > 40 && node < 0) u->dbg_refresh_open_calls = -2;
             if (frame > 40 && node >= 0) u->dbg_refresh_open_calls = 0;
             if (node >= 0) {
+                u->sel_node = node;
                 if (refresh_tree) {
-                    char file[AFE_PATH_MAX];
-                    snprintf(file, sizeof file, "%s/dirA/a.bin", paths->in);
-                    FILE *fp = fopen(file, "wb");
-                    if (fp) {
-                        fputs("12345", fp);
-                        fclose(fp);
-                    }
+                    char file[AFE_PATH_MAX], dir[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA/sub/b.bin", paths->in);
+                    unlink(file);
+                    snprintf(dir, sizeof dir, "%s/dirA/sub", paths->in);
+                    (void)rmdir(dir);
                 } else if (refresh_file) {
                     char file[AFE_PATH_MAX];
                     snprintf(file, sizeof file, "%s/dirA/a.bin", paths->in);
@@ -226,9 +226,11 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                         fclose(fp);
                     }
                 } else {
-                    char file[AFE_PATH_MAX];
-                    snprintf(file, sizeof file, "%s/dirA", paths->in);
-                    (void)rmdir(file);
+                    char file[AFE_PATH_MAX], dir[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA/a.bin", paths->in);
+                    unlink(file);
+                    snprintf(dir, sizeof dir, "%s/dirA", paths->in);
+                    (void)rmdir(dir);
                 }
                 afe_usage_refresh_node(a, node);
                 phase = 1;
@@ -239,25 +241,37 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_usage *u = &a->usage;
             int node = analyzer_node_path(a, paths->in);
             if (node == 0) {
-                uint64_t other = refresh_tree || refresh_removed ? 20000u : 0u;
-                uint64_t target = refresh_tree ? 50005u : refresh_file ? 10000u : 0u;
-                bool totals = u->tree[0].bytes == 50000u || u->tree[0].bytes == other + target;
+                bool totals = false;
                 if (refresh_tree) {
-                    char path[AFE_PATH_MAX];
-                    snprintf(path, sizeof path, "%s/dirA", paths->in);
-                    int sub = analyzer_node_path(a, path);
-                    totals = totals && sub >= 0 && u->tree[sub].bytes == target;
+                    char dir_a[AFE_PATH_MAX], dir_b[AFE_PATH_MAX], child[AFE_PATH_MAX];
+                    snprintf(dir_a, sizeof dir_a, "%s/dirA", paths->in);
+                    snprintf(dir_b, sizeof dir_b, "%s/dirB", paths->in);
+                    snprintf(child, sizeof child, "%s/dirA/sub", paths->in);
+                    int sub = analyzer_node_path(a, dir_a);
+                    int other = analyzer_node_path(a, dir_b);
+                    totals = u->tree[0].bytes == 30000u && u->tree[0].files == 2 &&
+                             u->tree[0].dirs == 2 && sub >= 0 && !u->tree[sub].removed &&
+                             u->tree[sub].bytes == 20000u && u->tree[sub].files == 1 &&
+                             u->tree[sub].dirs == 0 && other >= 0 &&
+                             u->tree[other].bytes == 10000u &&
+                             analyzer_node_path(a, child) < 0 &&
+                             u->dbg_refresh_open_calls == 1 && u->sel_node == sub;
                 } else if (refresh_file) {
-                    char path[AFE_PATH_MAX];
-                    snprintf(path, sizeof path, "%s/dirA/a.bin", paths->in);
-                    int sub = analyzer_node_path(a, path);
-                    totals = totals && sub >= 0 && u->tree[sub].bytes == target &&
-                             u->tree[sub].files == 1;
+                    char file[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA/a.bin", paths->in);
+                    int sub = analyzer_node_path(a, file);
+                    totals = u->tree[0].bytes == 5u && u->tree[0].files == 1 &&
+                             u->tree[0].dirs == 1 && sub >= 0 && !u->tree[sub].removed &&
+                             u->tree[sub].bytes == 5u && u->tree[sub].files == 1 &&
+                             u->dbg_refresh_open_calls == 0 && u->sel_node == sub;
                 } else {
-                    char path[AFE_PATH_MAX];
-                    snprintf(path, sizeof path, "%s/dirA", paths->in);
-                    totals = totals && analyzer_node_path(a, path) < 0 &&
-                             !a->usage.refreshing;
+                    char dir_a[AFE_PATH_MAX];
+                    snprintf(dir_a, sizeof dir_a, "%s/dirA", paths->in);
+                    int sub = analyzer_node_path(a, dir_a);
+                    totals = u->tree[0].bytes == 0u && u->tree[0].files == 0 &&
+                             u->tree[0].dirs == 0 && (sub < 0 || u->tree[sub].removed) &&
+                             u->view_meta.dirty && u->view_meta.stale &&
+                             u->dbg_refresh_open_calls == 0;
                 }
                 if (totals) {
                     if (refresh_tree) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_TREE;

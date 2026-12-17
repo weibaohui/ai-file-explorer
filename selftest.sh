@@ -779,6 +779,50 @@ check "$(usagef "$out" root)" "$USAGE_VOLUME" "切卷后根路径就是所选卷
 check "$(usagef "$out" missing)" "1" "所选卷没有索引"
 check "$(usagef "$out" tree 1)" "1" "没有索引时不伪造实时近似树"
 
+usage_refresh_seed() {
+    local saved_only=$ONLY
+    ONLY=
+    run usage "$USAGE_ROOT" 200 >/dev/null
+    ONLY=$saved_only
+}
+if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
+    rm -f "$SANDBOX/usage.txt"
+    if only_on usagerefresh; then
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA/sub" "$USAGE_ROOT/dirB"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_refresh_seed
+        out=$(run usagerefresh "$USAGE_ROOT" 220)
+        check "$(usagef "$out" refresh_checks 1)" "4096" \
+              "刷新目录：只重扫这一支，子项变化写回索引，祖先和根总量同步校正"
+        check "$(usagef "$out" refresh_open 1)" "1" "刷新目录只 opendir 选中的目录本身"
+        check "$(usagef "$out" refresh_state 1)|$(usagef "$out" refresh_state 2)" "0|0" \
+              "刷新结束后不残留刷新状态"
+    fi
+    if only_on usagerefreshfile; then
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        usage_refresh_seed
+        out=$(run usagerefreshfile "$USAGE_ROOT" 220)
+        check "$(usagef "$out" refresh_checks 1)" "8192" \
+              "刷新文件：大小变化反映到节点、祖先和根，索引同步更新"
+        check "$(usagef "$out" refresh_open 1)" "0" "刷新文件只 lstat，不扫目录"
+    fi
+    if only_on usagerefreshremoved; then
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA"
+        head -c 30000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        usage_refresh_seed
+        out=$(run usagerefreshremoved "$USAGE_ROOT" 220)
+        check "$(usagef "$out" refresh_checks 1)" "16384" \
+              "刷新已删除的目录：提示路径不存在，节点移除且根汇总归零"
+        check "$(note_of "$out")" "路径已不存在" "删除目录后刷新给出明确提示"
+    fi
+fi
+
 out=$(run settab7 "$USAGE_ROOT" 240)
 check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
 rm -f "$SANDBOX/usage.txt"
