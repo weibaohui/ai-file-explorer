@@ -7,6 +7,7 @@
 
 /* 打开方式（openwith.c）：一个应用。名字是应用包的文件名去掉 .app（系统的应用跟着系统语言）*/
 #define AFE_OW_NAME_MAX 96
+#define AFE_OW_ICON_MAX 512
 typedef struct afe_ow_app { char name[AFE_OW_NAME_MAX]; char path[AFE_PATH_MAX]; } afe_ow_app;
 
 /* 问过系统的「哪些应用能打开这种文件」。按文件类型各记一份，见 afe_openwith_list */
@@ -18,6 +19,21 @@ typedef struct afe_ow_list {
     double stamp;                     /* 上次问到结果的时刻 */
 } afe_ow_list;
 
+/* 应用图标贴图，按完整路径记着。loading = true 时不重复发后台任务；missing = true 是失败记号 */
+typedef struct {
+    char path[AFE_PATH_MAX];
+    cui_texture tex;
+    afe_job *job;
+    uint64_t token;
+    bool loading, missing;
+} afe_ow_icon;
+
+typedef enum {
+    AFE_OW_ICON_READY,
+    AFE_OW_ICON_LOADING,
+    AFE_OW_ICON_MISSING
+} afe_ow_icon_status;
+
 typedef struct afe_openwith {
     afe_ow_list lists[16];
     int list_count;
@@ -25,6 +41,11 @@ typedef struct afe_openwith {
      * （afe_openwith_refresh），画的时候不用再去问系统 */
     struct { char ext[40]; char label[AFE_OW_NAME_MAX]; bool missing; } rows[AFE_SETTINGS_MAX];
     int rows_n;
+    afe_ow_icon icons[AFE_OW_ICON_MAX];       /* 菜单里用到的应用图标；退出时放掉贴图 */
+    int icon_count;
+    int icon_jobs, icon_loaded, icon_failed;  /* 自测：缓存命中的表现和失败时的兜底 */
+    int icon_denied;                          /* 自测：读不了的路径只记一次失败，不再去问系统 */
+    int icon_live;                            /* 自测：最后一次触达时缓存里的路径数 */
     afe_ow_app *installed;  int installed_count;   /* 常见位置里装了哪些应用：设置框里的下拉框列的是它 */
     bool installed_loading;
     double installed_stamp;           /* 上次扫完的时刻 */
@@ -70,6 +91,7 @@ const afe_ow_app *afe_openwith_installed(afe_app *a, int *count);
 void afe_openwith_refresh(afe_app *a);
 /* 打开设置框，「打开方式」那一栏的扩展名先填好（ext 可以是 NULL）。留到下一帧开头 */
 void afe_defer_openwith_settings(afe_app *a, const char *ext);
+afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path);
 void afe_openwith_release(afe_app *a);                    /* 退出之前：把记着的列表放掉 */
 void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item);   /* 右键菜单里的「打开方式 ›」和它的级联菜单 */
 void afe_ui_openwith_settings(cui_ctx *ui, afe_app *a);                      /* 设置框里「打开方式」那一栏 */

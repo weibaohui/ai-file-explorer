@@ -19,6 +19,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "cui_internal.h"
 #include "app.h"
 
 #include <ctype.h>
@@ -45,6 +46,29 @@ static bool ow_is_textedit(const char *path) {
     return n >= sizeof tail - 1 && !strcmp(path + n - (sizeof tail - 1), tail);
 }
 
+/* 按路径找缓存里的图标贴图；查询本身会把没见过的应用排进后台队列 */
+static cui_texture ow_icon(afe_app *a, const char *path, afe_ow_icon_status *state) {
+    *state = afe_ow_icon_query(a, path);
+    if (*state != AFE_OW_ICON_READY) return 0;
+    for (int i = 0; i < a->ow.icon_count; i++)
+        if (!strcmp(a->ow.icons[i].path, path)) return a->ow.icons[i].tex;
+    return 0;
+}
+
+/* 真实图标贴在这行菜单节点后面：CUI 的菜单项保留自己的交互和键盘导航，
+ * 不再往行里塞一个会抢点击的画布 */
+typedef struct { const char *label; cui_texture tex; bool checked; } ow_item_paint;
+static void ow_paint_item(cui_ctx *ui, struct cui_node *node, void *user) {
+    ow_item_paint *paint = user;
+    cui_rect row = node->rect;
+    cui_texture tex = paint->tex;
+    float center_y = row.y + row.h * 0.5f;
+    if (tex) cui_draw_image(ui, tex, (cui_rect){ row.x + 10, center_y - 8, 16, 16 },
+                            (cui_rect){ 0, 0, 1, 1 }, CUI_CORNERS(3), CUI_TRANSPARENT);
+    if (paint->checked) cui_draw_icon(ui, CUI_ICON_CHECK, (cui_rect){ row.x + row.w - 36, center_y - 8, 16, 16 }, 16,
+                                      cui_color_of(ui, CUI_COLOR_FOREGROUND));
+}
+
 /* ------------------------------------------------------------------ */
 /* 右键菜单里的「打开方式 ›」                                             */
 /* ------------------------------------------------------------------ */
@@ -54,11 +78,23 @@ static bool ow_is_textedit(const char *path) {
 static const char *app_item(cui_ctx *ui, afe_app *a, const char *label, const char *path, bool checked, int slot,
                             cui_rect *out) {
     cui_push_id_int(ui, slot);                     /* 编号按位置算：同名的应用（装了两份的）也各是各的 */
-    const char *pick = cui_menu_item(ui, label, .icon = CUI_ICON_BOX, .checked = checked) ? path : NULL;
-    cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));
+    afe_ow_icon_status st;
+    cui_texture tex = ow_icon(a, path, &st);
+    char id[16];
+    snprintf(id, sizeof id, "\x7fow%d", slot);
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
+    const char *pick = cui_menu_item(ui, id, .icon = tex ? CUI_ICON_BOX : CUI_ICON_BOX,
+                                     .checked = checked) ? path : NULL;
+    ow_item_paint paint = { label, tex, checked };
+    ow_item_paint *saved = cui_frame_alloc(ui, sizeof *saved);
+    *saved = paint;
+    cui_node *row = cui__node(ui, ui->last_node);
+    row->paint = ow_paint_item;
+    row->paint_data = saved;
     if (a->test.enabled && slot < AFE_DBG_OW) {
         a->test.ow[slot].rect = r;
         snprintf(a->test.ow[slot].path, sizeof a->test.ow[slot].path, "%s", path);
+        if (ow_is_textedit(path)) a->test.ow_textedit_icon = st == AFE_OW_ICON_READY;
     }
     cui_pop_id(ui);
     if (out) *out = r;

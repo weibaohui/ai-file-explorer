@@ -54,3 +54,10 @@ bool afe_native_set_default_folder_app(bool ours) {
     (void)ours;
     return false;
 }
+
+bool afe_native_app_icon(const char *path, int px, afe_bitmap *out) {
+    if (out) memset(out, 0, sizeof *out);
+    (void)path;
+    (void)px;
+    return false;
+}

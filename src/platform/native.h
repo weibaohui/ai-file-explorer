@@ -3,6 +3,7 @@
 
 #include "../menu.h"
 #include "../openwith.h"
+#include "media.h"
 #include <cui/cui_app.h>
 
 /* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
@@ -63,5 +64,7 @@ int  afe_native_apps_for(const char *path, afe_ow_app *apps, int max, afe_ow_app
 int  afe_native_apps_installed(afe_ow_app *apps, int max);
 /* 应用的名字：访达里显示的那种。out 至少 AFE_OW_NAME_MAX 大 */
 void afe_native_app_label(const char *path, char *out, size_t cap);
+/* 应用图标（NSWorkspace iconForFile:），px × px 的非预乘 RGBA；失败时 *out 清空。后台线程专用 */
+bool afe_native_app_icon(const char *path, int px, afe_bitmap *out);
 
 #endif /* AFE_NATIVE_H */

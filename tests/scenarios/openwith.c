@@ -35,6 +35,13 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (in_src && frame == 5) {
             a->test.dump_after = 420;
             t0 = 0;
+            if (!strcmp(what, "owiconmiss")) {
+                static char denied[] = "/tmp/afe-openwith-denied.app";
+                chmod(denied, 0755);
+                rmdir(denied);
+                mkdir(denied, 0000);
+                afe_open_rule_set(a, "txt", denied);
+            }
             if (unknown) {                           /* 系统不认识的扩展名：现建一个文件 */
                 char f[AFE_PATH_MAX];
                 snprintf(f, sizeof f, "%s/a.zzqq", in);
@@ -101,6 +108,11 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             /* 「打开方式」这一项本身点一下：菜单和级联菜单都不收起（鼠标一直停在它上面）*/
             if (stay && (frame == 321 || frame == 322)) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 321);
             if (esc && (frame == 320 || frame == 321)) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 320, 0);
+            /* 只看样子的场景等图标回来就收尾；要点行号的场景不动定时器，免得提前收尾漏掉点击 */
+            bool passive = !strcmp(what, "owmenu") || !strcmp(what, "owedge") || !strcmp(what, "owgrid");
+            if (frame > 120 && a->test.ow_textedit_icon && a->ow.icon_loaded > 0 &&
+                passive && (uint64_t)a->test.dump_after > frame + 20)
+                a->test.dump_after = frame + 20;
         } else if (in_src && t0 == 0 && frame >= 100 && a->test.ow_add[2].h > 0 && a->ow.installed_count > 0) {
             /* 对话框淡入以后那一栏才有矩形，从这一帧起排后面的动作。还得等应用列表真的从后台问回来：
              * 按钮不等列表就画出来了，机器特别忙时列表要到几百帧以后才回来——列表还没回来就在下拉框里

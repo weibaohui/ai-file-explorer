@@ -461,7 +461,7 @@ check "$(setting "$out" args0)" "/usr/bin/open|-a|/System/Applications/TextEdit.
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/照片.jpg" "没规则的另算一条"
 
 make_src                                                    # 上面的规则留在设置里了：清掉，下面从没有规则开始
-out=$(run owmenu "$SRC" 480)                                # 右键 → 鼠标停在「打开方式」上
+out=$(run owmenu "$SRC" 1200)                               # 右键 → 鼠标停在「打开方式」上（等应用图标后台取图）
 check "$(setting "$out" owopen)|$(setting "$out" owshown)" "1|1" "级联菜单展开了、画出来了"
 n=$(setting "$out" owlist)
 [ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统说能打开 .txt 的应用，列出来 $n 个" || bad "一个应用都没列出来（owlist=${n}）"
@@ -506,6 +506,17 @@ check "$(echo "$out" | head -n 1 | cut -d' ' -f2)" "10" "现建的 a.zzqq 读进
 n=$(setting "$out" owlist)
 [ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统不认识这种文件，改列装了的应用：$n 个" || bad "什么都没列出来（owlist=${n}）"
 check "$(setting "$out" owtextedit)" "1" "装了的应用里有「文本编辑」"
+
+make_src
+out=$(run owiconmiss "$SRC" 640)                            # 规则里的应用目录读不了：菜单项仍在、图标兜底
+check "$(ow "$out" 0)" "/tmp/afe-openwith-denied.app" "读不了的应用也在列表头一行"
+icon=$(setting "$out" owicondenied)
+if [ "${icon:-0}" -ge 1 ]; then
+    ok "读不了的图标失败后不再反复解码"
+else
+    bad "读不了的图标失败兜底不对（owicondenied=${icon}）"
+fi
+check "$(setting "$out" owiconloaded)" "0" "这一行兜底是占位图标，没有上传贴图"
 
 make_src                                                    # 设置框里那一栏。规则会被场景自己改来改去：每组都从干净的设置开始
 out=$(run owsetadd "$SRC" 760)                              # 写 md → 下拉框选头一个 →「添加」
