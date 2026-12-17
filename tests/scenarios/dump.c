@@ -302,12 +302,12 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET owiconloaded=%d\n", a->ow.icon_loaded);
     printf("SET owiconfailed=%d\n", a->ow.icon_failed);
     printf("SET owicondenied=%d\n", a->ow.icon_denied);
-    printf("SET owiconmiss=%d\n", a->ow.icon_denied);
-    printf("SET owiconcached=%d\n", a->ow.icon_live);
-    printf("SET owiconplaced=%d\n", a->ow.icon_loaded);
     printf("SET owiconreplaced=%d\n", a->ow.icon_evicted);
     printf("SET owiconlive=%d\n", a->ow.icon_live);
     printf("SET owicontextedit=%d\n", a->test.ow_textedit_icon ? 1 : 0);
+    printf("SET owicontexteditpaint=%d\n", a->test.ow_textedit_paint ? 1 : 0);
+    printf("SET owicontexteditloads=%d\n", a->test.ow_textedit_loads);
+    printf("SET owfirsticon=%d\n", a->test.ow_first_icon);
     printf("SET reveal=%d\n", a->test.argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */

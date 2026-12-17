@@ -395,6 +395,7 @@ afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path) {
         }
         e->job = job;
         e->token = job->seq;
+        e->loads++;
         a->ow.icon_live = a->ow.icon_count;
         return AFE_OW_ICON_LOADING;
     }

@@ -468,6 +468,13 @@ n=$(setting "$out" owlist)
 case "$(ow "$out" 0)" in *.app) ok "头一行是「打开」会用的那个应用（现在是系统默认的）";; *) bad "头一行不是一个应用：$(ow "$out" 0)";; esac
 check "$(setting "$out" owtextedit)" "1" "列表里有系统自带的「文本编辑」"
 check "$(setting "$out" launches)" "0" "只是看看，没有启动任何命令"
+check "$(setting "$out" owicontextedit)|$(setting "$out" owicontexteditpaint)" "1|1" "「文本编辑」那一行贴上了真实图标"
+check "$(setting "$out" owicontexteditloads)" "1" "「文本编辑」的图标只解码一次（菜单每帧重画走缓存）"
+if [ "$(setting "$out" owiconjobs)" -le "$(setting "$out" owiconlive)" ]; then
+    ok "应用图标按路径缓存，同一路径没有重复排队（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+else
+    bad "同一路径被重复取图了（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+fi
 out=$(run owpick "$SRC" 480)                                # 点头一行：只用它打开这一次
 check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/a.txt" "点一个应用：open -a 它 这个文件"
 check "$(setting "$out" ctx)" "0" "点完菜单收起了"
@@ -509,19 +516,38 @@ check "$(setting "$out" owtextedit)" "1" "装了的应用里有「文本编辑�
 
 make_src
 out=$(run owiconmiss "$SRC" 640)                            # 规则里的应用目录读不了：菜单项仍在、图标兜底
-check "$(ow "$out" 0)" "$SRC/afe-openwith-denied.app" "读不了的应用也在列表头一行"
+check "$(ow "$out" 0)" "$SANDBOX/afe-openwith-denied.app" "读不了的应用也在列表头一行"
+check "$(setting "$out" owfirsticon)" "2" "读不了的默认行退回占位图标"
 icon=$(setting "$out" owicondenied)
 if [ "${icon:-0}" -ge 1 ]; then
     ok "读不了的图标失败后不再反复解码"
 else
     bad "读不了的图标失败兜底不对（owicondenied=${icon}）"
 fi
-check "$(setting "$out" owicondenied)" "1" "读不了的默认行没有上传贴图"
 if [ "$(setting "$out" owiconloaded)" -ge 1 ]; then
-    ok "真实应用图标成功上传了贴图"
+    ok "其他推荐应用的真实图标照常上传了贴图（owiconloaded=$(setting "$out" owiconloaded)）"
 else
     bad "真实应用图标没有上传贴图（owiconloaded=$(setting "$out" owiconloaded)）"
 fi
+if [ "$(setting "$out" owiconjobs)" -le "$(setting "$out" owiconlive)" ]; then
+    ok "读不了的应用也没有反复排队取图（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+else
+    bad "读不了的应用被反复排队取图了（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+fi
+if [ -d "$SANDBOX/afe-openwith-denied.app" ] && [ ! -L "$SANDBOX/afe-openwith-denied.app" ]; then
+    chmod 755 "$SANDBOX/afe-openwith-denied.app" 2>/dev/null
+    rmdir "$SANDBOX/afe-openwith-denied.app" 2>/dev/null || true
+fi
+
+make_src
+out=$(run owiconcache "$SRC" 900)                           # 换文件类型重新打开：同一个应用不重复取图
+check "$(setting "$out" owopen)|$(setting "$out" owtextedit)" "1|1" "换了文件类型，级联菜单里仍列着文本编辑"
+check "$(setting "$out" owicontextedit)|$(setting "$out" owicontexteditpaint)" "1|1" "重新打开菜单，真实图标照常贴上"
+check "$(setting "$out" owicontexteditloads)" "1" "同一个应用路径换了文件类型也只解码一次"
+case "$(selected "$out")" in
+    *script.sh*) ok "第二次右键落在另一类文件 script.sh 上";;
+    *) bad "第二次右键没有落在 script.sh 上：$(selected "$out")";;
+esac
 
 make_src                                                    # 设置框里那一栏。规则会被场景自己改来改去：每组都从干净的设置开始
 out=$(run owsetadd "$SRC" 760)                              # 写 md → 下拉框选头一个 →「添加」

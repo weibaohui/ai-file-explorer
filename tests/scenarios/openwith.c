@@ -1,5 +1,19 @@
 #include "internal.h"
 
+/* 起始文件夹的上一级（$SANDBOX）。夹具放在这里，不放进正在被监听的 $SRC：
+ * 在 $SRC 里新建目录会触发重扫，把刚打开的右键菜单关掉 */
+static bool parent_dir(const char *path, char *out, size_t cap) {
+    if (!path) return false;
+    size_t n = strlen(path);
+    while (n > 1 && path[n - 1] == '/') n--;
+    while (n > 0 && path[n - 1] != '/') n--;
+    while (n > 1 && path[n - 1] == '/') n--;
+    if (n == 0 || n >= cap) return false;
+    memcpy(out, path, n);
+    out[n] = 0;
+    return true;
+}
+
 bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     const char *in = paths->in;
     bool in_src = paths->in_src;
@@ -23,11 +37,16 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
          *   owmany            选了三项（两个 .txt、一个 .jpg），右键其中一项 →「打开方式」：同扩展名的几项一起打开
          *   owedge / owgrid   贴着窗口右缘的、图标视图里的级联菜单（截图）
          *   owrule / owdefault  双击打开：设过规则的用规则里的应用，没设过的交给系统默认的。owmulti 选了几项一起打开
+         *   owiconmiss        规则里的应用目录读不了：菜单项在、退回占位图标，其他应用照常加载
+         *   owiconcache       换上另一类文件的规则重新打开菜单：同一个应用图标不重复解码
          *   owset*            设置框里那一栏：加一条、删一条、改已有的、写错了的提示、样子（截图）*/
         afe_pane *op = afe_active(a);
         static uint64_t t0 = 0;                      /* 设置框里那一栏画出来是第几帧：后面的动作从它起算 */
+        static uint64_t cache_t = 0;                 /* owiconcache：第一遍图标就绪以后，后面的动作从它起算 */
+        static int cache_stage = 0;
         bool alt = !strcmp(what, "owalways") || !strcmp(what, "owfolderalt");
         bool folder = !strncmp(what, "owfolder", 8), unknown = !strcmp(what, "owunknown");
+        bool cache = !strcmp(what, "owiconcache");
         bool last = !strcmp(what, "owpicklast"), reset = !strcmp(what, "owreset");
             bool other = !strcmp(what, "owother"), esc = !strcmp(what, "owesc"), stay = !strcmp(what, "owstay");
         bool set = !strncmp(what, "owset", 5), add = !strcmp(what, "owsetadd"), bad = !strcmp(what, "owseterr");
@@ -35,9 +54,18 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (in_src && frame == 5) {
             a->test.dump_after = 420;
             t0 = 0;
+            cache_t = 0;
+            cache_stage = 0;
+            if (cache) {
+                afe_open_rule_set(a, "txt", "/System/Applications/TextEdit.app");
+                afe_open_rule_set(a, "sh", "/System/Applications/TextEdit.app");
+                a->test.dump_after = 900;
+            }
             if (!strcmp(what, "owiconmiss")) {
                 static char denied[AFE_PATH_MAX];
-                snprintf(denied, sizeof denied, "%s/afe-openwith-denied.app", in);
+                char sandbox[AFE_PATH_MAX];
+                if (!parent_dir(in, sandbox, sizeof sandbox)) return false;
+                snprintf(denied, sizeof denied, "%s/afe-openwith-denied.app", sandbox);
                 if (mkdir(denied, 0755) != 0) return false;
                 if (chmod(denied, 0000) != 0) return false;
                 if (access(denied, R_OK | X_OK) == 0) return false;
@@ -114,6 +142,36 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             if (frame > 120 && a->test.ow_textedit_icon && a->ow.icon_loaded > 0 &&
                 passive && (uint64_t)a->test.dump_after > frame + 20)
                 a->test.dump_after = frame + 20;
+            if (cache) {
+                /* 第一遍：右键 a.txt（规则指向文本编辑），等图标贴好。Esc 收掉级联和右键菜单，
+                 * 再右键 script.sh（另一条规则也指向文本编辑）重新打开，同一个应用路径不该再解码 */
+                if (cache_stage == 0 && frame > 220 && a->test.ow_textedit_icon &&
+                    a->test.ow_textedit_paint && a->ow.icon_loaded > 0) {
+                    cache_t = frame + 10;
+                    cache_stage = 1;
+                }
+                if (cache_stage == 1) {
+                    if (frame == cache_t || frame == cache_t + 20) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+                    if (frame == cache_t + 1 || frame == cache_t + 21) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+                    if (frame == cache_t + 60) {
+                        cui_rect rr = a->test.row_count > 0 ? a->test.row[0] : (cui_rect){ 0, 0, 0, 0 };
+                        rr.y += 4.0f * AFE_ROW_H;      /* sub、a.txt、b.txt、link、script.sh */
+                        cui_input_mouse_move(ui, rr.x + rr.w * 0.5f, rr.y + rr.h * 0.5f);
+                    }
+                    if (frame == cache_t + 61) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, true);
+                    if (frame == cache_t + 62) cui_input_mouse_button(ui, CUI_MOUSE_RIGHT, false);
+                    if (frame == cache_t + 100) {
+                        cui_rect o = a->test.ow_row;
+                        cui_input_mouse_move(ui, o.x + o.w * 0.5f, o.y + o.h * 0.5f);
+                    }
+                    if (frame > cache_t + 105 && a->test.ow_textedit_icon && a->test.ow_textedit_paint &&
+                        a->test.ow_textedit_loads == 1) {
+                        cache_stage = 2;
+                        if ((uint64_t)a->test.dump_after > frame + 40)
+                            a->test.dump_after = (int)(frame + 40);
+                    }
+                }
+            }
         } else if (in_src && t0 == 0 && frame >= 100 && a->test.ow_add[2].h > 0 && a->ow.installed_count > 0) {
             /* 对话框淡入以后那一栏才有矩形，从这一帧起排后面的动作。还得等应用列表真的从后台问回来：
              * 按钮不等列表就画出来了，机器特别忙时列表要到几百帧以后才回来——列表还没回来就在下拉框里

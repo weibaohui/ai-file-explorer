@@ -1011,8 +1011,8 @@ void afe_native_app_label(const char *path, char *out, size_t cap) {
 }
 
 /* NSWorkspace 拿的是系统此刻用的图标（含用户自定义）。AppKit 画好后 CoreGraphics 已经交给一块
- * 预乘位图；贴图这边要的是非预乘 RGBA，照 media_mac.c 的做法换回来。应用路径不存在、读不了或者
- * 不是应用包时直接失败：NSWorkspace 对这类路径会返回一张通用图标，菜单不能拿它闪一下 */
+ * 预乘位图；贴图这边要的是非预乘 RGBA，照 media_mac.c 的做法换回来。路径不存在、读不了或者
+ * 不是目录时直接失败：NSWorkspace 对这类路径会返回一张通用图标，菜单不能拿它闪一下 */
 bool afe_native_app_icon(const char *path, int px, afe_bitmap *out) {
     if (out) memset(out, 0, sizeof *out);
     if (!path || !*path || px < 1 || !out) return false;
@@ -1035,6 +1035,7 @@ bool afe_native_app_icon(const char *path, int px, afe_bitmap *out) {
             NSGraphicsContext *drawing = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
             bool ok = false;
             if (drawing) {
+                CGContextClearRect(ctx, CGRectMake(0, 0, px, px));
                 NSGraphicsContext.currentContext = drawing;
                 [image drawInRect:NSMakeRect(0, 0, px, px) fromRect:NSZeroRect
                         operation:NSCompositingOperationSourceOver fraction:1.0

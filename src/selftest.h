@@ -93,6 +93,9 @@ typedef struct {
     char ow_first_path[AFE_PATH_MAX]; /* 自测用：设置框里下拉框的选项里头一个应用是哪个 */
     bool ow_textedit;            /* 自测用：「打开方式 ›」的列表里有没有系统自带的「文本编辑」（哪台 Mac 上都有）*/
     bool ow_textedit_icon;       /* 自测用：文本编辑这一行的应用图标贴图就绪没有（加载或失败都是 0）*/
+    bool ow_textedit_paint;      /* 自测用：文本编辑这一行的真实图标贴到菜单图标节点上了没有 */
+    int ow_textedit_loads;       /* 自测用：文本编辑这个路径排过几次后台取图 */
+    int ow_first_icon;           /* 自测用：级联菜单头一行的图标状态（AFE_OW_ICON_*，-1 没画）*/
     cui_rect exec;               /* 自测用：看得见的头一个可执行文件，它那个「可执行」徽标上一帧的矩形
                                         * （列表视图里徽标在名称列末尾，图标视图里在名字底下。高为 0 就是这一帧没画出来）*/
     unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
