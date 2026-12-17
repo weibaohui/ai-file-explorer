@@ -509,14 +509,19 @@ check "$(setting "$out" owtextedit)" "1" "装了的应用里有「文本编辑�
 
 make_src
 out=$(run owiconmiss "$SRC" 640)                            # 规则里的应用目录读不了：菜单项仍在、图标兜底
-check "$(ow "$out" 0)" "/tmp/afe-openwith-denied.app" "读不了的应用也在列表头一行"
+check "$(ow "$out" 0)" "$SRC/afe-openwith-denied.app" "读不了的应用也在列表头一行"
 icon=$(setting "$out" owicondenied)
 if [ "${icon:-0}" -ge 1 ]; then
     ok "读不了的图标失败后不再反复解码"
 else
     bad "读不了的图标失败兜底不对（owicondenied=${icon}）"
 fi
-check "$(setting "$out" owiconloaded)" "0" "这一行兜底是占位图标，没有上传贴图"
+check "$(setting "$out" owicondenied)" "1" "读不了的默认行没有上传贴图"
+if [ "$(setting "$out" owiconloaded)" -ge 1 ]; then
+    ok "真实应用图标成功上传了贴图"
+else
+    bad "真实应用图标没有上传贴图（owiconloaded=$(setting "$out" owiconloaded)）"
+fi
 
 make_src                                                    # 设置框里那一栏。规则会被场景自己改来改去：每组都从干净的设置开始
 out=$(run owsetadd "$SRC" 760)                              # 写 md → 下拉框选头一个 →「添加」

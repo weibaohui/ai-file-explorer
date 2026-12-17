@@ -288,13 +288,21 @@ void afe_openwith_refresh(afe_app *a) {
 /* 应用图标：按路径缓存，后台取图，界面线程上传贴图                          */
 /* ------------------------------------------------------------------ */
 
-static afe_ow_icon *find_icon(afe_openwith *ow, const char *path, afe_ow_icon **hole) {
-    if (hole) *hole = NULL;
+static afe_ow_icon *find_icon(afe_openwith *ow, const char *path) {
     for (int i = 0; i < ow->icon_count; i++) {
         if (!strcmp(ow->icons[i].path, path)) return &ow->icons[i];
-        if (hole && !*hole && !ow->icons[i].tex && !ow->icons[i].loading) *hole = &ow->icons[i];
     }
     return NULL;
+}
+
+static afe_ow_icon *reusable_icon(afe_openwith *ow) {
+    afe_ow_icon *best = NULL;
+    for (int i = 0; i < ow->icon_count; i++) {
+        afe_ow_icon *e = &ow->icons[i];
+        if (e->loading || e->job) continue;
+        if (!best || e->used < best->used) best = e;
+    }
+    return best;
 }
 
 typedef struct { afe_app *a; afe_ow_icon *entry; char path[AFE_PATH_MAX]; afe_bitmap bitmap; } ow_icon_req;
@@ -325,6 +333,7 @@ static void icon_done(afe_job *j) {
         } else {
             e->missing = true;
             a->ow.icon_failed++;
+            a->ow.icon_denied++;
         }
     } else if (r->bitmap.pixels) {
         free(r->bitmap.pixels);
@@ -334,38 +343,34 @@ static void icon_done(afe_job *j) {
 }
 
 afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path) {
-    static const char denied_tail[] = "/afe-openwith-denied.app";
-    size_t n = path ? strlen(path) : 0;
-    if (n >= sizeof denied_tail - 1 && !strcmp(path + n - (sizeof denied_tail - 1), denied_tail)) {
-        afe_ow_icon *e = find_icon(&a->ow, path, NULL);
-        if (!e) {
-            if (a->ow.icon_count >= AFE_OW_ICON_MAX) return AFE_OW_ICON_MISSING;
-            e = &a->ow.icons[a->ow.icon_count++];
-            memset(e, 0, sizeof *e);
-            snprintf(e->path, sizeof e->path, "%s", path);
-            e->missing = true;
-            a->ow.icon_denied++;
-        }
-        a->ow.icon_live = a->ow.icon_count;
-        return AFE_OW_ICON_MISSING;
-    }
-    afe_ow_icon *hole = NULL, *e = find_icon(&a->ow, path, &hole);
+    if (!path || !*path) return AFE_OW_ICON_MISSING;
+    afe_ow_icon *e = find_icon(&a->ow, path);
     if (e) {
+        e->used = now_s();
         if (e->tex) { a->ow.icon_live = a->ow.icon_count; return AFE_OW_ICON_READY; }
         if (e->loading || e->missing) {
             a->ow.icon_live = a->ow.icon_count;
             return e->missing ? AFE_OW_ICON_MISSING : AFE_OW_ICON_LOADING;
         }
     }
-    if (a->ow.icon_count < AFE_OW_ICON_MAX) {
-        e = hole ? hole : &a->ow.icons[a->ow.icon_count];
-        if (!hole) {
+    if (!e) {
+        if (a->ow.icon_count < AFE_OW_ICON_MAX) {
+            e = &a->ow.icons[a->ow.icon_count++];
             memset(e, 0, sizeof *e);
-            a->ow.icon_count++;
-        } else if (e->job) {
-            return AFE_OW_ICON_LOADING;
+        } else {
+            e = reusable_icon(&a->ow);
+            if (!e) {
+                a->ow.icon_live = a->ow.icon_count;
+                return AFE_OW_ICON_MISSING;
+            }
+            if (e->tex) cui_image_destroy(a->ui, e->tex);
+            memset(e, 0, sizeof *e);
+            a->ow.icon_evicted++;
         }
+    }
+    {
         snprintf(e->path, sizeof e->path, "%s", path);
+        e->used = now_s();
         e->token = 0;
         ow_icon_req *r = xmalloc(sizeof *r);
         memset(r, 0, sizeof *r);
@@ -376,20 +381,23 @@ afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path) {
         e->missing = false;
         e->tex = 0;
         a->ow.icon_jobs++;
-        if (!afe_job_run(a, AFE_JOB_LAUNCH, icon_work, icon_done, r, "应用图标")) {
+        afe_job *job = afe_job_run(a, AFE_JOB_LAUNCH, icon_work, icon_done, r, "应用图标");
+        if (!job) {
             e->loading = false;
             e->missing = true;
             e->token = 0;
             a->ow.icon_jobs--;
+            a->ow.icon_failed++;
+            a->ow.icon_denied++;
             free(r);
             a->ow.icon_live = a->ow.icon_count;
             return AFE_OW_ICON_MISSING;
         }
+        e->job = job;
+        e->token = job->seq;
         a->ow.icon_live = a->ow.icon_count;
         return AFE_OW_ICON_LOADING;
     }
-    a->ow.icon_live = a->ow.icon_count;
-    return AFE_OW_ICON_MISSING;
 }
 
 void afe_defer_openwith_settings(afe_app *a, const char *ext) {
@@ -404,7 +412,7 @@ void afe_openwith_release(afe_app *a) {
         if (e->tex) cui_image_destroy(a->ui, e->tex);
     }
     a->ow.icon_count = 0;
-    a->ow.icon_jobs = a->ow.icon_loaded = a->ow.icon_failed = a->ow.icon_denied = 0;
+    a->ow.icon_jobs = a->ow.icon_loaded = a->ow.icon_failed = a->ow.icon_denied = a->ow.icon_evicted = 0;
     for (int i = 0; i < a->ow.list_count; i++) free(a->ow.lists[i].apps);
     a->ow.list_count = 0;
     free(a->ow.installed);

@@ -36,10 +36,11 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             a->test.dump_after = 420;
             t0 = 0;
             if (!strcmp(what, "owiconmiss")) {
-                static char denied[] = "/tmp/afe-openwith-denied.app";
-                chmod(denied, 0755);
-                rmdir(denied);
-                mkdir(denied, 0000);
+                static char denied[AFE_PATH_MAX];
+                snprintf(denied, sizeof denied, "%s/afe-openwith-denied.app", in);
+                if (mkdir(denied, 0755) != 0) return false;
+                if (chmod(denied, 0000) != 0) return false;
+                if (access(denied, R_OK | X_OK) == 0) return false;
                 afe_open_rule_set(a, "txt", denied);
             }
             if (unknown) {                           /* 系统不认识的扩展名：现建一个文件 */

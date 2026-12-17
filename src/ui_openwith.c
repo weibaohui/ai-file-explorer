@@ -57,16 +57,13 @@ static cui_texture ow_icon(afe_app *a, const char *path, afe_ow_icon_status *sta
 
 /* 真实图标贴在这行菜单节点后面：CUI 的菜单项保留自己的交互和键盘导航，
  * 不再往行里塞一个会抢点击的画布 */
-typedef struct { const char *label; cui_texture tex; bool checked; } ow_item_paint;
+typedef struct { cui_texture tex; } ow_item_paint;
 static void ow_paint_item(cui_ctx *ui, struct cui_node *node, void *user) {
     ow_item_paint *paint = user;
-    cui_rect row = node->rect;
-    cui_texture tex = paint->tex;
-    float center_y = row.y + row.h * 0.5f;
-    if (tex) cui_draw_image(ui, tex, (cui_rect){ row.x + 10, center_y - 8, 16, 16 },
+    cui_rect icon = node->rect;
+    float center_y = icon.y + icon.h * 0.5f;
+    if (paint->tex) cui_draw_image(ui, paint->tex, (cui_rect){ icon.x, center_y - 8, 16, 16 },
                             (cui_rect){ 0, 0, 1, 1 }, CUI_CORNERS(3), CUI_TRANSPARENT);
-    if (paint->checked) cui_draw_icon(ui, CUI_ICON_CHECK, (cui_rect){ row.x + row.w - 36, center_y - 8, 16, 16 }, 16,
-                                      cui_color_of(ui, CUI_COLOR_FOREGROUND));
 }
 
 /* ------------------------------------------------------------------ */
@@ -80,17 +77,22 @@ static const char *app_item(cui_ctx *ui, afe_app *a, const char *label, const ch
     cui_push_id_int(ui, slot);                     /* 编号按位置算：同名的应用（装了两份的）也各是各的 */
     afe_ow_icon_status st;
     cui_texture tex = ow_icon(a, path, &st);
-    char id[16];
-    snprintf(id, sizeof id, "\x7fow%d", slot);
-    cui_rect r = cui_get_rect(ui, cui_make_id(ui, id));
-    const char *pick = cui_menu_item(ui, id, .icon = tex ? CUI_ICON_BOX : CUI_ICON_BOX,
+    const char *pick = cui_menu_item(ui, label, .icon = tex ? CUI_ICON_BOX : CUI_ICON_BOX,
                                      .checked = checked) ? path : NULL;
-    ow_item_paint paint = { label, tex, checked };
+    cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));
+    ow_item_paint paint = { tex };
     ow_item_paint *saved = cui_frame_alloc(ui, sizeof *saved);
     *saved = paint;
-    cui_node *row = cui__node(ui, ui->last_node);
-    row->paint = ow_paint_item;
-    row->paint_data = saved;
+    int icon_index = cui__current(ui);
+    while (icon_index >= 0) {
+        cui_node *candidate = cui__node(ui, icon_index);
+        if (candidate->id == cui_make_id(ui, tex ? CUI_ICON_BOX : CUI_ICON_BOX)) {
+            candidate->paint = ow_paint_item;
+            candidate->paint_data = saved;
+            break;
+        }
+        icon_index = candidate->parent;
+    }
     if (a->test.enabled && slot < AFE_DBG_OW) {
         a->test.ow[slot].rect = r;
         snprintf(a->test.ow[slot].path, sizeof a->test.ow[slot].path, "%s", path);

@@ -9,6 +9,7 @@
 #include "native.h"
 #include "../quicklook.h"
 #include <stdio.h>
+#include <string.h>
 
 bool afe_native_clipboard_set(const char *text) {
     (void)text;

@@ -25,6 +25,7 @@ typedef struct {
     cui_texture tex;
     afe_job *job;
     uint64_t token;
+    double used;
     bool loading, missing;
 } afe_ow_icon;
 
@@ -44,7 +45,7 @@ typedef struct afe_openwith {
     afe_ow_icon icons[AFE_OW_ICON_MAX];       /* 菜单里用到的应用图标；退出时放掉贴图 */
     int icon_count;
     int icon_jobs, icon_loaded, icon_failed;  /* 自测：缓存命中的表现和失败时的兜底 */
-    int icon_denied;                          /* 自测：读不了的路径只记一次失败，不再去问系统 */
+    int icon_denied, icon_evicted;            /* 自测：读取失败和缓存淘汰的表现 */
     int icon_live;                            /* 自测：最后一次触达时缓存里的路径数 */
     afe_ow_app *installed;  int installed_count;   /* 常见位置里装了哪些应用：设置框里的下拉框列的是它 */
     bool installed_loading;
