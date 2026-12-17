@@ -105,6 +105,8 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a);
 void afe_ui_tabs(cui_ctx *ui, afe_app *a);         /* ui_tabs.c */
 void afe_ui_path_bar(cui_ctx *ui, afe_app *a);
 void afe_ui_sidebar(cui_ctx *ui, afe_app *a);
+void afe_ui_sidebar_splitter(cui_ctx *ui, afe_app *a);
+float afe_ui_sidebar_width(cui_ctx *ui, const afe_app *a);
 void afe_ui_file_area(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */

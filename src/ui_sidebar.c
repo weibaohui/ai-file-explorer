@@ -15,7 +15,95 @@
 
 #include "app.h"
 
+#include <stdio.h>
+
 #include <string.h>
+
+/* 侧栏宽度：没拖过用原来的 216；拖过的保存在 sidebar_w。给右边的文件区域至少留 360 点，
+ * 和 AI 面板拖宽的规则一致。 */
+#define SIDEBAR_W_MIN   160.0f
+#define SIDEBAR_W_MAX   520.0f
+#define SIDEBAR_W_KEY   "sidebar_w"
+#define SIDEBAR_DRAG_THRESHOLD 6.0f
+
+/* 右缘把手 6 点、分隔线 1 点：这三百六十点留给文件区域，和 AI 面板的规则一致 */
+#define SIDEBAR_FILE_AREA_MIN  360.0f
+#define SIDEBAR_EDGE_CHROME    7.0f
+
+static float sidebar_width_max(cui_ctx *ui) {
+    return AFE_MAX(SIDEBAR_W_MIN,
+                   AFE_MIN(SIDEBAR_W_MAX,
+                           cui_viewport_size(ui).x - SIDEBAR_FILE_AREA_MIN - SIDEBAR_EDGE_CHROME));
+}
+
+static float sidebar_width(cui_ctx *ui, const afe_app *a) {
+    if (a->sidebar.width > 0) return AFE_MIN(AFE_MAX(a->sidebar.width, SIDEBAR_W_MIN), sidebar_width_max(ui));
+    return AFE_MIN(AFE_SIDEBAR_W, sidebar_width_max(ui));
+}
+
+static bool save_sidebar_width(afe_app *a, float width) {
+    char value[24];
+    snprintf(value, sizeof value, "%d", (int)width);
+    bool ok = afe_settings_set_persistent(a, SIDEBAR_W_KEY, value);
+    if (!ok && !afe_settings_get(a, SIDEBAR_W_KEY)[0])
+        afe_note(a, "设置存满了，侧栏宽度没有存上", CUI_TONE_WARNING);
+    return ok;
+}
+
+static void paint_sidebar_split(cui_ctx *ui, cui_rect rect, void *user) {
+    const afe_app *a = user;
+    cui_vec2 m = cui_mouse_pos(ui);
+    bool hovered = a->sidebar.split_drag ||
+                   (m.x >= rect.x && m.x < rect.x + rect.w && m.y >= rect.y && m.y < rect.y + rect.h);
+    float thickness = 2.0f;
+    cui_color color = cui_color_of(ui, hovered ? CUI_COLOR_BORDER_STRONG : CUI_COLOR_BORDER);
+    cui_rect line = { rect.x + (rect.w - thickness) * 0.5f, rect.y, thickness, rect.h };
+    cui_draw_rect(ui, line, CUI_CORNERS(thickness * 0.5f), color);
+}
+
+static void sidebar_splitter(cui_ctx *ui, afe_app *a) {
+    cui_push_id(ui, "sidebarsplit");
+    cui_canvas_result r = cui_canvas(ui, "handle", CUI_PX(6), CUI_FILL,
+                                     paint_sidebar_split, a, 0);
+    cui_pop_id(ui);
+
+    a->sidebar.split_hot = r.hovered || r.pressed;
+    if (a->sidebar.split_hot && !a->sidebar.split_drag) cui_set_cursor(ui, CUI_CURSOR_RESIZE_EW);
+    if (a->sidebar.split_hot && cui_mouse_clicked(ui, CUI_MOUSE_LEFT)) {
+        double now = cui_time(ui);
+        bool dbl = a->sidebar.split_click_t > 0 && now - a->sidebar.split_click_t <= 0.4;
+        a->sidebar.split_click_t = dbl ? 0 : now;
+        if (dbl) {
+            if (save_sidebar_width(a, AFE_SIDEBAR_W)) a->sidebar.width = AFE_SIDEBAR_W;
+        } else {
+            a->sidebar.split_drag = true;
+            a->sidebar.split_w0 = sidebar_width(ui, a);
+            a->sidebar.split_mx0 = cui_mouse_pos(ui).x;
+        }
+    }
+    if (a->sidebar.split_drag) {
+        cui_vec2 m = cui_mouse_pos(ui);
+        if (a->sidebar.split_click_t > 0 &&
+            (m.x - a->sidebar.split_mx0) * (m.x - a->sidebar.split_mx0) >=
+            SIDEBAR_DRAG_THRESHOLD * SIDEBAR_DRAG_THRESHOLD)
+            a->sidebar.split_click_t = 0;
+        float width = a->sidebar.split_w0 + m.x - a->sidebar.split_mx0;
+        a->sidebar.width = AFE_MIN(AFE_MAX(width, SIDEBAR_W_MIN), sidebar_width_max(ui));
+        if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+            a->sidebar.split_drag = false;
+            float width = a->sidebar.width;
+            if (!save_sidebar_width(a, width)) a->sidebar.width = a->sidebar.split_w0;
+        }
+    }
+}
+
+void afe_ui_sidebar_splitter(cui_ctx *ui, afe_app *a) {
+    sidebar_splitter(ui, a);
+}
+
+float afe_ui_sidebar_width(cui_ctx *ui, const afe_app *a) {
+    return sidebar_width(ui, a);
+}
 
 /* 「推出」的图标，照访达的样子画：一个尖朝上的实心三角形，底下一条圆角横杠（⏏）。常显；
  * 指到按钮本身时颜色再亮一档 */
@@ -37,7 +125,7 @@ void afe_ui_sidebar(cui_ctx *ui, afe_app *a) {
     afe_pane *p = afe_active(a);
     const char *cur = p->dir.path;
 
-    cui_scroll(ui, .id = "sidebar", .width = CUI_PX(AFE_SIDEBAR_W), .height = CUI_FILL,
+    cui_scroll(ui, .id = "sidebar", .width = CUI_PX(afe_ui_sidebar_width(ui, a)), .height = CUI_FILL,
                .pad = 10, .gap = 2) {
         /* 内置的几项可能被设置关掉了几个、甚至全部：一项都没有又没有书签时，连标题也不显示 */
         bool any = a->bookmarks.count > 0;

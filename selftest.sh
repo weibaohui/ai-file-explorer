@@ -84,6 +84,10 @@ any_on() {
 ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
 bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
+full_conf() {                                              # 写满 $1 项打开方式的规则
+    i=0
+    while [ "$i" -lt "$1" ]; do printf 'open.r%02d = /Applications/X%02d.app\n' "$i" "$i"; i=$((i + 1)); done
+}
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
 # 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声。
@@ -193,6 +197,46 @@ echo "排序"
 make_src
 out=$(run order "$SRC")
 check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
+
+echo "侧栏宽度"
+make_src
+out=$(run sidebarwidth "$SRC")
+check "$(setting "$out" sidebarwidth)" "0 0 1" "没拖过时侧栏用默认宽度，文件区域仍看得到"
+out=$(run sidebarsplit "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 296 1" "拖宽度把手：侧栏跟着鼠标变宽，文件区域同步收窄"
+split_rect=$(setting "$out" filearea)
+check "$(rectvalid "$split_rect")" "1" "拖宽后文件区域矩形有效"
+check "$(awk '{ print ($3 >= 360) ? 1 : 0 }' <<<"$split_rect")" "1" "文件区域宽度始终至少 360 点"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "296" "拖动释放后 sidebar_w 写进配置"
+out=$(run sidebarpersist "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 296 1" "重新启动后还是拖出来的宽度"
+make_src
+out=$(run sidebarsplitdragclick "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 336 1" "先拖动再单击不会误触双击复位"
+make_src
+out=$(run sidebarsplitdefault "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 1" "双击宽度把手恢复默认宽度"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "216" "双击恢复默认后也写回配置"
+before_hidden=$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")
+if only_on sidebarhidden; then
+    printf 'sidebar_hidden = 1\n' >> "$SANDBOX/settings.conf"
+fi
+out=$(run sidebarrestore "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 0" "收起侧栏不改变记住的宽度"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "$before_hidden" "收起侧栏不会重写 sidebar_w"
+make_src
+out=$(run sidebarsplitmax "$SRC" 500)
+max_rect=$(setting "$out" filearea)
+check "$(setting "$out" sidebarwidth)" "1 393 1" "窄窗口里侧栏宽度被上限截住"
+check "$(awk '{ print ($3 >= 360) ? 1 : 0 }' <<<"$max_rect")" "1" "拖到上限时文件区域宽度仍至少 360 点"
+
+echo "侧栏宽度存盘失败"
+make_src
+full_conf 64 > "$SANDBOX/settings.conf"
+out=$(run sidebarfaildrag "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 1" "设置表满：拖动松手后宽度回滚"
+check "$(note_of "$out")" "设置存满了，侧栏宽度没有存上" "并且提示宽度没有存上"
+check "$(grep -c '^sidebar_w = ' "$SANDBOX/settings.conf")" "0" "设置表满时配置里没有新增宽度"
 
 echo "恢复标签页后立即切换目录：旧后台读取不能盖掉同步结果"
 make_src
@@ -1003,12 +1047,6 @@ check "$(setting "$out" theme)|$(propf "$out" accent 1)" "dark 1|rose" "设置�
 printf 'theme = purple\naccent = chartreuse\n' >> "$SANDBOX/settings.conf"   # 同一项出现两次，以后面的为准
 out=$(run none "$SRC")
 check "$(setting "$out" theme | cut -d' ' -f1)|$(propf "$out" accent 1)" "system|blue" "写得不对的按默认的算：跟着系统、蓝色"
-# 设置里的项数有上限（64 项，一条打开方式的规则占一项）。满了以后新加的一项存不下来：这时不换（换了就和存着的不一样），
-# 说一声；已经在里的项照常能改
-full_conf() {                                              # 写满 $1 项打开方式的规则
-    i=0
-    while [ "$i" -lt "$1" ]; do printf 'open.r%02d = /Applications/X%02d.app\n' "$i" "$i"; i=$((i + 1)); done
-}
 { full_conf 64; } > "$SANDBOX/settings.conf"               # 64 项，没有 theme、accent
 out=$(run themedark "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "设置里的项数到上限了：明暗存不下来，就不换"
