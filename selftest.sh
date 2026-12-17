@@ -200,14 +200,20 @@ out=$(run sidebarwidth "$SRC")
 check "$(setting "$out" sidebarwidth)" "0 0 1" "没拖过时侧栏用默认宽度，文件区域仍看得到"
 out=$(run sidebarsplit "$SRC" 500)
 check "$(setting "$out" sidebarwidth)" "1 296 1" "拖宽度把手：侧栏跟着鼠标变宽，文件区域同步收窄"
+if only_on sidebarsplit; then
+    check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "296" "拖动释放后 sidebar_w 写进配置"
+    out=$(run sidebarpersist "$SRC" 500)
+    check "$(setting "$out" sidebarwidth)" "1 296 1" "重新启动后还是拖出来的宽度"
+fi
 out=$(run sidebarsplitdefault "$SRC" 500)
 check "$(setting "$out" sidebarwidth)" "1 216 1" "双击宽度把手恢复默认宽度"
-printf 'sidebar_w = 300\nsidebar_hidden = 1\n' > "$SANDBOX/settings.conf"
-out=$(run sidebarhidden "$SRC" 500)
-check "$(setting "$out" sidebarwidth)" "1 300 0" "收起侧栏不改变记住的宽度"
-printf 'sidebar_w = 300\n' > "$SANDBOX/settings.conf"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "216" "双击恢复默认后也写回配置"
+if only_on sidebarhidden; then
+    printf 'sidebar_hidden = 1\n' >> "$SANDBOX/settings.conf"
+fi
 out=$(run sidebarrestore "$SRC" 500)
-check "$(setting "$out" sidebarwidth)" "1 300 1" "重新启动后侧栏还是拖过的宽度"
+check "$(setting "$out" sidebarwidth)" "1 216 0" "收起侧栏不改变记住的宽度"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "216" "收起侧栏不会重写 sidebar_w"
 
 echo "恢复标签页后立即切换目录：旧后台读取不能盖掉同步结果"
 make_src
