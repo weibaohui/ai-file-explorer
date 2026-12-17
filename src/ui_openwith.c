@@ -19,6 +19,7 @@
 #define _POSIX_C_SOURCE 200809L
 #endif
 
+#include "cui_internal.h"
 #include "app.h"
 
 #include <ctype.h>
@@ -45,6 +46,33 @@ static bool ow_is_textedit(const char *path) {
     return n >= sizeof tail - 1 && !strcmp(path + n - (sizeof tail - 1), tail);
 }
 
+/* 按路径找缓存里的图标贴图；查询本身会把没见过的应用排进后台队列 */
+static cui_texture ow_icon(afe_app *a, const char *path, afe_ow_icon_status *state, const afe_ow_icon **entry) {
+    *state = afe_ow_icon_query(a, path);
+    if (entry) *entry = NULL;
+    for (int i = 0; i < a->ow.icon_count; i++) {
+        if (!strcmp(a->ow.icons[i].path, path)) {
+            if (entry) *entry = &a->ow.icons[i];
+            return *state == AFE_OW_ICON_READY ? a->ow.icons[i].tex : 0;
+        }
+    }
+    return 0;
+}
+
+/* 真实图标画在菜单项里 CUI 自己分配的图标节点上：交互、键盘导航和高亮都照旧。
+ * 贴图就绪以后才盖掉占位字形；节点本身仍是 16px 的图标位，菜单宽度不会变 */
+typedef struct { cui_texture tex; } ow_item_paint;
+static void ow_paint_item(cui_ctx *ui, struct cui_node *node, void *user) {
+    ow_item_paint *paint = user;
+    if (!paint || !paint->tex) return;
+    cui_rect slot = node->rect;
+    float x = slot.x + (slot.w - 16.0f) * 0.5f;
+    float y = slot.y + (slot.h - 16.0f) * 0.5f;
+    cui_draw_image(ui, paint->tex, (cui_rect){ x, y, 16, 16 },
+                   (cui_rect){ 0, 0, 1, 1 }, CUI_CORNERS(3), CUI_TRANSPARENT);
+    node->flags &= ~(uint32_t)CUI_NF_TEXT;    /* 图标到位了，别再画占位字形 */
+}
+
 /* ------------------------------------------------------------------ */
 /* 右键菜单里的「打开方式 ›」                                             */
 /* ------------------------------------------------------------------ */
@@ -54,11 +82,43 @@ static bool ow_is_textedit(const char *path) {
 static const char *app_item(cui_ctx *ui, afe_app *a, const char *label, const char *path, bool checked, int slot,
                             cui_rect *out) {
     cui_push_id_int(ui, slot);                     /* 编号按位置算：同名的应用（装了两份的）也各是各的 */
+    afe_ow_icon_status st;
+    const afe_ow_icon *entry = NULL;
+    cui_texture tex = ow_icon(a, path, &st, &entry);
+    /* CUI 的菜单项会把图标、文字和勾选图标依次建成子节点；节点编号记下来，
+     * 菜单项返回后再从这次新建的节点里找到它自己的图标节点挂上绘制回调 */
+    int before = ui->node_count;
     const char *pick = cui_menu_item(ui, label, .icon = CUI_ICON_BOX, .checked = checked) ? path : NULL;
-    cui_rect r = cui_get_rect(ui, cui_make_id(ui, label));
+    cui_id row_id = cui_make_id(ui, label);
+    cui_rect r = cui_get_rect(ui, row_id);
+    bool placed = false;
+    if (tex) {
+        int row = -1;
+        for (int i = before; i < ui->node_count; i++) {
+            if (ui->nodes[i].id == row_id) { row = i; break; }
+        }
+        for (int c = row >= 0 ? ui->nodes[row].first : -1; c >= 0; c = ui->nodes[c].next) {
+            cui_node *node = &ui->nodes[c];
+            if ((node->flags & CUI_NF_TEXT) && node->font == CUI_FONT_ICONS && node->text &&
+                !strcmp(node->text, CUI_ICON_BOX)) {
+                ow_item_paint *paint = cui_frame_alloc(ui, sizeof *paint);
+                paint->tex = tex;
+                node->paint = ow_paint_item;
+                node->paint_data = paint;
+                placed = true;
+                break;
+            }
+        }
+    }
     if (a->test.enabled && slot < AFE_DBG_OW) {
         a->test.ow[slot].rect = r;
         snprintf(a->test.ow[slot].path, sizeof a->test.ow[slot].path, "%s", path);
+        if (slot == 0) a->test.ow_first_icon = (int)st;
+        if (ow_is_textedit(path)) {
+            a->test.ow_textedit_icon = st == AFE_OW_ICON_READY;
+            a->test.ow_textedit_paint = placed;
+            a->test.ow_textedit_loads = entry ? (int)entry->loads : 0;
+        }
     }
     cui_pop_id(ui);
     if (out) *out = r;
@@ -196,6 +256,9 @@ void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         a->test.ow_row = row;
         a->test.ow_count = 0;
         a->test.ow_textedit = false;          /* 自测拿系统自带的「文本编辑」当对照：列表里有没有它 */
+        a->test.ow_textedit_icon = false;
+        a->test.ow_textedit_paint = false;
+        a->test.ow_first_icon = -1;
         if (list->stamp) {
             for (int i = 0; i < n_other && !a->test.ow_textedit; i++) a->test.ow_textedit = ow_is_textedit(others[i]->path);
             if (def_path && ow_is_textedit(def_path)) a->test.ow_textedit = true;

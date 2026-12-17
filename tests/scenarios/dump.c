@@ -303,6 +303,17 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
     printf("SET dbg_eject_n=%d\n", a->test.eject_before_click);
     printf("SET dbg_imgready=%d\n", a->test.img_click_at);   /* 双击图片场景：贴图哪一帧就绪（0=点击窗口内一直没就绪）*/
+    printf("SET owiconjobs=%d\n", a->ow.icon_jobs);
+    printf("SET owiconloaded=%d\n", a->ow.icon_loaded);
+    printf("SET owiconfailed=%d\n", a->ow.icon_failed);
+    printf("SET owicondenied=%d\n", a->ow.icon_denied);
+    printf("SET owiconreplaced=%d\n", a->ow.icon_evicted);
+    printf("SET owiconretries=%d\n", a->ow.icon_retries);
+    printf("SET owiconlive=%d\n", a->ow.icon_live);
+    printf("SET owicontextedit=%d\n", a->test.ow_textedit_icon ? 1 : 0);
+    printf("SET owicontexteditpaint=%d\n", a->test.ow_textedit_paint ? 1 : 0);
+    printf("SET owicontexteditloads=%d\n", a->test.ow_textedit_loads);
+    printf("SET owfirsticon=%d\n", a->test.ow_first_icon);
     printf("SET reveal=%d\n", a->test.argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */

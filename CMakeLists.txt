@@ -186,6 +186,7 @@ else()
 endif()
 
 add_executable(FileExplorer ${AFE_SOURCES})
+target_include_directories(FileExplorer PRIVATE "${CUI_DIR}/src")
 if(AFE_DEFS)
   target_compile_definitions(FileExplorer PRIVATE ${AFE_DEFS})
 endif()
