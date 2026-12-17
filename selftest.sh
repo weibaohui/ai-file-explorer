@@ -741,13 +741,13 @@ export AFE_TRASH_DIR="$SANDBOX/usage-trash"
 out=$(run usageanalyzer "$USAGE_ANALYZER" 360)
 unset AFE_TRASH_DIR
 check "$(usagef "$out" checks 1)" "1023" \
-      "空间分析器：树深、树图、保护、分类、搜索、暂存、下钻、分栏和删除都走通"
+      "空间分析器：树深、树图、保护、分类、搜索、待删、下钻、分栏和删除都走通"
 check "$(usagef "$out" view 1)|$(usagef "$out" view 2)" "1|0" "最后停在分栏视图，过滤恢复为全部"
 check "$(usagef "$out" picks 1)|$(usagef "$out" picks 2)|$(usagef "$out" picks 3)" "0|0|0" \
-      "删除后暂存篮清空"
+      "删除后待删列表清空"
 check "$(usagef "$out" cols 1)" "2" "选中 node_modules 后分栏展开到两列"
 check "$(usagef "$out" sel 2)" "$USAGE_ANALYZER/dev/node_modules" "左树和分栏同步选中 node_modules"
-check "$(usagef "$out" debug 3)" "1" "受保护目录没有进入暂存篮"
+check "$(usagef "$out" debug 3)" "1" "受保护目录没有移入待删列表"
 final_tree=$(usagef "$out" tree 3)
 [ "${final_tree:-0}" -gt 0 ] && ok "下钻后的树仍有可见节点" || bad "下钻后的树没有可见节点"
 check "$(usagef "$out" root)" "$USAGE_ANALYZER" "分析器以选定的卷根为索引根"

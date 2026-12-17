@@ -1,7 +1,7 @@
 /*
  * ui_usage.c —— 空间分析对话框
  *
- * 数据由 usage.c 在后台读取和构建；这里只负责把当前树、筛选和暂存篮画出来。
+ * 数据由 usage.c 在后台读取和构建；这里只负责把当前树、筛选和待删列表画出来。
  */
 #include "app.h"
 
@@ -226,7 +226,7 @@ static void usage_node_menu(cui_ctx *ui, afe_app *a, int node) {
 
     if (n->is_dir && node > 0 && cui_menu_item(ui, "进入", .icon = CUI_ICON_CHEVRON_RIGHT))
         afe_usage_drill_node(a, node);
-    if (cui_menu_item(ui, picked ? "从暂存篮移除" : "加入暂存篮",
+    if (cui_menu_item(ui, picked ? "移出待删列表" : "移入待删列表",
                       .icon = picked ? CUI_ICON_CHECK : CUI_ICON_PLUS,
                       .disabled = node == 0 || n->removed || n->protected_path))
         afe_usage_pick_toggle(a, node);
@@ -788,7 +788,7 @@ static void usage_details_column(cui_ctx *ui, afe_app *a) {
                 cui_button(ui, "进入", .icon = CUI_ICON_CHEVRON_RIGHT, .full_width = true))
                 afe_usage_drill_node(a, node);
             bool picked = afe_usage_node_picked(a, node);
-            if (cui_button(ui, picked ? "从暂存篮移除" : "加入暂存篮",
+            if (cui_button(ui, picked ? "移出待删列表" : "移入待删列表",
                            .icon = picked ? CUI_ICON_CHECK : CUI_ICON_PLUS, .full_width = true,
                            .disabled = node == 0 || n->removed || n->protected_path))
                 afe_usage_pick_toggle(a, node);
@@ -1158,7 +1158,7 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
                  u->pick_count ? CUI_COLOR_ACCENT : CUI_COLOR_TEXT_MUTED);
         cui_text(ui, pick, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .tabular = true,
                  .nowrap = true);
-        if (cui_button(ui, "查看清单", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_GHOST,
+        if (cui_button(ui, "查看待删列表", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_GHOST,
                        .disabled = u->pick_count == 0 || u->trashing))
             u->pick_list_open = true;
         if (cui_button(ui, "移到废纸篓", .size = CUI_SIZE_SM, .variant = CUI_BUTTON_DANGER,
@@ -1212,7 +1212,7 @@ static void pick_row(cui_ctx *ui, const afe_usage_pick *p, int index, bool remov
         }
         cui_text(ui, sz, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY, .tabular = true,
                  .nowrap = true);
-        if (removable && cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "移除"))
+        if (removable && cui_icon_button(ui, CUI_ICON_X, .size = CUI_SIZE_SM, .tooltip = "移出待删列表"))
             *remove_out = index;
     }
     cui_pop_id(ui);
@@ -1220,7 +1220,7 @@ static void pick_row(cui_ctx *ui, const afe_usage_pick *p, int index, bool remov
 
 static void usage_pick_list_dialog(cui_ctx *ui, afe_app *a) {
     afe_usage *u = &a->usage;
-    cui_dialog(ui, "暂存篮", &u->pick_list_open, .width = 560) {
+    cui_dialog(ui, "待删列表", &u->pick_list_open, .width = 560) {
         char summary[96], sz[32];
         afe_fmt_size(u->pick_disk, sz, sizeof sz);
         snprintf(summary, sizeof summary, "%d 项 · %s", u->pick_count, sz);
@@ -1239,7 +1239,7 @@ static void usage_pick_list_dialog(cui_ctx *ui, afe_app *a) {
                 }
             }
         } else {
-            cui_text(ui, "暂存篮是空的", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
+            cui_text(ui, "待删列表是空的", .size = 12, .color = CUI_COLOR_TEXT_MUTED);
         }
         if (remove >= 0) afe_usage_pick_remove(a, remove);
         if (u->trashing) {

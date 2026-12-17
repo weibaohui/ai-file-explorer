@@ -132,7 +132,7 @@ typedef struct {
     int dbg_finished;             /* 最近一次扫描是不是走完了 */
     int dbg_manual_cancel;        /* 自测：手动扫描刚启动时有没有被 tick 取消 */
 
-    /* 空间分析工作区：当前目录的树、选择、过滤、视图和暂存篮 */
+    /* 空间分析工作区：当前目录的树、选择、过滤、视图和待删列表 */
     afe_usage_node *tree;
     int tree_count;
     int tree_depth;
@@ -140,7 +140,7 @@ typedef struct {
     bool tree_truncated;
     bool tree_index_missing;
     char tree_root[AFE_PATH_MAX];  /* 这棵树的根路径（节点 0）：通常就是 root，旧面板下钻时可能是子目录 */
-    char tree_index_root[AFE_PATH_MAX];  /* 这棵树对应的索引根（暂存项记下来，删除后按根标脏） */
+    char tree_index_root[AFE_PATH_MAX];  /* 这棵树对应的索引根（待删项记下来，删除后按根标脏） */
     uint64_t tree_seq;            /* 每换一棵树加一，界面据此重置展开状态 */
     int sel_node;                 /* 选中的树节点，-1 没有 */
     int tree_cursor;              /* 树表的键盘游标（afe 节点下标），-1 没有 */
@@ -157,7 +157,7 @@ typedef struct {
     afe_usage_pick picks[AFE_USAGE_PICK_MAX];
     int pick_count;
     uint64_t pick_bytes, pick_disk;
-    bool pick_list_open;          /* 「查看清单」对话框 */
+    bool pick_list_open;          /* 「查看待删列表」对话框 */
     bool pick_confirm_open;       /* 「移到废纸篓」确认框 */
     bool trashing;                /* 正在后台移到废纸篓 */
     afe_job *trash_job;           /* 正在跑的移到废纸篓任务 */
