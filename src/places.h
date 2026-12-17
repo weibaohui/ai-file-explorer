@@ -18,6 +18,11 @@ extern const int afe_favorite_count;
 
 typedef struct {
     bool hidden;
+    float width;                      /* 用户拖过的侧栏宽度；0 表示还没拖过，仍用默认值 */
+    bool split_drag;                  /* 正在拖侧栏宽度 */
+    bool split_hot;                   /* 鼠标悬在宽度把手上（上一帧）*/
+    float split_w0, split_mx0;        /* 拖动开始时的宽度和鼠标位置 */
+    double split_click_t;             /* 上一次点把手的时间：连点两下恢复默认宽度 */
     afe_place places[48];
     unsigned favorite_exists;         /* 位 i：afe_favorites[i] 这个文件夹在不在。每次重建 places 时看一眼，界面不为此读盘 */
     int place_count;

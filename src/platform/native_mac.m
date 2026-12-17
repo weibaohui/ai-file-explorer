@@ -1010,6 +1010,63 @@ void afe_native_app_label(const char *path, char *out, size_t cap) {
     }
 }
 
+/* NSWorkspace 拿的是系统此刻用的图标（含用户自定义）。AppKit 画好后 CoreGraphics 已经交给一块
+ * 预乘位图；贴图这边要的是非预乘 RGBA，照 media_mac.c 的做法换回来。路径不存在、读不了或者
+ * 不是目录时直接失败：NSWorkspace 对这类路径会返回一张通用图标，菜单不能拿它闪一下 */
+bool afe_native_app_icon(const char *path, int px, afe_bitmap *out) {
+    if (out) memset(out, 0, sizeof *out);
+    if (!path || !*path || px < 1 || !out) return false;
+    @autoreleasepool {
+        @try {
+            NSString *name = [NSString stringWithUTF8String:path];
+            NSFileManager *fm = NSFileManager.defaultManager;
+            BOOL is_dir = NO;
+            if (![name length] || ![fm fileExistsAtPath:name isDirectory:&is_dir] ||
+                !is_dir || ![fm isReadableFileAtPath:name]) return false;
+            NSImage *image = [NSWorkspace.sharedWorkspace iconForFile:name];
+            if (!image.valid || image.size.width <= 0 || image.size.height <= 0) return false;
+            CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef ctx = rgb ? CGBitmapContextCreate(NULL, (size_t)px, (size_t)px, 8, (size_t)px * 4,
+                                                            rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+                                   : NULL;
+            if (rgb) CGColorSpaceRelease(rgb);
+            if (!ctx) return false;
+            NSGraphicsContext *saved = NSGraphicsContext.currentContext;
+            NSGraphicsContext *drawing = [NSGraphicsContext graphicsContextWithCGContext:ctx flipped:NO];
+            bool ok = false;
+            if (drawing) {
+                CGContextClearRect(ctx, CGRectMake(0, 0, px, px));
+                NSGraphicsContext.currentContext = drawing;
+                [image drawInRect:NSMakeRect(0, 0, px, px) fromRect:NSZeroRect
+                        operation:NSCompositingOperationSourceOver fraction:1.0
+                     respectFlipped:YES hints:nil];
+                NSGraphicsContext.currentContext = saved;
+                uint8_t *src = (uint8_t *)CGBitmapContextGetData(ctx);
+                size_t n = (size_t)px * (size_t)px;
+                uint8_t *pixels = malloc(n * 4);
+                if (src && pixels) {
+                    memcpy(pixels, src, n * 4);
+                    for (size_t i = 0; i < n; i++) {
+                        uint8_t *p = pixels + i * 4;
+                        int alpha = p[3];
+                        if (alpha && alpha != 255) {
+                            p[0] = (uint8_t)AFE_MIN(255, p[0] * 255 / alpha);
+                            p[1] = (uint8_t)AFE_MIN(255, p[1] * 255 / alpha);
+                            p[2] = (uint8_t)AFE_MIN(255, p[2] * 255 / alpha);
+                        }
+                    }
+                    *out = (afe_bitmap){ .pixels = pixels, .w = px, .h = px };
+                    ok = true;
+                }
+            }
+            CGContextRelease(ctx);
+            return ok;
+        } @catch (NSException *) {
+            return false;
+        }
+    }
+}
+
 /* 用系统的选择框挑一个文件夹（「收藏夹」管理窗口里的「添加…」「更改…」）。贴在窗口上的一张表单，
  * 不挡着事件循环：程序照常走帧，挑好了在界面线程上调 done，给它文件系统里的路径；取消就不调 */
 void afe_native_pick_folder(afe_app *a, void (*done)(afe_app *a, const char *path)) {

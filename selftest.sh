@@ -14,7 +14,16 @@ APP=${APP:-build/FileExplorer}
 SHOTS=${1:-build/shots}
 mkdir -p "$SHOTS"
 SANDBOX=$(mktemp -d /tmp/afe-selftest.XXXXXX)
-trap 'rm -rf "$SANDBOX"' EXIT
+DENIED_APP="$SANDBOX/afe-openwith-denied.app"
+cleanup() {
+    if [ -d "$DENIED_APP" ] && [ ! -L "$DENIED_APP" ]; then
+        chmod 755 "$DENIED_APP" 2>/dev/null
+        rm -rf "$DENIED_APP"
+    fi
+    kill "$foreign_watch_pid" 2>/dev/null
+    rm -rf "$SANDBOX"
+}
+trap cleanup EXIT
 SRC=$SANDBOX/src
 DST=$SANDBOX/dst
 BIG=$SANDBOX/big
@@ -45,7 +54,6 @@ foreign_watch() {
 watch_parent=$$; watch_pgid=$(ps -o pgid= -p $$ | tr -d ' ')
 foreign_watch &
 foreign_watch_pid=$!
-trap 'kill "$foreign_watch_pid" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
 
 pass=0; fail=0
 # 只跑部分场景（改了哪里就测哪里，不用每次全量）：AFE_ONLY=片段1,片段2 ./selftest.sh
@@ -84,6 +92,10 @@ any_on() {
 ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
 bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
+full_conf() {                                              # 写满 $1 项打开方式的规则
+    i=0
+    while [ "$i" -lt "$1" ]; do printf 'open.r%02d = /Applications/X%02d.app\n' "$i" "$i"; i=$((i + 1)); done
+}
 
 # 真的配置文件前后一样吗：$1 是现在的指纹，$2 是一样时说什么，$3 是不一样时说什么。
 # 不一样、可自测跑着的时候见过别处开着的 FileExplorer（见 foreign_watch）：它在写同一个文件，比不出来，只说一声。
@@ -194,6 +206,46 @@ echo "排序"
 make_src
 out=$(run order "$SRC")
 check "$(selected "$out")" "$ALL " "文件夹在前，数字按数值排（文件 2 在文件 10 前面）"
+
+echo "侧栏宽度"
+make_src
+out=$(run sidebarwidth "$SRC")
+check "$(setting "$out" sidebarwidth)" "0 0 1" "没拖过时侧栏用默认宽度，文件区域仍看得到"
+out=$(run sidebarsplit "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 296 1" "拖宽度把手：侧栏跟着鼠标变宽，文件区域同步收窄"
+split_rect=$(setting "$out" filearea)
+check "$(rectvalid "$split_rect")" "1" "拖宽后文件区域矩形有效"
+check "$(awk '{ print ($3 >= 360) ? 1 : 0 }' <<<"$split_rect")" "1" "文件区域宽度始终至少 360 点"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "296" "拖动释放后 sidebar_w 写进配置"
+out=$(run sidebarpersist "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 296 1" "重新启动后还是拖出来的宽度"
+make_src
+out=$(run sidebarsplitdragclick "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 336 1" "先拖动再单击不会误触双击复位"
+make_src
+out=$(run sidebarsplitdefault "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 1" "双击宽度把手恢复默认宽度"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "216" "双击恢复默认后也写回配置"
+before_hidden=$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")
+if only_on sidebarhidden; then
+    printf 'sidebar_hidden = 1\n' >> "$SANDBOX/settings.conf"
+fi
+out=$(run sidebarrestore "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 0" "收起侧栏不改变记住的宽度"
+check "$(sed -n 's/^sidebar_w = //p' "$SANDBOX/settings.conf")" "$before_hidden" "收起侧栏不会重写 sidebar_w"
+make_src
+out=$(run sidebarsplitmax "$SRC" 500)
+max_rect=$(setting "$out" filearea)
+check "$(setting "$out" sidebarwidth)" "1 393 1" "窄窗口里侧栏宽度被上限截住"
+check "$(awk '{ print ($3 >= 360) ? 1 : 0 }' <<<"$max_rect")" "1" "拖到上限时文件区域宽度仍至少 360 点"
+
+echo "侧栏宽度存盘失败"
+make_src
+full_conf 64 > "$SANDBOX/settings.conf"
+out=$(run sidebarfaildrag "$SRC" 500)
+check "$(setting "$out" sidebarwidth)" "1 216 1" "设置表满：拖动松手后宽度回滚"
+check "$(note_of "$out")" "设置存满了，侧栏宽度没有存上" "并且提示宽度没有存上"
+check "$(grep -c '^sidebar_w = ' "$SANDBOX/settings.conf")" "0" "设置表满时配置里没有新增宽度"
 
 echo "恢复标签页后立即切换目录：旧后台读取不能盖掉同步结果"
 make_src
@@ -462,13 +514,20 @@ check "$(setting "$out" args0)" "/usr/bin/open|-a|/System/Applications/TextEdit.
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/照片.jpg" "没规则的另算一条"
 
 make_src                                                    # 上面的规则留在设置里了：清掉，下面从没有规则开始
-out=$(run owmenu "$SRC" 480)                                # 右键 → 鼠标停在「打开方式」上
+out=$(run owmenu "$SRC" 1200)                               # 右键 → 鼠标停在「打开方式」上（等应用图标后台取图）
 check "$(setting "$out" owopen)|$(setting "$out" owshown)" "1|1" "级联菜单展开了、画出来了"
 n=$(setting "$out" owlist)
 [ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统说能打开 .txt 的应用，列出来 $n 个" || bad "一个应用都没列出来（owlist=${n}）"
 case "$(ow "$out" 0)" in *.app) ok "头一行是「打开」会用的那个应用（现在是系统默认的）";; *) bad "头一行不是一个应用：$(ow "$out" 0)";; esac
 check "$(setting "$out" owtextedit)" "1" "列表里有系统自带的「文本编辑」"
 check "$(setting "$out" launches)" "0" "只是看看，没有启动任何命令"
+check "$(setting "$out" owicontextedit)|$(setting "$out" owicontexteditpaint)" "1|1" "「文本编辑」那一行贴上了真实图标"
+check "$(setting "$out" owicontexteditloads)" "1" "「文本编辑」的图标只解码一次（菜单每帧重画走缓存）"
+if [ "$(setting "$out" owiconjobs)" -le "$(setting "$out" owiconlive)" ]; then
+    ok "应用图标按路径缓存，同一路径没有重复排队（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+else
+    bad "同一路径被重复取图了（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+fi
 out=$(run owpick "$SRC" 480)                                # 点头一行：只用它打开这一次
 check "$(setting "$out" args1)" "/usr/bin/open|-a|$(ow "$out" 0)|$SRC/a.txt" "点一个应用：open -a 它 这个文件"
 check "$(setting "$out" ctx)" "0" "点完菜单收起了"
@@ -507,6 +566,41 @@ check "$(echo "$out" | head -n 1 | cut -d' ' -f2)" "10" "现建的 a.zzqq 读进
 n=$(setting "$out" owlist)
 [ -n "$n" ] && [ "$n" -ge 1 ] && ok "系统不认识这种文件，改列装了的应用：$n 个" || bad "什么都没列出来（owlist=${n}）"
 check "$(setting "$out" owtextedit)" "1" "装了的应用里有「文本编辑」"
+
+make_src
+out=$(run owiconmiss "$SRC" 640)                            # 规则里的应用目录读不了：菜单项仍在、图标兜底
+check "$(ow "$out" 0)" "$SANDBOX/afe-openwith-denied.app" "读不了的应用也在列表头一行"
+check "$(setting "$out" owfirsticon)" "2" "读不了的默认行退回占位图标"
+icon=$(setting "$out" owicondenied)
+if [ "${icon:-0}" -ge 1 ]; then
+    ok "读不了的图标失败后不再反复解码"
+else
+    bad "读不了的图标失败兜底不对（owicondenied=${icon}）"
+fi
+if [ "$(setting "$out" owiconloaded)" -ge 1 ]; then
+    ok "其他推荐应用的真实图标照常上传了贴图（owiconloaded=$(setting "$out" owiconloaded)）"
+else
+    bad "真实应用图标没有上传贴图（owiconloaded=$(setting "$out" owiconloaded)）"
+fi
+if [ "$(setting "$out" owiconjobs)" -le "$(setting "$out" owiconlive)" ]; then
+    ok "读不了的应用也没有反复排队取图（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+else
+    bad "读不了的应用被反复排队取图了（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
+fi
+if [ -d "$DENIED_APP" ] && [ ! -L "$DENIED_APP" ]; then
+    chmod 755 "$DENIED_APP"
+    rm -rf "$DENIED_APP"
+fi
+
+make_src
+out=$(run owiconcache "$SRC" 900)                           # 换文件类型重新打开：同一个应用不重复取图
+check "$(setting "$out" owopen)|$(setting "$out" owtextedit)" "1|1" "换了文件类型，级联菜单里仍列着文本编辑"
+check "$(setting "$out" owicontextedit)|$(setting "$out" owicontexteditpaint)" "1|1" "重新打开菜单，真实图标照常贴上"
+check "$(setting "$out" owicontexteditloads)" "1" "同一个应用路径换了文件类型也只解码一次"
+case "$(selected "$out")" in
+    *script.sh*) ok "第二次右键落在另一类文件 script.sh 上";;
+    *) bad "第二次右键没有落在 script.sh 上：$(selected "$out")";;
+esac
 
 make_src                                                    # 设置框里那一栏。规则会被场景自己改来改去：每组都从干净的设置开始
 out=$(run owsetadd "$SRC" 760)                              # 写 md → 下拉框选头一个 →「添加」
@@ -1012,12 +1106,6 @@ check "$(setting "$out" theme)|$(propf "$out" accent 1)" "dark 1|rose" "设置�
 printf 'theme = purple\naccent = chartreuse\n' >> "$SANDBOX/settings.conf"   # 同一项出现两次，以后面的为准
 out=$(run none "$SRC")
 check "$(setting "$out" theme | cut -d' ' -f1)|$(propf "$out" accent 1)" "system|blue" "写得不对的按默认的算：跟着系统、蓝色"
-# 设置里的项数有上限（64 项，一条打开方式的规则占一项）。满了以后新加的一项存不下来：这时不换（换了就和存着的不一样），
-# 说一声；已经在里的项照常能改
-full_conf() {                                              # 写满 $1 项打开方式的规则
-    i=0
-    while [ "$i" -lt "$1" ]; do printf 'open.r%02d = /Applications/X%02d.app\n' "$i" "$i"; i=$((i + 1)); done
-}
 { full_conf 64; } > "$SANDBOX/settings.conf"               # 64 项，没有 theme、accent
 out=$(run themedark "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "设置里的项数到上限了：明暗存不下来，就不换"
