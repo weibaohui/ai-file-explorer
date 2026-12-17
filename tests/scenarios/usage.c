@@ -259,7 +259,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     totals = totals && analyzer_node_path(a, path) < 0 &&
                              !a->usage.refreshing;
                 }
-                if (u->tree[0].bytes == 50000u) {
+                if (totals) {
                     if (refresh_tree) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_TREE;
                     else if (refresh_file) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_FILE;
                     else u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_REMOVED;
