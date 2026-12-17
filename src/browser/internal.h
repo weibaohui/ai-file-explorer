@@ -6,6 +6,7 @@
 
 /* 目录条目换代时，先重置选择，再按名字恢复。restore 消费名单。 */
 void afe_selection_reset(afe_pane *p);
+void afe_selection_prune_to_view(afe_pane *p);
 void afe_selection_restore_names(afe_pane *p, afe_name_list *l);
 
 /* 页签只管理槽位与顺序。加载、视图索引和标题由 pane.c 维护。 */

@@ -20,6 +20,7 @@ typedef struct {
 static void fix_cursor(afe_pane *p) {
     if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
         p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
+    afe_selection_prune_to_view(p);
 }
 
 static void columns_rebuild_views(afe_pane *p, afe_sort_key sort, bool desc, const char *query,
