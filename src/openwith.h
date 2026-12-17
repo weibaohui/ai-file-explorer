@@ -27,6 +27,7 @@ typedef struct {
     uint64_t token;
     unsigned loads;                   /* 这个路径实际排过后台取图几次（自测用来确认缓存命中）*/
     double used;
+    double next_retry;                /* 后台任务起不来时过一会儿再试；真正的读取失败仍单独缓存 */
     bool loading, missing;
 } afe_ow_icon;
 
@@ -46,7 +47,7 @@ typedef struct afe_openwith {
     afe_ow_icon icons[AFE_OW_ICON_MAX];       /* 菜单里用到的应用图标；退出时放掉贴图 */
     int icon_count;
     int icon_jobs, icon_loaded, icon_failed;  /* 自测：排过的取图任务、上传成功的贴图、失败的次数 */
-    int icon_denied, icon_evicted;            /* 自测：读取失败和缓存淘汰的表现 */
+    int icon_denied, icon_evicted, icon_retries; /* 自测：读取失败、缓存淘汰和提交失败重试的表现 */
     int icon_live;                            /* 自测：最后一次触达时缓存里的路径数 */
     afe_ow_app *installed;  int installed_count;   /* 常见位置里装了哪些应用：设置框里的下拉框列的是它 */
     bool installed_loading;

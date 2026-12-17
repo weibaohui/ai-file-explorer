@@ -68,7 +68,11 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 snprintf(denied, sizeof denied, "%s/afe-openwith-denied.app", sandbox);
                 if (mkdir(denied, 0755) != 0) return false;
                 if (chmod(denied, 0000) != 0) return false;
-                if (access(denied, R_OK | X_OK) == 0) return false;
+                if (access(denied, R_OK | X_OK) == 0) {
+                    chmod(denied, 0755);
+                    rmdir(denied);
+                    return false;
+                }
                 afe_open_rule_set(a, "txt", denied);
             }
             if (unknown) {                           /* 系统不认识的扩展名：现建一个文件 */
@@ -102,6 +106,15 @@ bool selftest_openwith(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                     afe_open_rule_set(a, "png", "/System/Applications/Preview.app");
                     afe_open_rule_set(a, "c", "/no/such/App.app");
                 }
+            }
+        }
+        if (!strcmp(what, "owiconmiss") && frame == (uint64_t)a->test.dump_after) {
+            static char denied[AFE_PATH_MAX];
+            char sandbox[AFE_PATH_MAX];
+            if (parent_dir(in, sandbox, sizeof sandbox)) {
+                snprintf(denied, sizeof denied, "%s/afe-openwith-denied.app", sandbox);
+                chmod(denied, 0755);
+                rmdir(denied);
             }
         }
         if (!set) {

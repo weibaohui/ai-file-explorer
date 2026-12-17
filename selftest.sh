@@ -14,7 +14,16 @@ APP=${APP:-build/FileExplorer}
 SHOTS=${1:-build/shots}
 mkdir -p "$SHOTS"
 SANDBOX=$(mktemp -d /tmp/afe-selftest.XXXXXX)
-trap 'rm -rf "$SANDBOX"' EXIT
+DENIED_APP="$SANDBOX/afe-openwith-denied.app"
+cleanup() {
+    if [ -d "$DENIED_APP" ] && [ ! -L "$DENIED_APP" ]; then
+        chmod 755 "$DENIED_APP" 2>/dev/null
+        rm -rf "$DENIED_APP"
+    fi
+    kill "$foreign_watch_pid" 2>/dev/null
+    rm -rf "$SANDBOX"
+}
+trap cleanup EXIT
 SRC=$SANDBOX/src
 DST=$SANDBOX/dst
 BIG=$SANDBOX/big
@@ -45,7 +54,6 @@ foreign_watch() {
 watch_parent=$$; watch_pgid=$(ps -o pgid= -p $$ | tr -d ' ')
 foreign_watch &
 foreign_watch_pid=$!
-trap 'kill "$foreign_watch_pid" 2>/dev/null; rm -rf "$SANDBOX"' EXIT
 
 pass=0; fail=0
 # 只跑部分场景（改了哪里就测哪里，不用每次全量）：AFE_ONLY=片段1,片段2 ./selftest.sh
@@ -534,9 +542,9 @@ if [ "$(setting "$out" owiconjobs)" -le "$(setting "$out" owiconlive)" ]; then
 else
     bad "读不了的应用被反复排队取图了（jobs=$(setting "$out" owiconjobs) live=$(setting "$out" owiconlive)）"
 fi
-if [ -d "$SANDBOX/afe-openwith-denied.app" ] && [ ! -L "$SANDBOX/afe-openwith-denied.app" ]; then
-    chmod 755 "$SANDBOX/afe-openwith-denied.app" 2>/dev/null
-    rmdir "$SANDBOX/afe-openwith-denied.app" 2>/dev/null || true
+if [ -d "$DENIED_APP" ] && [ ! -L "$DENIED_APP" ]; then
+    chmod 755 "$DENIED_APP"
+    rm -rf "$DENIED_APP"
 fi
 
 make_src

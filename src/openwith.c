@@ -305,6 +305,8 @@ static afe_ow_icon *reusable_icon(afe_openwith *ow) {
     return best;
 }
 
+#define OW_ICON_RETRY 1.0              /* 后台任务提交失败后先等等，别跟着菜单刷新不停重试 */
+
 typedef struct { afe_app *a; afe_ow_icon *entry; char path[AFE_PATH_MAX]; afe_bitmap bitmap; } ow_icon_req;
 
 static void icon_work(afe_job *j) {
@@ -352,6 +354,10 @@ afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path) {
             a->ow.icon_live = a->ow.icon_count;
             return e->missing ? AFE_OW_ICON_MISSING : AFE_OW_ICON_LOADING;
         }
+        if (e->next_retry && now_s() < e->next_retry) {
+            a->ow.icon_live = a->ow.icon_count;
+            return AFE_OW_ICON_LOADING;   /* 起不来只是暂时取不到，别当成应用不在了 */
+        }
     }
     if (!e) {
         if (a->ow.icon_count < AFE_OW_ICON_MAX) {
@@ -384,11 +390,11 @@ afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path) {
         afe_job *job = afe_job_run(a, AFE_JOB_LAUNCH, icon_work, icon_done, r, "应用图标");
         if (!job) {
             e->loading = false;
-            e->missing = true;
             e->token = 0;
+            e->next_retry = now_s() + OW_ICON_RETRY;
             a->ow.icon_jobs--;
-            a->ow.icon_failed++;
             a->ow.icon_denied++;
+            a->ow.icon_retries++;
             free(r);
             a->ow.icon_live = a->ow.icon_count;
             return AFE_OW_ICON_MISSING;
@@ -413,7 +419,8 @@ void afe_openwith_release(afe_app *a) {
         if (e->tex) cui_image_destroy(a->ui, e->tex);
     }
     a->ow.icon_count = 0;
-    a->ow.icon_jobs = a->ow.icon_loaded = a->ow.icon_failed = a->ow.icon_denied = a->ow.icon_evicted = 0;
+    a->ow.icon_jobs = a->ow.icon_loaded = a->ow.icon_failed = 0;
+    a->ow.icon_denied = a->ow.icon_evicted = a->ow.icon_retries = 0;
     for (int i = 0; i < a->ow.list_count; i++) free(a->ow.lists[i].apps);
     a->ow.list_count = 0;
     free(a->ow.installed);

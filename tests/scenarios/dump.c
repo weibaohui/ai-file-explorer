@@ -303,6 +303,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET owiconfailed=%d\n", a->ow.icon_failed);
     printf("SET owicondenied=%d\n", a->ow.icon_denied);
     printf("SET owiconreplaced=%d\n", a->ow.icon_evicted);
+    printf("SET owiconretries=%d\n", a->ow.icon_retries);
     printf("SET owiconlive=%d\n", a->ow.icon_live);
     printf("SET owicontextedit=%d\n", a->test.ow_textedit_icon ? 1 : 0);
     printf("SET owicontexteditpaint=%d\n", a->test.ow_textedit_paint ? 1 : 0);
