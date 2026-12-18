@@ -13,6 +13,7 @@
 
 #include <sys/stat.h>
 #include "platform/native.h"
+#include "extensions.h"
 #include "ai/ai.h"
 
 #include <stdio.h>
@@ -137,7 +138,33 @@ static void palette_editor(cui_ctx *ui, afe_app *a, int preset) {
     }
 }
 
+static void appearance_extension_row(cui_ctx *ui, afe_app *a) {
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        if (cui_button(ui, "打开目录", .icon = CUI_ICON_FOLDER_OPEN, .size = CUI_SIZE_SM)) {
+            char dir[AFE_PATH_MAX];
+            if (afe_ext_theme_dir(dir, sizeof dir)) {
+                afe_ext_ensure_dir(dir);
+                afe_reveal_path(a, dir);
+            }
+        }
+        if (a->test.enabled) a->test.theme_open = cui_last_rect(ui);
+        if (cui_button(ui, "重新扫描", .icon = CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM))
+            afe_theme_refresh(a, true);
+        if (a->test.enabled) a->test.theme_rescan = cui_last_rect(ui);
+        if (cui_button(ui, "下载主题", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM))
+            afe_open_releases(a);
+        if (a->test.enabled) a->test.theme_download = cui_last_rect(ui);
+    }
+}
+
+static void appearance_section_body(cui_ctx *ui, afe_app *a);
+
 static void appearance_section(cui_ctx *ui, afe_app *a) {
+    appearance_extension_row(ui, a);
+    appearance_section_body(ui, a);
+}
+
+static void appearance_section_body(cui_ctx *ui, afe_app *a) {
     cui_label(ui, "外观");
     static const char *const modes[] = { "跟随系统", "浅色", "深色" };
     static const char *const mode_icons[] = { CUI_ICON_MONITOR, CUI_ICON_SUN, CUI_ICON_MOON };
@@ -147,9 +174,9 @@ static void appearance_section(cui_ctx *ui, afe_app *a) {
 
     int preset = afe_theme_preset(a);
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-        int count = afe_theme_preset_count();
+        int count = afe_theme_preset_count(a);
         const char *labels[count];
-        for (int i = 0; i < count; i++) labels[i] = afe_theme_preset_label(i);
+        for (int i = 0; i < count; i++) labels[i] = afe_theme_preset_label(a, i);
         cui_label(ui, "配色预设");
         if (cui_select(ui, "theme-preset", labels, count, &preset, .width = CUI_PX(160)))
             afe_theme_set_preset(a, preset);

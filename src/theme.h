@@ -5,11 +5,34 @@
 #include <cui/cui.h>
 
 #define AFE_THEME_PRESET_COUNT 4
+#define AFE_THEME_EXT_MAX 32
+#define AFE_THEME_ID_MAX 64
+#define AFE_THEME_PALETTE_MAX 64
+
+typedef struct {
+    char id[AFE_THEME_ID_MAX];
+    char name[64];
+    char version[24];
+    char author[48];
+    cui_color colors[2][CUI_TOKEN_COUNT];   /* [0] 浅色、[1] 深色 */
+} afe_theme_extension;
+
+typedef struct {
+    char id[AFE_THEME_ID_MAX];
+    char light[AFE_SET_VALUE_MAX];
+    char dark[AFE_SET_VALUE_MAX];
+} afe_theme_palette_entry;
 
 typedef struct {
     bool pending;             /* 本帧绘制后应用明暗和基础主题色 */
     bool colors_loaded;       /* 配色文件读取成功或尚未创建时，才允许写入 */
-    char colors[AFE_THEME_PRESET_COUNT][2][AFE_SET_VALUE_MAX];
+    afe_theme_palette_entry palettes[AFE_THEME_PALETTE_MAX];
+    int palette_n;
+    cui_color base[2][CUI_TOKEN_COUNT];     /* 内置默认主题的明暗两套，缺省 token 回退用 */
+    afe_theme_extension ext[AFE_THEME_EXT_MAX];
+    int ext_n;
+    afe_job *scan_job;
+    bool scan_notify;
 } afe_theme_state;
 
 /* ------------------------------------------------------------------ */
@@ -29,9 +52,14 @@ void afe_theme_apply(afe_app *a);
 bool afe_theme_begin_palette(afe_app *a, cui_color base[CUI_TOKEN_COUNT]);
 void afe_theme_palette_load(afe_app *a);
 void afe_theme_end_palette(afe_app *a, const cui_color base[CUI_TOKEN_COUNT]);
+/* 主题扩展：启动时扫描 ~/.FileExplorer/extensions/theme（后台任务） */
+void afe_theme_init(afe_app *a);
+void afe_theme_release(afe_app *a);
+void afe_theme_refresh(afe_app *a, bool manual);
 int afe_theme_preset(const afe_app *a);
-int afe_theme_preset_count(void);
-const char *afe_theme_preset_label(int preset);
+int afe_theme_preset_count(const afe_app *a);
+const char *afe_theme_preset_id(const afe_app *a, int preset);
+const char *afe_theme_preset_label(const afe_app *a, int preset);
 void afe_theme_set_preset(afe_app *a, int preset);
 int afe_theme_color_count(void);
 const char *afe_theme_color_label(int slot);

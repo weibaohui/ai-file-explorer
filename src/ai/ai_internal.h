@@ -359,6 +359,7 @@ typedef struct afe_ai_row {
 
 void afe_skills_refresh(afe_app *a, bool manual);
 bool afe_skills_dir_path(char *out, size_t cap);  /* 扩展目录路径（~/.FileExplorer/skills 或 AFE_SKILLS_DIR）*/
+bool afe_skills_extension_dir_path(char *out, size_t cap);
 int afe_skills_count(const afe_app *a);
 int afe_skills_enabled_count(const afe_app *a);
 bool afe_skills_enabled(const afe_app *a, int i);

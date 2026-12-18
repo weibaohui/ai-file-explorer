@@ -9,24 +9,9 @@
 #endif
 
 #include "../ai_internal.h"
+#include "../../extensions.h"
 
-#include <errno.h>
 #include <stdio.h>
-#include <string.h>
-#include <sys/stat.h>
-
-static void ensure_dir_p(const char *path) {
-    char buf[AFE_PATH_MAX];
-    snprintf(buf, sizeof buf, "%s", path);
-    for (char *p = buf + 1; *p; p++) {
-        if (*p == '/') {
-            *p = '\0';
-            (void)mkdir(buf, 0755);
-            *p = '/';
-        }
-    }
-    (void)mkdir(buf, 0755);
-}
 
 static void build_pack_menu_summary(const afe_ai *ai, int pack_idx, char *out, size_t cap) {
     out[0] = '\0';
@@ -49,22 +34,24 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
     for (int i = 0; i < 4; i++) ai->dbg_pack_sw[i] = (cui_rect){ 0, 0, 0, 0 };
 
     cui_label(ui, "AI 菜单");
-    cui_text(ui, "将包含 meta.json 和 skills/ 目录的技能包放入扩展目录，即可自动识别并加入右键「AI 智能操作」菜单。",
-             .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-
     char dir[AFE_PATH_MAX] = "";
-    bool has_dir = afe_skills_dir_path(dir, sizeof dir);
+    bool has_dir = afe_skills_extension_dir_path(dir, sizeof dir);
 
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         if (has_dir) cui_text(ui, dir, .size = 11, .color = CUI_COLOR_TEXT_MUTED);
         cui_spacer(ui);
         if (cui_button(ui, "打开目录", .icon = CUI_ICON_FOLDER_OPEN, .size = CUI_SIZE_SM, .disabled = !has_dir)) {
-            ensure_dir_p(dir);
+            afe_ext_ensure_dir(dir);
             afe_reveal_path(a, dir);
         }
+        if (a->test.enabled) a->test.ai_skills_open = cui_last_rect(ui);
         if (cui_button(ui, "重新扫描", .icon = CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM)) {
             afe_skills_refresh(a, true);
         }
+        if (a->test.enabled) a->test.ai_skills_rescan = cui_last_rect(ui);
+        if (cui_button(ui, "下载技能", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM))
+            afe_open_releases(a);
+        if (a->test.enabled) a->test.ai_skills_download = cui_last_rect(ui);
     }
 
     int standalone_n = 0;
@@ -76,9 +63,6 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
                 .bg = cui_color_of(ui, CUI_COLOR_SURFACE),
                 .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE) {
             cui_text(ui, "还没有安装 AI 菜单包", .font = CUI_FONT_MEDIUM);
-            cui_text(ui, "按以下目录结构放置后点「重新扫描」即可生效：", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
-            cui_text(ui, "  <扩展目录>/<包名>/meta.json\n  <扩展目录>/<包名>/skills/<技能名>/manifest.json + SKILL.md",
-                     .size = 11, .color = CUI_COLOR_TEXT_MUTED);
         }
         return;
     }

@@ -38,5 +38,6 @@ void afe_terminal_open(afe_app *a, const char *path);
 /* 同 afe_launch_command，只是直接给参数表（不经 shell，也没有 {path}）：一条命令要带好几个路径时用它 */
 void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *what,
                      const char *hint, bool success_msg);
+void afe_open_releases(afe_app *a);
 
 #endif /* AFE_TERMINAL_H */

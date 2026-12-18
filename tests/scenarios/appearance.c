@@ -33,7 +33,21 @@ bool selftest_appearance(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             selftest_click_rect(ui, a->test.palette_save, frame, 150);
         }
         if (reset) selftest_click_rect(ui, a->test.palette_reset, frame, 100);
-    } else if (!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) {
+    } else if (!strcmp(what, "extbuttons")) {
+        if (frame == 5) {
+            afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
+            a->test.dump_after = 180;
+        }
+        selftest_click_rect(ui, a->test.theme_download, frame, 120);
+    } else if (!strcmp(what, "extthemeopen")) {
+        if (frame == 5) {
+            afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
+            a->test.dump_after = 180;
+        }
+    } else if (!strcmp(what, "extthemesurface")) {
+        if (frame == 5) a->test.dump_after = 200;
+    } else if ((!strncmp(what, "theme", 5) || !strncmp(what, "accent", 6)) &&
+               strncmp(what, "exttheme", 8) != 0) {
         /* 外观（theme.c）。名字里带着哪个词就做哪件事：
          *   dark / light / system   换成深色、浅色、跟随系统
          *   green / blue            主题色换成绿色、换回蓝色

@@ -487,6 +487,17 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->ai->dbg_pack_sw[0], frame, 120);
     }
+    else if (!strcmp(what, "aiextbuttons")) {
+        if (frame == 5) {
+            afe_settings_open(a);
+            a->test.dump_after = 180;
+        }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
+        selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);
+    }
+    else if (!strcmp(what, "aiextskills")) {
+        if (frame == 5) a->test.dump_after = 200;
+    }
     else if (!strcmp(what, "aimenudisabled") || !strcmp(what, "aimenuenabled")) { /* 对照技能包开关前后的级联菜单 */
         if (frame == 5) a->test.dump_after = 200;
         if (frame == 100) { cui_rect r = a->test.row[0]; r.y += 1.0f * AFE_ROW_H;

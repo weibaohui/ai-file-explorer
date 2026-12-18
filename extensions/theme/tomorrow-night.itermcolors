@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Ansi 0 Color</key><dict><key>Red Component</key><real>0.09</real><key>Green Component</key><real>0.09</real><key>Blue Component</key><real>0.10</real></dict>
+  <key>Ansi 1 Color</key><dict><key>Red Component</key><real>0.80</real><key>Green Component</key><real>0.29</real><key>Blue Component</key><real>0.28</real></dict>
+  <key>Ansi 2 Color</key><dict><key>Red Component</key><real>0.18</real><key>Green Component</key><real>0.68</real><key>Blue Component</key><real>0.42</real></dict>
+  <key>Ansi 3 Color</key><dict><key>Red Component</key><real>0.91</real><key>Green Component</key><real>0.69</real><key>Blue Component</key><real>0.28</real></dict>
+  <key>Ansi 4 Color</key><dict><key>Red Component</key><real>0.27</real><key>Green Component</key><real>0.57</real><key>Blue Component</key><real>0.96</real></dict>
+  <key>Ansi 5 Color</key><dict><key>Red Component</key><real>0.68</real><key>Green Component</key><real>0.41</real><key>Blue Component</key><real>0.94</real></dict>
+  <key>Ansi 6 Color</key><dict><key>Red Component</key><real>0.28</real><key>Green Component</key><real>0.80</real><key>Blue Component</key><real>0.78</real></dict>
+  <key>Ansi 7 Color</key><dict><key>Red Component</key><real>0.89</real><key>Green Component</key><real>0.89</real><key>Blue Component</key><real>0.89</real></dict>
+  <key>Ansi 8 Color</key><dict><key>Red Component</key><real>0.44</real><key>Green Component</key><real>0.45</real><key>Blue Component</key><real>0.50</real></dict>
+  <key>Ansi 9 Color</key><dict><key>Red Component</key><real>0.90</real><key>Green Component</key><real>0.40</real><key>Blue Component</key><real>0.39</real></dict>
+  <key>Ansi 10 Color</key><dict><key>Red Component</key><real>0.31</real><key>Green Component</key><real>0.79</real><key>Blue Component</key><real>0.55</real></dict>
+  <key>Ansi 11 Color</key><dict><key>Red Component</key><real>0.96</real><key>Green Component</key><real>0.78</real><key>Blue Component</key><real>0.41</real></dict>
+  <key>Ansi 12 Color</key><dict><key>Red Component</key><real>0.46</real><key>Green Component</key><real>0.70</real><key>Blue Component</key><real>1.00</real></dict>
+  <key>Ansi 13 Color</key><dict><key>Red Component</key><real>0.79</real><key>Green Component</key><real>0.57</real><key>Blue Component</key><real>1.00</real></dict>
+  <key>Ansi 14 Color</key><dict><key>Red Component</key><real>0.45</real><key>Green Component</key><real>0.89</real><key>Blue Component</key><real>0.86</real></dict>
+  <key>Ansi 15 Color</key><dict><key>Red Component</key><real>1.00</real><key>Green Component</key><real>1.00</real><key>Blue Component</key><real>1.00</real></dict>
+  <key>Background Color</key><dict><key>Red Component</key><real>0.06</real><key>Green Component</key><real>0.07</real><key>Blue Component</key><real>0.09</real></dict>
+  <key>Foreground Color</key><dict><key>Red Component</key><real>0.93</real><key>Green Component</key><real>0.94</real><key>Blue Component</key><real>0.95</real></dict>
+  <key>Cursor Color</key><dict><key>Red Component</key><real>1.00</real><key>Green Component</key><real>0.80</real><key>Blue Component</key><real>0.30</real></dict>
+  <key>Selection Color</key><dict><key>Red Component</key><real>0.19</real><key>Green Component</key><real>0.28</real><key>Blue Component</key><real>0.43</real></dict>
+  <key>Selected Text Color</key><dict><key>Red Component</key><real>1.00</real><key>Green Component</key><real>1.00</real><key>Blue Component</key><real>1.00</real></dict>
+</dict>
+</plist>

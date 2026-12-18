@@ -1,13 +1,17 @@
 /*
  * catalog.c —— 声明式技能：skills 文件夹里的 manifest.json + SKILL.md，加载成右键菜单
  *
- * 技能放在个人文件夹的 skills/ 里（自测用 AFE_SKILLS_DIR 指到沙盒），一个技能一个子文件夹：
+ * 技能放在 ~/.FileExplorer/extensions/skills/，兼容旧目录 ~/.FileExplorer/skills/（自测用 AFE_EXTENSIONS_DIR / AFE_SKILLS_DIR 指到沙盒），
+ * 一个技能一个子文件夹：
  *   manifest.json   {"name":"转换为 Markdown","accept":["*"],"position":"bottom"}
  *   SKILL.md        任务说明，发给模型当 system
  * 两样都在、名字和说明都不空，才加载成一个菜单项；缺一样、JSON 读不了都跳过。
  * 技能只是提示词和菜单文案：它执行不了任何代码，也扩大不了宿主的权限（指南 M4 的红线）。
  * 启动时预热，菜单按需异步刷新。工作线程只构造私有快照。
  */
+#if !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
 #endif
@@ -15,6 +19,7 @@
 #include "../ai_internal.h"
 #include "input.h"
 #include "../../monotonic.h"
+#include "../../extensions.h"
 
 #include <ctype.h>
 #include <strings.h>      /* strcasecmp */
@@ -42,6 +47,10 @@ bool afe_skills_dir_path(char *out, size_t cap) {
     if (!n || n + 8 >= cap) return false;
     strcpy(out + n, "/skills");
     return true;
+}
+
+bool afe_skills_extension_dir_path(char *out, size_t cap) {
+    return afe_ext_skills_dir(out, cap);
 }
 
 static bool csv_has(const char *csv, const char *id) {
@@ -128,23 +137,56 @@ static bool state_set_enabled(afe_app *a, const char *id, bool is_pack, bool def
     return afe_settings_set_persistent(a, key, out);
 }
 
-static bool load_single_skill(afe_skill_catalog *ai, const char *sub, const char *slug, int pack_idx) {
-    if (ai->skill_n >= SKILL_MAX) return false;
+#define SKILL_SCAN_NAMES 128
+#define SKILL_MANIFEST_MAX 16383u
+#define SKILL_META_MAX 8191u
+#define SKILL_PROMPT_MAX (256u << 10)
+
+static int skill_name_cmp(const void *left, const void *right) {
+    return strcmp((const char *)left, (const char *)right);
+}
+
+static int list_subdirs(int dirfd, char (*names)[AFE_NAME_MAX], int cap) {
+    int lsfd = dup(dirfd);
+    if (lsfd < 0) return 0;
+    DIR *dp = fdopendir(lsfd);
+    if (!dp) { close(lsfd); return 0; }
+    int n = 0;
+    struct dirent *de;
+    while (n < cap && (de = readdir(dp)) != NULL) {
+        if (de->d_name[0] == '.') continue;
+        struct stat st;
+        if (fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) continue;
+        snprintf(names[n], AFE_NAME_MAX, "%s", de->d_name);
+        n++;
+    }
+    closedir(dp);
+    qsort(names, (size_t)n, sizeof names[0], skill_name_cmp);
+    return n;
+}
+
+static bool pack_id_exists(const afe_skill_catalog *ai, const char *id) {
+    for (int i = 0; i < ai->pack_n; i++)
+        if (!strcmp(ai->packs[i].id, id)) return true;
+    return false;
+}
+
+static bool load_single_skill(afe_skill_catalog *ai, int subfd, const char *slug, int pack_idx) {
+    if (ai->skill_n >= SKILL_MAX || !slug || !*slug) return false;
+    if (pack_idx < 0) {
+        for (int i = 0; i < ai->skill_n; i++)
+            if (ai->skills[i].pack_idx < 0 && !strcmp(ai->skills[i].slug, slug)) return false;
+    }
     afe_ai_skill *sk = &ai->skills[ai->skill_n];
     memset(sk, 0, sizeof *sk);
     snprintf(sk->slug, sizeof sk->slug, "%s", slug);
     sk->pack_idx = pack_idx;
     sk->default_enabled = true;
 
-    char file[AFE_PATH_MAX + 24];
-    snprintf(file, sizeof file, "%s/manifest.json", sub);
-    FILE *fp = fopen(file, "rb");
-    if (!fp) return false;
     /* manifest 里可能带着 8K 的 user 模板，缓冲跟着放大，不然模板被悄悄截断还以为写全了 */
     char json[16384];
-    size_t jn = fread(json, 1, sizeof json - 1, fp);
-    fclose(fp);
-    json[jn] = 0;
+    size_t jn = 0;
+    if (!afe_ext_read_at(subfd, "manifest.json", json, sizeof json, &jn, SKILL_MANIFEST_MAX)) return false;
 
     yyjson_doc *doc = yyjson_read(json, jn, 0);
     if (!doc) return false;
@@ -188,12 +230,8 @@ static bool load_single_skill(afe_skill_catalog *ai, const char *sub, const char
     sk->is_rename = yyjson_is_str(knd) && !strcmp(yyjson_get_str(knd), "rename");
     yyjson_doc_free(doc);
 
-    snprintf(file, sizeof file, "%s/SKILL.md", sub);
-    fp = fopen(file, "rb");
-    if (!fp) return false;
-    size_t pn = fread(sk->prompt, 1, sizeof sk->prompt - 1, fp);
-    fclose(fp);
-    sk->prompt[pn] = 0;
+    size_t pn = 0;
+    if (!afe_ext_read_at(subfd, "SKILL.md", sk->prompt, sizeof sk->prompt, &pn, SKILL_PROMPT_MAX)) return false;
     afe_ai_cut_utf8(sk->prompt, sizeof sk->prompt);
     if (!sk->prompt[0]) return false;                 /* 没有任务说明的技能不成菜单 */
 
@@ -201,105 +239,100 @@ static bool load_single_skill(afe_skill_catalog *ai, const char *sub, const char
     return true;
 }
 
-static void load_skill_folder(afe_skill_catalog *ai, const char *sub, const char *slug) {
-    char meta_path[AFE_PATH_MAX + 24], skills_sub[AFE_PATH_MAX + 24];
-    snprintf(meta_path, sizeof meta_path, "%s/meta.json", sub);
-    snprintf(skills_sub, sizeof skills_sub, "%s/skills", sub);
-    struct stat st_meta, st_skills;
-    bool has_meta = stat(meta_path, &st_meta) == 0 && S_ISREG(st_meta.st_mode);
-    bool has_skills = stat(skills_sub, &st_skills) == 0 && S_ISDIR(st_skills.st_mode);
+static void load_skill_folder(afe_skill_catalog *ai, int subfd, const char *slug) {
+    struct stat st;
+    bool has_meta = fstatat(subfd, "meta.json", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode);
+    bool has_skills = fstatat(subfd, "skills", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
     if (!has_meta) {
-        if (load_single_skill(ai, sub, slug, -1)) return;
+        if (load_single_skill(ai, subfd, slug, -1)) return;
         if (!has_skills) return;
     }
     if (ai->pack_n >= PACK_MAX) return;
 
-    int pack_idx = ai->pack_n++;
-    afe_ai_pack *pk = &ai->packs[pack_idx];
-    memset(pk, 0, sizeof *pk);
-    snprintf(pk->slug, sizeof pk->slug, "%s", slug);
-    snprintf(pk->id, sizeof pk->id, "%s", slug);
-    snprintf(pk->name, sizeof pk->name, "%s", slug);
-    pk->default_enabled = true;
+    afe_ai_pack pk;
+    memset(&pk, 0, sizeof pk);
+    snprintf(pk.slug, sizeof pk.slug, "%s", slug);
+    snprintf(pk.id, sizeof pk.id, "%s", slug);
+    snprintf(pk.name, sizeof pk.name, "%s", slug);
+    pk.default_enabled = true;
 
     if (!has_meta) {
-        snprintf(pk->err, sizeof pk->err, "缺少 meta.json");
-        return;
-    }
-    FILE *fp = fopen(meta_path, "rb");
-    if (!fp) {
-        snprintf(pk->err, sizeof pk->err, "打不开 meta.json");
-        return;
-    }
-    char json[8192];
-    size_t jn = fread(json, 1, sizeof json - 1, fp);
-    fclose(fp);
-    json[jn] = 0;
-
-    yyjson_doc *doc = yyjson_read(json, jn, 0);
-    if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc))) {
-        if (doc) yyjson_doc_free(doc);
-        snprintf(pk->err, sizeof pk->err, "meta.json 格式有误");
-        return;
-    }
-    yyjson_val *root = yyjson_doc_get_root(doc);
-    yyjson_val *vid = yyjson_obj_get(root, "id");
-    if (yyjson_is_str(vid) && yyjson_get_len(vid) > 0) {
-        const char *s = yyjson_get_str(vid);
-        if (yyjson_get_len(vid) >= sizeof pk->id || strlen(s) != yyjson_get_len(vid)) {
-            yyjson_doc_free(doc);
-            snprintf(pk->err, sizeof pk->err, "meta.json 的 id 无效");
-            return;
+        snprintf(pk.err, sizeof pk.err, "缺少 meta.json");
+    } else {
+        char json[8192];
+        size_t jn = 0;
+        if (!afe_ext_read_at(subfd, "meta.json", json, sizeof json, &jn, SKILL_META_MAX)) {
+            snprintf(pk.err, sizeof pk.err, "打不开 meta.json");
+        } else {
+            yyjson_doc *doc = yyjson_read(json, jn, 0);
+            if (!doc || !yyjson_is_obj(yyjson_doc_get_root(doc))) {
+                if (doc) yyjson_doc_free(doc);
+                snprintf(pk.err, sizeof pk.err, "meta.json 格式有误");
+            } else {
+                yyjson_val *root = yyjson_doc_get_root(doc);
+                yyjson_val *vid = yyjson_obj_get(root, "id");
+                if (yyjson_is_str(vid) && yyjson_get_len(vid) > 0) {
+                    const char *s = yyjson_get_str(vid);
+                    if (yyjson_get_len(vid) >= sizeof pk.id || strlen(s) != yyjson_get_len(vid)) {
+                        yyjson_doc_free(doc);
+                        snprintf(pk.err, sizeof pk.err, "meta.json 的 id 无效");
+                        goto append_pack;
+                    }
+                    snprintf(pk.id, sizeof pk.id, "%s", s);
+                }
+                yyjson_val *vname = yyjson_obj_get(root, "name");
+                if (yyjson_is_str(vname) && yyjson_get_len(vname) > 0) {
+                    snprintf(pk.name, sizeof pk.name, "%s", yyjson_get_str(vname));
+                    afe_ai_cut_utf8(pk.name, sizeof pk.name);
+                }
+                yyjson_val *vdesc = yyjson_obj_get(root, "description");
+                if (yyjson_is_str(vdesc)) {
+                    snprintf(pk.desc, sizeof pk.desc, "%s", yyjson_get_str(vdesc));
+                    afe_ai_cut_utf8(pk.desc, sizeof pk.desc);
+                }
+                yyjson_val *vver = yyjson_obj_get(root, "version");
+                if (yyjson_is_str(vver)) {
+                    snprintf(pk.version, sizeof pk.version, "%s", yyjson_get_str(vver));
+                    afe_ai_cut_utf8(pk.version, sizeof pk.version);
+                }
+                yyjson_val *vauth = yyjson_obj_get(root, "author");
+                if (yyjson_is_str(vauth)) {
+                    snprintf(pk.author, sizeof pk.author, "%s", yyjson_get_str(vauth));
+                    afe_ai_cut_utf8(pk.author, sizeof pk.author);
+                }
+                yyjson_val *ven = yyjson_obj_get(root, "enabled");
+                if (yyjson_is_bool(ven)) pk.default_enabled = yyjson_get_bool(ven);
+                yyjson_doc_free(doc);
+                if (!has_skills) snprintf(pk.err, sizeof pk.err, "缺少 skills 目录");
+                else pk.valid = true;
+            }
         }
-        snprintf(pk->id, sizeof pk->id, "%s", s);
     }
-    yyjson_val *vname = yyjson_obj_get(root, "name");
-    if (yyjson_is_str(vname) && yyjson_get_len(vname) > 0) {
-        snprintf(pk->name, sizeof pk->name, "%s", yyjson_get_str(vname));
-        afe_ai_cut_utf8(pk->name, sizeof pk->name);
-    }
-    yyjson_val *vdesc = yyjson_obj_get(root, "description");
-    if (yyjson_is_str(vdesc)) {
-        snprintf(pk->desc, sizeof pk->desc, "%s", yyjson_get_str(vdesc));
-        afe_ai_cut_utf8(pk->desc, sizeof pk->desc);
-    }
-    yyjson_val *vver = yyjson_obj_get(root, "version");
-    if (yyjson_is_str(vver)) {
-        snprintf(pk->version, sizeof pk->version, "%s", yyjson_get_str(vver));
-        afe_ai_cut_utf8(pk->version, sizeof pk->version);
-    }
-    yyjson_val *vauth = yyjson_obj_get(root, "author");
-    if (yyjson_is_str(vauth)) {
-        snprintf(pk->author, sizeof pk->author, "%s", yyjson_get_str(vauth));
-        afe_ai_cut_utf8(pk->author, sizeof pk->author);
-    }
-    yyjson_val *ven = yyjson_obj_get(root, "enabled");
-    if (yyjson_is_bool(ven)) pk->default_enabled = yyjson_get_bool(ven);
-    yyjson_doc_free(doc);
 
-    if (!has_skills) {
-        snprintf(pk->err, sizeof pk->err, "缺少 skills 目录");
+append_pack:
+    if (pack_id_exists(ai, pk.id)) return;
+    int pack_idx = ai->pack_n++;
+    ai->packs[pack_idx] = pk;
+    if (!pk.valid) return;
+
+    int skillsfd = openat(subfd, "skills", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (skillsfd < 0) {
+        ai->packs[pack_idx].valid = false;
+        snprintf(ai->packs[pack_idx].err, sizeof ai->packs[pack_idx].err, "打不开 skills 目录");
         return;
     }
-    pk->valid = true;
-
-
-    DIR *sdp = opendir(skills_sub);
-    if (!sdp) {
-        pk->valid = false;
-        snprintf(pk->err, sizeof pk->err, "打不开 skills 目录");
-        return;
+    char (*names)[AFE_NAME_MAX] = calloc(SKILL_SCAN_NAMES, sizeof *names);
+    if (names) {
+        int n = list_subdirs(skillsfd, names, SKILL_SCAN_NAMES);
+        for (int i = 0; i < n && ai->skill_n < SKILL_MAX; i++) {
+            int sfd = openat(skillsfd, names[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (sfd < 0) continue;
+            if (load_single_skill(ai, sfd, names[i], pack_idx)) ai->packs[pack_idx].skill_count++;
+            close(sfd);
+        }
+        free(names);
     }
-    struct dirent *sde;
-    while (ai->skill_n < SKILL_MAX && (sde = readdir(sdp)) != NULL) {
-        if (sde->d_name[0] == '.') continue;
-        char ssub[AFE_PATH_MAX + 64];
-        if ((size_t)snprintf(ssub, sizeof ssub, "%s/%s", skills_sub, sde->d_name) >= sizeof ssub) continue;
-        struct stat sst;
-        if (stat(ssub, &sst) != 0 || !S_ISDIR(sst.st_mode)) continue;
-        if (load_single_skill(ai, ssub, sde->d_name, pack_idx)) pk->skill_count++;
-    }
-    closedir(sdp);
+    close(skillsfd);
 }
 
 typedef struct {
@@ -312,19 +345,24 @@ static void scan_work(afe_job *j) {
     scan_req *r = j->user;
     afe_skill_catalog *ai = &r->snapshot;
     char dir[AFE_PATH_MAX];
-    if (!afe_skills_dir_path(dir, sizeof dir)) return;
-    DIR *dp = opendir(dir);
-    if (!dp) { if (errno != ENOENT) r->error = errno; return; }
-    struct dirent *de;
-    while (!afe_job_cancelled(j) && (de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        char sub[AFE_PATH_MAX];
-        if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, de->d_name) >= sizeof sub) continue;
-        struct stat st;
-        if (stat(sub, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
-        load_skill_folder(ai, sub, de->d_name);
+    for (int pass = 0; pass < 2 && !afe_job_cancelled(j); pass++) {
+        bool ok = pass == 0 ? afe_skills_extension_dir_path(dir, sizeof dir)
+                            : afe_skills_dir_path(dir, sizeof dir);
+        if (!ok) continue;
+        int rootfd = -1;
+        if (!afe_ext_open_dir(dir, &rootfd)) continue;
+        char (*names)[AFE_NAME_MAX] = calloc(SKILL_SCAN_NAMES, sizeof *names);
+        if (!names) { close(rootfd); continue; }
+        int n = list_subdirs(rootfd, names, SKILL_SCAN_NAMES);
+        for (int i = 0; i < n && !afe_job_cancelled(j); i++) {
+            int subfd = openat(rootfd, names[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+            if (subfd < 0) continue;
+            load_skill_folder(ai, subfd, names[i]);
+            close(subfd);
+        }
+        free(names);
+        close(rootfd);
     }
-    closedir(dp);
 }
 
 static void scan_done(afe_job *j) {
@@ -360,6 +398,7 @@ static void scan_done(afe_job *j) {
         snprintf(msg, sizeof msg, "已识别 %d 个技能包，%d 个独立技能", c->pack_n, standalone);
         afe_note(r->a, msg, CUI_TONE_SUCCESS);
     }
+    if (r->a->ui) cui_request_wakeup(r->a->ui, 0.001f);
     free(r);
 }
 

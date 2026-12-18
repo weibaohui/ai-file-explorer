@@ -62,5 +62,9 @@ ZIP=dist/FileExplorer-$REF-$ARCH.zip
 # --keepParent：zip 里带着 FileExplorer.app/ 这层文件夹，解压出来直接拖「应用程序」
 ditto -c -k --keepParent --sequesterRsrc "$APP" "$ZIP"
 
+if [ "${AFE_PACK_EXTENSIONS:-1}" = 1 ]; then
+  ./pack-extensions.sh
+fi
+
 echo "app: $APP"
 echo "zip: $ZIP（版本 $VER，$ARCH）"

@@ -218,6 +218,7 @@ int main(int argc, char **argv) {
     afe_selftest_finish(&app, selftest);
 
     afe_quicklook_release(&app);    /* 预览占着的贴图要在图形环境还在的时候放掉 */
+    afe_theme_release(&app);
     afe_openwith_release(&app);     /* 应用图标贴图也一样，得在 CUI 上下文销毁前放掉 */
     afe_thumbs_release(&app);       /* 缩略图缓存里的贴图一样 */
     afe_icons_release(&app);        /* 套餐贴图一样要在 CUI 上下文销毁前放掉 */

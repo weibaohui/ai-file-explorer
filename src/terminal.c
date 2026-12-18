@@ -443,6 +443,11 @@ void afe_launch_argv(afe_app *a, const char *const *argv, int argc, const char *
     launch_submit(a, l);
 }
 
+void afe_open_releases(afe_app *a) {
+    const char *argv[] = { "/usr/bin/open", "https://github.com/weibaohui/ai-file-explorer/releases", NULL };
+    afe_launch_argv(a, argv, 2, "打开扩展下载页", NULL, false);
+}
+
 void afe_terminal_open(afe_app *a, const char *path) {
     if (!path) return;
     launch_command(a, afe_terminal_command(a), path, true, "打开终端",
