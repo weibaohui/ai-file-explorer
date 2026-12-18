@@ -924,6 +924,68 @@ if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
     fi
 fi
 
+# 默认配置（usage.enabled 未写）第一次打开：无索引空态不是「过期/不完整」，点「现在开始」启用并扫完一次
+if only_on usagefirstrun; then
+    rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+    rm -f "$SANDBOX/usage.txt"
+    mkdir -p "$USAGE_ROOT/dirA" "$USAGE_ROOT/dirB"
+    head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+    head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/b.bin"
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"   # 默认设置：不写 usage.enabled
+    out=$(run usagefirstrun "$USAGE_ROOT" 220)
+    check "$(usagef "$out" checks 1)" "229376" \
+          "默认关闭打开面板：无索引空态不报过期/不完整，底部「现在开始」按钮可用；面板开始会自动启用并扫完一次"
+    check "$(usagef "$out" panel 1)|$(usagef "$out" enabled)|$(setting "$out" usage_scans)" "1|1|1" \
+          "面板打开后从「现在开始」走通：启用闲时统计并完成手动扫描"
+    check "$(usagef "$out" manual_cancel 1)" "0" "面板开始的手动扫描不会被窗口外状态取消"
+    check "$(usagef "$out" meta_view 1)|$(usagef "$out" meta_view 5)" "1|0" \
+          "扫描完成后索引存在且是新鲜的"
+    check "$(usagef "$out" missing)|$(usagef "$out" view_incomplete)|$(usagef "$out" tree_incomplete)" \
+          "0|0|0" "扫描完成后不再是尚无索引，也没有不完整"
+    first_tree=$(usagef "$out" tree 1)
+    [ "${first_tree:-0}" -gt 1 ] && ok "扫描完成后列出了目录树" || bad "扫描完成后没有目录树"
+    check "$(sed -n 's/^usage.enabled = //p' "$SANDBOX/settings.conf")" "1" \
+          "启用状态写进了设置文件"
+fi
+
+# 已有索引过期 / 不完整时照常提示（不回归）
+if only_on usagewarn; then
+    rm -f "$SANDBOX/usage.txt"
+    rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+    mkdir -p "$USAGE_ROOT/dirA"
+    head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+    usage_refresh_seed
+    for f in "$SANDBOX/usage-idx"/*.meta; do
+        [ -f "$f" ] || continue
+        sed -i '' -e 's/^last_complete=.*/last_complete=1/' "$f"
+    done
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(run usagewarn "$USAGE_ROOT" 180)
+    check "$(usagef "$out" meta_view 1)|$(usagef "$out" meta_view 5)|$(usagef "$out" missing)|$(usagef "$out" tree_incomplete)|$(usagef "$out" view_incomplete)" \
+          "1|1|0|0|0" "已有索引过期时照常报告「数据已过期」，不误报不完整"
+    warn_tree=$(usagef "$out" tree 1)
+    [ "${warn_tree:-0}" -gt 1 ] && ok "过期的索引照常列出目录树" || bad "过期的索引没有列出目录树"
+
+    rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+    mkdir -p "$USAGE_ROOT"
+    p=$USAGE_ROOT
+    i=0
+    while [ "$i" -lt 130 ]; do
+        p="$p/d"
+        i=$((i + 1))
+    done
+    mkdir -p "$p"
+    usage_refresh_seed
+    for f in "$SANDBOX/usage-idx"/*.meta; do
+        [ -f "$f" ] || continue
+        sed -i '' -e 's/^space_total=.*/space_total=0/' -e 's/^space_free=.*/space_free=0/' "$f"
+    done
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(run usagewarn "$USAGE_ROOT" 180)
+    check "$(usagef "$out" meta_view 1)|$(usagef "$out" meta_view 5)|$(usagef "$out" missing)|$(usagef "$out" tree_incomplete)|$(usagef "$out" view_incomplete)" \
+          "1|0|0|1|1" "已有索引不完整时照常报告「不完整」，不误报过期"
+fi
+
 out=$(run settab7 "$USAGE_ROOT" 240)
 check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
 rm -f "$SANDBOX/usage.txt"

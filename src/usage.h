@@ -44,6 +44,9 @@ enum {
     AFE_USAGE_CHECK_REFRESH_TREE = 1 << 12,
     AFE_USAGE_CHECK_REFRESH_FILE = 1 << 13,
     AFE_USAGE_CHECK_REFRESH_REMOVED = 1 << 14,
+    AFE_USAGE_CHECK_FIRST_RUN_EMPTY = 1 << 15,
+    AFE_USAGE_CHECK_FIRST_RUN_START = 1 << 16,
+    AFE_USAGE_CHECK_FIRST_RUN_BUTTON = 1 << 17,
 };
 
 typedef struct {
@@ -179,6 +182,7 @@ typedef struct {
     int dbg_protected_blocked;
     int dbg_treemap_tiles;
     int dbg_trash_ok, dbg_trash_failed;
+    int dbg_start_disabled;       /* 自测：底部「现在开始 / 重新分析」按钮最近一帧的禁用状态（-1 没画出来） */
     int dbg_workspace_checks;
     uint64_t space_total, space_free;
 } afe_usage;
@@ -200,7 +204,7 @@ bool afe_usage_set_stale_days(afe_app *a, int days);
 
 void afe_usage_open(afe_app *a);                          /* 文件 → 空间分析… */
 void afe_usage_close(afe_app *a);
-void afe_usage_reanalyze(afe_app *a);                     /* 面板上的「重新分析」：不等窗口和电源 */
+void afe_usage_reanalyze(afe_app *a);                     /* 面板「现在开始 / 重新分析」：未启用时先启用，不等窗口和电源 */
 void afe_usage_stop(afe_app *a);
 void afe_usage_refresh_node(afe_app *a, int node);
 void afe_usage_drill(afe_app *a, int row);
