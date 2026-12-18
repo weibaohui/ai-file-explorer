@@ -49,9 +49,20 @@ void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {
             afe_skills_refresh(a, true);
         }
         if (a->test.enabled) a->test.ai_skills_rescan = cui_last_rect(ui);
-        if (cui_button(ui, "下载技能", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM))
-            afe_open_releases(a);
+        bool any_updating = a->ext_update && afe_ext_update_running(a->ext_update);
+        bool skills_updating = any_updating && !afe_ext_update_is_theme(a->ext_update);
+        if (cui_button(ui, "更新技能", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM,
+                       .loading = skills_updating, .disabled = any_updating))
+            afe_ext_update_skills(a);
         if (a->test.enabled) a->test.ai_skills_download = cui_last_rect(ui);
+    }
+
+    if (a->ext_update && !afe_ext_update_is_theme(a->ext_update)) {
+        bool running = afe_ext_update_running(a->ext_update);
+        const char *message = running ? "正在更新技能…" : afe_ext_update_error(a->ext_update);
+        if (message && *message)
+            cui_text(ui, message, .size = 12,
+                     .color = running ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_DANGER);
     }
 
     int standalone_n = 0;

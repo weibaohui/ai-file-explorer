@@ -39,6 +39,12 @@ bool selftest_appearance(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             a->test.dump_after = 180;
         }
         selftest_click_rect(ui, a->test.theme_download, frame, 120);
+    } else if (!strcmp(what, "extupdatefail") || !strcmp(what, "extupdateok")) {
+        if (frame == 5) {
+            afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
+            a->test.dump_after = 200;
+        }
+        selftest_click_rect(ui, a->test.theme_download, frame, 70);
     } else if (!strcmp(what, "extthemeopen")) {
         if (frame == 5) {
             afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);

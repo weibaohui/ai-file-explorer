@@ -56,6 +56,7 @@ void afe_theme_end_palette(afe_app *a, const cui_color base[CUI_TOKEN_COUNT]);
 void afe_theme_init(afe_app *a);
 void afe_theme_release(afe_app *a);
 void afe_theme_refresh(afe_app *a, bool manual);
+void afe_theme_update(afe_app *a);
 int afe_theme_preset(const afe_app *a);
 int afe_theme_preset_count(const afe_app *a);
 const char *afe_theme_preset_id(const afe_app *a, int preset);

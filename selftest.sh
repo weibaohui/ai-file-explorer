@@ -14,12 +14,15 @@ APP=${APP:-build/FileExplorer}
 SHOTS=${1:-build/shots}
 mkdir -p "$SHOTS"
 SANDBOX=$(mktemp -d /tmp/afe-selftest.XXXXXX)
+UPDATE_SERVER_PID=""
+UPDATE_SERVER_URL=""
 DENIED_APP="$SANDBOX/afe-openwith-denied.app"
 cleanup() {
     if [ -d "$DENIED_APP" ] && [ ! -L "$DENIED_APP" ]; then
         chmod 755 "$DENIED_APP" 2>/dev/null
         rm -rf "$DENIED_APP"
     fi
+    [ -n "${UPDATE_SERVER_PID:-}" ] && kill "$UPDATE_SERVER_PID" 2>/dev/null
     kill "$foreign_watch_pid" 2>/dev/null
     rm -rf "$SANDBOX"
 }
@@ -148,6 +151,7 @@ run() {
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
     AFE_EXTENSIONS_DIR=$SANDBOX/extensions \
     AFE_SKILLS_DIR=$SANDBOX/skills \
+    AFE_TEST_RELEASE_API=${AFE_TEST_RELEASE_API:-} \
     AFE_ICONS_DIR=$SANDBOX/icons \
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
@@ -1288,11 +1292,85 @@ if any_on palettechoose paletteedit palettestart palettedark palettelight palett
     check "$(setting "$out" palette)|$(propf "$out" accent 1)" "默认|ffffff|green" "回到默认配色，保留原来选的绿色"
 fi
 
-echo "主题扩展：原生 JSON、终端配色、回退、下载按钮"
+echo "主题扩展：原生 JSON、终端配色、回退、更新按钮"
 set_theme_fixture() {
     printf 'theme = light\naccent = green\nanim = 0\nstatusbar = 0\ntheme_preset = %s\n' "$1" > "$SANDBOX/settings.conf"
 }
-if any_on extthemeopen exttheme extthemedown extthemesurface extthemegone extscript extescape extconflict extterm extghost extbuttons; then
+
+# 扩展更新的自测夹具：用真实的打包脚本生成主题、技能两个 zip，再用本地 HTTP 服务模拟
+# GitHub Releases API 和资产下载（带一层重定向，还有一个 .zip.sha256 干扰项）。
+update_zips() {
+    if [ -s "$SANDBOX/update-theme.zip" ] && [ -s "$SANDBOX/update-skills.zip" ]; then return 0; fi
+    if ! sh pack-extensions.sh > "$SANDBOX/pack-ext.log" 2>&1; then return 1; fi
+    _theme=$(sed -n 's/^theme zip: //p' "$SANDBOX/pack-ext.log")
+    _skills=$(sed -n 's/^skills zip: //p' "$SANDBOX/pack-ext.log")
+    [ -s "$_theme" ] && [ -s "$_skills" ] || return 1
+    cp "$_theme" "$SANDBOX/update-theme.zip" && cp "$_skills" "$SANDBOX/update-skills.zip" || return 1
+    rm -f "$_theme" "$_skills"
+    return 0
+}
+
+update_server_start() {
+    if [ -n "$UPDATE_SERVER_URL" ]; then return 0; fi
+    update_zips || return 1
+    cat > "$SANDBOX/update-server.py" <<'PY'
+import http.server, json, os, socket, sys
+url_file, theme_zip, skills_zip = sys.argv[1:]
+def read(path):
+    with open(path, "rb") as f:
+        return f.read()
+sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()
+base = "http://127.0.0.1:%d" % port
+class Handler(http.server.BaseHTTPRequestHandler):
+    def reply(self, code, body, ctype="application/octet-stream"):
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+    def redirect(self, path):
+        self.send_response(302)
+        self.send_header("Location", path)
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+    def do_GET(self):
+        if self.path == "/go/release": self.redirect("/release")
+        elif self.path == "/release":
+            body = json.dumps({"assets": [
+                {"name": "FileExplorer-theme-vtest.zip.sha256", "browser_download_url": base + "/not-a-zip"},
+                {"name": "FileExplorer-theme-vtest.zip", "browser_download_url": base + "/go/theme.zip"},
+                {"name": "FileExplorer-skills-vtest.zip", "browser_download_url": base + "/go/skills.zip"},
+            ]}).encode()
+            self.reply(200, body, "application/json")
+        elif self.path == "/go/theme.zip": self.redirect("/theme.zip")
+        elif self.path == "/go/skills.zip": self.redirect("/skills.zip")
+        elif self.path == "/theme.zip": self.reply(200, read(theme_zip))
+        elif self.path == "/skills.zip": self.reply(200, read(skills_zip))
+        else: self.reply(404, b"not found")
+    def log_message(self, *args):
+        pass
+server = http.server.ThreadingHTTPServer(("127.0.0.1", port), Handler)
+tmp = url_file + ".tmp"
+with open(tmp, "w") as f:
+    f.write(base + "/go/release\n")
+os.replace(tmp, url_file)
+server.serve_forever()
+PY
+    rm -f "$SANDBOX/update-url"
+    python3 "$SANDBOX/update-server.py" "$SANDBOX/update-url" "$SANDBOX/update-theme.zip" "$SANDBOX/update-skills.zip" \
+        > "$SANDBOX/update-server.log" 2>&1 < /dev/null &
+    UPDATE_SERVER_PID=$!
+    i=0
+    while [ ! -s "$SANDBOX/update-url" ] && [ "$i" -lt 50 ]; do sleep 0.1; i=$((i + 1)); done
+    UPDATE_SERVER_URL=$(sed -n '1p' "$SANDBOX/update-url" 2>/dev/null)
+    if [ -z "$UPDATE_SERVER_URL" ]; then
+        [ -s "$SANDBOX/update-server.log" ] && cat "$SANDBOX/update-server.log" >&2
+        return 1
+    fi
+    return 0
+}
+
+if any_on extthemeopen exttheme extthemedown extthemesurface extthemegone extscript extescape extconflict extterm extghost extupdatefail; then
     rm -f "$SANDBOX/theme-colors.conf"
     set_theme_fixture native
 fi
@@ -1400,9 +1478,44 @@ check "$(setting "$out" palette)" "ghost|333333" "Ghostty 配色映射为界面�
 if only_on extghost; then
     set_theme_fixture ghost
 fi
-out=$(run extbuttons "$SRC" 220)
-check "$(setting "$out" launches)|$(setting "$out" args0)" \
-      "1|/usr/bin/open|https://github.com/weibaohui/ai-file-explorer/releases" "外观页的下载主题按钮打开 Releases"
+if only_on extupdatefail; then
+    printf 'statusbar=0\ntheme = dark\n' > "$SANDBOX/settings.conf"
+    rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
+    mkdir -p "$SANDBOX/extensions/theme"
+    printf '{"id":"keep","name":"保留"}\n' > "$SANDBOX/extensions/theme/keep.json"
+    AFE_TEST_RELEASE_API="http://127.0.0.1:1/no-release"
+    export AFE_TEST_RELEASE_API
+    out=$(run extupdatefail "$SRC" 220)
+    case "$(setting "$out" extupdate)" in
+        "1|0|"*"连接被拒绝"*|"1|0|查询 Release 失败："*) ok "主题更新网络失败时留下错误状态" ;;
+        *) bad "主题更新网络失败时留下错误状态（实际 $(setting "$out" extupdate)）" ;;
+    esac
+    check "$(setting "$out" extupdatestate)" "3" "主题更新失败后状态是失败"
+    check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" "下载失败不动原来的主题目录"
+fi
+unset AFE_TEST_RELEASE_API
+if only_on extupdateok; then
+    if update_server_start; then
+        rm -f "$SANDBOX/settings.conf"
+        printf 'statusbar=0\ntheme = dark\ntheme_preset = nord\n' > "$SANDBOX/settings.conf"
+        rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/theme"
+        printf 'old\n' > "$SANDBOX/extensions/theme/stale.json"
+        AFE_TEST_RELEASE_API=$UPDATE_SERVER_URL
+        export AFE_TEST_RELEASE_API
+        out=$(run extupdateok "$SRC" 220)
+        check "$(setting "$out" extupdatestate)|$(setting "$out" extupdate)" "2|1|0|" "主题更新完成、没有错误"
+        check "$(setting "$out" palette)" "nord|2e3440" "主题 zip 更新后立刻生效"
+        check "$(test -f "$SANDBOX/extensions/theme/default-blue.json" && test -f "$SANDBOX/extensions/theme/nord.ghostty" && echo 1)" "1" \
+              "主题 zip 解压进扩展目录"
+        check "$(test -e "$SANDBOX/extensions/theme/stale.json" && echo 1 || echo 0)" "0" "旧主题目录被整体替换"
+        unset AFE_TEST_RELEASE_API
+    else
+        bad "无法启动本地扩展更新服务"
+    fi
+fi
+rm -f "$SANDBOX/settings.conf" "$SANDBOX/theme-colors.conf"
+printf 'statusbar=0\ntheme_preset = default\n' > "$SANDBOX/settings.conf"
 rm -rf "$SANDBOX/extensions"
 make_src
 if only_on paletteunreadable; then
@@ -2469,6 +2582,7 @@ else
         AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=${AFE_AI_TASKS_DIR:-$SANDBOX/ai-tasks} \
         AFE_EXTENSIONS_DIR=${AFE_EXTENSIONS_DIR:-$SANDBOX/extensions} \
         AFE_SKILLS_DIR=${AFE_SKILLS_DIR:-$SANDBOX/skills} \
+        AFE_TEST_RELEASE_API=${AFE_TEST_RELEASE_API:-} \
         CUI_SCREENSHOT_FRAMES=$frames "$APP" --hidden --shot "$SHOTS/ai-work.png" "$AISRC" 2>/dev/null | sed -n '/^VIEW/,$p'
     }
     aishot() { if only_on "$1"; then run "$1" "$AISRC" "$2" "$AISRC" "$3" >/dev/null; echo "    $SHOTS/$3.png"; fi; }
@@ -3024,7 +3138,7 @@ EOF
     printf 'ai.enabled = 1\nai.pack_overrides =\nai.skill_overrides =\n' > "$SANDBOX/settings.conf"
     ai_settings mock-ok; mockclear
 
-    echo "技能扩展目录：扩展优先、旧目录兼容、冲突和危险项跳过、下载按钮"
+    echo "技能扩展目录：扩展优先、旧目录兼容、冲突和危险项跳过、更新按钮"
     make_ai; ai_settings mock-ok; mockclear
     rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
     mkdir -p "$SANDBOX/extensions/skills/ext-pack/skills/ext-skill" "$SANDBOX/extensions/skills/ext-alone" \
@@ -3048,9 +3162,35 @@ EOF
     out=$(airun aiextskills)
     check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)" "2|3" \
           "扩展包、扩展独立和旧目录不冲突的技能都加载，重复与符号链接跳过"
-    out=$(airun aiextbuttons)
-    check "$(setting "$out" launches)|$(setting "$out" args0)" \
-          "1|/usr/bin/open|https://github.com/weibaohui/ai-file-explorer/releases" "AI 菜单页的下载技能按钮打开 Releases"
+    if only_on aiextupdatefail; then
+        AFE_TEST_RELEASE_API="http://127.0.0.1:1/no-release"
+        export AFE_TEST_RELEASE_API
+        out=$(airun aiextupdatefail)
+        case "$(setting "$out" extupdate)" in
+            "0|0|"*"连接被拒绝"*|"0|0|查询 Release 失败："*) ok "技能更新网络失败时留下错误状态" ;;
+            *) bad "技能更新网络失败时留下错误状态（实际 $(setting "$out" extupdate)）" ;;
+        esac
+        check "$(setting "$out" extupdatestate)" "3" "技能更新失败后状态是失败"
+        unset AFE_TEST_RELEASE_API
+    fi
+    if only_on aiextupdateok; then
+        if update_server_start; then
+            rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
+            mkdir -p "$SANDBOX/extensions/skills/stale-skill"
+            printf '{"name":"旧技能"}\n' > "$SANDBOX/extensions/skills/stale-skill/manifest.json"
+            printf '旧。\n' > "$SANDBOX/extensions/skills/stale-skill/SKILL.md"
+            AFE_TEST_RELEASE_API=$UPDATE_SERVER_URL
+            export AFE_TEST_RELEASE_API
+            out=$(airun aiextupdateok)
+            check "$(setting "$out" extupdatestate)|$(setting "$out" extupdate)" "2|0|0|" "技能更新完成、没有错误"
+            check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)" "1|8" "技能 zip 更新后立刻重新扫描"
+            check "$(test -f "$SANDBOX/extensions/skills/智能重命名/manifest.json" && test ! -e "$SANDBOX/extensions/skills/stale-skill" && echo 1)" "1" \
+                  "技能 zip 解压并整体替换旧目录"
+            unset AFE_TEST_RELEASE_API
+        else
+            bad "无法启动本地扩展更新服务"
+        fi
+    fi
     rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
 
 

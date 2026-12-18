@@ -971,6 +971,8 @@ void afe_theme_refresh(afe_app *a, bool manual) {
     }
 }
 
+void afe_theme_update(afe_app *a) { afe_ext_update_theme(a); }
+
 void afe_theme_init(afe_app *a) {
     memcpy(a->theme.base, builtin_defaults(), sizeof a->theme.base);
     a->theme.ext_n = 0;

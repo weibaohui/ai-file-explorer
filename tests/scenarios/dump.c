@@ -341,6 +341,11 @@ void selftest_dump(afe_app *a, uint64_t frame) {
                (a->terminal.found & (1u << i)) != 0,
                strstr(afe_terminals[i].command, afe_terminals[i].bundle) != NULL);
     if (a->notice.text[0]) printf("NOTE %s\n", a->notice.text);
+    if (a->ext_update)
+        printf("SET extupdate=%d|%d|%s\nSET extupdatestate=%d\n",
+               afe_ext_update_is_theme(a->ext_update) ? 1 : 0,
+               afe_ext_update_running(a->ext_update) ? 1 : 0, afe_ext_update_error(a->ext_update),
+               (int)afe_ext_update_state_of(a->ext_update));
 #ifdef AFE_ENABLE_AI
     afe_ai_dump(a);                /* SET ai… 和 AIOP 行（密钥只说有没有、多长，不打印本身）*/
 #endif

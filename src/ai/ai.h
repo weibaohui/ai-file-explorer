@@ -47,6 +47,15 @@ bool afe_ai_filter_open(const afe_app *a);
 /* 设置框「AI 菜单」那一栏：列出识别到的技能包，开关、打开目录、重新扫描 */
 void afe_ai_menus_settings(cui_ctx *ui, afe_app *a);
 
+/* 技能扩展目录重新扫描；更新完 zip 后从应用层调用 */
+void afe_skills_refresh(afe_app *a, bool manual);
+
+/* 扩展更新用的 GET 入口：应用层只认 ai.h，不直接进 client */
+bool afe_ext_http_latest(const char *url, const volatile int *cancel, char *json, size_t cap,
+                         size_t *len, char *error, size_t error_cap, int *status);
+bool afe_ext_http_download(const char *url, const volatile int *cancel, const char *path,
+                           size_t max_bytes, char *error, size_t error_cap);
+
 bool afe_ai_busy(const afe_app *a);                   /* 有任务正在改盘上的文件：这时候不能走、不能再开一个 */
 void afe_ai_dump(const afe_app *a);                   /* 自测的转储：SET ai… 和 AIOP 行 */
 
