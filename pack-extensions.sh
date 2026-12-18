@@ -10,7 +10,7 @@ EXTENSIONS_DIR=dist/extensions
 
 VERSION=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 case "${EXT_REF:-}" in
-  v[0-9]*) VERSION=${EXT_REF} ;;
+  v[0-9]*|vtest) VERSION=${EXT_REF} ;;
   *) VERSION=v${VERSION} ;;
 esac
 if [ ! -d "$THEME_SRC" ]; then

@@ -105,7 +105,16 @@ jobs:
 
       - name: Test extension packaging
         if: matrix.name == 'macos-universal'
-        run: sh tests/pack_test.sh
+        run: |
+          if sh -x tests/pack_test.sh 2> tests/pack-test-trace.log; then
+            echo "pack tests: OK"
+          else
+            echo "--- pack test trace ---"
+            cat tests/pack-test-trace.log
+            echo "--- dist/extensions ---"
+            find dist/extensions -maxdepth 2 -ls 2>/dev/null || true
+            exit 1
+          fi
 
       # 字体缺失时 pack.sh 会自己下载；打包出来的 .app 里带上字体和图标。
       # PKG_REF 由上面的步骤写进 $GITHUB_ENV，pack.sh 直接读环境变量
