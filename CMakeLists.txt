@@ -22,6 +22,7 @@ add_subdirectory("${CUI_DIR}" "${CMAKE_BINARY_DIR}/cui" EXCLUDE_FROM_ALL)
 # 后台任务（读大目录、拷贝、删除）用的是 pthread
 set(THREADS_PREFER_PTHREAD_FLAG ON)
 find_package(Threads REQUIRED)
+find_package(ZLIB REQUIRED)
 
 # 系统菜单栏的桥接是 Objective-C（menu.c 用 C 描述菜单内容，native_mac.m 只做搬运）
 if(APPLE)
@@ -45,6 +46,11 @@ target_include_directories(afe-jobs-test PRIVATE "${CUI_DIR}/include")
 target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
 
 add_executable(afe-theme-test EXCLUDE_FROM_ALL tests/theme_test.c src/extensions.c src/user_data.c src/nav.c)
+target_include_directories(afe-theme-test PRIVATE "${CUI_DIR}/include")
+target_link_libraries(afe-theme-test PRIVATE yyjson ZLIB::ZLIB)
+if(APPLE)
+  target_include_directories(afe-theme-test PRIVATE src)
+endif()
 
 if(APPLE)
   add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c)
@@ -100,6 +106,7 @@ set(AFE_SOURCES
   src/save_retry.c
   src/theme.c
   src/extensions.c
+  src/ai/core/ext_http.c
   src/icons.c
   src/terminal.c
   src/openwith.c
@@ -128,15 +135,14 @@ set(AFE_SOURCES
   src/menu.c
   src/marquee.c)
 
-set(AFE_LIBS afe_fs cui Threads::Threads)
+set(AFE_LIBS afe_fs cui Threads::Threads ZLIB::ZLIB)
 
 add_subdirectory(third_party/yyjson)
 list(APPEND AFE_LIBS yyjson)
 
 if(AFE_ENABLE_AI)
   # AI 模块：src/ai/ 里是模型请求、方案校验、执行和日志；src/ai/ui/ui_ai_*.c 是界面。
-  # 网络用系统自带的 NSURLSession（src/ai/client/ai_http_mac.m，Objective-C），不多装 libcurl；
-  # JSON 用带进仓库的 yyjson；AI 关掉时换成 ai_stub.c 里的空实现
+  # JSON 用带进仓库的 yyjson；AI 关掉时模型和技能换成 ai_stub.c 里的空实现
   list(APPEND AFE_SOURCES
     tests/scenarios/ai.c
     src/ai/core/ai_config.c
@@ -165,19 +171,22 @@ if(AFE_ENABLE_AI)
     # 比较文件名用不用分大小写的写法（CoreFoundation）；系统自带的，不用另外装
     list(APPEND AFE_LIBS "-framework CoreFoundation")
   endif()
-  if(APPLE)
-    list(APPEND AFE_SOURCES src/ai/client/ai_http_mac.m)
-    set_source_files_properties(src/ai/client/ai_http_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-  else()
-    # 别的平台还没有网络实现：请求一律报「这个平台还不支持」
-    list(APPEND AFE_SOURCES src/ai/client/ai_http_none.c)
-  endif()
   set(AFE_DEFS AFE_ENABLE_AI=1)          # 给 src 里自己的代码看：这一次构建带了 AI
   # 自测用的假模型服务：只听本机回环地址，按请求里的模型名决定怎么回答（见文件头的说明）
   add_executable(afe-mock-llm tests/mock_llm.c)
   target_compile_options(afe-mock-llm PRIVATE -Wall -Wextra -Wno-unused-parameter)
 else()
   list(APPEND AFE_SOURCES src/ai/ai_stub.c)
+endif()
+
+# 网络用系统自带的 NSURLSession（src/ai/client/ai_http_mac.m，Objective-C），不多装 libcurl。
+# 主题扩展的在线更新也要联网，所以这一份不随 AI 开关裁掉。
+if(APPLE)
+  list(APPEND AFE_SOURCES src/ai/client/ai_http_mac.m)
+  set_source_files_properties(src/ai/client/ai_http_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+else()
+  # 别的平台还没有网络实现：请求一律报「这个平台还不支持」
+  list(APPEND AFE_SOURCES src/ai/client/ai_http_none.c)
 endif()
 
 if(APPLE)

@@ -1,10 +1,10 @@
 /*
- * ai_http.h —— AI 模块里唯一发网络请求的地方
+ * ai_http.h —— 应用里唯一发网络请求的地方
  *
- * 只发一种请求：把一段 JSON 用 POST 发给一个地址，拿回一段回答。在后台线程上同步调
- * （界面线程从不调它）。地址先过 afe_ai_url_check：https；http 只许本机回环地址上的
- * （自测的假模型服务）。这里自己再查一遍，两道都过了才发。不跟着重定向走——带着密钥的
- * 请求不能被转到别的地址上去，3xx 原样交给调用方去报错。
+ * POST 把一段 JSON 发给模型接口；GET 给扩展更新查 GitHub Release、下载资产。都在后台线程上
+ * 同步调（界面线程从不调它）。https；http 只许本机回环地址上的（自测的假模型和本地 Release
+ * 服务）。POST 不跟着重定向走——带着密钥的请求不能被转到别的地址上去，3xx 原样交给调用方
+ * 去报错；GET 不带密钥，允许跟重定向，但只跟到 https 或本机回环地址。
  */
 #ifndef AFE_AI_HTTP_H
 #define AFE_AI_HTTP_H
@@ -43,5 +43,15 @@ void afe_http_res_free(afe_http_res *r);
 bool afe_http_post_ex(const char *url, const char *auth, const char *body, int timeout_s,
                       const volatile int *cancel, size_t max_body, afe_http_res *out,
                       void (*on_data)(void *ud, const char *bytes, size_t n), void *ud);
+
+/* GET 请求。on_data 在会话自己的队列上回调，把原始字节交给调用方；它返回 false 会立刻
+ * 中断下载。返回 false 时 out->error 里是用户可读的一句话；res->status 是拿到的 HTTP
+ * 状态码（没拿到是 0）。GET 不带密钥，可以跟着 Release 的重定向走。 */
+bool afe_http_get_to(const char *url, const char *auth, int timeout_s, const volatile int *cancel,
+                     size_t max_body,
+                     bool (*on_data)(void *ud, const char *bytes, size_t n), void *ud,
+                     afe_http_res *out);
+bool afe_http_get_bytes(const char *url, const char *auth, int timeout_s, const volatile int *cancel,
+                        size_t max_body, char *out, size_t cap, size_t *len, afe_http_res *res);
 
 #endif /* AFE_AI_HTTP_H */

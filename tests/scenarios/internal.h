@@ -5,6 +5,7 @@
 #endif
 
 #include "../../src/afe.h"
+#include "../../src/extensions.h"
 #include "../../src/monotonic.h"
 #include "../../src/ai/ai.h"
 #include <stdio.h>

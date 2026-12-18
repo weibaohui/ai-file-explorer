@@ -14,7 +14,7 @@ bool afe_http_post(const char *url, const char *auth, const char *body, int time
     (void)url; (void)auth; (void)body; (void)timeout_s; (void)cancel; (void)max_body;
     memset(out, 0, sizeof *out);
     out->code = AFE_HTTP_TRANSPORT;
-    snprintf(out->error, sizeof out->error, "这个平台还没有网络实现，AI 功能暂时用不了");
+    snprintf(out->error, sizeof out->error, "这个平台还没有网络实现，无法联网更新扩展");
     return false;
 }
 
@@ -30,4 +30,25 @@ void afe_http_res_free(afe_http_res *r) {
     free(r->body);
     r->body = NULL;
     r->body_len = 0;
+}
+
+bool afe_http_get_to(const char *url, const char *auth, int timeout_s, const volatile int *cancel,
+                     size_t max_body,
+                     bool (*on_data)(void *ud, const char *bytes, size_t n), void *ud,
+                     afe_http_res *out) {
+    (void)url; (void)auth; (void)timeout_s; (void)cancel; (void)max_body; (void)on_data; (void)ud;
+    memset(out, 0, sizeof *out);
+    out->code = AFE_HTTP_TRANSPORT;
+    snprintf(out->error, sizeof out->error, "这个平台还没有网络实现，无法联网更新扩展");
+    return false;
+}
+
+bool afe_http_get_bytes(const char *url, const char *auth, int timeout_s, const volatile int *cancel,
+                        size_t max_body, char *out, size_t cap, size_t *len, afe_http_res *res) {
+    (void)url; (void)auth; (void)timeout_s; (void)cancel; (void)max_body; (void)out; (void)cap;
+    if (len) *len = 0;
+    memset(res, 0, sizeof *res);
+    res->code = AFE_HTTP_TRANSPORT;
+    snprintf(res->error, sizeof res->error, "这个平台还没有网络实现，无法联网更新扩展");
+    return false;
 }

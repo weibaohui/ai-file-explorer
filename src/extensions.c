@@ -1,5 +1,5 @@
 /*
- * extensions.c —— 扩展目录的路径和安全的文件读取
+ * extensions.c —— 扩展目录的路径、安全的文件读取和 Release 更新
  */
 #if !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
@@ -10,14 +10,38 @@
 
 #include "extensions.h"
 #include "settings.h"
+#include "alloc.h"
+#include "jobs.h"
+#include "ai/ai.h"
+#include "app.h"
+#include "monotonic.h"
 
 #include <errno.h>
 #include <fcntl.h>
+#include <dirent.h>
+#include <limits.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/time.h>
+#include <yyjson.h>
+#include <zlib.h>
 #include <unistd.h>
+
+#define AFE_EXT_JSON_MAX (256u << 10)
+#define AFE_EXT_ZIP_MAX (32u << 20)
+#define AFE_EXT_ENTRY_MAX (32u << 20)
+#define AFE_EXT_TOTAL_MAX (96u << 20)
+#define AFE_EXT_FILES_MAX 4096
+#define AFE_EXT_DIRS_MAX 256
+#define AFE_EXT_ARCHIVE_BLOCK (64u << 10)
+#define AFE_EXT_LATEST_URL "https://api.github.com/repos/weibaohui/ai-file-explorer/releases/latest"
+static const char *ext_latest_url(void) {
+    const char *test = getenv("AFE_TEST_RELEASE_API");
+    return test && *test ? test : AFE_EXT_LATEST_URL;
+}
 
 bool afe_extensions_root(char *out, size_t cap) {
     const char *env = getenv("AFE_EXTENSIONS_DIR");
@@ -114,4 +138,624 @@ bool afe_ext_read_at(int dirfd, const char *name, char *out, size_t cap, size_t 
     out[used] = 0;
     if (len) *len = used;
     return true;
+}
+
+/* ------------------------------------------------------------------ */
+/* Release 更新：找资产 → 下载到临时文件 → 安全解压 → 原子替换            */
+/* ------------------------------------------------------------------ */
+
+struct afe_ext_update {
+    afe_ext_update_state state;
+    bool theme;
+    bool released;
+    afe_job *job;
+    afe_app *app;
+    double started_at;
+    char error[256];
+    char request[512];
+    int status;
+};
+
+bool afe_ext_update_is_theme(afe_ext_update *update) { return update && update->theme; }
+bool afe_ext_update_running(afe_ext_update *update) { return update && update->state == AFE_EXT_UPDATE_RUNNING; }
+double afe_ext_update_started_at(afe_ext_update *update) { return update ? update->started_at : 0; }
+afe_ext_update_state afe_ext_update_state_of(const afe_ext_update *update) {
+    return update ? update->state : AFE_EXT_UPDATE_IDLE;
+}
+const char *afe_ext_update_error(afe_ext_update *update) {
+    return update && update->state == AFE_EXT_UPDATE_FAILED ? update->error : "";
+}
+
+static void ext_set_error(char *error, size_t cap, const char *fmt, ...) {
+    if (!error || !cap) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(error, cap, fmt, ap);
+    va_end(ap);
+}
+
+static bool ext_update_asset_url(const char *body, size_t len, bool theme, char *url, size_t cap) {
+    const char *prefix = theme ? "FileExplorer-theme-" : "FileExplorer-skills-";
+    size_t plen = strlen(prefix);
+    yyjson_doc *doc = yyjson_read(body, len, 0);
+    yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
+    bool ok = false;
+    if (doc && yyjson_is_obj(root)) {
+        yyjson_val *assets = yyjson_obj_get(root, "assets");
+        if (yyjson_is_arr(assets)) {
+            yyjson_val *item;
+            yyjson_arr_iter iter;
+            yyjson_arr_iter_init(assets, &iter);
+            while ((item = yyjson_arr_iter_next(&iter))) {
+                yyjson_val *name = yyjson_obj_get(item, "name");
+                yyjson_val *href = yyjson_obj_get(item, "browser_download_url");
+                if (!yyjson_is_str(name) || !yyjson_is_str(href)) continue;
+                size_t nlen = yyjson_get_len(name);
+                const char *text = yyjson_get_str(name);
+                if (nlen <= plen + 4 || memchr(text, 0, nlen) || memchr(text, '/', nlen) ||
+                    memchr(text, '\\', nlen) || strncmp(text, prefix, plen) != 0 ||
+                    strcmp(text + nlen - 4, ".zip") != 0) continue;
+                size_t hlen = yyjson_get_len(href);
+                const char *h = yyjson_get_str(href);
+                if (!h || !hlen || hlen >= cap || memchr(h, 0, hlen)) continue;
+                memcpy(url, h, hlen);
+                url[hlen] = 0;
+                ok = true;
+                break;
+            }
+        }
+    }
+    if (doc) yyjson_doc_free(doc);
+    return ok;
+}
+
+/* 校验压缩包里的路径：不许绝对路径、反斜杠、空段、. 和 ..；顶层必须是 first。
+ * 通过时 out 是去掉顶层目录以后的部分（顶层目录本身返回空串）。 */
+static bool archive_entry_relative(const char *raw, size_t len, const char *first,
+                                   char *out, size_t cap) {
+    if (!raw || !len || raw[0] == '/' || len >= AFE_PATH_MAX || !cap) return false;
+    if (memchr(raw, 0, len)) return false;
+    char tmp[AFE_PATH_MAX];
+    memcpy(tmp, raw, len);
+    tmp[len] = 0;
+    if (tmp[len - 1] == '/') tmp[--len] = 0;
+    if (!len) return false;
+    size_t first_len = strlen(first);
+    size_t start = 0;
+    bool top = true;
+    for (size_t i = 0; i <= len; i++) {
+        if (i != len && tmp[i] != '/') {
+            if (tmp[i] == '\\') return false;
+            continue;
+        }
+        size_t seg = i - start;
+        if (!seg || (seg == 1 && tmp[start] == '.') ||
+            (seg == 2 && tmp[start] == '.' && tmp[start + 1] == '.')) return false;
+        if (top) {
+            if (seg != first_len || memcmp(tmp + start, first, seg) != 0) return false;
+            top = false;
+        }
+        start = i + 1;
+    }
+    if (len == first_len) { out[0] = 0; return true; }
+    const char *rest = tmp + first_len + 1;
+    if (snprintf(out, cap, "%s", rest) >= (int)cap) return false;
+    return true;
+}
+
+static bool remove_tree(const char *root) {
+    struct stat st;
+    if (lstat(root, &st) != 0) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return unlink(root) == 0;
+    DIR *dp = opendir(root);
+    if (!dp) return false;
+    struct dirent *de;
+    bool ok = true;
+    while ((de = readdir(dp)) != NULL) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char path[AFE_PATH_MAX];
+        if (snprintf(path, sizeof path, "%s/%s", root, de->d_name) >= (int)sizeof path) { ok = false; break; }
+        struct stat child;
+        if (lstat(path, &child) != 0) { ok = false; break; }
+        if (S_ISDIR(child.st_mode)) ok = remove_tree(path);
+        else ok = unlink(path) == 0;
+        if (!ok) break;
+    }
+    closedir(dp);
+    return ok && rmdir(root) == 0;
+}
+
+static void remove_tmp_dir(const char *path) {
+    if (path && *path) remove_tree(path);
+}
+
+typedef struct {
+    unsigned char *in;
+    unsigned char *out;
+    z_stream stream;
+    bool inflating;
+    uint32_t expected_crc;
+    uint32_t crc;
+    uint64_t produced;
+} ext_zip_entry;
+
+static void zip_entry_free(ext_zip_entry *e) {
+    if (e->inflating) {
+        inflateEnd(&e->stream);
+        e->inflating = false;
+    }
+    free(e->in);
+    free(e->out);
+    memset(e, 0, sizeof *e);
+}
+
+static bool zip_read_at(FILE *fp, long offset, void *buf, size_t n) {
+    if (offset < 0 || fseek(fp, offset, SEEK_SET) != 0 || fread(buf, 1, n, fp) != n) return false;
+    return true;
+}
+
+static uint16_t zip_u16(const unsigned char *p) { return (uint16_t)(p[0] | (p[1] << 8)); }
+static uint32_t zip_u32(const unsigned char *p) { return (uint32_t)p[0] | ((uint32_t)p[1] << 8) |
+                                                      ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24); }
+static uint64_t zip_u64(const unsigned char *p) { uint64_t v = 0; for (int i = 7; i >= 0; i--) v = (v << 8) | p[i]; return v; }
+
+static bool zip_find_eocd(FILE *fp, long *eocd, uint16_t *entries) {
+    static unsigned char tail[65557];
+    fseek(fp, 0, SEEK_END);
+    long size = ftell(fp);
+    if (size < 22) return false;
+    size_t n = (size_t)(size < (long)sizeof tail ? size : (long)sizeof tail);
+    if (!zip_read_at(fp, size - (long)n, tail, n)) return false;
+    for (size_t i = n - 22 + 1; i-- > 0;) {
+        if (memcmp(tail + i, "PK\005\006", 4) == 0) {
+            size_t need = i + 22;
+            if (need <= n) {
+                *eocd = size - (long)n + (long)i;
+                *entries = zip_u16(tail + i + 10);
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+static void zip_apply_zip64(const unsigned char *extra, size_t extra_len,
+                            uint64_t *uncompressed, uint64_t *compressed, uint64_t *offset) {
+    size_t p = 0;
+    while (p + 4 <= extra_len) {
+        uint16_t id = zip_u16(extra + p), size = zip_u16(extra + p + 2);
+        size_t body = p + 4, end = body + size;
+        if (end > extra_len) break;
+        if (id == 0x0001) {
+            size_t q = body;
+            if (*uncompressed == UINT32_MAX && q + 8 <= end) { *uncompressed = zip_u64(extra + q); q += 8; }
+            if (*compressed == UINT32_MAX && q + 8 <= end) { *compressed = zip_u64(extra + q); q += 8; }
+            if (*offset == UINT32_MAX && q + 8 <= end) { *offset = zip_u64(extra + q); }
+            break;
+        }
+        p = end;
+    }
+}
+
+/* 在 dest 底下按 rel 逐段建目录，碰到符号链接或普通文件就当重复路径拒绝。
+ * include_last 为假时只建父目录。 */
+static bool archive_mkdirs(const char *dest, const char *rel, bool include_last,
+                           int *dirs, char *error, size_t error_cap) {
+    char path[AFE_PATH_MAX * 2];
+    size_t dlen = strlen(dest), rlen = strlen(rel);
+    if (snprintf(path, sizeof path, "%s/%s", dest, rel) >= (int)sizeof path) {
+        ext_set_error(error, error_cap, "压缩包路径太长");
+        return false;
+    }
+    for (size_t i = dlen + 1; i <= dlen + rlen; i++) {
+        bool at_end = i == dlen + rlen;
+        if (!at_end && path[i] != '/') continue;
+        if (at_end && !include_last) break;
+        if (!at_end) path[i] = 0;
+        struct stat st;
+        if (lstat(path, &st) != 0) {
+            if (mkdir(path, 0755) != 0 && errno != EEXIST) {
+                ext_set_error(error, error_cap, "解压失败：%s", strerror(errno));
+                return false;
+            }
+            if (++*dirs > AFE_EXT_DIRS_MAX) {
+                ext_set_error(error, error_cap, "压缩包文件夹数量超过限制");
+                return false;
+            }
+        } else if (!S_ISDIR(st.st_mode)) {
+            ext_set_error(error, error_cap, "压缩包里有重复路径");
+            return false;
+        }
+        if (at_end) break;
+        path[i] = '/';
+    }
+    return true;
+}
+
+static bool zip_copy_data(FILE *fp, ext_zip_entry *e, const char *dest, const char *relative,
+                          uint16_t method, uint64_t compressed, uint64_t uncompressed, long data_offset,
+                          const volatile int *cancel, char *error, size_t error_cap) {
+    uint64_t cap = AFE_MAX(uncompressed, compressed);
+    if (cap > AFE_EXT_ENTRY_MAX) { ext_set_error(error, error_cap, "压缩包内容超过限制"); return false; }
+    e->in = malloc((size_t)cap + 32);
+    e->out = malloc(AFE_EXT_ARCHIVE_BLOCK);
+    if (!e->in || !e->out) { ext_set_error(error, error_cap, "内存不足，无法更新扩展"); return false; }
+    if (!zip_read_at(fp, data_offset, e->in, (size_t)compressed)) {
+        ext_set_error(error, error_cap, "压缩包读取失败"); return false;
+    }
+    char path[AFE_PATH_MAX * 2];
+    if (snprintf(path, sizeof path, "%s/%s", dest, relative) >= (int)sizeof path) {
+        ext_set_error(error, error_cap, "压缩包路径太长"); return false;
+    }
+    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd < 0) { ext_set_error(error, error_cap, "解压失败：%s", strerror(errno)); return false; }
+    bool ok = true;
+    if (method == 0) {
+        if (compressed != uncompressed) { ext_set_error(error, error_cap, "压缩包元数据不一致"); ok = false; }
+        else {
+            e->expected_crc = crc32(0, e->in, (uInt)compressed);
+            size_t done = 0;
+            while (ok && done < compressed) {
+                size_t n = (size_t)AFE_MIN((uint64_t)AFE_EXT_ARCHIVE_BLOCK, compressed - done);
+                ssize_t w = write(fd, e->in + done, n);
+                if (w < 0) {
+                    if (errno == EINTR) continue;
+                    ext_set_error(error, error_cap, "解压失败：写入出错");
+                    ok = false;
+                    break;
+                }
+                if (w == 0) { ext_set_error(error, error_cap, "解压失败：写入出错"); ok = false; break; }
+                done += (size_t)w;
+            }
+            e->crc = e->expected_crc;
+            e->produced = compressed;
+        }
+    } else if (method == 8) {
+        if (inflateInit2(&e->stream, -MAX_WBITS) != Z_OK) {
+            ext_set_error(error, error_cap, "内存不足，无法更新扩展"); ok = false;
+        } else {
+            e->inflating = true;
+            e->stream.next_in = e->in;
+            e->stream.avail_in = (uInt)compressed;
+            e->expected_crc = crc32(0, Z_NULL, 0);
+            while (ok) {
+                if (cancel && __atomic_load_n(cancel, __ATOMIC_RELAXED)) {
+                    ext_set_error(error, error_cap, "更新已取消"); ok = false; break;
+                }
+                e->stream.next_out = e->out;
+                e->stream.avail_out = AFE_EXT_ARCHIVE_BLOCK;
+                uInt before_in = e->stream.avail_in;
+                int rc = inflate(&e->stream, Z_NO_FLUSH);
+                size_t n = AFE_EXT_ARCHIVE_BLOCK - e->stream.avail_out;
+                if (n) {
+                    e->expected_crc = crc32(e->expected_crc, e->out, (uInt)n);
+                    e->produced += n;
+                    if (e->produced > uncompressed || e->produced > AFE_EXT_ENTRY_MAX) {
+                        ext_set_error(error, error_cap, "压缩包内容超过限制"); ok = false; break;
+                    }
+                    size_t done = 0;
+                    while (done < n) {
+                        ssize_t w = write(fd, e->out + done, n - done);
+                        if (w < 0 && errno == EINTR) continue;
+                        if (w <= 0) { ext_set_error(error, error_cap, "解压失败：写入出错"); ok = false; break; }
+                        done += (size_t)w;
+                    }
+                }
+                if (!ok) break;
+                if (rc == Z_STREAM_END) break;
+                if (rc != Z_OK || (n == 0 && e->stream.avail_in == before_in)) {
+                    ext_set_error(error, error_cap, "压缩包数据损坏"); ok = false; break;
+                }
+            }
+            e->crc = e->expected_crc;
+        }
+    } else { ext_set_error(error, error_cap, "压缩包压缩方式不支持"); ok = false; }
+    if (close(fd) != 0 && ok) { ext_set_error(error, error_cap, "解压失败：写入出错"); ok = false; }
+    if (ok && (e->produced != uncompressed || e->crc != e->expected_crc)) {
+        ext_set_error(error, error_cap, "压缩包校验失败"); ok = false;
+    }
+    if (!ok) unlink(path);
+    return ok;
+}
+
+static bool archive_safe_extract(const char *zip, const char *first, const char *dest,
+                                 const volatile int *cancel, char *error, size_t error_cap) {
+    FILE *fp = fopen(zip, "rb");
+    long eocd = -1;
+    uint16_t entries = 0;
+    bool ok = false;
+    int files = 0, dirs = 0;
+    uint64_t total = 0;
+    ext_zip_entry entry = { 0 };
+    if (!fp) { ext_set_error(error, error_cap, "无法读取下载内容：%s", strerror(errno)); goto done; }
+    if (!zip_find_eocd(fp, &eocd, &entries) || !entries || entries > AFE_EXT_FILES_MAX + AFE_EXT_DIRS_MAX) {
+        ext_set_error(error, error_cap, "下载内容不是有效的 zip 或项目太多"); goto done;
+    }
+    long cd_offset = -1;
+    uint64_t cd_size = 0;
+    {
+        unsigned char fixed[22];
+        if (!zip_read_at(fp, eocd, fixed, sizeof fixed)) { ext_set_error(error, error_cap, "压缩包读取失败"); goto done; }
+        cd_offset = (long)zip_u32(fixed + 16);
+        cd_size = zip_u32(fixed + 12);
+        uint16_t disk = zip_u16(fixed + 4), cd_disk = zip_u16(fixed + 6), on_disk = zip_u16(fixed + 8);
+        if (disk != 0 || cd_disk != 0 || on_disk != entries) {
+            ext_set_error(error, error_cap, "不支持分卷压缩包"); goto done;
+        }
+        if (cd_offset < 0 || cd_offset > eocd || cd_size > (uint64_t)(eocd - cd_offset) ||
+            (uint64_t)entries * 46u > cd_size ||
+            cd_size > (uint64_t)AFE_EXT_FILES_MAX * 512u + 1024u) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+    }
+    long cd_end = cd_offset + (long)cd_size;
+    long pos = cd_offset;
+    for (uint16_t i = 0; i < entries; i++) {
+        unsigned char header[46], name[1024], extra[256], comment[256];
+        if (pos < cd_offset || (uint64_t)pos + 46u > (uint64_t)cd_end ||
+            !zip_read_at(fp, pos, header, sizeof header) || memcmp(header, "PK\001\002", 4) != 0) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        uint16_t made_by = zip_u16(header + 4);
+        uint16_t method = zip_u16(header + 10);
+        uint64_t compressed = zip_u32(header + 20), uncompressed = zip_u32(header + 24);
+        uint16_t name_len = zip_u16(header + 28), extra_len = zip_u16(header + 30), comment_len = zip_u16(header + 32);
+        uint64_t local_offset = zip_u32(header + 42);
+        uint32_t ext_attr = zip_u32(header + 38);
+        if (name_len > sizeof name || extra_len > sizeof extra || comment_len > sizeof comment ||
+            (uint64_t)pos + 46u + name_len + extra_len + comment_len > (uint64_t)cd_end) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        if (!zip_read_at(fp, pos + 46, name, name_len) ||
+            !zip_read_at(fp, pos + 46 + name_len, extra, extra_len) ||
+            !zip_read_at(fp, pos + 46 + name_len + extra_len, comment, comment_len)) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        pos += 46 + name_len + extra_len + comment_len;
+        zip_apply_zip64(extra, extra_len, &uncompressed, &compressed, &local_offset);
+        bool raw_dir = name_len && name[name_len - 1] == '/';
+        if ((made_by >> 8) == 3) {
+            uint32_t type = (ext_attr >> 16) & 0170000u;
+            if (type == 0120000u) { ext_set_error(error, error_cap, "压缩包里有符号链接"); goto done; }
+            if (type != 0 && type != 0100000u && type != 0040000u) {
+                ext_set_error(error, error_cap, "压缩包里有特殊文件"); goto done;
+            }
+            if ((type == 0040000u && !raw_dir) || (type == 0100000u && raw_dir)) {
+                ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+            }
+        }
+        char relative[AFE_PATH_MAX];
+        if (!archive_entry_relative((const char *)name, name_len, first, relative, sizeof relative) ||
+            (!raw_dir && !relative[0])) {
+            ext_set_error(error, error_cap, "压缩包路径不合法或顶层不是 %s", first); goto done;
+        }
+        if (raw_dir) {
+            if (relative[0] && !archive_mkdirs(dest, relative, true, &dirs, error, error_cap)) goto done;
+            continue;
+        }
+        if (uncompressed > AFE_EXT_ENTRY_MAX || total + uncompressed > AFE_EXT_TOTAL_MAX) {
+            ext_set_error(error, error_cap, "压缩包内容超过限制"); goto done;
+        }
+        if (compressed > AFE_EXT_ENTRY_MAX) { ext_set_error(error, error_cap, "压缩包内容超过限制"); goto done; }
+        unsigned char local[30], local_extra[256], local_name[1024];
+        if (local_offset > (uint64_t)eocd || (uint64_t)eocd - local_offset < 30u ||
+            !zip_read_at(fp, (long)local_offset, local, sizeof local) ||
+            memcmp(local, "PK\003\004", 4) != 0) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        uint16_t local_name_len = zip_u16(local + 26), local_method = zip_u16(local + 8);
+        uint16_t local_extra_len = zip_u16(local + 28);
+        if (local_method != method || local_name_len != name_len || local_extra_len > sizeof local_extra ||
+            (uint64_t)eocd - local_offset < (uint64_t)30 + local_name_len + local_extra_len) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        if (!zip_read_at(fp, local_offset + 30, local_name, local_name_len) ||
+            memcmp(local_name, name, name_len) != 0 ||
+            !zip_read_at(fp, local_offset + 30 + local_name_len, local_extra, local_extra_len)) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        uint64_t data_offset = local_offset + 30u + local_name_len + local_extra_len;
+        if (data_offset > (uint64_t)eocd || compressed > (uint64_t)eocd - data_offset) {
+            ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done;
+        }
+        uint32_t cd_crc = zip_u32(header + 16);
+        if (!archive_mkdirs(dest, relative, false, &dirs, error, error_cap)) goto done;
+        {
+            char full[AFE_PATH_MAX * 2];
+            struct stat existing;
+            if (snprintf(full, sizeof full, "%s/%s", dest, relative) >= (int)sizeof full) {
+                ext_set_error(error, error_cap, "压缩包路径太长"); goto done;
+            }
+            if (lstat(full, &existing) == 0) {
+                ext_set_error(error, error_cap, "压缩包里有重复路径"); goto done;
+            }
+        }
+        zip_entry_free(&entry);
+        if (!zip_copy_data(fp, &entry, dest, relative, method, compressed, uncompressed,
+                           (long)data_offset, cancel, error, error_cap)) goto done;
+        if (entry.crc != cd_crc || entry.produced != uncompressed) {
+            ext_set_error(error, error_cap, "压缩包校验失败"); goto done;
+        }
+        files++; total += uncompressed;
+        if (files > AFE_EXT_FILES_MAX) { ext_set_error(error, error_cap, "压缩包文件数量超过限制"); goto done; }
+        if (cancel && __atomic_load_n(cancel, __ATOMIC_RELAXED)) { ext_set_error(error, error_cap, "更新已取消"); goto done; }
+    }
+    if (pos != cd_end) { ext_set_error(error, error_cap, "压缩包元数据不合法"); goto done; }
+    ok = files > 0;
+    if (!ok) ext_set_error(error, error_cap, "压缩包里没有文件");
+done:
+    zip_entry_free(&entry);
+    if (fp) fclose(fp);
+    return ok;
+}
+
+static bool ext_paths_for(bool theme, char *root, size_t root_cap, char *dir, size_t dir_cap) {
+    if (!afe_extensions_root(root, root_cap)) return false;
+    return snprintf(dir, dir_cap, "%s/%s", root, theme ? "theme" : "skills") < (int)dir_cap;
+}
+
+static bool ext_install_zip(const char *zip, bool theme, const volatile int *cancel,
+                            char *error, size_t error_cap) {
+    if (error && error_cap) error[0] = 0;
+    if (!zip || !*zip) { ext_set_error(error, error_cap, "下载内容为空"); return false; }
+    char root[AFE_PATH_MAX], dir[AFE_PATH_MAX], target[AFE_PATH_MAX * 2], backup[AFE_PATH_MAX * 2];
+    if (!ext_paths_for(theme, root, sizeof root, dir, sizeof dir)) {
+        ext_set_error(error, error_cap, "扩展目录路径无效");
+        return false;
+    }
+    if (!afe_ext_ensure_dir(root)) {
+        ext_set_error(error, error_cap, "无法创建扩展目录：%s", strerror(errno));
+        return false;
+    }
+    struct stat link_st;
+    if (lstat(dir, &link_st) == 0 && S_ISLNK(link_st.st_mode)) {
+        ext_set_error(error, error_cap, "扩展目录是符号链接，无法自动更新");
+        return false;
+    }
+    const char *name = theme ? "theme" : "skills";
+    char stamp[48];
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    snprintf(stamp, sizeof stamp, "%lld-%ld", (long long)now.tv_sec, (long)getpid());
+    if (snprintf(target, sizeof target, "%s/.%s.new-%s", root, name, stamp) >= (int)sizeof target ||
+        snprintf(backup, sizeof backup, "%s/.%s.old-%s", root, name, stamp) >= (int)sizeof backup) {
+        ext_set_error(error, error_cap, "扩展目录路径太长");
+        return false;
+    }
+    remove_tmp_dir(target);
+    remove_tmp_dir(backup);
+    if (mkdir(target, 0755) != 0) {
+        ext_set_error(error, error_cap, "无法创建临时目录：%s", strerror(errno));
+        return false;
+    }
+    bool ok = false;
+    if (!archive_safe_extract(zip, name, target, cancel, error, error_cap)) goto cleanup;
+    struct stat st;
+    bool had_old = lstat(dir, &st) == 0;
+    if (had_old && rename(dir, backup) != 0) {
+        ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
+        goto cleanup;
+    }
+    if (rename(target, dir) != 0) {
+        int saved = errno;
+        if (had_old) (void)rename(backup, dir);
+        ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(saved));
+        goto cleanup;
+    }
+    (void)remove_tree(backup);
+    ok = true;
+cleanup:
+    if (!ok) remove_tmp_dir(target);
+    return ok;
+}
+
+bool afe_ext_install_zip(const char *zip, bool theme, char *error, size_t error_cap) {
+    return ext_install_zip(zip, theme, NULL, error, error_cap);
+}
+
+static bool ext_update_work_once(afe_job *j, struct afe_ext_update *r) {
+    if (afe_job_cancelled(j)) { ext_set_error(r->error, sizeof r->error, "更新已取消"); return false; }
+    char body[AFE_EXT_JSON_MAX + 1];
+    size_t len = 0;
+    r->status = 0;
+    if (!afe_ext_http_latest(r->request, &j->cancel, body, sizeof body, &len,
+                             r->error, sizeof r->error, &r->status)) {
+        if (r->status == 404) ext_set_error(r->error, sizeof r->error, "还没有可用的扩展 Release");
+        else if (r->status) ext_set_error(r->error, sizeof r->error, "查询 Release 失败：HTTP %d", r->status);
+        else if (!r->error[0]) ext_set_error(r->error, sizeof r->error, "查询 Release 失败");
+        return false;
+    }
+    if (r->status != 200) {
+        ext_set_error(r->error, sizeof r->error, "查询 Release 失败：HTTP %d", r->status);
+        return false;
+    }
+    char url[1024];
+    if (!ext_update_asset_url(body, len, r->theme, url, sizeof url)) {
+        ext_set_error(r->error, sizeof r->error, "最新 Release 里没有%s资产", r->theme ? "主题" : "技能");
+        return false;
+    }
+    char root[AFE_PATH_MAX], dir[AFE_PATH_MAX], zip[AFE_PATH_MAX];
+    if (!ext_paths_for(r->theme, root, sizeof root, dir, sizeof dir) || !afe_ext_ensure_dir(root)) {
+        ext_set_error(r->error, sizeof r->error, "扩展目录路径无效");
+        return false;
+    }
+    const char *name = r->theme ? "theme" : "skills";
+    char stamp[16];
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    snprintf(stamp, sizeof stamp, "%lld", (long long)now.tv_sec);
+    if (snprintf(zip, sizeof zip, "%s/.update-%s-%s-%ld.zip", root, name, stamp, (long)getpid()) >= (int)sizeof zip) {
+        ext_set_error(r->error, sizeof r->error, "扩展目录路径无效");
+        return false;
+    }
+    unlink(zip);
+    bool ok = false;
+    if (!afe_ext_http_download(url, &j->cancel, zip, AFE_EXT_ZIP_MAX, r->error, sizeof r->error)) goto cleanup;
+    if (afe_job_cancelled(j)) { ext_set_error(r->error, sizeof r->error, "更新已取消"); goto cleanup; }
+    ok = ext_install_zip(zip, r->theme, &j->cancel, r->error, sizeof r->error);
+cleanup:
+    unlink(zip);
+    return ok;
+}
+
+static void ext_update_work(afe_job *j) {
+    struct afe_ext_update *r = j->user;
+    if (ext_update_work_once(j, r)) return;
+    afe_job_fail(j);
+}
+
+static void ext_update_done(afe_job *j) {
+    struct afe_ext_update *r = j->user;
+    r->job = NULL;
+    if (r->released) {
+        free(r);
+        return;
+    }
+    afe_app *a = r->app;
+    bool success = !afe_job_cancelled(j) && !afe_job_failed(j);
+    r->state = success ? AFE_EXT_UPDATE_SUCCESS : AFE_EXT_UPDATE_FAILED;
+    if (!r->error[0] && !success) snprintf(r->error, sizeof r->error, "%s", "更新已取消");
+    if (success) {
+        if (r->theme) afe_theme_refresh(a, true);
+        else afe_skills_refresh(a, true);
+        afe_note(a, r->theme ? "主题已更新" : "技能已更新", CUI_TONE_SUCCESS);
+    } else {
+        afe_note(a, r->error[0] ? r->error : "扩展更新失败", CUI_TONE_DANGER);
+    }
+    if (a->ui) cui_request_redraw(a->ui);
+    if (a->ui) cui_request_wakeup(a->ui, 0.001f);
+}
+
+static void ext_update_start(afe_app *a, bool theme) {
+    if (!a) return;
+    if (a->ext_update && afe_ext_update_running(a->ext_update)) return;
+    if (a->ext_update) afe_ext_update_release(&a->ext_update);
+    struct afe_ext_update *r = calloc(1, sizeof *r);
+    if (!r) { afe_note(a, "内存不足，无法更新扩展", CUI_TONE_DANGER); return; }
+    r->app = a;
+    r->theme = theme;
+    r->state = AFE_EXT_UPDATE_RUNNING;
+    r->started_at = afe_now_ms();
+    snprintf(r->request, sizeof r->request, "%s", ext_latest_url());
+    a->ext_update = r;
+    r->job = afe_job_run(a, AFE_JOB_SCAN, ext_update_work, ext_update_done, r, theme ? "更新主题" : "更新技能");
+    if (!r->job) {
+        free(r);
+        a->ext_update = NULL;
+        afe_note(a, "无法启动扩展更新", CUI_TONE_DANGER);
+    }
+}
+
+void afe_ext_update_theme(afe_app *a) { ext_update_start(a, true); }
+void afe_ext_update_skills(afe_app *a) { ext_update_start(a, false); }
+void afe_ext_update_release(afe_ext_update **update) {
+    if (!update || !*update) return;
+    afe_ext_update *r = *update;
+    *update = NULL;
+    if (r->job) {
+        r->released = true;
+        afe_job_detach(&r->job);
+        return;
+    }
+    free(r);
 }

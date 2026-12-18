@@ -5,6 +5,7 @@
 
 #include "afe.h"
 #include "monotonic.h"
+#include "extensions.h"
 #include "ai/ai.h"
 
 #include <stdio.h>
@@ -65,6 +66,7 @@ void afe_app_free(afe_app *a) {
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
     afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
+    afe_ext_update_release(&a->ext_update);
 }
 
 /* ------------------------------------------------------------------ */

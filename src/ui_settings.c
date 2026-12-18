@@ -151,8 +151,11 @@ static void appearance_extension_row(cui_ctx *ui, afe_app *a) {
         if (cui_button(ui, "重新扫描", .icon = CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM))
             afe_theme_refresh(a, true);
         if (a->test.enabled) a->test.theme_rescan = cui_last_rect(ui);
-        if (cui_button(ui, "下载主题", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM))
-            afe_open_releases(a);
+        bool any_updating = a->ext_update && afe_ext_update_running(a->ext_update);
+        bool theme_updating = any_updating && afe_ext_update_is_theme(a->ext_update);
+        if (cui_button(ui, "更新主题", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM,
+                       .loading = theme_updating, .disabled = any_updating))
+            afe_theme_update(a);
         if (a->test.enabled) a->test.theme_download = cui_last_rect(ui);
     }
 }
@@ -161,6 +164,14 @@ static void appearance_section_body(cui_ctx *ui, afe_app *a);
 
 static void appearance_section(cui_ctx *ui, afe_app *a) {
     appearance_extension_row(ui, a);
+    if (a->ext_update && afe_ext_update_is_theme(a->ext_update)) {
+        bool running = afe_ext_update_running(a->ext_update);
+        const char *message = running ? "正在更新主题…"
+                                      : afe_ext_update_error(a->ext_update);
+        if (message && *message)
+            cui_text(ui, message, .size = 11,
+                     .color = running ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_DANGER);
+    }
     appearance_section_body(ui, a);
 }
 

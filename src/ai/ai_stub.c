@@ -19,6 +19,7 @@ bool afe_ai_ready(const afe_app *a) { return false; }
 void afe_ai_settings(cui_ctx *ui, afe_app *a) {}
 void afe_ai_settings_open(afe_app *a) {}
 void afe_ai_menus_settings(cui_ctx *ui, afe_app *a) {}
+void afe_skills_refresh(afe_app *a, bool manual) { (void)a; (void)manual; }
 cui_rect afe_ai_button_rect(const afe_app *a) { cui_rect r = { 0, 0, 0, 0 }; return r; }
 cui_rect afe_ai_filter_button_rect(const afe_app *a) { cui_rect r = { 0, 0, 0, 0 }; return r; }
 bool afe_ai_filter_open(const afe_app *a) { return false; }

@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "../../src/extensions.h"
 
 #include "../../src/ai/ai_internal.h"
 
@@ -491,6 +492,14 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         if (frame == 5) {
             afe_settings_open(a);
             a->test.dump_after = 180;
+        }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
+        selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);
+    }
+    else if (!strcmp(what, "aiextupdatefail") || !strcmp(what, "aiextupdateok")) {
+        if (frame == 5) {
+            afe_settings_open(a);
+            a->test.dump_after = 260;
         }
         selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);

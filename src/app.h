@@ -68,6 +68,7 @@ struct afe_app {
     afe_notice_state notice;
     afe_task_state tasks;             /* 任务管理器：历史、面板开没开 */
     afe_usage usage;                  /* 闲时磁盘占用索引（usage.c） */
+    struct afe_ext_update *ext_update; /* 扩展 Release 更新的后台状态 */
 };
 
 void afe_app_init(afe_app *a, const char *start_path);

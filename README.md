@@ -110,7 +110,7 @@
 
 ## 下载
 
-GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。标签构建同时上传 `FileExplorer-theme-v<版本>.zip` 和 `FileExplorer-skills-v<版本>.zip`，分别解压到 `~/.FileExplorer/extensions/`。
+GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。标签构建同时上传 `FileExplorer-theme-v<版本>.zip` 和 `FileExplorer-skills-v<版本>.zip`，压缩包顶层分别是 `theme/`、`skills/`。设置里的「更新」按钮会从最新 Release 下载对应资产并直接装进 `~/.FileExplorer/extensions/{theme,skills}`。
 
 zip 解压后把 FileExplorer.app 拖进「应用程序」就能用。构建没有苹果开发者签名（ad-hoc 签名），第一次打开被拦就右键点它选「打开」，或者：
 
@@ -314,13 +314,16 @@ build/FileExplorer [要打开的文件夹]
 后两个是文件夹技能（`"input":"dirlisting"`），就是上面说的 `{{dirlisting}}` 那一路。
 
 技能只是一段提示词加一条菜单文案：执行不了代码，也扩大不了这个应用自己的权限；密钥照旧只在请求头里，不进请求正文。
+设置 → AI 菜单的「更新技能」从最新 GitHub Release 下载 `FileExplorer-skills-*.zip`，替换技能扩展目录后立刻重新扫描；
+更新只处理普通文件和文件夹，压缩包里出现符号链接、越界路径、特殊文件、超限大小或数量时整体放弃。
 
 </details>
 
 <details>
 <summary><b>主题扩展</b></summary>
 
-主题放在 `~/.FileExplorer/extensions/theme/`，设置 → 外观里可以重新扫描或打开目录；「下载主题」打开 GitHub Releases。
+主题放在 `~/.FileExplorer/extensions/theme/`，设置 → 外观里可以重新扫描、打开目录或更新；「更新主题」从最新 GitHub Release
+下载 `FileExplorer-theme-*.zip`，替换主题目录后立刻重新扫描。更新采用同样的压缩包安全限制。
 
 - 原生 JSON：一个主题一个 `<id>.json`，`id` 必填，`name`、`version`、`author` 可选；`light`、`dark` 两组可选，缺的那组由另一组推导。键名使用 CUI 的 34 个 token（`background`、`surface`、`accent`、`series_1` 等），值为 `#RRGGBB`；缺省 token 回退到内置默认。
 - 终端配色：`.itermcolors` 和 Ghostty 文本可直接导入。背景、前景、光标、选区和 16 个 ANSI 色映射到界面色；其余层级、控件和图表色按亮度、混合与对比度推导，并根据背景亮度生成浅色 / 深色两套。
