@@ -70,7 +70,7 @@ if '$EXTENSIONS_DIR"/FileExplorer-theme-*.zip' not in pack_script:
     sys.exit("pack-extensions.sh does not clean stale theme archives")
 if '$EXTENSIONS_DIR"/FileExplorer-skills-*.zip' not in pack_script:
     sys.exit("pack-extensions.sh does not clean stale skills archives")
-if 'case "${EXT_REF:-}" in' not in pack_script or "VERSION=v${VERSION}" not in pack_script:
+if 'case "${EXT_REF:-}" in' not in pack_script or "v[0-9]*|vtest" not in pack_script or "VERSION=v${VERSION}" not in pack_script:
     sys.exit("packaging must use EXT_REF and always emit a v-prefixed fallback")
 if 'case "${PKG_REF:-}" in' in pack_script:
     sys.exit("packaging must not derive its version from PKG_REF")
