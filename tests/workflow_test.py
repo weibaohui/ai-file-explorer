@@ -15,8 +15,8 @@ expected = [
     "dist/FileExplorer-macos-arm64/FileExplorer-${{ github.ref_name }}-arm64.zip",
     "dist/FileExplorer-macos-x64/FileExplorer-${{ github.ref_name }}-x64.zip",
     "dist/FileExplorer-macos-universal/FileExplorer-${{ github.ref_name }}-universal.zip",
-    "dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-${{ env.EXT_REF }}.zip",
-    "dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ env.EXT_REF }}.zip",
+    "dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-${{ needs.build.outputs.extension_ref }}.zip",
+    "dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ needs.build.outputs.extension_ref }}.zip",
 ]
 for path in expected:
     if WORKFLOW.count(f"file: {path}\n") != 1:
@@ -27,6 +27,12 @@ if not re.search(r"(?m)^            \$\{\{ matrix\.name == 'macos-universal' && 
     sys.exit("theme artifact path must use the unified extension ref")
 if not re.search(r"(?m)^            \$\{\{ matrix\.name == 'macos-universal' && format\('dist/extensions/FileExplorer-skills-\{0\}\.zip', env\.EXT_REF\) \|\| '' \}\}$", WORKFLOW):
     sys.exit("skills artifact path must use the unified extension ref")
+if "extension_ref: ${{ steps.refs.outputs.extension_ref }}" not in WORKFLOW:
+    sys.exit("build job must expose the unified extension ref")
+if "EXT_REF: ${{ steps.refs.outputs.extension_ref }}" not in WORKFLOW:
+    sys.exit("packaging must receive the unified extension ref")
+if "EXT_REF: ${{ needs.build.outputs.extension_ref }}" not in WORKFLOW:
+    sys.exit("release checks must consume the build job output")
 if "EXT_REF=" not in WORKFLOW:
     sys.exit("workflow must compute the unified extension ref")
 
@@ -35,6 +41,23 @@ if release_job is None:
     sys.exit("expected one release job")
 if "file_glob: true" in release_job.group(0):
     sys.exit("release upload must not use a cross-job glob")
+if WORKFLOW.count("${{ needs.build.outputs.extension_ref }}") != 3:
+    sys.exit("release must consume the propagated extension ref exactly three times")
+
+downloaded_files = [
+    "dist/FileExplorer-macos-arm64/FileExplorer-$REF-arm64.zip",
+    "dist/FileExplorer-macos-x64/FileExplorer-$REF-x64.zip",
+    "dist/FileExplorer-macos-universal/FileExplorer-$REF-universal.zip",
+    "dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-$EXT_REF.zip",
+    "dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-$EXT_REF.zip",
+]
+for path in downloaded_files:
+    if f'"{path}"' not in WORKFLOW:
+        sys.exit(f"release must explicitly validate downloaded path {path}")
+if 'test "${#files[@]}" -eq 5' not in WORKFLOW:
+    sys.exit("release must require exactly five explicit files")
+if "for file in dist/FileExplorer-*/FileExplorer-*.zip" in WORKFLOW:
+    sys.exit("release must not count a flattened glob that cannot see extension files")
 
 pack_test = (ROOT / "tests/pack_test.sh").read_text()
 for pattern in ("dist/extensions/FileExplorer-theme-v0.9.0-old.zip", "dist/extensions/FileExplorer-skills-v0.9.0-old.zip"):
@@ -47,6 +70,10 @@ if '$EXTENSIONS_DIR"/FileExplorer-theme-*.zip' not in pack_script:
     sys.exit("pack-extensions.sh does not clean stale theme archives")
 if '$EXTENSIONS_DIR"/FileExplorer-skills-*.zip' not in pack_script:
     sys.exit("pack-extensions.sh does not clean stale skills archives")
+if 'case "${EXT_REF:-}" in' not in pack_script or "VERSION=v${VERSION}" not in pack_script:
+    sys.exit("packaging must use EXT_REF and always emit a v-prefixed fallback")
+if 'case "${PKG_REF:-}" in' in pack_script:
+    sys.exit("packaging must not derive its version from PKG_REF")
 if 'test ! -e "dist/extensions/FileExplorer-theme-v0.9.0-old.zip"' not in pack_test or 'test ! -e "dist/extensions/FileExplorer-skills-v0.9.0-old.zip"' not in pack_test:
     sys.exit("packaging test does not assert stale archives were deleted")
 

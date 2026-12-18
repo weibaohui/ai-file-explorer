@@ -25,6 +25,8 @@ concurrency:
 jobs:
   build:
     name: ${{ matrix.name }}
+    outputs:
+      extension_ref: ${{ steps.refs.outputs.extension_ref }}
     runs-on: macos-15
     timeout-minutes: 30
     strategy:
@@ -53,6 +55,7 @@ jobs:
 
       # PR 的 ref_name 长得像 "17/merge"，带斜杠进不了文件名，先捋平
       - name: Compute package ref
+        id: refs
         shell: bash
         env:
           REF: ${{ github.ref_name }}
@@ -63,6 +66,7 @@ jobs:
             *) extension_ref=v$cmake_version ;;
           esac
           printf 'PKG_REF=%s\nEXT_REF=%s\n' "${REF//\//-}" "$extension_ref" >> "$GITHUB_ENV"
+          printf 'extension_ref=%s\n' "$extension_ref" >> "$GITHUB_OUTPUT"
 
       - name: Configure & build
         run: |
@@ -107,6 +111,7 @@ jobs:
       # PKG_REF 由上面的步骤写进 $GITHUB_ENV，pack.sh 直接读环境变量
       - name: Package .app
         env:
+          EXT_REF: ${{ steps.refs.outputs.extension_ref }}
           # 主题/技能包与架构无关，只在 universal 那一份里打一次，避免三个 job 并发上传同名 Release 资产
           AFE_PACK_EXTENSIONS: ${{ matrix.name == 'macos-universal' && '1' || '0' }}
         run: ./pack.sh
@@ -143,7 +148,7 @@ jobs:
       - name: Check release files
         env:
           REF: ${{ github.ref_name }}
-          EXT_REF: ${{ env.EXT_REF }}
+          EXT_REF: ${{ needs.build.outputs.extension_ref }}
         run: |
           files=(
             "dist/FileExplorer-macos-arm64/FileExplorer-$REF-arm64.zip"
@@ -155,11 +160,7 @@ jobs:
           for file in "${files[@]}"; do
             test -s "$file"
           done
-          expected_count=0
-          for file in dist/FileExplorer-*/FileExplorer-*.zip; do
-            expected_count=$((expected_count + 1))
-          done
-          test "$expected_count" -eq 5
+          test "${#files[@]}" -eq 5
 
       - name: Upload architecture package (arm64)
         uses: svenstaro/upload-release-action@v2
@@ -192,7 +193,7 @@ jobs:
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-${{ env.EXT_REF }}.zip
+          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-${{ needs.build.outputs.extension_ref }}.zip
           tag: ${{ github.ref }}
           release_name: Release ${{ github.ref_name }}
           overwrite: true
@@ -201,7 +202,7 @@ jobs:
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ env.EXT_REF }}.zip
+          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ needs.build.outputs.extension_ref }}.zip
           tag: ${{ github.ref }}
           release_name: Release ${{ github.ref_name }}
           overwrite: true

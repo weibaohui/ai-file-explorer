@@ -6,7 +6,7 @@ ver=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt
 mkdir -p dist/extensions
 printf stale > "dist/extensions/FileExplorer-theme-v0.9.0-old.zip"
 printf stale > "dist/extensions/FileExplorer-skills-v0.9.0-old.zip"
-PKG_REF="v$ver" ./pack-extensions.sh >/dev/null
+EXT_REF="v$ver" ./pack-extensions.sh >/dev/null
 theme_zip=dist/extensions/FileExplorer-theme-v$ver.zip
 skills_zip=dist/extensions/FileExplorer-skills-v$ver.zip
 test -s "$theme_zip"
@@ -24,12 +24,12 @@ test ! -e dist/skills
 diff -rq extensions/theme dist/pack-test/theme/theme
 diff -rq extensions/skills dist/pack-test/skills/skills
 rm -rf dist/pack-test "$theme_zip" "$skills_zip"
-PKG_REF=vtest ./pack-extensions.sh >/dev/null
+EXT_REF=vtest ./pack-extensions.sh >/dev/null
 test -s "dist/extensions/FileExplorer-theme-$ver.zip"
 test -s "dist/extensions/FileExplorer-skills-$ver.zip"
 versioned_ref=v0.9.0-test
 ln -s /tmp/pack-extensions-should-not-exist "dist/extensions/FileExplorer-theme-$versioned_ref.zip"
-PKG_REF=$versioned_ref ./pack-extensions.sh >/dev/null
+EXT_REF=$versioned_ref ./pack-extensions.sh >/dev/null
 if [ -L "dist/extensions/FileExplorer-theme-$versioned_ref.zip" ]; then
   echo "theme zip destination was followed" >&2
   exit 1

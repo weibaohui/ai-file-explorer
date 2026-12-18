@@ -6,12 +6,13 @@ cd "$(dirname "$0")"
 
 THEME_SRC=extensions/theme
 SKILLS_SRC=extensions/skills
-VERSION=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-case "${PKG_REF:-}" in
-  v[0-9]*) VERSION=${PKG_REF} ;;
-esac
 EXTENSIONS_DIR=dist/extensions
 
+VERSION=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+case "${EXT_REF:-}" in
+  v[0-9]*) VERSION=${EXT_REF} ;;
+  *) VERSION=v${VERSION} ;;
+esac
 if [ ! -d "$THEME_SRC" ]; then
   echo "缺少 ${THEME_SRC}" >&2
   exit 1
