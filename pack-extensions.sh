@@ -6,11 +6,13 @@ cd "$(dirname "$0")"
 
 THEME_SRC=extensions/theme
 SKILLS_SRC=extensions/skills
-VERSION=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-case "${PKG_REF:-}" in
-  v[0-9]*) VERSION=${PKG_REF} ;;
-esac
+EXTENSIONS_DIR=dist/extensions
 
+VERSION=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+case "${EXT_REF:-}" in
+  v[0-9]*|vtest) VERSION=${EXT_REF} ;;
+  *) VERSION=v${VERSION} ;;
+esac
 if [ ! -d "$THEME_SRC" ]; then
   echo "缺少 ${THEME_SRC}" >&2
   exit 1
@@ -23,15 +25,17 @@ fi
 rm -rf dist/theme
 mkdir -p dist/theme
 cp -R "$THEME_SRC/" dist/theme/
-rm -f "dist/FileExplorer-theme-${VERSION}.zip"
-ditto -c -k --keepParent --norsrc dist/theme "dist/FileExplorer-theme-${VERSION}.zip"
-echo "theme zip: dist/FileExplorer-theme-${VERSION}.zip"
+mkdir -p "$EXTENSIONS_DIR"
+rm -f "$EXTENSIONS_DIR"/FileExplorer-theme-*.zip
+ditto -c -k --keepParent --norsrc dist/theme "$EXTENSIONS_DIR/FileExplorer-theme-${VERSION}.zip"
+echo "theme zip: $EXTENSIONS_DIR/FileExplorer-theme-${VERSION}.zip"
 
 rm -rf dist/skills
 mkdir -p dist/skills
 cp -R "$SKILLS_SRC/" dist/skills/
-rm -f "dist/FileExplorer-skills-${VERSION}.zip"
-ditto -c -k --keepParent --norsrc dist/skills "dist/FileExplorer-skills-${VERSION}.zip"
-echo "skills zip: dist/FileExplorer-skills-${VERSION}.zip"
+mkdir -p "$EXTENSIONS_DIR"
+rm -f "$EXTENSIONS_DIR"/FileExplorer-skills-*.zip
+ditto -c -k --keepParent --norsrc dist/skills "$EXTENSIONS_DIR/FileExplorer-skills-${VERSION}.zip"
+echo "skills zip: $EXTENSIONS_DIR/FileExplorer-skills-${VERSION}.zip"
 
 rm -rf dist/theme dist/skills
