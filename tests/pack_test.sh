@@ -24,7 +24,7 @@ test ! -e dist/skills
 diff -rq extensions/theme dist/pack-test/theme/theme
 diff -rq extensions/skills dist/pack-test/skills/skills
 rm -rf dist/pack-test "$theme_zip" "$skills_zip"
-EXT_REF=vtest ./pack-extensions.sh >/dev/null
+EXT_REF=0.4.0 ./pack-extensions.sh >/dev/null
 test -s "dist/extensions/FileExplorer-theme-$ver.zip"
 test -s "dist/extensions/FileExplorer-skills-$ver.zip"
 versioned_ref=v0.9.0-test
