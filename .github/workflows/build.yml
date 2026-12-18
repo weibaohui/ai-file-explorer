@@ -56,7 +56,13 @@ jobs:
         shell: bash
         env:
           REF: ${{ github.ref_name }}
-        run: echo "PKG_REF=${REF//\//-}" >> "$GITHUB_ENV"
+        run: |
+          cmake_version=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+          case "$REF" in
+            v[0-9]*) extension_ref=$REF ;;
+            *) extension_ref=v$cmake_version ;;
+          esac
+          printf 'PKG_REF=%s\nEXT_REF=%s\n' "${REF//\//-}" "$extension_ref" >> "$GITHUB_ENV"
 
       - name: Configure & build
         run: |
@@ -119,7 +125,8 @@ jobs:
           name: FileExplorer-${{ matrix.name }}
           path: |
             dist/FileExplorer-${{ env.PKG_REF }}-${{ matrix.suffix }}.zip
-            ${{ matrix.name == 'macos-universal' && format('dist/FileExplorer-theme-{0}.zip\ndist/FileExplorer-skills-{0}.zip', env.PKG_REF) || '' }}
+            ${{ matrix.name == 'macos-universal' && format('dist/extensions/FileExplorer-theme-{0}.zip', env.EXT_REF) || '' }}
+            ${{ matrix.name == 'macos-universal' && format('dist/extensions/FileExplorer-skills-{0}.zip', env.EXT_REF) || '' }}
           if-no-files-found: error
 
   release:
@@ -136,13 +143,14 @@ jobs:
       - name: Check release files
         env:
           REF: ${{ github.ref_name }}
+          EXT_REF: ${{ env.EXT_REF }}
         run: |
           files=(
             "dist/FileExplorer-macos-arm64/FileExplorer-$REF-arm64.zip"
             "dist/FileExplorer-macos-x64/FileExplorer-$REF-x64.zip"
             "dist/FileExplorer-macos-universal/FileExplorer-$REF-universal.zip"
-            "dist/FileExplorer-macos-universal/FileExplorer-theme-$REF.zip"
-            "dist/FileExplorer-macos-universal/FileExplorer-skills-$REF.zip"
+            "dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-$EXT_REF.zip"
+            "dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-$EXT_REF.zip"
           )
           for file in "${files[@]}"; do
             test -s "$file"
@@ -184,7 +192,7 @@ jobs:
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/FileExplorer-macos-universal/FileExplorer-theme-${{ github.ref_name }}.zip
+          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-${{ env.EXT_REF }}.zip
           tag: ${{ github.ref }}
           release_name: Release ${{ github.ref_name }}
           overwrite: true
@@ -193,7 +201,7 @@ jobs:
         uses: svenstaro/upload-release-action@v2
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
-          file: dist/FileExplorer-macos-universal/FileExplorer-skills-${{ github.ref_name }}.zip
+          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ env.EXT_REF }}.zip
           tag: ${{ github.ref }}
           release_name: Release ${{ github.ref_name }}
           overwrite: true
