@@ -184,6 +184,7 @@ static void load_manifest(afe_icon_pack *pack, const char *slug) {
 }
 
 #define ICON_SCAN_NAMES_MAX 65536
+#define ICON_SCAN_VALID_MAX 512
 
 static int scan_name_cmp(const void *left, const void *right) {
     return strcmp((const char *)left, (const char *)right);
@@ -230,24 +231,30 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
     }
     closedir(dp);
     qsort(names, (size_t)n, sizeof names[0], scan_name_cmp);
-    afe_icon_pack *all = calloc((size_t)(n ? n : 1), sizeof *all);
-    if (!all) {
+    /* 只留住有效套餐：逐个读 manifest，无效目录不占内存也不占后面的有效名额。 */
+    afe_icon_pack *candidates = calloc(ICON_SCAN_VALID_MAX, sizeof *candidates);
+    if (!candidates) {
         free(names);
         return;
     }
+    int valid_n = 0;
     for (int i = 0; i < n; i++) {
         char sub[AFE_PATH_MAX];
         if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, names[i]) >= sizeof sub) continue;
-        afe_icon_pack *pack = &all[i];
+        if (valid_n >= ICON_SCAN_VALID_MAX) {
+            *truncated = true;
+            break;
+        }
+        afe_icon_pack *pack = &candidates[valid_n];
         memset(pack, 0, sizeof *pack);
         load_manifest(pack, sub);
+        if (pack->valid) valid_n++;
     }
-    qsort(all, (size_t)n, sizeof all[0], pack_cmp);
-    for (int i = 0; i < n; i++) {
-        if (!all[i].valid) continue;
+    qsort(candidates, (size_t)valid_n, sizeof candidates[0], pack_cmp);
+    for (int i = 0; i < valid_n; i++) {
         bool dup = false;
         for (int old = 0; old < *count; old++) {
-            if (!strcmp(packs[old].id, all[i].id)) {
+            if (!strcmp(packs[old].id, candidates[i].id)) {
                 dup = true;
                 break;
             }
@@ -257,11 +264,11 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
             *truncated = true;
             break;
         }
-        packs[(*count)++] = all[i];
+        packs[(*count)++] = candidates[i];
         (*valid)++;
     }
     free(names);
-    free(all);
+    free(candidates);
 }
 
 typedef struct {

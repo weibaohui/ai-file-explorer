@@ -1611,12 +1611,13 @@ if only_on extupdatefail; then
     printf '{"id":"keep","name":"保留"}\n' > "$SANDBOX/extensions/theme/keep.json"
     AFE_TEST_RELEASE_API="http://127.0.0.1:1/no-release"
     export AFE_TEST_RELEASE_API
-    out=$(run extupdatefail "$SRC" 220)
+    out=$(run extupdatefail "$SRC" 360)
     case "$(setting "$out" extupdate)" in
         "1|0|"*"连接被拒绝"*|"1|0|查询 Release 失败："*) ok "主题更新网络失败时留下错误状态" ;;
         *) bad "主题更新网络失败时留下错误状态（实际 $(setting "$out" extupdate)）" ;;
     esac
     check "$(setting "$out" extupdatestate)" "3" "主题更新失败后状态是失败"
+    check "$(setting "$out" extupdatebackup)" "" "失败前不显示计划中的备份路径"
     check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" "下载失败不动原来的主题目录"
 fi
 unset AFE_TEST_RELEASE_API
@@ -1630,7 +1631,7 @@ if only_on extupdateok; then
             > "$SANDBOX/extensions/theme/custom.json"
         AFE_TEST_RELEASE_API=$UPDATE_SERVER_URL
         export AFE_TEST_RELEASE_API
-        out=$(run extupdateok "$SRC" 220)
+        out=$(run extupdateok "$SRC" 600)
         check "$(setting "$out" extupdatestate)|$(setting "$out" extupdate)" "2|1|0|" "主题更新完成、没有错误"
         check "$(setting "$out" palette)" "nord|2e3440" "主题 zip 更新后立刻生效"
         check "$(setting "$out" extupdateversion)" "vtest|vtest" "更新后记住当前和目标版本"
@@ -1664,7 +1665,7 @@ if only_on extupdatebadsha; then
             > "$SANDBOX/extensions/theme/keep.json"
         AFE_TEST_RELEASE_API=$(printf '%s' "$UPDATE_SERVER_URL" | sed 's#/go/release$##')/bad/go/release
         export AFE_TEST_RELEASE_API
-        out=$(run extupdatebadsha "$SRC" 220)
+        out=$(run extupdatebadsha "$SRC" 600)
         check "$(setting "$out" extupdatestate)" "3" "SHA-256 不匹配时更新失败"
         case "$(setting "$out" extupdate)" in
             *"SHA-256 校验失败"*) ok "完整性校验失败有可见错误" ;;
@@ -1687,7 +1688,7 @@ if only_on extupdatecancel; then
             > "$SANDBOX/extensions/theme/keep.json"
         AFE_TEST_RELEASE_API=$UPDATE_SERVER_URL
         export AFE_TEST_RELEASE_API
-        out=$(run extupdatecancel "$SRC" 220)
+        out=$(run extupdatecancel "$SRC" 600)
         check "$(setting "$out" extupdatestate)" "" "确认阶段可以取消，不留下更新状态"
         check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" \
               "取消后原来的主题目录不动"
@@ -1706,7 +1707,7 @@ if only_on extupdatenosha; then
             > "$SANDBOX/extensions/theme/keep.json"
         AFE_TEST_RELEASE_API=$(printf '%s' "$UPDATE_SERVER_URL" | sed 's#/go/release$##')/nosha/release
         export AFE_TEST_RELEASE_API
-        out=$(run extupdatenosha "$SRC" 220)
+        out=$(run extupdatenosha "$SRC" 600)
         check "$(setting "$out" extupdateverified)|$(setting "$out" extupdatestate)" "0|4" \
               "Release 没有 SHA-256 时停在确认阶段，更新按钮不可用"
         check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" \

@@ -617,16 +617,27 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);
     }
-    else if (!strcmp(what, "aiextupdatefail") || !strcmp(what, "aiextupdateok") ||
-             !strcmp(what, "aiextupdatebadsha")) {
+    else if (!strcmp(what, "aiextupdatefail") || !strcmp(what, "aiextupdateok")) {
+        static uint64_t click_at;
+        bool fail = !strcmp(what, "aiextupdatefail");
         if (frame == 5) {
             afe_settings_open(a);
-            a->test.dump_after = 360;
+            a->test.dump_after = fail ? 360 : 1000000000;
+            click_at = 0;
         }
         selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);
-        if (strcmp(what, "aiextupdatefail") != 0)
-            selftest_click_rect(ui, a->test.ai_skills_confirm, frame, 200);
+        if (!fail && click_at == 0) {
+            bool confirming = afe_ext_update_awaiting_confirm(a->ext_update);
+            bool rect_ok = confirming && a->test.ai_skills_confirm.w > 0 &&
+                           a->test.ai_skills_confirm.h > 0;
+            if (rect_ok && afe_ext_update_verified(a->ext_update)) click_at = frame + 10;
+            else if (frame >= 450) click_at = frame + 10;
+        }
+        if (!fail && click_at != 0) {
+            selftest_click_rect(ui, a->test.ai_skills_confirm, frame, click_at);
+            if (frame == click_at + 3) a->test.dump_after = frame + 80;
+        }
     }
     else if (!strcmp(what, "aiextskills")) {
         if (frame == 5) a->test.dump_after = 200;

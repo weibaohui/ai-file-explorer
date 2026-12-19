@@ -168,6 +168,7 @@ struct afe_ext_update {
     char sha256[65];
     char digest_url[1024];
     char backup[AFE_PATH_MAX * 2];
+    char backup_plan[AFE_PATH_MAX * 2];
 };
 
 bool afe_ext_update_is_theme(afe_ext_update *update) { return update && update->theme; }
@@ -1004,12 +1005,13 @@ static bool ext_update_paths(struct afe_ext_update *r, char *root, size_t root_c
     if (snprintf(zip, zip_cap, "%s/.update-%s-%lld-%ld.zip", root, name,
                  (long long)now.tv_sec, (long)getpid()) >= (int)zip_cap)
         return false;
-    if (snprintf(r->backup, sizeof r->backup, "%s/.%s.old-%lld-%ld", root, name,
-                 (long long)now.tv_sec, (long)getpid()) >= (int)sizeof r->backup)
+    r->backup[0] = 0;
+    if (snprintf(r->backup_plan, sizeof r->backup_plan, "%s/.%s.old-%lld-%ld", root, name,
+                 (long long)now.tv_sec, (long)getpid()) >= (int)sizeof r->backup_plan)
         return false;
     struct stat st;
     r->had_old = lstat(dir, &st) == 0;
-    if (!r->had_old) r->backup[0] = 0;
+    if (!r->had_old) r->backup_plan[0] = 0;
     return true;
 }
 
@@ -1092,12 +1094,16 @@ static bool ext_update_install_once(afe_job *j, struct afe_ext_update *r) {
         goto cleanup;
     }
     char backup[AFE_PATH_MAX * 2];
-    ok = ext_install_zip(zip, r->theme, r->backup, &j->cancel, backup, sizeof backup,
+    ok = ext_install_zip(zip, r->theme, r->backup_plan, &j->cancel, backup, sizeof backup,
                          r->error, sizeof r->error);
     snprintf(r->backup, sizeof r->backup, "%s", backup);
     if (ok) {
-        snprintf(r->current, sizeof r->current, "%s", r->target);
-        if (!ext_meta_write(r->theme, r)) r->meta_failed = true;
+        if (!ext_meta_write(r->theme, r)) {
+            r->meta_failed = true;
+            snprintf(r->current, sizeof r->current, "%s", "未记录");
+        } else {
+            snprintf(r->current, sizeof r->current, "%s", r->target);
+        }
     }
 cleanup:
     unlink(zip);

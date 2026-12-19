@@ -42,17 +42,39 @@ bool selftest_appearance(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     } else if (!strcmp(what, "extupdatefail") || !strcmp(what, "extupdateok") ||
                !strcmp(what, "extupdatebadsha") || !strcmp(what, "extupdatecancel") ||
                !strcmp(what, "extupdatenosha")) {
+        static uint64_t click_at, observe_at;
+        bool cancel = !strcmp(what, "extupdatecancel");
+        bool nosha = !strcmp(what, "extupdatenosha");
+        bool fail = !strcmp(what, "extupdatefail");
         if (frame == 5) {
             afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
-            a->test.dump_after = (!strcmp(what, "extupdatecancel") || !strcmp(what, "extupdatenosha")) ? 240 : 320;
+            a->test.dump_after = fail ? 320 : 1000000000;
+            click_at = observe_at = 0;
         }
         selftest_click_rect(ui, a->test.theme_download, frame, 70);
-        if (!strcmp(what, "extupdatenosha")) {
-            /* 停在确认阶段：没有 SHA-256 时「更新」按钮是灰的。 */
-        } else if (!strcmp(what, "extupdatecancel"))
-            selftest_click_rect(ui, a->test.theme_cancel, frame, 160);
-        else if (strcmp(what, "extupdatefail") != 0)
-            selftest_click_rect(ui, a->test.theme_confirm, frame, 160);
+        if (!fail && click_at == 0 && observe_at == 0) {
+            bool confirming = afe_ext_update_awaiting_confirm(a->ext_update);
+            cui_rect btn = cancel ? a->test.theme_cancel : a->test.theme_confirm;
+            bool rect_ok = confirming && btn.w > 0 && btn.h > 0;
+            if (nosha) {
+                /* 无法验证时停在确认阶段：看到确认界面就交给结果核对。 */
+                if (rect_ok) observe_at = frame + 10;
+                else if (frame >= 450) observe_at = frame + 10;
+            } else if (rect_ok && (cancel || afe_ext_update_verified(a->ext_update))) {
+                click_at = frame + 10;
+            } else if (frame >= 450) {
+                /* 有限等待：查询或校验失败时也进结果检查，别一直等按钮。 */
+                click_at = frame + 10;
+            }
+        }
+        if (click_at != 0) {
+            /* selftest_click_rect 只在 click_at 那一帧和之后两帧注入，不能按帧号挡掉。 */
+            if (cancel) selftest_click_rect(ui, a->test.theme_cancel, frame, click_at);
+            else selftest_click_rect(ui, a->test.theme_confirm, frame, click_at);
+            if (frame == click_at + 3) a->test.dump_after = frame + 80;
+        } else if (observe_at != 0 && frame == observe_at) {
+            a->test.dump_after = frame + 30;
+        }
     } else if (!strcmp(what, "extthemeopen")) {
         if (frame == 5) {
             afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
