@@ -569,6 +569,10 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         snprintf(sc, sizeof sc, "aiset-key:%s", k ? k : "");
         rename_steps(ui, a, sc, frame, in);
     }
+    else if (!strcmp(what, "aikeychain-clear")) {
+        if (frame == 5) a->test.dump_after = 1000000;
+        if (frame == 40) { afe_ai_key_store(a, ""); a->test.dump_after = 80; }
+    }
     else if (!strcmp(what, "aijhist-seed")) {
         rename_steps(ui, a, "airename-sel+begin+start+confirm", frame, in);
     }
@@ -577,6 +581,9 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
     }
     else if (!strcmp(what, "aijhist-undostop")) {
         rename_steps(ui, a, "airename-sel+begin+start+confirm+undo+stop", frame, in);
+    }
+    else if (!strcmp(what, "aijhist-undostop-organize")) {
+        rename_steps(ui, a, "aiorganize-obegin+start+confirm+undo+stop", frame, in);
     }
     else if (!strncmp(what, "aijhist", 7)) {
         jhist_steps(ui, a, what, frame, in);

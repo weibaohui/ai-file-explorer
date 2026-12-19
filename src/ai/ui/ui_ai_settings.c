@@ -128,7 +128,7 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
     f = cui_input(ui, "aikey", ai->s_key, sizeof ai->s_key, .label = "API 密钥", .password = true,
                   .error = key_long ? "密钥太长了（最多 255 个字符）" : NULL);
     if ((f & (CUI_CHANGED | CUI_SUBMITTED)) && !key_long) {
-        if (!afe_ai_key_store(a, ai->s_key)) afe_note(a, "密钥没存上", CUI_TONE_DANGER);
+        if (!afe_ai_key_store(a, ai->s_key)) afe_note(a, ai->s_key[0] ? "密钥没存上" : "密钥没清掉", CUI_TONE_DANGER);
     }
     ai->dbg_key = cui_get_rect(ui, cui_last_id(ui));
     if (ai->key_degraded)

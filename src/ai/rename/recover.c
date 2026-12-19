@@ -148,7 +148,11 @@ static int recover_one(afe_ai_rec *x, int dfd, dev_t root_dev, int i, char *why,
         if (fstatat(dfd, op->to, &st, AT_SYMLINK_NOFOLLOW) != 0) { snprintf(why, cap, "目标文件夹不在了"); return AFE_AI_S_UNDO_FAILED; }
         if (S_ISLNK(st.st_mode) || !S_ISDIR(st.st_mode)) { snprintf(why, cap, "目标已经不是文件夹了"); return AFE_AI_S_UNDO_FAILED; }
         if (st.st_dev != root_dev) { snprintf(why, cap, "目标在别的卷上，没有收掉"); return AFE_AI_S_UNDO_FAILED; }
-        if (op->have_mk && (st.st_dev != op->mk_dev || st.st_ino != op->mk_ino)) {
+        if (!op->have_mk) {
+            snprintf(why, cap, "记录里没有目录身份，不能确认是建出来的那个文件夹");
+            return AFE_AI_S_UNDO_FAILED;
+        }
+        if (st.st_dev != op->mk_dev || st.st_ino != op->mk_ino) {
             snprintf(why, cap, "它已经不是建出来的那一个，没有收掉");
             return AFE_AI_S_UNDO_FAILED;
         }
@@ -169,11 +173,12 @@ static bool recoverable_action(int action) {
     return action == AFE_AI_A_RENAME || action == AFE_AI_A_MKDIR || action == AFE_AI_A_MOVE;
 }
 
-static int remaining_done(const afe_ai_rec *x) {
-    int left = 0;
-    for (int i = 0; i < x->n; i++)
-        if (x->ops[i].status == AFE_AI_S_DONE) left++;
-    return left;
+static void final_counts(const afe_ai_rec *x, int *left, int *failed) {
+    *left = *failed = 0;
+    for (int i = 0; i < x->n; i++) {
+        if (x->ops[i].status == AFE_AI_S_DONE) (*left)++;
+        else if (x->ops[i].status == AFE_AI_S_UNDO_FAILED) (*failed)++;
+    }
 }
 
 static void rec_work(afe_job *j) {
@@ -229,7 +234,8 @@ static void rec_work(afe_job *j) {
     }
     close(dfd);
     if (x->journal_failed) return;
-    int left = remaining_done(x);
+    int left = 0, failed = 0;
+    final_counts(x, &left, &failed);
     if (x->stopped) {
         snprintf(x->message, sizeof x->message, "恢复叫停了，恢复了 %d 项，%d 项没有动", x->ok, left);
     } else if (x->failed && x->ok) {
@@ -241,7 +247,7 @@ static void rec_work(afe_job *j) {
     } else {
         snprintf(x->message, sizeof x->message, "没有可以恢复的操作");
     }
-    const char *state = (left || x->failed) ? "partial" : "undone";
+    const char *state = (left || failed) ? "partial" : "undone";
     if (save_journal(x, state)) {
         snprintf(x->final_state, sizeof x->final_state, "%s", state);
     } else {

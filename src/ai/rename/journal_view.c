@@ -11,10 +11,12 @@
 
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <yyjson.h>
 
 #define JHIST_FILE_MAX (16u << 20)      /* 一份操作记录最大 16 MB，再大当损坏 */
@@ -54,6 +56,10 @@ static bool jint(const yyjson_val *v) {
     return v && yyjson_is_int(v);
 }
 
+static bool str_has_nul(const yyjson_val *v) {
+    return yyjson_is_str(v) && yyjson_get_len(v) != strlen(yyjson_get_str(v));
+}
+
 static void copy_str(char *dst, size_t cap, const char *src) {
     if (cap) snprintf(dst, cap, "%s", src ? src : "");
 }
@@ -73,6 +79,68 @@ static bool parse_fp(const yyjson_val *obj, afe_ai_fp *fp) {
     return true;
 }
 
+/* 只读普通文件，大小有上限，不跟随替身，也不会在 FIFO 上阻塞。返回的缓冲由调用方 free。 */
+static char *read_journal(const char *path, size_t *len_out, char *why, size_t whycap) {
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) { snprintf(why, whycap, "读不到：%s", strerror(errno)); return NULL; }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = errno;
+        close(fd);
+        snprintf(why, whycap, "读不到：%s", strerror(e));
+        return NULL;
+    }
+    if (!S_ISREG(st.st_mode)) {
+        close(fd);
+        snprintf(why, whycap, "不是普通文件");
+        return NULL;
+    }
+    if (st.st_size < 0 || st.st_size > (off_t)JHIST_FILE_MAX) {
+        close(fd);
+        snprintf(why, whycap, "记录太大");
+        return NULL;
+    }
+    size_t size = (size_t)st.st_size;
+    char *buf = malloc(size + 1);
+    if (!buf) {
+        close(fd);
+        snprintf(why, whycap, "内存不够");
+        return NULL;
+    }
+    size_t off = 0;
+    while (off < size) {
+        ssize_t n = read(fd, buf + off, size - off);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            int e = errno;
+            close(fd);
+            free(buf);
+            snprintf(why, whycap, "读不到：%s", strerror(e));
+            return NULL;
+        }
+        if (n == 0) break;
+        off += (size_t)n;
+    }
+    char extra;
+    ssize_t more;
+    do { more = read(fd, &extra, 1); } while (more < 0 && errno == EINTR);
+    int read_err = more < 0 ? errno : 0;
+    close(fd);
+    if (more > 0) {
+        free(buf);
+        snprintf(why, whycap, "记录在读取时变大了");
+        return NULL;
+    }
+    if (read_err) {
+        free(buf);
+        snprintf(why, whycap, "读不到：%s", strerror(read_err));
+        return NULL;
+    }
+    buf[off] = 0;
+    if (len_out) *len_out = off;
+    return buf;
+}
+
 /* 读一份记录。返回 true 表示格式没问题；ops_out 不为 NULL 时同时把逐项明细填出来。
  * 无论成败都把摘要写进 sum；损坏时 sum->corrupt = true、state = "corrupt"、error 说明原因。 */
 static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_out, int *op_n_out) {
@@ -84,46 +152,52 @@ static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_o
     sum->recoverable = false;
 #define CORRUPT(...) do { sum->corrupt = true; copy_str(sum->state, sizeof sum->state, "corrupt"); \
                           snprintf(sum->error, sizeof sum->error, __VA_ARGS__); } while (0)
-    struct stat st;
-    if (stat(path, &st) != 0) { CORRUPT("读不到：%s", strerror(errno)); return false; }
-    if (st.st_size > (off_t)JHIST_FILE_MAX) { CORRUPT("记录太大"); return false; }
+    afe_ai_joprec *arr = NULL;
+    yyjson_doc *doc = NULL;
+    size_t dlen = 0;
+    char why[160] = "";
+    char *data = read_journal(path, &dlen, why, sizeof why);
+    if (!data) { CORRUPT("%s", why); return false; }
     yyjson_read_err jerr;
-    yyjson_doc *doc = yyjson_read_file(path, 0, NULL, &jerr);
+    doc = yyjson_read_opts(data, dlen, 0, NULL, &jerr);
     if (!doc) {
         CORRUPT("JSON 损坏：%.120s", jerr.msg ? jerr.msg : "读不出来");
+        free(data);
         return false;
     }
     yyjson_val *root = yyjson_doc_get_root(doc);
-    if (!yyjson_is_obj(root)) { CORRUPT("JSON 顶层不是对象"); yyjson_doc_free(doc); return false; }
+    if (!yyjson_is_obj(root)) { CORRUPT("JSON 顶层不是对象"); goto fail; }
     yyjson_val *v = yyjson_obj_get(root, "v");
     if (v && (!jint(v) || yyjson_get_sint(v) != 1)) {
-        CORRUPT("记录版本不认识"); yyjson_doc_free(doc); return false;
+        CORRUPT("记录版本不认识"); goto fail;
     }
     yyjson_val *rv = yyjson_obj_get(root, "root");
     if (!yyjson_is_str(rv) || !*yyjson_get_str(rv)) {
-        CORRUPT("缺少根文件夹"); yyjson_doc_free(doc); return false;
+        CORRUPT("缺少根文件夹"); goto fail;
     }
+    if (str_has_nul(rv)) { CORRUPT("根文件夹含空字符"); goto fail; }
     copy_str(sum->root, sizeof sum->root, yyjson_get_str(rv));
     yyjson_val *sv = yyjson_obj_get(root, "state");
     if (!yyjson_is_str(sv) || !*yyjson_get_str(sv)) {
-        CORRUPT("缺少任务状态"); yyjson_doc_free(doc); return false;
+        CORRUPT("缺少任务状态"); goto fail;
     }
+    if (str_has_nul(sv)) { CORRUPT("任务状态含空字符"); goto fail; }
     copy_str(sum->state, sizeof sum->state, yyjson_get_str(sv));
     yyjson_val *idv = yyjson_obj_get(root, "id");
     if (idv) {
-        if (!yyjson_is_str(idv)) { CORRUPT("id 不是字符串"); yyjson_doc_free(doc); return false; }
+        if (!yyjson_is_str(idv)) { CORRUPT("id 不是字符串"); goto fail; }
+        if (str_has_nul(idv)) { CORRUPT("id 含空字符"); goto fail; }
         copy_str(sum->id, sizeof sum->id, yyjson_get_str(idv));
     }
     yyjson_val *tv = yyjson_obj_get(root, "time");
     if (jint(tv)) sum->time = yyjson_get_sint(tv);
     yyjson_val *ops = yyjson_obj_get(root, "ops");
-    if (!yyjson_is_arr(ops)) { CORRUPT("缺少操作列表"); yyjson_doc_free(doc); return false; }
+    if (!yyjson_is_arr(ops)) { CORRUPT("缺少操作列表"); goto fail; }
     size_t n = yyjson_arr_size(ops);
-    if (n > 4096) { CORRUPT("操作项太多"); yyjson_doc_free(doc); return false; }
-    afe_ai_joprec *arr = NULL;
+    if (n > 4096) { CORRUPT("操作项太多"); goto fail; }
     if (ops_out && n) {
         arr = calloc(n, sizeof *arr);
-        if (!arr) { CORRUPT("内存不够"); yyjson_doc_free(doc); return false; }
+        if (!arr) { CORRUPT("内存不够"); goto fail; }
     }
     bool any_rec = false;
     size_t idx, max;
@@ -131,14 +205,16 @@ static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_o
     yyjson_arr_foreach(ops, idx, max, o) {
         int k = (int)idx;
         if (!yyjson_is_obj(o)) { CORRUPT("第 %d 项不是对象", k + 1); goto fail; }
-        const char *act = yyjson_get_str(yyjson_obj_get(o, "action"));
-        const char *from = yyjson_get_str(yyjson_obj_get(o, "from"));
-        const char *to = yyjson_get_str(yyjson_obj_get(o, "to"));
-        const char *status = yyjson_get_str(yyjson_obj_get(o, "status"));
-        if (!yyjson_is_str(yyjson_obj_get(o, "action")) || !yyjson_is_str(yyjson_obj_get(o, "from")) ||
-            !yyjson_is_str(yyjson_obj_get(o, "to")) || !yyjson_is_str(yyjson_obj_get(o, "status"))) {
+        yyjson_val *av = yyjson_obj_get(o, "action"), *fv = yyjson_obj_get(o, "from");
+        yyjson_val *tv2 = yyjson_obj_get(o, "to"), *stv = yyjson_obj_get(o, "status");
+        if (!yyjson_is_str(av) || !yyjson_is_str(fv) || !yyjson_is_str(tv2) || !yyjson_is_str(stv)) {
             CORRUPT("第 %d 项缺少字段", k + 1); goto fail;
         }
+        if (str_has_nul(av) || str_has_nul(fv) || str_has_nul(tv2) || str_has_nul(stv)) {
+            CORRUPT("第 %d 项字段含空字符", k + 1); goto fail;
+        }
+        const char *act = yyjson_get_str(av), *from = yyjson_get_str(fv);
+        const char *to = yyjson_get_str(tv2), *status = yyjson_get_str(stv);
         int ai = action_from_name(act), si = status_from_name(status);
         if (ai < 0) { CORRUPT("第 %d 项动作不认识：%.24s", k + 1, act); goto fail; }
         if (si < 0) { CORRUPT("第 %d 项状态不认识：%.24s", k + 1, status); goto fail; }
@@ -151,8 +227,10 @@ static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_o
         }
         yyjson_val *ev = yyjson_obj_get(o, "error");
         if (ev && !yyjson_is_str(ev)) { CORRUPT("第 %d 项 error 不是字符串", k + 1); goto fail; }
+        if (ev && str_has_nul(ev)) { CORRUPT("第 %d 项 error 含空字符", k + 1); goto fail; }
         yyjson_val *rs = yyjson_obj_get(o, "reason");
         if (rs && !yyjson_is_str(rs)) { CORRUPT("第 %d 项 reason 不是字符串", k + 1); goto fail; }
+        if (rs && str_has_nul(rs)) { CORRUPT("第 %d 项 reason 含空字符", k + 1); goto fail; }
         yyjson_val *fpv = yyjson_obj_get(o, "fp");
         afe_ai_fp fp; bool have_fp = false;
         if (fpv) {
@@ -186,7 +264,7 @@ static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_o
         switch (si) {
         case AFE_AI_S_DONE:
             sum->done++;
-            if (ai == AFE_AI_A_RENAME || ai == AFE_AI_A_MKDIR || ai == AFE_AI_A_MOVE) any_rec = true;
+            if (ai == AFE_AI_A_RENAME || ai == AFE_AI_A_MOVE || (ai == AFE_AI_A_MKDIR && have_mk)) any_rec = true;
             break;
         case AFE_AI_S_FAILED: sum->failed++; break;
         case AFE_AI_S_SKIPPED: sum->skipped++; break;
@@ -198,6 +276,7 @@ static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_o
     sum->op_n = (int)n;
     sum->recoverable = any_rec && (!strcmp(sum->state, "done") || !strcmp(sum->state, "partial"));
     yyjson_doc_free(doc);
+    free(data);
     if (ops_out) *ops_out = arr;
     if (op_n_out) *op_n_out = 0;
     if (ops_out) *op_n_out = (int)n;
@@ -205,6 +284,7 @@ static bool parse_file(const char *path, afe_ai_jsum *sum, afe_ai_joprec **ops_o
 fail:
     free(arr);
     yyjson_doc_free(doc);
+    free(data);
     return false;
 #undef CORRUPT
 }
@@ -254,7 +334,7 @@ void afe_ai_jhist_list_reload(afe_app *a) {
         memcpy(s.id, e->d_name, idlen);
         s.id[idlen] = 0;
         struct stat st;
-        if (stat(s.file, &st) == 0) s.mtime = (long)st.st_mtime;
+        if (lstat(s.file, &st) == 0) s.mtime = (long)st.st_mtime;
         (void)parse_file(s.file, &s, NULL, NULL);
         tmp[n++] = s;
     }
@@ -319,14 +399,21 @@ bool afe_ai_jhist_can_recover(const afe_ai_jview *v, char *why, size_t whycap) {
         if (!strcmp(st, "undone")) NO_REC("已经撤销过了");
         NO_REC("状态「%.24s」不能恢复", st);
     }
-    bool any = false, trash = false;
+    bool any = false, trash = false, old_mkdir = false;
     for (int i = 0; i < v->op_n; i++) {
         const afe_ai_joprec *op = &v->ops[i];
         if (op->status != AFE_AI_S_DONE) continue;
-        if (op->action == AFE_AI_A_RENAME || op->action == AFE_AI_A_MKDIR || op->action == AFE_AI_A_MOVE) any = true;
+        if (op->action == AFE_AI_A_RENAME || op->action == AFE_AI_A_MOVE) any = true;
+        else if (op->action == AFE_AI_A_MKDIR) {
+            if (op->have_mk) any = true;
+            else old_mkdir = true;
+        }
         else if (op->action == AFE_AI_A_TRASH) trash = true;
     }
-    if (!any) NO_REC("%s", trash ? "没有可自动恢复的操作（重复文件清理不支持自动恢复）" : "没有可以恢复的操作");
+    if (!any) {
+        if (old_mkdir) NO_REC("旧版 mkdir 记录没有目录身份，不能确认是建出来的那个文件夹");
+        NO_REC("%s", trash ? "没有可自动恢复的操作（重复文件清理不支持自动恢复）" : "没有可以恢复的操作");
+    }
     return true;
 #undef NO_REC
 }

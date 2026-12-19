@@ -33,7 +33,7 @@ typedef struct afe_ai_ex {
     bool undo;
     int revision;                 /* 批下来的是第几版方案 */
     char id[48], root[AFE_PATH_MAX];
-    afe_ai_item *plan;  int n;    /* 撤销的时候是倒着排的 */
+    afe_ai_item *plan;  int n;    /* 按原执行顺序排；撤销时从后往前做 */
     afe_ai_opres *res;  int res_n;   /* 结果按方案里的下标存 */
     int *conflict;  char (*why)[128];   /* 动手以前核对时新查出来的问题 */
     volatile int done;
@@ -226,8 +226,8 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     }
     struct stat rs;
     dev_t root_dev = fstat(dfd, &rs) == 0 ? rs.st_dev : 0;
-    for (int i = 0; i < x->n; i++) {
-        afe_ai_item *it = &x->plan[i];                 /* 倒着排的：从最后改的那一项往回改 */
+    for (int i = x->n - 1; i >= 0; i--) {
+        afe_ai_item *it = &x->plan[i];                 /* 计划按原执行顺序排，撤销从最后改的那一项往回改 */
         struct stat st, st2;
         afe_ai_fp now;
         char e[128] = "";
@@ -299,7 +299,6 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         x->done++;
         afe_job_add(j, 0, 1);
         if (!journal_write(x, "undoing")) {
-            for (int k = i + 1; k < x->n; k++) res_set(x, k, -1, "");
             break;
         }
     }
@@ -515,7 +514,7 @@ void afe_ai_task_undo(afe_app *a) {
     x->plan = calloc((size_t)touched + 1, sizeof *x->plan);
     x->res = calloc((size_t)touched + 1, sizeof *x->res);
     if (!x->plan || !x->res) { ex_free(x); return; }
-    for (int i = t->op_n - 1; i >= 0; i--) {                   /* 倒着排：从最后改的那一项往回改 */
+    for (int i = 0; i < t->op_n; i++) {                        /* 按原执行顺序落盘；撤销时从后往前做 */
         const afe_ai_op *op = &t->ops[i];
         if (op->status == AFE_AI_S_PENDING) continue;
         afe_ai_item *it = &x->plan[x->n++];                    /* 没改成的也带着：操作记录里要留着它们原来的结果 */

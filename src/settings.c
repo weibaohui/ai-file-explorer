@@ -96,7 +96,7 @@ const char *afe_settings_get(const afe_app *a, const char *key) {
     return "";
 }
 
-static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
+static bool mem_set(afe_app *a, const char *key, const char *value) {
     if (!key || !*key || strlen(key) >= sizeof a->settings.items[0].key) return false;
     if (value && strlen(value) >= AFE_SET_VALUE_MAX) return false;
     char v[AFE_SET_VALUE_MAX];
@@ -120,9 +120,14 @@ static bool set_value(afe_app *a, const char *key, const char *value, bool requi
         }
         snprintf(a->settings.items[at].value, sizeof a->settings.items[0].value, "%s", v);
     }
+    return true;
+}
+
+static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
+    if (!mem_set(a, key, value)) return false;
     bool saved = save(a);
     if (!require_disk || saved) afe_save_result(a, SAVE_SETTINGS, saved);
-    return saved || !require_disk;
+    return !require_disk || saved;
 }
 
 void afe_settings_retry(afe_app *a) {
@@ -141,6 +146,21 @@ bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value)
     memcpy(a->settings.items, saved, sizeof saved);
     a->settings.count = count;
     return false;
+}
+
+bool afe_settings_set_pair_keep(afe_app *a, const char *key1, const char *value1,
+                                const char *key2, const char *value2) {
+    afe_setting saved[AFE_SETTINGS_MAX];
+    memcpy(saved, a->settings.items, sizeof saved);
+    int count = a->settings.count;
+    if (!mem_set(a, key1, value1) || !mem_set(a, key2, value2)) {
+        memcpy(a->settings.items, saved, sizeof saved);
+        a->settings.count = count;
+        return false;
+    }
+    bool saved_ok = save(a);
+    afe_save_result(a, SAVE_SETTINGS, saved_ok);
+    return saved_ok;
 }
 
 /* 缩略图格子的边长（设置里的 thumb_size，64–256，默认 112） */

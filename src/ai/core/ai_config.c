@@ -27,6 +27,7 @@
 #define AI_EFFORT_DEFAULT "low"
 #define AI_TIMEOUT_DEFAULT 60
 #define AI_KEYCHAIN_ACCOUNT "ai.key"
+#define AI_KEY_PENDING      "ai.key_pending"   /* fallback：设置文件里有待迁移的新密钥；delete：待删掉钥匙串里的旧项 */
 
 static void copy_set(const afe_app *a, const char *key, char *out, size_t cap, const char *def) {
     const char *v = afe_settings_get(a, key);
@@ -54,19 +55,58 @@ void afe_ai_cfg_load(const afe_app *a, afe_ai_cfg *c) {
 }
 
 /* 启动时把密钥从旧设置文件搬到钥匙串。钥匙串里有就用它；没有就搬旧的；钥匙串不可用就原地退回
- * settings.conf，不删用户的密钥、也不让功能不可用。 */
+ * settings.conf，不删用户的密钥、也不让功能不可用。降级期间保存的新密钥会带 fallback 标记，
+ * 下次启动先把它迁进钥匙串；清空时钥匙串删不掉的带 delete 标记，恢复可用后补删，旧密钥不会复活。 */
 void afe_ai_key_init(afe_app *a) {
     afe_ai *ai = a ? a->ai : NULL;
     if (!ai) return;
-    char kc[AFE_AI_KEY_MAX] = "";
-    int got = afe_keychain_get(AI_KEYCHAIN_ACCOUNT, kc, sizeof kc);
     const char *conf = afe_settings_get(a, "ai.key");
     bool have_conf = conf && *conf;
+    const char *pending = afe_settings_get(a, AI_KEY_PENDING);
+    bool had_pending = pending && *pending;
+    bool pending_fallback = pending && !strcmp(pending, "fallback");
+    bool pending_delete = pending && !strcmp(pending, "delete");
+
+    if (pending_delete) {
+        bool kc_ok = afe_keychain_delete(AI_KEYCHAIN_ACCOUNT) == AFE_KEYCHAIN_OK;
+        if (kc_ok)
+            (void)afe_settings_set_pair_keep(a, AI_KEY_PENDING, "", "ai.key", "");
+        else
+            (void)afe_settings_set_pair_keep(a, AI_KEY_PENDING, "delete", "ai.key", "");
+        ai->key[0] = 0;
+        ai->key_loaded = true;
+        ai->key_degraded = !kc_ok;
+        snprintf(ai->key_src, sizeof ai->key_src, "none");
+        return;
+    }
+    if (pending_fallback && have_conf) {
+        if (afe_keychain_set(AI_KEYCHAIN_ACCOUNT, conf) == AFE_KEYCHAIN_OK) {
+            snprintf(ai->key, sizeof ai->key, "%s", conf);
+            ai->key_loaded = true;
+            ai->key_degraded = false;
+            snprintf(ai->key_src, sizeof ai->key_src, "keychain");
+            (void)afe_settings_set_pair_keep(a, AI_KEY_PENDING, "", "ai.key", "");
+        } else {
+            snprintf(ai->key, sizeof ai->key, "%s", conf);
+            ai->key_loaded = true;
+            ai->key_degraded = true;
+            snprintf(ai->key_src, sizeof ai->key_src, "settings");
+        }
+        return;
+    }
+    if (pending_fallback && !have_conf) {          /* 标记还在、回退值已经没了：清掉陈旧标记，按正常顺序读 */
+        (void)afe_settings_set(a, AI_KEY_PENDING, "");
+        had_pending = false;
+    }
+
+    char kc[AFE_AI_KEY_MAX] = "";
+    int got = afe_keychain_get(AI_KEYCHAIN_ACCOUNT, kc, sizeof kc);
     if (got == AFE_KEYCHAIN_OK && kc[0]) {
         snprintf(ai->key, sizeof ai->key, "%s", kc);
         ai->key_degraded = false;
         snprintf(ai->key_src, sizeof ai->key_src, "keychain");
-        if (have_conf) (void)afe_settings_set(a, "ai.key", "");
+        if (have_conf || had_pending)
+            (void)afe_settings_set_pair_keep(a, AI_KEY_PENDING, "", "ai.key", "");
     } else if (got == AFE_KEYCHAIN_UNAVAILABLE) {
         snprintf(ai->key, sizeof ai->key, "%s", have_conf ? conf : "");
         ai->key_degraded = true;
@@ -76,7 +116,7 @@ void afe_ai_key_init(afe_app *a) {
             snprintf(ai->key, sizeof ai->key, "%s", conf);
             ai->key_degraded = false;
             snprintf(ai->key_src, sizeof ai->key_src, "keychain");
-            (void)afe_settings_set(a, "ai.key", "");   /* 迁移成功：设置文件里不再留明文 */
+            (void)afe_settings_set_pair_keep(a, AI_KEY_PENDING, "", "ai.key", "");   /* 迁移成功：设置文件里不再留明文 */
         } else {
             snprintf(ai->key, sizeof ai->key, "%s", conf);
             ai->key_degraded = true;
@@ -91,29 +131,31 @@ void afe_ai_key_init(afe_app *a) {
 }
 
 /* 设置框改了密钥。钥匙串能用就只写钥匙串，并把设置文件里的旧值删掉；用不了就退回设置文件，
- * 当前这一趟照常能用。返回 false 只表示钥匙串和设置文件都没存上。 */
+ * 当前这一趟照常能用，并留下待迁移标记。清空时钥匙串删不掉就留下待删除标记，旧密钥不会在下次
+ * 启动时复活；返回 false 表示这一次没能把钥匙串和设置文件都处理完。 */
 bool afe_ai_key_store(afe_app *a, const char *key) {
     afe_ai *ai = a ? a->ai : NULL;
     if (!ai) return false;
     key = key ? key : "";
     if (!*key) {
-        int r = afe_keychain_delete(AI_KEYCHAIN_ACCOUNT);
-        (void)afe_settings_set(a, "ai.key", "");
+        bool kc_ok = afe_keychain_delete(AI_KEYCHAIN_ACCOUNT) == AFE_KEYCHAIN_OK;
+        bool saved = afe_settings_set_pair_keep(a, AI_KEY_PENDING, kc_ok ? "" : "delete",
+                                                 "ai.key", "");
         ai->key[0] = 0;
         ai->key_loaded = true;
-        ai->key_degraded = r == AFE_KEYCHAIN_UNAVAILABLE;
+        ai->key_degraded = !kc_ok;
         snprintf(ai->key_src, sizeof ai->key_src, "none");
-        return true;
+        return kc_ok && saved;
     }
     snprintf(ai->key, sizeof ai->key, "%s", key);
     ai->key_loaded = true;
     if (afe_keychain_set(AI_KEYCHAIN_ACCOUNT, key) == AFE_KEYCHAIN_OK) {
-        (void)afe_settings_set(a, "ai.key", "");
+        (void)afe_settings_set_pair_keep(a, AI_KEY_PENDING, "", "ai.key", "");
         ai->key_degraded = false;
         snprintf(ai->key_src, sizeof ai->key_src, "keychain");
         return true;
     }
-    bool saved = afe_settings_set(a, "ai.key", key);
+    bool saved = afe_settings_set_pair_keep(a, AI_KEY_PENDING, "fallback", "ai.key", key);
     ai->key_degraded = true;
     snprintf(ai->key_src, sizeof ai->key_src, "settings");
     return saved;
