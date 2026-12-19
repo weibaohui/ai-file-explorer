@@ -214,8 +214,9 @@ static void relative_path(const char *path, char *out, size_t cap, int *depth) {
 
 static void path_normalize_segments(char *path) {
     const char *read = path;
-    char *write = path;
     const bool absolute = *read == '/';
+    char *base = path + absolute;
+    char *write = base;
     int depth = absolute ? 0 : -1;
     while (*read) {
         while (*read == '/') read++;
@@ -226,19 +227,19 @@ static void path_normalize_segments(char *path) {
         if (len == 1 && start[0] == '.') continue;
         if (len == 2 && start[0] == '.' && start[1] == '.') {
             if (depth > 0) {
-                while (write > path && write[-1] != '/') write--;
+                while (write > base && write[-1] != '/') write--;
                 if (write > path && write[-1] == '/') write--;
                 depth--;
                 continue;
             }
             if (depth == 0) continue;
         }
-        if (write > path && write[-1] != '/') *write++ = '/';
+        if (write > base && write[-1] != '/') *write++ = '/';
         memmove(write, start, len);
         write += len;
         depth++;
     }
-    if (write == path) *write++ = absolute ? '/' : '.';
+    if (write == base) *write++ = absolute ? '/' : '.';
     *write = 0;
 }
 
