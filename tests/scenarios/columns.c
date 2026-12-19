@@ -324,6 +324,35 @@ bool selftest_columns(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame,
             a->test.dump_after = (int)frame + 2;
             stage = 3;
         }
+    } else if (!strcmp(what, "columndeep")) {
+        static int stage = -1;
+        static char target[AFE_PATH_MAX];
+        if (frame == 5) {
+            stage = 0;
+            size_t used = (size_t)snprintf(target, sizeof target, "%s", in);
+            for (int i = 1; i <= 9; i++) {
+                if (used >= sizeof target) break;
+                int n = snprintf(target + used, sizeof target - used, "/d%d", i);
+                if (n < 0) break;
+                used += (size_t)n;
+            }
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (stage < 0 || p->loading || p->view != AFE_VIEW_COLUMNS) return true;
+        if (stage < 9) {
+            if (p->dir.view_count > 0) {
+                int item = p->dir.view[0];
+                if (p->dir.items[item].is_dir) {
+                    afe_columns_open_item(a, item);
+                    stage++;
+                }
+            }
+        } else if (stage == 9 && !strcmp(p->dir.path, target) && p->col_count == AFE_COLUMN_MAX) {
+            stage = 10;
+            a->test.dump_after = (int)frame + 2;
+        }
     } else return false;
     return true;
 }
