@@ -136,6 +136,86 @@ bool afe_ai_fp_same(const afe_ai_fp *a, const afe_ai_fp *b) {
            a->mtime_s == b->mtime_s && a->mtime_ns == b->mtime_ns;
 }
 
+bool afe_ai_fp_matches(const struct stat *st, const afe_ai_fp *fp) {
+    if (S_ISDIR(st->st_mode)) return st->st_dev == fp->dev && st->st_ino == fp->ino;
+    return st->st_dev == fp->dev && st->st_ino == fp->ino && st->st_size == fp->size &&
+           st->st_mtime == fp->mtime_s &&
+#if defined(__APPLE__)
+           st->st_mtimespec.tv_nsec == fp->mtime_ns;
+#else
+           st->st_mtim.tv_nsec == fp->mtime_ns;
+#endif
+}
+
+/* 一条方案和磁盘对一遍。和手工重命名共用 conflict.c 的检查，exec 决定用动手前那套提示语。 */
+int afe_ai_disk_check(int dfd, int action, const char *from, const char *to,
+                      const char *target_dir, bool planned_dir,
+                      const afe_ai_fp *fp, bool have_fp, bool exec, const char **why) {
+    *why = "";
+    if (action == AFE_AI_A_MKDIR) {
+        struct stat st;
+        if (fstatat(dfd, to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            *why = "已经有同名的项目了";
+            return AFE_AI_C_TAKEN;
+        }
+        return AFE_AI_C_NONE;
+    }
+
+    bool move = action == AFE_AI_A_MOVE;
+    struct stat st;
+    bool loose_dir = fstatat(dfd, from, &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISDIR(st.st_mode);
+    if (have_fp && loose_dir && !afe_ai_fp_matches(&st, fp)) {
+        *why = "分析之后变过了";
+        return AFE_AI_C_GONE;
+    }
+    afe_fp approved, *ap = NULL;
+    if (have_fp && !loose_dir) {
+        approved = (afe_fp){ fp->dev, fp->ino, fp->size, { fp->mtime_s, fp->mtime_ns } };
+        ap = &approved;
+    }
+
+    afe_check c = afe_conflict_check_at(dfd, from, to, move ? target_dir : NULL, move, move, ap);
+    switch (c.kind) {
+    case AFE_CHECK_NONE:
+        return AFE_AI_C_NONE;
+    case AFE_CHECK_TARGET_EXISTS:
+        if (!c.replaceable) return AFE_AI_C_NONE;    /* 只差大小写：排他改名自己会处理 */
+        *why = move ? "目标里面已经有同名的项目了" : "已经有同名的项目了";
+        return AFE_AI_C_TAKEN;
+    case AFE_CHECK_SOURCE_MISSING:
+        *why = "分析之后不在了";
+        return AFE_AI_C_GONE;
+    case AFE_CHECK_SOURCE_SYMLINK:
+    case AFE_CHECK_SOURCE_INVALID:
+        *why = "它已经不是普通的文件或文件夹了";
+        return AFE_AI_C_GONE;
+    case AFE_CHECK_SOURCE_CHANGED:
+        *why = "分析之后变过了";
+        return AFE_AI_C_GONE;
+    case AFE_CHECK_TARGET_UNWRITABLE:
+        *why = "目标文件夹不能写入";
+        return AFE_AI_C_GONE;
+    case AFE_CHECK_CROSS_VOLUME:
+        *why = exec ? "目标文件夹在别的卷上：不挪" : "目标文件夹在别的卷上，不往里挪";
+        return exec ? AFE_AI_C_GONE : AFE_AI_C_NOSUCH;
+    case AFE_CHECK_TARGET_DIR_SYMLINK:
+        *why = exec ? "目标文件夹变成了替身：不往替身里挪" : "目标文件夹是替身，不往替身里挪";
+        return exec ? AFE_AI_C_GONE : AFE_AI_C_NOSUCH;
+    case AFE_CHECK_TARGET_DIR_NOT_DIR:
+        *why = exec ? "目标文件夹已经不是文件夹了" : "目标文件夹不是文件夹";
+        return exec ? AFE_AI_C_GONE : AFE_AI_C_NOSUCH;
+    case AFE_CHECK_TARGET_DIR_MISSING:
+        if (planned_dir) return AFE_AI_C_NONE;
+        *why = exec ? "要挪进去的文件夹不存在（要建它的那一条没勾上，或者它被删了）"
+                    : "目标文件夹不存在，方案里也没有要建它";
+        return AFE_AI_C_NOSUCH;
+    case AFE_CHECK_ERROR:
+    default:
+        *why = "无法检查目标";
+        return AFE_AI_C_GONE;
+    }
+}
+
 /* s 里头一个括号配平、读得出来的 JSON 对象（回答前后带着几句客套话的时候用）。字符串里的括号不算数。
  * 从每一个 { 起挨个试，最多试 64 个（每试一回都要把后面的话扫到头，不给一段满是花括号的胡话拖住）。
  * 都读不出来返回 NULL */
@@ -349,8 +429,6 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
     char (*fk)[KEY_MAX] = fn ? calloc((size_t)fn, KEY_MAX) : NULL;
     char (*ok)[KEY_MAX] = n ? calloc((size_t)n, KEY_MAX) : NULL;
     if ((fn && !fk) || (n && !ok)) { free(fk); free(ok); return; }
-    struct stat rs;
-    dev_t root_dev = dfd >= 0 && fstat(dfd, &rs) == 0 ? rs.st_dev : 0;
     for (int i = 0; i < fn; i++) fold_key(t->files[i].name, fk[i], KEY_MAX);
     for (int i = 0; i < n; i++) fold_key(t->ops[i].to, ok[i], KEY_MAX);
 
@@ -411,68 +489,16 @@ void afe_ai_plan_validate(afe_ai_task *t, int dfd) {
 
         if (dfd >= 0) {
             /* 连磁盘一起看。只在后台线程上做 */
-            struct stat st, st2;
+            bool planned = false;
+            if (op->action == AFE_AI_A_MOVE)
+                for (int j = 0; j < n && !planned; j++)
+                    planned = t->ops[j].action == AFE_AI_A_MKDIR && !strcmp(t->ops[j].to, op->target_dir);
             op->disk = 0;
             op->disk_why[0] = 0;
-            if (op->action == AFE_AI_A_MKDIR) {
-                if (fstatat(dfd, op->to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
-                    op->disk = AFE_AI_C_TAKEN;
-                    snprintf(op->disk_why, sizeof op->disk_why, "已经有同名的项目了");
-                }
-            } else if (op->action == AFE_AI_A_MOVE) {
-                if (fstatat(dfd, op->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
-                    op->disk = AFE_AI_C_GONE;
-                    snprintf(op->disk_why, sizeof op->disk_why, "分析之后不在了");
-                } else {
-                    afe_ai_fp now;
-                    afe_ai_fp_of(&st, &now);
-                    if (op->have_fp && !afe_ai_fp_same(&now, &op->fp)) {
-                        op->disk = AFE_AI_C_GONE;
-                        snprintf(op->disk_why, sizeof op->disk_why, "分析之后变过了");
-                    } else if (fstatat(dfd, op->target_dir, &st2, AT_SYMLINK_NOFOLLOW) != 0) {
-                        /* 目标文件夹现在不存在：要是方案里 mkdir 了它就还来得及，否则这条没处挪 */
-                        bool planned = false;
-                        for (int j = 0; j < n && !planned; j++)
-                            planned = t->ops[j].action == AFE_AI_A_MKDIR && !strcmp(t->ops[j].to, op->target_dir);
-                        if (!planned) {
-                            op->disk = AFE_AI_C_NOSUCH;
-                            snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹不存在，方案里也没有要建它");
-                        }
-                    } else if (S_ISLNK(st2.st_mode)) {
-                        /* 替身：按完整路径挪会跟着它走到别的文件夹里去，挪完对不上 */
-                        op->disk = AFE_AI_C_NOSUCH;
-                        snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹是替身，不往替身里挪");
-                    } else if (!S_ISDIR(st2.st_mode)) {
-                        op->disk = AFE_AI_C_NOSUCH;
-                        snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹不是文件夹");
-                    } else if (st2.st_dev != root_dev) {
-                        /* 挂载点（别的卷）：那样的「挪」是先拷贝再删源，挪完对不上身份、也没法撤销 */
-                        op->disk = AFE_AI_C_NOSUCH;
-                        snprintf(op->disk_why, sizeof op->disk_why, "目标文件夹在别的卷上，不往里挪");
-                    } else if (fstatat(dfd, op->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
-                               !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
-                        op->disk = AFE_AI_C_TAKEN;
-                        snprintf(op->disk_why, sizeof op->disk_why, "目标里面已经有同名的项目了");
-                    }
-                }
-            } else if (fstatat(dfd, op->from, &st, AT_SYMLINK_NOFOLLOW) != 0) {
-                op->disk = AFE_AI_C_GONE;
-                snprintf(op->disk_why, sizeof op->disk_why, "分析之后不在了");
-            } else if (!afe_ai_rename_stat_ok(&st)) {
-                op->disk = AFE_AI_C_GONE;
-                snprintf(op->disk_why, sizeof op->disk_why, "它已经不是普通的文件或文件夹了");
-            } else {
-                afe_ai_fp now;
-                afe_ai_fp_of(&st, &now);
-                if (op->have_fp && !afe_ai_fp_same(&now, &op->fp)) {
-                    op->disk = AFE_AI_C_GONE;
-                    snprintf(op->disk_why, sizeof op->disk_why, "分析之后变过了");
-                } else if (fstatat(dfd, op->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
-                           !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
-                    op->disk = AFE_AI_C_TAKEN;
-                    snprintf(op->disk_why, sizeof op->disk_why, "已经有同名的项目了");
-                }
-            }
+            const char *disk_why = "";
+            op->disk = afe_ai_disk_check(dfd, op->action, op->from, op->to, op->target_dir, planned,
+                                         &op->fp, op->have_fp, false, &disk_why);
+            if (op->disk) snprintf(op->disk_why, sizeof op->disk_why, "%s", disk_why);
         }
         if (!c && op->disk) { c = op->disk; snprintf(why, sizeof why, "%s", op->disk_why); }
         op->conflict = c;

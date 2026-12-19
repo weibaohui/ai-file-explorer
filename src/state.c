@@ -53,6 +53,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 void afe_app_free(afe_app *a) {
     afe_jobs_cancel_all(a);          /* 暂停中的工作线程也醒来收手，退出不会被它卡住 */
     afe_job_detach(&a->dialogs.goto_job);
+    afe_job_detach(&a->dialogs.entry_job);
     afe_job_detach(&a->sidebar.scan_job);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
     afe_save_tick(a, true);          /* 退出之前把开着的标签页记下来 */
@@ -60,6 +61,7 @@ void afe_app_free(afe_app *a) {
     a->browser.count = 0;
     afe_folder_views_free(a);
     afe_transfers_release(a);
+    afe_entry_release(a);
     afe_marquee_abort(a);            /* 拖到一半就退出：记下的那份选择放掉 */
     afe_openwith_release(a);         /* 问回来的应用列表 */
     afe_props_release(a);            /* 属性面板的后台任务 */

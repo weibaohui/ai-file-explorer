@@ -154,6 +154,72 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 8) afe_delete_confirm(a);
     } else if (!strcmp(what, "newfile")) {
         if (in_src && frame == 5) afe_new_file(a);
+    } else if (!strncmp(what, "renpreflight-late", 17)) {
+        static int late_state = 0;
+        if (in_src && frame == 5) {
+            late_state = 0;
+            a->test.dump_after = 110;
+            afe_select_by_name(a, "a.txt");
+            afe_rename(a);
+            snprintf(a->dialogs.text, sizeof a->dialogs.text, "b.txt");
+            afe_entry_submit(a, AFE_ENTRY_RENAME);
+        }
+        if (in_src && a->dialogs.rename_conflict && frame >= 6 && late_state == 0) {
+            char path[AFE_PATH_MAX];
+            afe_path_join(path, sizeof path, in, "b.txt");
+            unlink(path);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd >= 0) { if (write(fd, "late", 4) < 0) {} close(fd); }
+            late_state = 1;
+            afe_entry_rename_resolve(a, AFE_CONFLICT_REPLACE);
+        }
+    } else if (!strcmp(what, "renpreflight-noperm")) {
+        if (in_src && frame == 5) {
+            char folder[AFE_PATH_MAX], path[AFE_PATH_MAX];
+            afe_path_join(folder, sizeof folder, in, "noperm");
+            afe_path_join(path, sizeof path, folder, "a.txt");
+            mkdir(folder, 0755);
+            int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) { if (write(fd, "alpha\n", 6) < 0) {} close(fd); }
+            chmod(folder, 0555);
+            a->test.dump_after = 100;
+            snprintf(a->dialogs.target, sizeof a->dialogs.target, "%s", path);
+            snprintf(a->dialogs.text, sizeof a->dialogs.text, "renamed.txt");
+            afe_entry_submit(a, AFE_ENTRY_RENAME);
+        }
+        if (in_src && frame == 90) {
+            char folder[AFE_PATH_MAX];
+            afe_path_join(folder, sizeof folder, in, "noperm");
+            chmod(folder, 0755);
+        }
+    } else if (!strcmp(what, "renpreflight-crossvol")) {
+        /* 只验统一预检本身：/dev 在另一个卷上，够到跨卷那一支就停，不碰盘上的东西 */
+        if (in_src && frame == 5) {
+            a->test.dump_after = 60;
+            int fd = open(in, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (fd >= 0) {
+                afe_check c = afe_conflict_check_at(fd, "a.txt", "x.txt", "/dev", true, true, NULL);
+                close(fd);
+                a->dialogs.rename_check = (afe_rename_preflight){ c.kind, c.replaceable, {0}, {0} };
+                a->dialogs.rename_conflict = true;
+            }
+        }
+    } else if (!strncmp(what, "renpreflight", 12) && (what[12] == 0 || what[12] == '-')) {
+        if (in_src && frame == 5) {
+            a->test.dump_after = 90;
+            afe_select_by_name(a, "a.txt");
+            afe_rename(a);
+            snprintf(a->dialogs.text, sizeof a->dialogs.text, "b.txt");
+            afe_entry_submit(a, AFE_ENTRY_RENAME);
+        }
+        if (!strcmp(what, "renpreflight-replace") && a->dialogs.rename_conflict && frame >= 6)
+            afe_entry_rename_resolve(a, AFE_CONFLICT_REPLACE);
+        if (!strcmp(what, "renpreflight-keep") && a->dialogs.rename_conflict && frame >= 6)
+            afe_entry_rename_resolve(a, AFE_CONFLICT_KEEP_BOTH);
+        if (!strcmp(what, "renpreflight-cancel") && a->dialogs.rename_conflict && frame >= 6)
+            afe_entry_rename_resolve(a, AFE_CONFLICT_ASK);
+        if (!strcmp(what, "renpreflight-skip") && a->dialogs.rename_conflict && frame >= 6)
+            afe_entry_rename_resolve(a, AFE_CONFLICT_SKIP);
     }
     /* 收藏夹：把第一行（sub 文件夹）按住拖到侧栏上再松手；(60, 300) 在侧栏里。
      * 书签文件由 AFE_BOOKMARKS_FILE 指到沙盒里，不会动到真的 */

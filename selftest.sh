@@ -70,7 +70,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -384,6 +384,47 @@ run keepboth "$SRC" >/dev/null
 check "$(sorted "$SRC")" \
       "a 2.txt a.txt b 2.txt b.txt link link 2 script 2.sh script.sh sub sub 2 报告 2.pdf 报告.pdf 文件 10 2.txt 文件 10.txt 文件 2 2.txt 文件 2.txt 照片 2.jpg 照片.jpg " \
       "每个副本都带上了序号（文件名把序号插在扩展名前）"
+
+echo "手工重命名预检：同名先弹冲突，四种处理各走一条"
+make_src
+out=$(run renpreflight "$SRC")
+check "$(setting "$out" rename_conflict)" "1 1 1" "提交前查到同名：冲突框开着，替换可用"
+check "$(sorted "$SRC")" "$ALL_SORTED" "预检阶段没有改文件"
+make_src
+out=$(run renpreflight-replace "$SRC")
+check "$(sorted "$SRC")" "$(printf 'b.txt link script.sh sub 报告.pdf 文件 10.txt 文件 2.txt 照片.jpg ')" "替换用排他改名：目标名变成了源文件"
+if [ "$(cat "$SRC/b.txt" 2>/dev/null)" = alpha ]; then ok "替换的是整个文件，不是往旧文件里写"; else bad "替换后内容不对"; fi
+make_src
+out=$(run renpreflight-keep "$SRC")
+check "$(sorted "$SRC")" "b 2.txt b.txt link script.sh sub 报告.pdf 文件 10.txt 文件 2.txt 照片.jpg " "保留两者做出带序号的新名字"
+make_src
+out=$(run renpreflight-cancel "$SRC")
+check "$(setting "$out" rename_open)|$(setting "$out" rename_conflict)" "1|0 0 0" "取消回到原来的重命名输入框"
+check "$(sorted "$SRC")" "$ALL_SORTED" "取消没有改文件"
+make_src
+out=$(run renpreflight-skip "$SRC")
+check "$(sorted "$SRC")" "$ALL_SORTED" "跳过没有改文件"
+
+echo "手工重命名预检：目标在确认后被换掉，排他改名安全失败"
+make_src
+out=$(run renpreflight-late "$SRC")
+check "$(setting "$out" rename_conflict)" "1 1 1" "目标变化后重新弹冲突框，替换的是刚看到的那个"
+check "$(cat "$SRC/b.txt" 2>/dev/null)" "late" "刚出现的同名文件没有被盖掉"
+check "$(cat "$SRC/a.txt" 2>/dev/null)" "alpha" "源文件也原封没动"
+
+echo "手工重命名预检：目标文件夹不能写"
+make_src
+out=$(run renpreflight-noperm "$SRC")
+check "$(setting "$out" rename_conflict)" "1 2 0" "目标文件夹不能写：提交前拦下来"
+check "$(cat "$SRC/noperm/a.txt" 2>/dev/null)" "alpha" "源文件没动"
+[ ! -e "$SRC/noperm/renamed.txt" ] && ok "没有改名" || bad "不该改名"
+
+if [ -d /dev ] && [ "$(stat -f %d /)" != "$(stat -f %d /dev)" ]; then
+    echo "统一预检：跨卷"
+    make_src
+    out=$(run renpreflight-crossvol "$SRC")
+    check "$(setting "$out" rename_conflict)" "1 3 0" "目标在别的卷上：预检标成跨卷"
+fi
 
 echo "后台预检期间切换目录、更新剪贴板、取消和跳过"
 make_src

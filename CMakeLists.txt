@@ -85,6 +85,7 @@ set(AFE_SOURCES
   src/browser/index.c
   src/browser/tabs.c
   src/transfer.c
+  src/conflict.c
   src/delete.c
   src/entry_action.c
   src/places.c

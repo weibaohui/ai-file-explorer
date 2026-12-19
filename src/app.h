@@ -77,6 +77,8 @@ void afe_app_free(afe_app *a);
 
 typedef enum { AFE_ENTRY_FOLDER, AFE_ENTRY_FILE, AFE_ENTRY_RENAME } afe_entry_action;
 void afe_entry_submit(afe_app *a, afe_entry_action action);
+void afe_entry_rename_resolve(afe_app *a, afe_conflict_policy policy);
+void afe_entry_release(afe_app *a);
 void afe_new_folder(afe_app *a);
 void afe_new_file(afe_app *a);
 /* 前往文件夹：⌘⇧G 弹出对话框，输入一个路径，在新标签页里打开（见 afe_path_resolve）。
