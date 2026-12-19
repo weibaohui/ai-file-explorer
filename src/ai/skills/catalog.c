@@ -203,6 +203,11 @@ static bool load_single_skill(afe_skill_catalog *ai, int subfd, const char *slug
         for (int i = 0; i < ai->skill_n; i++)
             if (ai->skills[i].pack_idx < 0 && !strcmp(ai->skills[i].slug, slug)) return false;
     }
+    /* 满额就先返回：不再读 manifest/SKILL.md，免得超限目录里的特殊文件拖住扫描。 */
+    if (ai->skill_n >= SKILL_MAX) {
+        if (full) *full = true;
+        return false;
+    }
     afe_ai_skill tmp;
     afe_ai_skill *sk = &tmp;
     memset(sk, 0, sizeof *sk);
@@ -262,10 +267,6 @@ static bool load_single_skill(afe_skill_catalog *ai, int subfd, const char *slug
     afe_ai_cut_utf8(sk->prompt, sizeof sk->prompt);
     if (!sk->prompt[0]) return false;                 /* 没有任务说明的技能不成菜单 */
 
-    if (ai->skill_n >= SKILL_MAX) {
-        if (full) *full = true;
-        return false;
-    }
     ai->skills[ai->skill_n++] = tmp;
     return true;
 }
@@ -360,7 +361,13 @@ append_pack:
         }
     }
     if (!pk.valid) {
-        if (invalid && invalid_n && *invalid_n < PACK_MAX) invalid[(*invalid_n)++] = pk;
+        bool dup = pack_id_exists(ai, pk.id);
+        for (int i = 0; !dup && invalid && i < *invalid_n; i++)
+            if (!strcmp(invalid[i].id, pk.id)) dup = true;
+        if (!dup && invalid && invalid_n) {
+            if (*invalid_n < PACK_MAX) invalid[(*invalid_n)++] = pk;
+            else ai->partial = true;
+        }
         return;
     }
     int pack_idx = ai->pack_n++;
@@ -427,7 +434,10 @@ static void scan_work(afe_job *j) {
     }
     for (int i = 0; i < invalid_n; i++) {
         if (pack_id_exists(ai, invalid[i].id)) continue;
-        if (ai->pack_n >= PACK_MAX) break;
+        if (ai->pack_n >= PACK_MAX) {
+            ai->partial = true;
+            break;
+        }
         ai->packs[ai->pack_n++] = invalid[i];
     }
 }

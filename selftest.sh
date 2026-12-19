@@ -3505,7 +3505,7 @@ EOF
         printf '{"name":"有效技能"}\n' > "$d/skills/one/manifest.json"
         printf '有效技能说明。\n' > "$d/skills/one/SKILL.md"
         out=$(airun aiextpacklimit)
-        check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "16|1|0" \
+        check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "16|1|1" \
               "无效技能包不占有效包名额：排序靠后的有效包仍能加载"
     fi
     if only_on aiextupdatefail; then

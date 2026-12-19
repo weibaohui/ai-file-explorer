@@ -952,11 +952,21 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
                 if (!getenv("AFE_TEST_EXT_FAIL_ROLLBACK") && ext_rename(backup_buf, dir) == 0) {
                     restored = true;
                 } else if (lstat(dir, &st) != 0) {
-                    if (ext_copy_tree(backup_buf, dir, 0)) {
-                        restored = true;
-                        copied = true;
-                    } else {
-                        remove_tmp_dir(dir);
+                    /* 先复制进独占的临时目录，成功后再换回目标位置；失败只清理临时目录。 */
+                    char restore[AFE_PATH_MAX * 2 + 32];
+                    int rn = snprintf(restore, sizeof restore, "%s.restore-%ld", backup_buf,
+                                      (long)getpid());
+                    if (rn > 0 && rn < (int)sizeof restore) {
+                        if (ext_copy_tree(backup_buf, restore, 0)) {
+                            if (ext_rename(restore, dir) == 0) {
+                                restored = true;
+                                copied = true;
+                            } else {
+                                remove_tmp_dir(restore);
+                            }
+                        } else {
+                            remove_tmp_dir(restore);
+                        }
                     }
                 }
                 if (!restored) {
