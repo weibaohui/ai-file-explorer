@@ -24,6 +24,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 #include <time.h>
 
 /* ------------------------------------------------------------------ */
@@ -211,6 +212,36 @@ static void relative_path(const char *path, char *out, size_t cap, int *depth) {
     *depth = n;
 }
 
+static void path_normalize_segments(char *path) {
+    const char *read = path;
+    char *write = path;
+    const bool absolute = *read == '/';
+    int depth = absolute ? 0 : -1;
+    while (*read) {
+        while (*read == '/') read++;
+        if (!*read) break;
+        const char *start = read;
+        while (*read && *read != '/') read++;
+        size_t len = (size_t)(read - start);
+        if (len == 1 && start[0] == '.') continue;
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            if (depth > 0) {
+                while (write > path && write[-1] != '/') write--;
+                if (write > path && write[-1] == '/') write--;
+                depth--;
+                continue;
+            }
+            if (depth == 0) continue;
+        }
+        if (write > path && write[-1] != '/') *write++ = '/';
+        memmove(write, start, len);
+        write += len;
+        depth++;
+    }
+    if (write == path) *write++ = absolute ? '/' : '.';
+    *write = 0;
+}
+
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel) {
     afe_dir_free(d);
     if (cancelled(cancel)) return AFE_LOAD_CANCELLED;
@@ -290,8 +321,24 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     /* 快照阶段就把“所在子目录”和层数算好：同一目录里的条目共用一份字符串，
      * 十万项也不会在界面线程上逐个拼路径。这个偏移也是 AFE_SORT_SUBDIR 的排序键。 */
     char subdir[AFE_PATH_MAX];
+    char absolute[AFE_PATH_MAX];
+    snprintf(subdir, sizeof subdir, "%s", ".");
     int depth = 0;
-    relative_path(d->path, subdir, sizeof subdir, &depth);
+    const char *snapshot_path = d->path;
+    if (d->path[0] != '/') {
+        char cwd[AFE_PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd)) goto metadata_error;
+        size_t used = strlen(cwd);
+        if (used + 1 + strlen(d->path) >= sizeof absolute) {
+            goto metadata_error;
+        }
+        memcpy(absolute, cwd, used + 1);
+        absolute[used] = '/';
+        memcpy(absolute + used + 1, d->path, strlen(d->path) + 1);
+        path_normalize_segments(absolute);
+        snapshot_path = absolute;
+    }
+    relative_path(snapshot_path, subdir, sizeof subdir, &depth);
     uint32_t subdir_off = names_push(d, subdir, strlen(subdir));
     uint32_t subdir_len = (uint32_t)strlen(subdir);
     for (int i = 0; i < d->count; i++) {
@@ -299,7 +346,9 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
         d->items[i].subdir_len = subdir_len;
         d->items[i].depth = (uint16_t)(depth > UINT16_MAX ? UINT16_MAX : depth);
     }
+    (void)subdir_off;
 
+metadata_error:;
     struct statvfs vfs;
     if (statvfs(d->path, &vfs) == 0) {
         d->free_bytes = (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize;
