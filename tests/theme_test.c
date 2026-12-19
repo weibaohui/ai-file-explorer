@@ -431,7 +431,7 @@ int main(void) {
         CHECK(lstat(backup, &st) == 0 && S_ISDIR(st.st_mode));
     }
 
-    /* 回滚失败：旧目录留在备份里，错误和备份路径都不静默 */
+    /* 回滚失败：先尝试用备份复制回原位，旧扩展仍可用，备份也没丢 */
     {
         reset_ext();
         zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
@@ -447,7 +447,38 @@ int main(void) {
         unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
         CHECK(strstr(err, "回滚失败") != NULL);
         CHECK(backup[0] != 0);
+        CHECK(content_is("theme/keep.txt", "keep"));
         CHECK(backup_content_is(backup, "keep.txt", "keep"));
+    }
+
+    /* 失败重试不动已经保留的备份；成功后才清理旧的 */
+    {
+        reset_ext();
+        char old_backup[AFE_PATH_MAX * 2], old_file[AFE_PATH_MAX * 2];
+        snprintf(old_backup, sizeof old_backup, "%s/.theme.old-precious", ext_root);
+        snprintf(old_file, sizeof old_file, "%s/old.txt", old_backup);
+        CHECK(mkdir(old_backup, 0755) == 0);
+        FILE *fp = fopen(old_file, "wb");
+        CHECK(fp != NULL);
+        fputs("old", fp);
+        CHECK(fclose(fp) == 0);
+        zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, e, 1));
+        char err[256] = "";
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
+        CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        unsetenv("AFE_TEST_EXT_NO_SWAP");
+        unsetenv("AFE_TEST_EXT_FAIL_RENAME");
+        CHECK(access(old_file, F_OK) == 0);
+        CHECK(content_is("theme/keep.txt", "keep"));
+
+        CHECK(afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        CHECK(access(old_backup, F_OK) != 0);
+        CHECK(backup[0] != 0);
+        CHECK(backup_content_is(backup, "keep.txt", "keep"));
+        CHECK(content_is("theme/new.json", "{\"id\":\"new\"}"));
     }
 
     /* 路径穿越、绝对路径、反斜杠、顶层不对 */

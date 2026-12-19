@@ -183,7 +183,7 @@ static void load_manifest(afe_icon_pack *pack, const char *slug) {
     pack->valid = true;
 }
 
-#define ICON_SCAN_NAMES 512
+#define ICON_SCAN_NAMES_MAX 65536
 
 static int scan_name_cmp(const void *left, const void *right) {
     return strcmp((const char *)left, (const char *)right);
@@ -197,15 +197,12 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
     if (!afe_icons_dir_path(dir, sizeof dir)) return;
     DIR *dp = opendir(dir);
     if (!dp) return;
-    char (*names)[AFE_NAME_MAX] = calloc(ICON_SCAN_NAMES, sizeof *names);
-    afe_icon_pack *all = calloc(ICON_SCAN_NAMES, sizeof *all);
-    if (!names || !all) {
-        free(names);
-        free(all);
+    int cap = 64, n = 0;
+    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
+    if (!names) {
         closedir(dp);
         return;
     }
-    int n = 0;
     struct dirent *de;
     while ((de = readdir(dp)) != NULL) {
         if (de->d_name[0] == '.') continue;
@@ -213,15 +210,31 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
         if (fstatat(dirfd(dp), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
             !S_ISDIR(st.st_mode))
             continue;
-        if (n >= ICON_SCAN_NAMES) {
-            *truncated = true;
-            continue;
+        if (n == cap) {
+            if (cap >= ICON_SCAN_NAMES_MAX) {
+                *truncated = true;
+                break;
+            }
+            int next = cap * 2;
+            if (next > ICON_SCAN_NAMES_MAX) next = ICON_SCAN_NAMES_MAX;
+            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
+            if (!grown) {
+                *truncated = true;
+                break;
+            }
+            names = grown;
+            cap = next;
         }
         snprintf(names[n], AFE_NAME_MAX, "%s", de->d_name);
         n++;
     }
     closedir(dp);
     qsort(names, (size_t)n, sizeof names[0], scan_name_cmp);
+    afe_icon_pack *all = calloc((size_t)(n ? n : 1), sizeof *all);
+    if (!all) {
+        free(names);
+        return;
+    }
     for (int i = 0; i < n; i++) {
         char sub[AFE_PATH_MAX];
         if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, names[i]) >= sizeof sub) continue;
@@ -242,7 +255,7 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
         if (dup) continue;
         if (*count >= AFE_ICON_PACK_MAX) {
             *truncated = true;
-            continue;
+            break;
         }
         packs[(*count)++] = all[i];
         (*valid)++;
@@ -414,7 +427,6 @@ typedef struct {
     afe_icon_pack packs[AFE_ICON_PACK_MAX];
     int pack_n, valid_n;
     uint64_t gen;
-    bool manual;
     bool truncated;
 } icon_scan;
 
@@ -427,7 +439,7 @@ static void scan_done(afe_job *j) {
     icon_scan *r = j->user;
     afe_app *a = r->a;
     if (a->icons.scan_job == j) a->icons.scan_job = NULL;
-    bool notify = r->manual && a->icons.scan_notify;
+    bool notify = a->icons.scan_notify;
     a->icons.scan_notify = false;
     if (afe_job_cancelled(j)) {
         free(r);
@@ -458,7 +470,6 @@ void afe_icons_refresh(afe_app *a, bool manual) {
         return;
     }
     r->a = a;
-    r->manual = manual;
     a->icons.scan_notify = manual;
     a->icons.scan_job = afe_job_run(a, AFE_JOB_SCAN, scan_work, scan_done, r, "扫描图标套餐");
     if (!a->icons.scan_job) {

@@ -44,7 +44,7 @@
 #include <yyjson.h>
 
 #define THEME_FILE_MAX (256u << 10)
-#define THEME_SCAN_NAMES 1024
+#define THEME_SCAN_NAMES_MAX 65536
 
 static const char *const k_modes[AFE_THEME_COUNT] = { "system", "light", "dark" };
 
@@ -876,13 +876,13 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
         close(rootfd);
         return;
     }
-    char (*names)[AFE_NAME_MAX] = calloc(THEME_SCAN_NAMES, sizeof *names);
+    int cap = 64, nn = 0;
+    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
     if (!names) {
         closedir(dp);
         close(rootfd);
         return;
     }
-    int nn = 0;
     struct dirent *de;
     while ((de = readdir(dp)) != NULL) {
         if (de->d_name[0] == '.') continue;
@@ -891,9 +891,20 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
             !S_ISREG(st.st_mode))
             continue;
         if (theme_kind_from_name(de->d_name) == THEME_KIND_NONE) continue;
-        if (nn >= THEME_SCAN_NAMES) {
-            *truncated = true;
-            break;
+        if (nn == cap) {
+            if (cap >= THEME_SCAN_NAMES_MAX) {
+                *truncated = true;
+                break;
+            }
+            int next = cap * 2;
+            if (next > THEME_SCAN_NAMES_MAX) next = THEME_SCAN_NAMES_MAX;
+            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
+            if (!grown) {
+                *truncated = true;
+                break;
+            }
+            names = grown;
+            cap = next;
         }
         snprintf(names[nn], AFE_NAME_MAX, "%s", de->d_name);
         nn++;
@@ -923,7 +934,7 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
         if (dup) continue;
         if (*n >= AFE_THEME_EXT_MAX) {
             *truncated = true;
-            continue;
+            break;
         }
         items[(*n)++] = cand;
     }

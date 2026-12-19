@@ -3488,6 +3488,25 @@ EOF
             *) bad "技能超限时没有可见提示（实际 $(note_of "$out")）" ;;
         esac
     fi
+    if only_on aiextpacklimit; then
+        rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/skills"
+        i=0
+        while [ "$i" -lt 16 ]; do
+            d="$SANDBOX/extensions/skills/a$(printf '%02d' "$i")"
+            mkdir -p "$d/skills"
+            printf '{\n' > "$d/meta.json"
+            i=$((i + 1))
+        done
+        d="$SANDBOX/extensions/skills/z-valid"
+        mkdir -p "$d/skills/one"
+        printf '{"id":"z-valid","name":"有效技能包"}\n' > "$d/meta.json"
+        printf '{"name":"有效技能"}\n' > "$d/skills/one/manifest.json"
+        printf '有效技能说明。\n' > "$d/skills/one/SKILL.md"
+        out=$(airun aiextpacklimit)
+        check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "16|1|0" \
+              "无效技能包不占有效包名额：排序靠后的有效包仍能加载"
+    fi
     if only_on aiextupdatefail; then
         AFE_TEST_RELEASE_API="http://127.0.0.1:1/no-release"
         export AFE_TEST_RELEASE_API

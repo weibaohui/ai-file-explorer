@@ -631,7 +631,7 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
     else if (!strcmp(what, "aiextskills")) {
         if (frame == 5) a->test.dump_after = 200;
     }
-    else if (!strcmp(what, "aiextskillslimit")) {
+    else if (!strcmp(what, "aiextskillslimit") || !strcmp(what, "aiextpacklimit")) {
         if (frame == 5) afe_skills_refresh(a, true);
         if (frame == 5) a->test.dump_after = 260;
     }

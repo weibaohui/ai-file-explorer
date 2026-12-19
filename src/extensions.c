@@ -153,6 +153,7 @@ struct afe_ext_update {
     bool phase_install;
     bool verified;
     bool had_old;
+    bool meta_failed;
     afe_job *job;
     afe_app *app;
     double started_at;
@@ -717,30 +718,40 @@ static void ext_meta_read_version(bool theme, char *out, size_t cap) {
     if (doc) yyjson_doc_free(doc);
 }
 
-static void ext_meta_write(bool theme, const struct afe_ext_update *r) {
+static bool ext_meta_write(bool theme, const struct afe_ext_update *r) {
     char path[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
     if (!ext_meta_path(theme, path, sizeof path) ||
-        snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp) return;
-    FILE *fp = fopen(tmp, "wb");
-    if (!fp) return;
+        snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return false;
     yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
     yyjson_mut_val *obj = doc ? yyjson_mut_obj(doc) : NULL;
+    char *json = NULL;
     if (doc && obj) {
         yyjson_mut_doc_set_root(doc, obj);
         yyjson_mut_obj_add_str(doc, obj, "version", r->target);
         yyjson_mut_obj_add_str(doc, obj, "source", r->source);
         yyjson_mut_obj_add_str(doc, obj, "asset", r->asset);
         yyjson_mut_obj_add_str(doc, obj, "sha256", r->sha256);
-        char *json = yyjson_mut_write(doc, 0, NULL);
-        if (json) {
-            fputs(json, fp);
-            free(json);
-        }
+        json = yyjson_mut_write(doc, 0, NULL);
     }
-    bool ok = !ferror(fp) && fclose(fp) == 0;
-    if (!ok) unlink(tmp);
-    if (ok && rename(tmp, path) != 0) unlink(tmp);
     if (doc) yyjson_mut_doc_free(doc);
+    if (!json) return false;
+    FILE *fp = fopen(tmp, "wb");
+    bool ok = false;
+    if (fp) {
+        ok = fputs(json, fp) >= 0 && !ferror(fp);
+        if (fclose(fp) != 0) ok = false;
+    }
+    free(json);
+    if (!ok) {
+        unlink(tmp);
+        return false;
+    }
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    return true;
 }
 
 static bool ext_sha256_file(const char *path, char out[65]) {
@@ -776,6 +787,83 @@ static int ext_rename(const char *from, const char *to) {
         return -1;
     }
     return rename(from, to);
+}
+
+static void ext_backup_path(const char *want, char *out, size_t cap) {
+    snprintf(out, cap, "%s", want);
+    struct stat st;
+    if (lstat(out, &st) != 0) return;
+    for (int i = 1; i < 1000; i++) {
+        if (snprintf(out, cap, "%s-%d", want, i) >= (int)cap) break;
+        if (lstat(out, &st) != 0) return;
+    }
+    snprintf(out, cap, "%s", want);
+}
+
+/* 回滚改名失败时的兜底：把旧目录按原样复制回原位，至少让扩展还能用。 */
+static bool ext_copy_tree(const char *src, const char *dst, int depth) {
+    if (depth > 64) return false;
+    struct stat st;
+    if (lstat(src, &st) != 0) return false;
+    if (S_ISLNK(st.st_mode)) {
+        char target[AFE_PATH_MAX];
+        ssize_t n = readlink(src, target, sizeof target - 1);
+        if (n < 0 || n >= (ssize_t)sizeof target) return false;
+        target[n] = 0;
+        return symlink(target, dst) == 0;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        if (mkdir(dst, st.st_mode & 07777) != 0) return false;
+        DIR *dp = opendir(src);
+        if (!dp) return false;
+        bool ok = true;
+        struct dirent *de;
+        while ((de = readdir(dp)) != NULL) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            char from[AFE_PATH_MAX * 2], to[AFE_PATH_MAX * 2];
+            if (snprintf(from, sizeof from, "%s/%s", src, de->d_name) >= (int)sizeof from ||
+                snprintf(to, sizeof to, "%s/%s", dst, de->d_name) >= (int)sizeof to ||
+                !ext_copy_tree(from, to, depth + 1)) {
+                ok = false;
+                break;
+            }
+        }
+        closedir(dp);
+        return ok;
+    }
+    if (!S_ISREG(st.st_mode)) return false;
+    int in = open(src, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (in < 0) return false;
+    int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777);
+    if (out < 0) {
+        close(in);
+        return false;
+    }
+    char buf[64 * 1024];
+    bool ok = true;
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) break;
+        size_t done = 0;
+        while (done < (size_t)n) {
+            ssize_t w = write(out, buf + done, (size_t)n - done);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) {
+                ok = false;
+                break;
+            }
+            done += (size_t)w;
+        }
+        if (!ok) break;
+    }
+    if (close(out) != 0) ok = false;
+    close(in);
+    return ok;
 }
 
 static void ext_prune_backups(const char *root, const char *name, const char *keep) {
@@ -826,8 +914,10 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
     }
     if (backup_path && *backup_path)
         snprintf(backup_buf, sizeof backup_buf, "%s", backup_path);
+    char wanted_backup[AFE_PATH_MAX * 2];
+    snprintf(wanted_backup, sizeof wanted_backup, "%s", backup_buf);
+    ext_backup_path(wanted_backup, backup_buf, sizeof backup_buf);
     remove_tmp_dir(target);
-    remove_tmp_dir(backup_buf);
     if (mkdir(target, 0755) != 0) {
         ext_set_error(error, error_cap, "无法创建临时目录：%s", strerror(errno));
         return false;
@@ -857,9 +947,25 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
             }
             if (ext_rename(target, dir) != 0) {
                 int saved = errno;
-                if (getenv("AFE_TEST_EXT_FAIL_ROLLBACK") || ext_rename(backup_buf, dir) != 0) {
+                bool restored = false, copied = false;
+                if (!getenv("AFE_TEST_EXT_FAIL_ROLLBACK") && ext_rename(backup_buf, dir) == 0) {
+                    restored = true;
+                } else if (lstat(dir, &st) != 0) {
+                    if (ext_copy_tree(backup_buf, dir, 0)) {
+                        restored = true;
+                        copied = true;
+                    } else {
+                        remove_tmp_dir(dir);
+                    }
+                }
+                if (!restored) {
                     if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
                     ext_set_error(error, error_cap, "替换扩展目录失败，回滚失败：%s", strerror(saved));
+                } else if (copied) {
+                    if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
+                    ext_set_error(error, error_cap,
+                                  "替换扩展目录失败，改名回滚失败，已从备份复制恢复旧版本：%s",
+                                  strerror(saved));
                 } else {
                     ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(saved));
                 }
@@ -990,8 +1096,8 @@ static bool ext_update_install_once(afe_job *j, struct afe_ext_update *r) {
                          r->error, sizeof r->error);
     snprintf(r->backup, sizeof r->backup, "%s", backup);
     if (ok) {
-        ext_meta_write(r->theme, r);
-        ext_meta_read_version(r->theme, r->current, sizeof r->current);
+        snprintf(r->current, sizeof r->current, "%s", r->target);
+        if (!ext_meta_write(r->theme, r)) r->meta_failed = true;
     }
 cleanup:
     unlink(zip);
@@ -1024,7 +1130,11 @@ static void ext_update_done(afe_job *j) {
     if (success) {
         if (r->theme) afe_theme_refresh(a, true);
         else afe_skills_refresh(a, true);
-        afe_note(a, r->theme ? "主题已更新，旧版本已备份" : "技能已更新，旧版本已备份", CUI_TONE_SUCCESS);
+        char msg[128];
+        snprintf(msg, sizeof msg, "%s%s%s", r->theme ? "主题已更新" : "技能已更新",
+                 r->backup[0] ? "，旧版本已备份" : "",
+                 r->meta_failed ? "（版本记录未保存）" : "");
+        afe_note(a, msg, CUI_TONE_SUCCESS);
     } else {
         afe_note(a, r->error[0] ? r->error : "扩展更新失败", CUI_TONE_DANGER);
     }

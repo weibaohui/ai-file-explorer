@@ -29,7 +29,9 @@ mkdir -p "$EXTENSIONS_DIR"
 rm -f "$EXTENSIONS_DIR"/FileExplorer-theme-*.zip "$EXTENSIONS_DIR"/FileExplorer-theme-*.zip.sha256
 THEME_ZIP="$EXTENSIONS_DIR/FileExplorer-theme-${VERSION}.zip"
 ditto -c -k --keepParent --norsrc dist/theme "$THEME_ZIP"
-shasum -a 256 "$THEME_ZIP" | awk '{print $1}' > "$THEME_ZIP.sha256"
+THEME_SUM=$(shasum -a 256 "$THEME_ZIP")
+[ -n "$THEME_SUM" ] || { echo "无法计算 $THEME_ZIP 的 SHA-256" >&2; exit 1; }
+printf '%s\n' "${THEME_SUM%% *}" > "$THEME_ZIP.sha256"
 echo "theme zip: $THEME_ZIP"
 echo "theme sha256: $THEME_ZIP.sha256"
 
@@ -40,7 +42,9 @@ mkdir -p "$EXTENSIONS_DIR"
 rm -f "$EXTENSIONS_DIR"/FileExplorer-skills-*.zip "$EXTENSIONS_DIR"/FileExplorer-skills-*.zip.sha256
 SKILLS_ZIP="$EXTENSIONS_DIR/FileExplorer-skills-${VERSION}.zip"
 ditto -c -k --keepParent --norsrc dist/skills "$SKILLS_ZIP"
-shasum -a 256 "$SKILLS_ZIP" | awk '{print $1}' > "$SKILLS_ZIP.sha256"
+SKILLS_SUM=$(shasum -a 256 "$SKILLS_ZIP")
+[ -n "$SKILLS_SUM" ] || { echo "无法计算 $SKILLS_ZIP 的 SHA-256" >&2; exit 1; }
+printf '%s\n' "${SKILLS_SUM%% *}" > "$SKILLS_ZIP.sha256"
 echo "skills zip: $SKILLS_ZIP"
 echo "skills sha256: $SKILLS_ZIP.sha256"
 
