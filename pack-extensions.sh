@@ -26,16 +26,26 @@ rm -rf dist/theme
 mkdir -p dist/theme
 cp -R "$THEME_SRC/" dist/theme/
 mkdir -p "$EXTENSIONS_DIR"
-rm -f "$EXTENSIONS_DIR"/FileExplorer-theme-*.zip
-ditto -c -k --keepParent --norsrc dist/theme "$EXTENSIONS_DIR/FileExplorer-theme-${VERSION}.zip"
-echo "theme zip: $EXTENSIONS_DIR/FileExplorer-theme-${VERSION}.zip"
+rm -f "$EXTENSIONS_DIR"/FileExplorer-theme-*.zip "$EXTENSIONS_DIR"/FileExplorer-theme-*.zip.sha256
+THEME_ZIP="$EXTENSIONS_DIR/FileExplorer-theme-${VERSION}.zip"
+ditto -c -k --keepParent --norsrc dist/theme "$THEME_ZIP"
+THEME_SUM=$(shasum -a 256 "$THEME_ZIP")
+[ -n "$THEME_SUM" ] || { echo "无法计算 $THEME_ZIP 的 SHA-256" >&2; exit 1; }
+printf '%s\n' "${THEME_SUM%% *}" > "$THEME_ZIP.sha256"
+echo "theme zip: $THEME_ZIP"
+echo "theme sha256: $THEME_ZIP.sha256"
 
 rm -rf dist/skills
 mkdir -p dist/skills
 cp -R "$SKILLS_SRC/" dist/skills/
 mkdir -p "$EXTENSIONS_DIR"
-rm -f "$EXTENSIONS_DIR"/FileExplorer-skills-*.zip
-ditto -c -k --keepParent --norsrc dist/skills "$EXTENSIONS_DIR/FileExplorer-skills-${VERSION}.zip"
-echo "skills zip: $EXTENSIONS_DIR/FileExplorer-skills-${VERSION}.zip"
+rm -f "$EXTENSIONS_DIR"/FileExplorer-skills-*.zip "$EXTENSIONS_DIR"/FileExplorer-skills-*.zip.sha256
+SKILLS_ZIP="$EXTENSIONS_DIR/FileExplorer-skills-${VERSION}.zip"
+ditto -c -k --keepParent --norsrc dist/skills "$SKILLS_ZIP"
+SKILLS_SUM=$(shasum -a 256 "$SKILLS_ZIP")
+[ -n "$SKILLS_SUM" ] || { echo "无法计算 $SKILLS_ZIP 的 SHA-256" >&2; exit 1; }
+printf '%s\n' "${SKILLS_SUM%% *}" > "$SKILLS_ZIP.sha256"
+echo "skills zip: $SKILLS_ZIP"
+echo "skills sha256: $SKILLS_ZIP.sha256"
 
 rm -rf dist/theme dist/skills

@@ -33,6 +33,7 @@ typedef struct {
     int ext_n;
     afe_job *scan_job;
     bool scan_notify;
+    bool scan_truncated;
 } afe_theme_state;
 
 /* ------------------------------------------------------------------ */

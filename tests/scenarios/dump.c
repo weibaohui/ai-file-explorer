@@ -81,6 +81,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET accent=%s|%02x%02x%02x|%02x%02x%02x\n", cui_accent_name(acc), sw.r, sw.g, sw.b, used.r, used.g, used.b);
         cui_color bg = cui_token_color(ui, CUI_TOKEN_BACKGROUND);
         printf("SET palette=%s|%02x%02x%02x\n", afe_theme_preset_label(a, afe_theme_preset(a)), bg.r, bg.g, bg.b);
+        printf("SET themescan=%d|%d\n", a->theme.scan_truncated ? 1 : 0, a->theme.ext_n);
         cui_color surface = cui_token_color(ui, CUI_TOKEN_SURFACE);
         printf("SET surface=%02x%02x%02x\n", surface.r, surface.g, surface.b);
         print_rect("themeopen", a->test.theme_open);
@@ -98,6 +99,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET iconpack=%s|%s|%d|%d|%d\n", a->icons.active_id[0] ? a->icons.active_id : "-",
                a->icons.active_missing ? "missing" : a->icons.active_default ? "default" : "pack",
                afe_icons_count(a), afe_icons_active_ready(a), loaded);
+        printf("SET iconpacktruncated=%d\n", a->icons.scan_truncated ? 1 : 0);
         print_rect("iconpackrect", a->test.icon_pack);
         if (p->dir.view_count > 0) {
             const afe_entry *entry = &p->dir.items[p->dir.view[0]];
@@ -361,6 +363,13 @@ void selftest_dump(afe_app *a, uint64_t frame) {
                afe_ext_update_is_theme(a->ext_update) ? 1 : 0,
                afe_ext_update_running(a->ext_update) ? 1 : 0, afe_ext_update_error(a->ext_update),
                (int)afe_ext_update_state_of(a->ext_update));
+    if (a->ext_update)
+        printf("SET extupdateversion=%s|%s\nSET extupdatesource=%s\nSET extupdateasset=%s\n"
+               "SET extupdatesha=%s\nSET extupdatebackup=%s\nSET extupdateverified=%d\n",
+               afe_ext_update_current_version(a->ext_update), afe_ext_update_target_version(a->ext_update),
+               afe_ext_update_source(a->ext_update), afe_ext_update_asset(a->ext_update),
+               afe_ext_update_sha256(a->ext_update), afe_ext_update_backup(a->ext_update),
+               afe_ext_update_verified(a->ext_update) ? 1 : 0);
 #ifdef AFE_ENABLE_AI
     afe_ai_dump(a);                /* SET ai… 和 AIOP 行（密钥只说有没有、多长，不打印本身）*/
 #endif

@@ -258,6 +258,18 @@ static bool content_is(const char *rel, const char *want) {
     return strcmp(buf, want) == 0;
 }
 
+static bool backup_content_is(const char *backup, const char *rel, const char *want) {
+    char path[AFE_PATH_MAX * 2];
+    snprintf(path, sizeof path, "%s/%s", backup, rel);
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return false;
+    char buf[512];
+    size_t n = fread(buf, 1, sizeof buf - 1, fp);
+    fclose(fp);
+    buf[n] = 0;
+    return strcmp(buf, want) == 0;
+}
+
 static bool is_dir(const char *rel) {
     char path[AFE_PATH_MAX * 2];
     struct stat st;
@@ -278,8 +290,36 @@ static bool no_tmp_left(void) {
     return ok;
 }
 
+static bool only_backup_left(void) {
+    DIR *dp = opendir(ext_root);
+    if (!dp) return false;
+    bool ok = true;
+    struct dirent *de;
+    while ((de = readdir(dp))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        if (de->d_name[0] != '.' ||
+            strncmp(de->d_name, ".theme.old-", 11) == 0 || strncmp(de->d_name, ".skills.old-", 12) == 0)
+            continue;
+        ok = false;
+        break;
+    }
+    closedir(dp);
+    return ok;
+}
+
 static void reset_ext(void) {
     char path[AFE_PATH_MAX * 2];
+    DIR *dp = opendir(ext_root);
+    if (dp) {
+        struct dirent *de;
+        while ((de = readdir(dp))) {
+            if (strncmp(de->d_name, ".theme.old-", 11) != 0 &&
+                strncmp(de->d_name, ".skills.old-", 12) != 0) continue;
+            snprintf(path, sizeof path, "%s/%s", ext_root, de->d_name);
+            rm_rf(path);
+        }
+        closedir(dp);
+    }
     snprintf(path, sizeof path, "%s/theme", ext_root);
     rm_rf(path);
     snprintf(path, sizeof path, "%s/skills", ext_root);
@@ -350,7 +390,7 @@ int main(void) {
         CHECK(is_dir("theme/empty"));
         CHECK(!exists("theme/keep.txt"));
         CHECK(!exists("theme/theme"));
-        CHECK(no_tmp_left());
+        CHECK(only_backup_left());
     }
 
     /* 正常技能包：顶层 skills/ 去掉后进技能扩展目录 */
@@ -370,6 +410,75 @@ int main(void) {
         CHECK(content_is("skills/智能重命名/SKILL.md", skill_md));
         CHECK(!exists("skills/keep.txt"));
         CHECK(no_tmp_left());
+    }
+
+    /* 本地修改：更新成功时旧目录整个留成备份，用户改过的文件还在 */
+    {
+        reset_ext();
+        zent v1[] = { { "theme/ok/one.json", "{\"id\":\"one\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, v1, 1));
+        char err[256] = "";
+        CHECK(afe_ext_install_zip(zip_path, true, err, sizeof err));
+        write_text("theme/ok/one.json", "local-edit");
+        zent v2[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, v2, 1));
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        CHECK(backup[0] != 0);
+        CHECK(content_is("theme/new.json", "{\"id\":\"new\"}"));
+        CHECK(backup_content_is(backup, "ok/one.json", "local-edit"));
+        struct stat st;
+        CHECK(lstat(backup, &st) == 0 && S_ISDIR(st.st_mode));
+    }
+
+    /* 回滚失败：先尝试用备份复制回原位，旧扩展仍可用，备份也没丢 */
+    {
+        reset_ext();
+        zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, e, 1));
+        char err[256] = "";
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
+        CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        unsetenv("AFE_TEST_EXT_NO_SWAP");
+        unsetenv("AFE_TEST_EXT_FAIL_RENAME");
+        unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
+        CHECK(strstr(err, "回滚失败") != NULL);
+        CHECK(backup[0] != 0);
+        CHECK(content_is("theme/keep.txt", "keep"));
+        CHECK(backup_content_is(backup, "keep.txt", "keep"));
+    }
+
+    /* 失败重试不动已经保留的备份；成功后才清理旧的 */
+    {
+        reset_ext();
+        char old_backup[AFE_PATH_MAX * 2], old_file[AFE_PATH_MAX * 2];
+        snprintf(old_backup, sizeof old_backup, "%s/.theme.old-precious", ext_root);
+        snprintf(old_file, sizeof old_file, "%s/old.txt", old_backup);
+        CHECK(mkdir(old_backup, 0755) == 0);
+        FILE *fp = fopen(old_file, "wb");
+        CHECK(fp != NULL);
+        fputs("old", fp);
+        CHECK(fclose(fp) == 0);
+        zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, e, 1));
+        char err[256] = "";
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
+        CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        unsetenv("AFE_TEST_EXT_NO_SWAP");
+        unsetenv("AFE_TEST_EXT_FAIL_RENAME");
+        CHECK(access(old_file, F_OK) == 0);
+        CHECK(content_is("theme/keep.txt", "keep"));
+
+        CHECK(afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        CHECK(access(old_backup, F_OK) != 0);
+        CHECK(backup[0] != 0);
+        CHECK(backup_content_is(backup, "keep.txt", "keep"));
+        CHECK(content_is("theme/new.json", "{\"id\":\"new\"}"));
     }
 
     /* 路径穿越、绝对路径、反斜杠、顶层不对 */

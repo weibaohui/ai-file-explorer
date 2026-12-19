@@ -1307,6 +1307,28 @@ check "$(setting "$out" iconpack)" "pixel|pack|1|1|3" "深色模式换用深色�
 rm -rf "$SANDBOX/icons"
 out=$(run iconpacknone "$SRC" 180)
 check "$(setting "$out" iconpack)" "pixel|missing|0|1|0" "删除套餐目录后自动回退默认"
+rm -rf "$SANDBOX/icons"
+mkdir -p "$SANDBOX/icons"
+i=0
+while [ "$i" -lt 20 ]; do
+    mkdir "$SANDBOX/icons/a$(printf '%02d' "$i")"
+    i=$((i + 1))
+done
+i=0
+while [ "$i" -lt 20 ]; do
+    d="$SANDBOX/icons/z$(printf '%02d' "$i")"
+    mkdir -p "$d/icons"
+    printf '{"id":"z%02d","name":"套餐%d"}\n' "$i" "$i" > "$d/manifest.json"
+    i=$((i + 1))
+done
+printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+out=$(run iconpacklimit "$SRC" 220)
+check "$(setting "$out" iconpack)" "-|default|16|1|0" "无效目录不占位：排序后仍加载 16 个有效套餐"
+check "$(setting "$out" iconpacktruncated)" "1" "超过 16 个有效套餐时标记达到上限"
+case "$(note_of "$out")" in
+    *"达到上限"*) ok "图标套餐超限时有可见提示" ;;
+    *) bad "图标套餐超限时没有可见提示（实际 $(note_of "$out")）" ;;
+esac
 out=$(run iconpackclick "$SRC" 260)
 check "$(setting "$out" settings_open)|$(rectvalid "$(setting "$out" iconpackrect)")" "1|1" "设置 → 外观显示文件图标选择器"
 echo "配色预设：从设置选择、逐项调色、按明暗存盘和恢复"
@@ -1373,11 +1395,13 @@ update_server_start() {
     if [ -n "$UPDATE_SERVER_URL" ]; then return 0; fi
     update_zips || return 1
     cat > "$SANDBOX/update-server.py" <<'PY'
-import http.server, json, os, socket, sys
+import hashlib, http.server, json, os, socket, sys
 url_file, theme_zip, skills_zip = sys.argv[1:]
 def read(path):
     with open(path, "rb") as f:
         return f.read()
+theme_data = read(theme_zip)
+skills_data = read(skills_zip)
 sock = socket.socket(); sock.bind(("127.0.0.1", 0)); port = sock.getsockname()[1]; sock.close()
 base = "http://127.0.0.1:%d" % port
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -1394,17 +1418,36 @@ class Handler(http.server.BaseHTTPRequestHandler):
         self.end_headers()
     def do_GET(self):
         if self.path == "/go/release": self.redirect("/release")
+        elif self.path == "/bad/go/release": self.redirect("/bad/release")
+        elif self.path == "/nosha/go/release": self.redirect("/nosha/release")
         elif self.path == "/release":
             body = json.dumps({"assets": [
                 {"name": "FileExplorer-theme-vtest.zip.sha256", "browser_download_url": base + "/not-a-zip"},
+                {"name": "FileExplorer-theme-vtest.zip", "browser_download_url": base + "/go/theme.zip",
+                 "digest": "sha256:" + hashlib.sha256(theme_data).hexdigest()},
+                {"name": "FileExplorer-skills-vtest.zip", "browser_download_url": base + "/go/skills.zip",
+                 "digest": "sha256:" + hashlib.sha256(skills_data).hexdigest()},
+            ], "tag_name": "vtest", "html_url": base + "/release"}).encode()
+            self.reply(200, body, "application/json")
+        elif self.path == "/bad/release":
+            body = json.dumps({"assets": [
+                {"name": "FileExplorer-theme-vtest.zip.sha256", "browser_download_url": base + "/not-a-zip"},
+                {"name": "FileExplorer-theme-vtest.zip", "browser_download_url": base + "/go/theme.zip",
+                 "digest": "sha256:" + "0" * 64},
+                {"name": "FileExplorer-skills-vtest.zip", "browser_download_url": base + "/go/skills.zip",
+                 "digest": "sha256:" + hashlib.sha256(skills_data).hexdigest()},
+            ], "tag_name": "vtest", "html_url": base + "/release"}).encode()
+            self.reply(200, body, "application/json")
+        elif self.path == "/nosha/release":
+            body = json.dumps({"assets": [
                 {"name": "FileExplorer-theme-vtest.zip", "browser_download_url": base + "/go/theme.zip"},
                 {"name": "FileExplorer-skills-vtest.zip", "browser_download_url": base + "/go/skills.zip"},
-            ]}).encode()
+            ], "tag_name": "vtest", "html_url": base + "/release"}).encode()
             self.reply(200, body, "application/json")
         elif self.path == "/go/theme.zip": self.redirect("/theme.zip")
         elif self.path == "/go/skills.zip": self.redirect("/skills.zip")
-        elif self.path == "/theme.zip": self.reply(200, read(theme_zip))
-        elif self.path == "/skills.zip": self.reply(200, read(skills_zip))
+        elif self.path == "/theme.zip": self.reply(200, theme_data)
+        elif self.path == "/skills.zip": self.reply(200, skills_data)
         else: self.reply(404, b"not found")
     def log_message(self, *args):
         pass
@@ -1537,6 +1580,30 @@ check "$(setting "$out" palette)" "ghost|333333" "Ghostty 配色映射为界面�
 if only_on extghost; then
     set_theme_fixture ghost
 fi
+if only_on extthemelimit; then
+    rm -rf "$SANDBOX/extensions/theme"
+    mkdir -p "$SANDBOX/extensions/theme"
+    i=0
+    while [ "$i" -lt 130 ]; do
+        printf '{"id":"bad%03d","light":{"background":"#not-a-color"},"dark":{"background":"#not-a-color"}}\n' "$i" \
+            > "$SANDBOX/extensions/theme/a$(printf '%03d' "$i").json"
+        i=$((i + 1))
+    done
+    i=0
+    while [ "$i" -lt 35 ]; do
+        printf '{"id":"zz%02d","name":"限制%d","light":{"background":"#123456"},"dark":{"background":"#123456"}}\n' \
+            "$i" "$i" > "$SANDBOX/extensions/theme/z$(printf '%02d' "$i").json"
+        i=$((i + 1))
+    done
+    set_theme_fixture zz00
+    out=$(run extthemelimit "$SRC" 220)
+    check "$(setting "$out" themescan)" "1|32" "主题超过 32 个时保留排序后的前 32 个并标记达到上限"
+    check "$(setting "$out" palette | cut -d'|' -f1)" "限制0" "无效文件不会挤掉后面按文件名排序的有效主题"
+    case "$(note_of "$out")" in
+        *"达到上限"*) ok "主题超限时有可见提示" ;;
+        *) bad "主题超限时没有可见提示（实际 $(note_of "$out")）" ;;
+    esac
+fi
 if only_on extupdatefail; then
     printf 'statusbar=0\ntheme = dark\n' > "$SANDBOX/settings.conf"
     rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
@@ -1544,12 +1611,13 @@ if only_on extupdatefail; then
     printf '{"id":"keep","name":"保留"}\n' > "$SANDBOX/extensions/theme/keep.json"
     AFE_TEST_RELEASE_API="http://127.0.0.1:1/no-release"
     export AFE_TEST_RELEASE_API
-    out=$(run extupdatefail "$SRC" 220)
+    out=$(run extupdatefail "$SRC" 360)
     case "$(setting "$out" extupdate)" in
         "1|0|"*"连接被拒绝"*|"1|0|查询 Release 失败："*) ok "主题更新网络失败时留下错误状态" ;;
         *) bad "主题更新网络失败时留下错误状态（实际 $(setting "$out" extupdate)）" ;;
     esac
     check "$(setting "$out" extupdatestate)" "3" "主题更新失败后状态是失败"
+    check "$(setting "$out" extupdatebackup)" "" "失败前不显示计划中的备份路径"
     check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" "下载失败不动原来的主题目录"
 fi
 unset AFE_TEST_RELEASE_API
@@ -1559,15 +1627,91 @@ if only_on extupdateok; then
         printf 'statusbar=0\ntheme = dark\ntheme_preset = nord\n' > "$SANDBOX/settings.conf"
         rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
         mkdir -p "$SANDBOX/extensions/theme"
-        printf 'old\n' > "$SANDBOX/extensions/theme/stale.json"
+        printf '{"id":"custom","name":"本地改过","light":{"background":"#123456"},"dark":{"background":"#123456"}}\n' \
+            > "$SANDBOX/extensions/theme/custom.json"
         AFE_TEST_RELEASE_API=$UPDATE_SERVER_URL
         export AFE_TEST_RELEASE_API
-        out=$(run extupdateok "$SRC" 220)
+        out=$(run extupdateok "$SRC" 600)
         check "$(setting "$out" extupdatestate)|$(setting "$out" extupdate)" "2|1|0|" "主题更新完成、没有错误"
         check "$(setting "$out" palette)" "nord|2e3440" "主题 zip 更新后立刻生效"
+        check "$(setting "$out" extupdateversion)" "vtest|vtest" "更新后记住当前和目标版本"
+        check "$(setting "$out" extupdateverified)" "1" "Release 带 SHA-256 时才允许替换"
+        case "$(setting "$out" extupdateasset)" in
+            FileExplorer-theme-vtest.zip) ok "资产按版本精确匹配" ;;
+            *) bad "资产没有按版本精确匹配（实际 $(setting "$out" extupdateasset)）" ;;
+        esac
+        case "$(setting "$out" extupdatesource)" in
+            *"/release") ok "显示更新来源" ;;
+            *) bad "没有显示更新来源（实际 $(setting "$out" extupdatesource)）" ;;
+        esac
         check "$(test -f "$SANDBOX/extensions/theme/default-blue.json" && test -f "$SANDBOX/extensions/theme/nord.ghostty" && echo 1)" "1" \
               "主题 zip 解压进扩展目录"
-        check "$(test -e "$SANDBOX/extensions/theme/stale.json" && echo 1 || echo 0)" "0" "旧主题目录被整体替换"
+        check "$(test -e "$SANDBOX/extensions/theme/custom.json" && echo 1 || echo 0)" "0" "旧主题目录被整体替换"
+        backup=$(setting "$out" extupdatebackup)
+        check "$(test -n "$backup" && test -f "$backup/custom.json" && echo 1 || echo 0)" "1" \
+              "本地修改随旧目录保留在备份里（${backup}）"
+        unset AFE_TEST_RELEASE_API
+    else
+        bad "无法启动本地扩展更新服务"
+    fi
+fi
+if only_on extupdatebadsha; then
+    if update_server_start; then
+        rm -f "$SANDBOX/settings.conf"
+        printf 'statusbar=0\ntheme = dark\n' > "$SANDBOX/settings.conf"
+        rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/theme"
+        printf '{"id":"keep","name":"保留","light":{"background":"#123456"},"dark":{"background":"#123456"}}\n' \
+            > "$SANDBOX/extensions/theme/keep.json"
+        AFE_TEST_RELEASE_API=$(printf '%s' "$UPDATE_SERVER_URL" | sed 's#/go/release$##')/bad/go/release
+        export AFE_TEST_RELEASE_API
+        out=$(run extupdatebadsha "$SRC" 600)
+        check "$(setting "$out" extupdatestate)" "3" "SHA-256 不匹配时更新失败"
+        case "$(setting "$out" extupdate)" in
+            *"SHA-256 校验失败"*) ok "完整性校验失败有可见错误" ;;
+            *) bad "完整性校验失败的错误不对（实际 $(setting "$out" extupdate)）" ;;
+        esac
+        check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" \
+              "校验失败不动原来的主题目录"
+        unset AFE_TEST_RELEASE_API
+    else
+        bad "无法启动本地扩展更新服务"
+    fi
+fi
+if only_on extupdatecancel; then
+    if update_server_start; then
+        rm -f "$SANDBOX/settings.conf"
+        printf 'statusbar=0\ntheme = dark\n' > "$SANDBOX/settings.conf"
+        rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/theme"
+        printf '{"id":"keep","name":"保留","light":{"background":"#123456"},"dark":{"background":"#123456"}}\n' \
+            > "$SANDBOX/extensions/theme/keep.json"
+        AFE_TEST_RELEASE_API=$UPDATE_SERVER_URL
+        export AFE_TEST_RELEASE_API
+        out=$(run extupdatecancel "$SRC" 600)
+        check "$(setting "$out" extupdatestate)" "" "确认阶段可以取消，不留下更新状态"
+        check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" \
+              "取消后原来的主题目录不动"
+        unset AFE_TEST_RELEASE_API
+    else
+        bad "无法启动本地扩展更新服务"
+    fi
+fi
+if only_on extupdatenosha; then
+    if update_server_start; then
+        rm -f "$SANDBOX/settings.conf"
+        printf 'statusbar=0\ntheme = dark\n' > "$SANDBOX/settings.conf"
+        rm -rf "$SANDBOX/extensions" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/theme"
+        printf '{"id":"keep","name":"保留","light":{"background":"#123456"},"dark":{"background":"#123456"}}\n' \
+            > "$SANDBOX/extensions/theme/keep.json"
+        AFE_TEST_RELEASE_API=$(printf '%s' "$UPDATE_SERVER_URL" | sed 's#/go/release$##')/nosha/release
+        export AFE_TEST_RELEASE_API
+        out=$(run extupdatenosha "$SRC" 600)
+        check "$(setting "$out" extupdateverified)|$(setting "$out" extupdatestate)" "0|4" \
+              "Release 没有 SHA-256 时停在确认阶段，更新按钮不可用"
+        check "$(test -f "$SANDBOX/extensions/theme/keep.json" && echo 1 || echo 0)" "1" \
+              "无法验证时原来的主题目录不动"
         unset AFE_TEST_RELEASE_API
     else
         bad "无法启动本地扩展更新服务"
@@ -3326,6 +3470,44 @@ EOF
     out=$(airun aiextskills)
     check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)" "2|3" \
           "扩展包、扩展独立和旧目录不冲突的技能都加载，重复与符号链接跳过"
+    if only_on aiextskillslimit; then
+        rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/skills"
+        i=0
+        while [ "$i" -lt 40 ]; do
+            d="$SANDBOX/extensions/skills/s$(printf '%02d' "$i")"
+            mkdir -p "$d"
+            printf '{"name":"技能%d"}\n' "$i" > "$d/manifest.json"
+            printf '技能%d说明。\n' "$i" > "$d/SKILL.md"
+            i=$((i + 1))
+        done
+        out=$(airun aiextskillslimit)
+        check "$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "32|1" \
+              "技能超过 32 个时保留排序后的前 32 个并标记达到上限"
+        case "$(note_of "$out")" in
+            *"达到上限"*) ok "技能超限时有可见提示" ;;
+            *) bad "技能超限时没有可见提示（实际 $(note_of "$out")）" ;;
+        esac
+    fi
+    if only_on aiextpacklimit; then
+        rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
+        mkdir -p "$SANDBOX/extensions/skills"
+        i=0
+        while [ "$i" -lt 16 ]; do
+            d="$SANDBOX/extensions/skills/a$(printf '%02d' "$i")"
+            mkdir -p "$d/skills"
+            printf '{\n' > "$d/meta.json"
+            i=$((i + 1))
+        done
+        d="$SANDBOX/extensions/skills/z-valid"
+        mkdir -p "$d/skills/one"
+        printf '{"id":"z-valid","name":"有效技能包"}\n' > "$d/meta.json"
+        printf '{"name":"有效技能"}\n' > "$d/skills/one/manifest.json"
+        printf '有效技能说明。\n' > "$d/skills/one/SKILL.md"
+        out=$(airun aiextpacklimit)
+        check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "16|1|1" \
+              "无效技能包不占有效包名额：排序靠后的有效包仍能加载"
+    fi
     if only_on aiextupdatefail; then
         AFE_TEST_RELEASE_API="http://127.0.0.1:1/no-release"
         export AFE_TEST_RELEASE_API

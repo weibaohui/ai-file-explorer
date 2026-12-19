@@ -139,6 +139,7 @@ static void palette_editor(cui_ctx *ui, afe_app *a, int preset) {
 }
 
 static void appearance_extension_row(cui_ctx *ui, afe_app *a) {
+    bool confirming = a->ext_update && afe_ext_update_awaiting_confirm(a->ext_update);
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         if (cui_button(ui, "打开目录", .icon = CUI_ICON_FOLDER_OPEN, .size = CUI_SIZE_SM)) {
             char dir[AFE_PATH_MAX];
@@ -154,7 +155,7 @@ static void appearance_extension_row(cui_ctx *ui, afe_app *a) {
         bool any_updating = a->ext_update && afe_ext_update_running(a->ext_update);
         bool theme_updating = any_updating && afe_ext_update_is_theme(a->ext_update);
         if (cui_button(ui, "更新主题", .icon = CUI_ICON_DOWNLOAD, .size = CUI_SIZE_SM,
-                       .loading = theme_updating, .disabled = any_updating))
+                       .loading = theme_updating, .disabled = any_updating || confirming))
             afe_theme_update(a);
         if (a->test.enabled) a->test.theme_download = cui_last_rect(ui);
     }
@@ -165,12 +166,51 @@ static void appearance_section_body(cui_ctx *ui, afe_app *a);
 static void appearance_section(cui_ctx *ui, afe_app *a) {
     appearance_extension_row(ui, a);
     if (a->ext_update && afe_ext_update_is_theme(a->ext_update)) {
-        bool running = afe_ext_update_running(a->ext_update);
-        const char *message = running ? "正在更新主题…"
-                                      : afe_ext_update_error(a->ext_update);
-        if (message && *message)
-            cui_text(ui, message, .size = 11,
-                     .color = running ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_DANGER);
+        afe_ext_update *u = a->ext_update;
+        bool running = afe_ext_update_running(u);
+        bool confirming = afe_ext_update_awaiting_confirm(u);
+        if (running) {
+            cui_text(ui, "正在更新主题…", .size = 11, .color = CUI_COLOR_TEXT_MUTED);
+        } else if (confirming) {
+            char dir[AFE_PATH_MAX];
+            if (!afe_ext_theme_dir(dir, sizeof dir)) dir[0] = 0;
+            char line[AFE_PATH_MAX + 128];
+            snprintf(line, sizeof line, "当前 %s → 目标 %s", afe_ext_update_current_version(u),
+                     afe_ext_update_target_version(u));
+            cui_text(ui, line, .size = 11, .nowrap = true);
+            snprintf(line, sizeof line, "来源 %s", afe_ext_update_source(u));
+            cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            snprintf(line, sizeof line, "资产 %s", afe_ext_update_asset(u));
+            cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            snprintf(line, sizeof line, "替换 %s", dir);
+            cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            if (afe_ext_update_backup(u)[0]) {
+                snprintf(line, sizeof line, "备份 %s", afe_ext_update_backup(u));
+                cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            }
+            bool verified = afe_ext_update_verified(u);
+            snprintf(line, sizeof line, "SHA-256 %s", verified ? afe_ext_update_sha256(u) : "无法验证");
+            cui_text(ui, line, .size = 11,
+                     .color = verified ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_DANGER, .nowrap = true);
+            cui_row(ui, .gap = 8, .align = CUI_ALIGN_CENTER) {
+                if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
+                    afe_ext_update_cancel(a);
+                if (a->test.enabled) a->test.theme_cancel = cui_last_rect(ui);
+                if (cui_button(ui, "更新", .variant = CUI_BUTTON_PRIMARY, .size = CUI_SIZE_SM,
+                               .disabled = !verified))
+                    afe_ext_update_confirm(a);
+                if (a->test.enabled) a->test.theme_confirm = cui_last_rect(ui);
+            }
+        } else {
+            const char *message = afe_ext_update_error(u);
+            if (message && *message)
+                cui_text(ui, message, .size = 11, .color = CUI_COLOR_DANGER);
+            if (afe_ext_update_backup(u)[0]) {
+                char line[AFE_PATH_MAX + 32];
+                snprintf(line, sizeof line, "备份 %s", afe_ext_update_backup(u));
+                cui_text(ui, line, .size = 11, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            }
+        }
     }
     appearance_section_body(ui, a);
 }

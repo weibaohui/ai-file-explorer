@@ -44,7 +44,7 @@
 #include <yyjson.h>
 
 #define THEME_FILE_MAX (256u << 10)
-#define THEME_SCAN_NAMES 128
+#define THEME_SCAN_NAMES_MAX 65536
 
 static const char *const k_modes[AFE_THEME_COUNT] = { "system", "light", "dark" };
 
@@ -854,6 +854,7 @@ typedef struct {
     bool manual;
     afe_theme_extension items[AFE_THEME_EXT_MAX];
     int n;
+    bool truncated;
     cui_color base[2][CUI_TOKEN_COUNT];
 } theme_scan_req;
 
@@ -862,7 +863,8 @@ static int name_cmp(const void *left, const void *right) {
 }
 
 static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_MAX], int *n,
-                            const cui_color base[2][CUI_TOKEN_COUNT]) {
+                            const cui_color base[2][CUI_TOKEN_COUNT], bool *truncated) {
+    *truncated = false;
     char dir[AFE_PATH_MAX];
     if (!afe_ext_theme_dir(dir, sizeof dir)) return;
     int rootfd = -1;
@@ -874,28 +876,43 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
         close(rootfd);
         return;
     }
-    char (*names)[AFE_NAME_MAX] = calloc(THEME_SCAN_NAMES, sizeof *names);
+    int cap = 64, nn = 0;
+    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
     if (!names) {
         closedir(dp);
         close(rootfd);
         return;
     }
-    int nn = 0;
     struct dirent *de;
-    while (nn < THEME_SCAN_NAMES && (de = readdir(dp)) != NULL) {
+    while ((de = readdir(dp)) != NULL) {
         if (de->d_name[0] == '.') continue;
         struct stat st;
         if (fstatat(rootfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
             !S_ISREG(st.st_mode))
             continue;
         if (theme_kind_from_name(de->d_name) == THEME_KIND_NONE) continue;
+        if (nn == cap) {
+            if (cap >= THEME_SCAN_NAMES_MAX) {
+                *truncated = true;
+                break;
+            }
+            int next = cap * 2;
+            if (next > THEME_SCAN_NAMES_MAX) next = THEME_SCAN_NAMES_MAX;
+            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
+            if (!grown) {
+                *truncated = true;
+                break;
+            }
+            names = grown;
+            cap = next;
+        }
         snprintf(names[nn], AFE_NAME_MAX, "%s", de->d_name);
         nn++;
     }
     closedir(dp);
     qsort(names, (size_t)nn, sizeof names[0], name_cmp);
     char *buf = malloc(THEME_FILE_MAX + 1);
-    for (int i = 0; buf && i < nn && *n < AFE_THEME_EXT_MAX && !afe_job_cancelled(j); i++) {
+    for (int i = 0; buf && i < nn && !afe_job_cancelled(j); i++) {
         size_t len = 0;
         if (!afe_ext_read_at(rootfd, names[i], buf, THEME_FILE_MAX + 1, &len, THEME_FILE_MAX)) continue;
         int kind = theme_kind_from_name(names[i]);
@@ -915,6 +932,10 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
         for (int k = 0; k < *n; k++)
             if (!strcmp(items[k].id, cand.id)) { dup = true; break; }
         if (dup) continue;
+        if (*n >= AFE_THEME_EXT_MAX) {
+            *truncated = true;
+            break;
+        }
         items[(*n)++] = cand;
     }
     free(buf);
@@ -925,7 +946,7 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
 static void theme_scan_work(afe_job *j) {
     if (!j) return;
     theme_scan_req *r = j->user;
-    theme_scan_into(j, r->items, &r->n, r->base);
+    theme_scan_into(j, r->items, &r->n, r->base, &r->truncated);
 }
 
 static void theme_scan_done(afe_job *j) {
@@ -937,11 +958,13 @@ static void theme_scan_done(afe_job *j) {
     if (!afe_job_cancelled(j)) {
         memcpy(a->theme.ext, r->items, sizeof r->items);
         a->theme.ext_n = r->n;
+        a->theme.scan_truncated = r->truncated;
         if (a->ui) cui_request_redraw(a->ui);
         if (a->ui) cui_request_wakeup(a->ui, 0.001f);
         if (notify) {
             char msg[96];
-            snprintf(msg, sizeof msg, "已识别 %d 个主题", r->n);
+            snprintf(msg, sizeof msg, "已识别 %d 个主题%s", r->n,
+                     r->truncated ? "（达到上限）" : "");
             afe_note(a, msg, CUI_TONE_SUCCESS);
         }
     }

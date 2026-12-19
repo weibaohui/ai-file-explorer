@@ -194,6 +194,7 @@ typedef struct {
     int pack_n;
     afe_ai_skill skills[32];       /* 加载好的技能，最多 32 个 */
     int skill_n;                   /* 加载了几个 */
+    bool partial;                  /* 扫描碰到数量上限，结果可能不完整 */
 } afe_skill_catalog;
 
 struct afe_ai;                      /* 不透明的类型在 app.h 里已经声明过了（typedef struct afe_ai afe_ai）*/

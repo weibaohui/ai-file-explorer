@@ -17,6 +17,7 @@
 #include "monotonic.h"
 
 #include <errno.h>
+#include <CommonCrypto/CommonDigest.h>
 #include <fcntl.h>
 #include <dirent.h>
 #include <limits.h>
@@ -26,6 +27,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/time.h>
+#include <time.h>
 #include <yyjson.h>
 #include <zlib.h>
 #include <unistd.h>
@@ -148,22 +150,59 @@ struct afe_ext_update {
     afe_ext_update_state state;
     bool theme;
     bool released;
+    bool phase_install;
+    bool verified;
+    bool had_old;
+    bool meta_failed;
     afe_job *job;
     afe_app *app;
     double started_at;
     char error[256];
     char request[512];
     int status;
+    char current[96];
+    char target[96];
+    char source[256];
+    char asset[160];
+    char asset_url[1024];
+    char sha256[65];
+    char digest_url[1024];
+    char backup[AFE_PATH_MAX * 2];
+    char backup_plan[AFE_PATH_MAX * 2];
 };
 
 bool afe_ext_update_is_theme(afe_ext_update *update) { return update && update->theme; }
 bool afe_ext_update_running(afe_ext_update *update) { return update && update->state == AFE_EXT_UPDATE_RUNNING; }
+bool afe_ext_update_awaiting_confirm(afe_ext_update *update) {
+    return update && update->state == AFE_EXT_UPDATE_CONFIRM;
+}
 double afe_ext_update_started_at(afe_ext_update *update) { return update ? update->started_at : 0; }
 afe_ext_update_state afe_ext_update_state_of(const afe_ext_update *update) {
     return update ? update->state : AFE_EXT_UPDATE_IDLE;
 }
 const char *afe_ext_update_error(afe_ext_update *update) {
     return update && update->state == AFE_EXT_UPDATE_FAILED ? update->error : "";
+}
+const char *afe_ext_update_current_version(afe_ext_update *update) {
+    return update ? update->current : "";
+}
+const char *afe_ext_update_target_version(afe_ext_update *update) {
+    return update ? update->target : "";
+}
+const char *afe_ext_update_source(afe_ext_update *update) {
+    return update ? update->source : "";
+}
+const char *afe_ext_update_asset(afe_ext_update *update) {
+    return update ? update->asset : "";
+}
+const char *afe_ext_update_sha256(afe_ext_update *update) {
+    return update ? update->sha256 : "";
+}
+const char *afe_ext_update_backup(afe_ext_update *update) {
+    return update ? update->backup : "";
+}
+bool afe_ext_update_verified(afe_ext_update *update) {
+    return update && update->verified;
 }
 
 static void ext_set_error(char *error, size_t cap, const char *fmt, ...) {
@@ -174,37 +213,99 @@ static void ext_set_error(char *error, size_t cap, const char *fmt, ...) {
     va_end(ap);
 }
 
-static bool ext_update_asset_url(const char *body, size_t len, bool theme, char *url, size_t cap) {
+static bool ext_hex_sha256(const char *text, size_t len, char out[65]) {
+    if (len == 71 && !strncmp(text, "sha256:", 7)) {
+        text += 7;
+        len = 64;
+    }
+    if (len < 64) return false;
+    for (size_t i = 0; i < 64; i++) {
+        char c = text[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F'))) return false;
+        out[i] = (char)(c >= 'A' && c <= 'F' ? c - 'A' + 'a' : c);
+    }
+    out[64] = 0;
+    return true;
+}
+
+static bool ext_url_ok(const char *url, size_t len) {
+    return url && len > 8 && len < 1024 && !memchr(url, 0, len) &&
+           (!strncmp(url, "https://", 8) || !strncmp(url, "http://", 7));
+}
+
+static bool ext_copy_json_str(yyjson_val *value, char *out, size_t cap) {
+    if (!yyjson_is_str(value)) return false;
+    size_t len = yyjson_get_len(value);
+    const char *text = yyjson_get_str(value);
+    if (!text || len >= cap || memchr(text, 0, len)) return false;
+    memcpy(out, text, len);
+    out[len] = 0;
+    return true;
+}
+
+/* 只接受与 Release 标签完全匹配的那一个资产；同时找出 GitHub 的 digest 或同名 .sha256。 */
+static bool ext_update_metadata(const char *body, size_t len, bool theme, struct afe_ext_update *r,
+                                char *error, size_t error_cap) {
     const char *prefix = theme ? "FileExplorer-theme-" : "FileExplorer-skills-";
-    size_t plen = strlen(prefix);
+    char want[160];
     yyjson_doc *doc = yyjson_read(body, len, 0);
     yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
     bool ok = false;
-    if (doc && yyjson_is_obj(root)) {
-        yyjson_val *assets = yyjson_obj_get(root, "assets");
-        if (yyjson_is_arr(assets)) {
-            yyjson_val *item;
-            yyjson_arr_iter iter;
-            yyjson_arr_iter_init(assets, &iter);
-            while ((item = yyjson_arr_iter_next(&iter))) {
-                yyjson_val *name = yyjson_obj_get(item, "name");
-                yyjson_val *href = yyjson_obj_get(item, "browser_download_url");
-                if (!yyjson_is_str(name) || !yyjson_is_str(href)) continue;
-                size_t nlen = yyjson_get_len(name);
-                const char *text = yyjson_get_str(name);
-                if (nlen <= plen + 4 || memchr(text, 0, nlen) || memchr(text, '/', nlen) ||
-                    memchr(text, '\\', nlen) || strncmp(text, prefix, plen) != 0 ||
-                    strcmp(text + nlen - 4, ".zip") != 0) continue;
-                size_t hlen = yyjson_get_len(href);
-                const char *h = yyjson_get_str(href);
-                if (!h || !hlen || hlen >= cap || memchr(h, 0, hlen)) continue;
-                memcpy(url, h, hlen);
-                url[hlen] = 0;
-                ok = true;
-                break;
+    int matches = 0;
+    if (!doc || !yyjson_is_obj(root)) {
+        ext_set_error(error, error_cap, "Release 信息格式有误");
+        goto done;
+    }
+    char tag[96];
+    if (!ext_copy_json_str(yyjson_obj_get(root, "tag_name"), tag, sizeof tag) ||
+        tag[0] != 'v' || strlen(tag) < 2 || strchr(tag, '/') || strchr(tag, '\\')) {
+        ext_set_error(error, error_cap, "Release 缺少有效的版本号");
+        goto done;
+    }
+    snprintf(r->target, sizeof r->target, "%s", tag);
+    if (!ext_copy_json_str(yyjson_obj_get(root, "html_url"), r->source, sizeof r->source))
+        snprintf(r->source, sizeof r->source, "github.com/weibaohui/ai-file-explorer");
+    if (snprintf(want, sizeof want, "%s%s.zip", prefix, tag) >= (int)sizeof want) {
+        ext_set_error(error, error_cap, "Release 资产名太长");
+        goto done;
+    }
+    yyjson_val *assets = yyjson_obj_get(root, "assets");
+    char sidecar[192] = "";
+    if (yyjson_is_arr(assets)) {
+        yyjson_val *item;
+        yyjson_arr_iter iter;
+        yyjson_arr_iter_init(assets, &iter);
+        while ((item = yyjson_arr_iter_next(&iter))) {
+            char name[256], href[1024], digest[96];
+            if (!ext_copy_json_str(yyjson_obj_get(item, "name"), name, sizeof name) ||
+                !ext_copy_json_str(yyjson_obj_get(item, "browser_download_url"), href, sizeof href))
+                continue;
+            if (!ext_url_ok(href, strlen(href))) continue;
+            if (!strcmp(name, want)) {
+                matches++;
+                snprintf(r->asset, sizeof r->asset, "%s", name);
+                snprintf(r->asset_url, sizeof r->asset_url, "%s", href);
+                if (ext_copy_json_str(yyjson_obj_get(item, "digest"), digest, sizeof digest) &&
+                    !ext_hex_sha256(digest, strlen(digest), r->sha256)) {
+                    r->sha256[0] = 0;
+                }
+            } else if ((size_t)snprintf(sidecar, sizeof sidecar, "%s.sha256", want) < sizeof sidecar &&
+                       !strcmp(name, sidecar)) {
+                snprintf(r->digest_url, sizeof r->digest_url, "%s", href);
             }
         }
     }
+    if (matches > 1) {
+        ext_set_error(error, error_cap, "Release 里有多个%s资产", theme ? "主题" : "技能");
+        goto done;
+    }
+    if (matches == 0) {
+        ext_set_error(error, error_cap, "Release 里没有%s %s 的资产", theme ? "主题" : "技能", tag);
+        goto done;
+    }
+    r->verified = r->sha256[0] || r->digest_url[0];
+    ok = true;
+done:
     if (doc) yyjson_doc_free(doc);
     return ok;
 }
@@ -594,11 +695,201 @@ static bool ext_paths_for(bool theme, char *root, size_t root_cap, char *dir, si
     return snprintf(dir, dir_cap, "%s/%s", root, theme ? "theme" : "skills") < (int)dir_cap;
 }
 
-static bool ext_install_zip(const char *zip, bool theme, const volatile int *cancel,
+static bool ext_meta_path(bool theme, char *out, size_t cap) {
+    char root[AFE_PATH_MAX];
+    if (!afe_extensions_root(root, sizeof root)) return false;
+    return snprintf(out, cap, "%s/.%s.meta.json", root, theme ? "theme" : "skills") < (int)cap;
+}
+
+static void ext_meta_read_version(bool theme, char *out, size_t cap) {
+    if (out && cap) out[0] = 0;
+    char path[AFE_PATH_MAX];
+    if (!ext_meta_path(theme, path, sizeof path)) return;
+    FILE *fp = fopen(path, "rb");
+    if (!fp) return;
+    char body[8192];
+    size_t n = fread(body, 1, sizeof body, fp);
+    bool ok = !ferror(fp);
+    fclose(fp);
+    if (!ok) return;
+    yyjson_doc *doc = yyjson_read(body, n, 0);
+    yyjson_val *root = doc ? yyjson_doc_get_root(doc) : NULL;
+    if (doc && yyjson_is_obj(root))
+        (void)ext_copy_json_str(yyjson_obj_get(root, "version"), out, cap);
+    if (doc) yyjson_doc_free(doc);
+}
+
+static bool ext_meta_write(bool theme, const struct afe_ext_update *r) {
+    char path[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 8];
+    if (!ext_meta_path(theme, path, sizeof path) ||
+        snprintf(tmp, sizeof tmp, "%s.tmp", path) >= (int)sizeof tmp)
+        return false;
+    yyjson_mut_doc *doc = yyjson_mut_doc_new(NULL);
+    yyjson_mut_val *obj = doc ? yyjson_mut_obj(doc) : NULL;
+    char *json = NULL;
+    if (doc && obj) {
+        yyjson_mut_doc_set_root(doc, obj);
+        yyjson_mut_obj_add_str(doc, obj, "version", r->target);
+        yyjson_mut_obj_add_str(doc, obj, "source", r->source);
+        yyjson_mut_obj_add_str(doc, obj, "asset", r->asset);
+        yyjson_mut_obj_add_str(doc, obj, "sha256", r->sha256);
+        json = yyjson_mut_write(doc, 0, NULL);
+    }
+    if (doc) yyjson_mut_doc_free(doc);
+    if (!json) return false;
+    FILE *fp = fopen(tmp, "wb");
+    bool ok = false;
+    if (fp) {
+        ok = fputs(json, fp) >= 0 && !ferror(fp);
+        if (fclose(fp) != 0) ok = false;
+    }
+    free(json);
+    if (!ok) {
+        unlink(tmp);
+        return false;
+    }
+    if (rename(tmp, path) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    return true;
+}
+
+static bool ext_sha256_file(const char *path, char out[65]) {
+    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    CC_SHA256_CTX ctx;
+    CC_SHA256_Init(&ctx);
+    unsigned char buf[64 * 1024];
+    bool ok = true;
+    for (;;) {
+        ssize_t n = read(fd, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) break;
+        CC_SHA256_Update(&ctx, buf, (CC_LONG)n);
+    }
+    close(fd);
+    if (!ok) return false;
+    unsigned char md[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256_Final(md, &ctx);
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++) snprintf(out + i * 2, 3, "%02x", md[i]);
+    out[64] = 0;
+    return true;
+}
+
+static int ext_rename(const char *from, const char *to) {
+    const char *fail = getenv("AFE_TEST_EXT_FAIL_RENAME");
+    if (fail && *fail && strstr(from, fail)) {
+        errno = EACCES;
+        return -1;
+    }
+    return rename(from, to);
+}
+
+static void ext_backup_path(const char *want, char *out, size_t cap) {
+    snprintf(out, cap, "%s", want);
+    struct stat st;
+    if (lstat(out, &st) != 0) return;
+    for (int i = 1; i < 1000; i++) {
+        if (snprintf(out, cap, "%s-%d", want, i) >= (int)cap) break;
+        if (lstat(out, &st) != 0) return;
+    }
+    snprintf(out, cap, "%s", want);
+}
+
+/* 回滚改名失败时的兜底：把旧目录按原样复制回原位，至少让扩展还能用。 */
+static bool ext_copy_tree(const char *src, const char *dst, int depth) {
+    if (depth > 64) return false;
+    struct stat st;
+    if (lstat(src, &st) != 0) return false;
+    if (S_ISLNK(st.st_mode)) {
+        char target[AFE_PATH_MAX];
+        ssize_t n = readlink(src, target, sizeof target - 1);
+        if (n < 0 || n >= (ssize_t)sizeof target) return false;
+        target[n] = 0;
+        return symlink(target, dst) == 0;
+    }
+    if (S_ISDIR(st.st_mode)) {
+        if (mkdir(dst, st.st_mode & 07777) != 0) return false;
+        DIR *dp = opendir(src);
+        if (!dp) return false;
+        bool ok = true;
+        struct dirent *de;
+        while ((de = readdir(dp)) != NULL) {
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+            char from[AFE_PATH_MAX * 2], to[AFE_PATH_MAX * 2];
+            if (snprintf(from, sizeof from, "%s/%s", src, de->d_name) >= (int)sizeof from ||
+                snprintf(to, sizeof to, "%s/%s", dst, de->d_name) >= (int)sizeof to ||
+                !ext_copy_tree(from, to, depth + 1)) {
+                ok = false;
+                break;
+            }
+        }
+        closedir(dp);
+        return ok;
+    }
+    if (!S_ISREG(st.st_mode)) return false;
+    int in = open(src, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    if (in < 0) return false;
+    int out = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, st.st_mode & 0777);
+    if (out < 0) {
+        close(in);
+        return false;
+    }
+    char buf[64 * 1024];
+    bool ok = true;
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            ok = false;
+            break;
+        }
+        if (n == 0) break;
+        size_t done = 0;
+        while (done < (size_t)n) {
+            ssize_t w = write(out, buf + done, (size_t)n - done);
+            if (w < 0 && errno == EINTR) continue;
+            if (w <= 0) {
+                ok = false;
+                break;
+            }
+            done += (size_t)w;
+        }
+        if (!ok) break;
+    }
+    if (close(out) != 0) ok = false;
+    close(in);
+    return ok;
+}
+
+static void ext_prune_backups(const char *root, const char *name, const char *keep) {
+    DIR *dp = opendir(root);
+    if (!dp) return;
+    char prefix[64];
+    snprintf(prefix, sizeof prefix, ".%s.old-", name);
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        if (strncmp(de->d_name, prefix, strlen(prefix)) != 0) continue;
+        char path[AFE_PATH_MAX * 2];
+        if (snprintf(path, sizeof path, "%s/%s", root, de->d_name) >= (int)sizeof path) continue;
+        if (keep && !strcmp(path, keep)) continue;
+        remove_tmp_dir(path);
+    }
+    closedir(dp);
+}
+
+static bool ext_install_zip(const char *zip, bool theme, const char *backup_path,
+                            const volatile int *cancel, char *backup, size_t backup_cap,
                             char *error, size_t error_cap) {
     if (error && error_cap) error[0] = 0;
+    if (backup && backup_cap) backup[0] = 0;
     if (!zip || !*zip) { ext_set_error(error, error_cap, "下载内容为空"); return false; }
-    char root[AFE_PATH_MAX], dir[AFE_PATH_MAX], target[AFE_PATH_MAX * 2], backup[AFE_PATH_MAX * 2];
+    char root[AFE_PATH_MAX], dir[AFE_PATH_MAX], target[AFE_PATH_MAX * 2], backup_buf[AFE_PATH_MAX * 2];
     if (!ext_paths_for(theme, root, sizeof root, dir, sizeof dir)) {
         ext_set_error(error, error_cap, "扩展目录路径无效");
         return false;
@@ -618,12 +909,16 @@ static bool ext_install_zip(const char *zip, bool theme, const volatile int *can
     gettimeofday(&now, NULL);
     snprintf(stamp, sizeof stamp, "%lld-%ld", (long long)now.tv_sec, (long)getpid());
     if (snprintf(target, sizeof target, "%s/.%s.new-%s", root, name, stamp) >= (int)sizeof target ||
-        snprintf(backup, sizeof backup, "%s/.%s.old-%s", root, name, stamp) >= (int)sizeof backup) {
+        snprintf(backup_buf, sizeof backup_buf, "%s/.%s.old-%s", root, name, stamp) >= (int)sizeof backup_buf) {
         ext_set_error(error, error_cap, "扩展目录路径太长");
         return false;
     }
+    if (backup_path && *backup_path)
+        snprintf(backup_buf, sizeof backup_buf, "%s", backup_path);
+    char wanted_backup[AFE_PATH_MAX * 2];
+    snprintf(wanted_backup, sizeof wanted_backup, "%s", backup_buf);
+    ext_backup_path(wanted_backup, backup_buf, sizeof backup_buf);
     remove_tmp_dir(target);
-    remove_tmp_dir(backup);
     if (mkdir(target, 0755) != 0) {
         ext_set_error(error, error_cap, "无法创建临时目录：%s", strerror(errno));
         return false;
@@ -632,17 +927,70 @@ static bool ext_install_zip(const char *zip, bool theme, const volatile int *can
     if (!archive_safe_extract(zip, name, target, cancel, error, error_cap)) goto cleanup;
     struct stat st;
     bool had_old = lstat(dir, &st) == 0;
-    if (had_old && rename(dir, backup) != 0) {
+    if (had_old) {
+        bool swapped = false;
+        if (!getenv("AFE_TEST_EXT_NO_SWAP")) {
+#if defined(__APPLE__)
+            if (renamex_np(target, dir, RENAME_SWAP) == 0) {
+                swapped = true;
+                /* target 现在装着旧目录；没能挪成备份也仍然可用，路径照实报出来。 */
+                if (ext_rename(target, backup_buf) != 0) snprintf(backup_buf, sizeof backup_buf, "%s", target);
+            } else if (errno != ENOTSUP && errno != EINVAL && errno != EXDEV) {
+                ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
+                goto cleanup;
+            }
+#endif
+        }
+        if (!swapped) {
+            if (ext_rename(dir, backup_buf) != 0) {
+                ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
+                goto cleanup;
+            }
+            if (ext_rename(target, dir) != 0) {
+                int saved = errno;
+                bool restored = false, copied = false;
+                if (!getenv("AFE_TEST_EXT_FAIL_ROLLBACK") && ext_rename(backup_buf, dir) == 0) {
+                    restored = true;
+                } else if (lstat(dir, &st) != 0) {
+                    /* 先复制进独占的临时目录，成功后再换回目标位置；失败只清理临时目录。 */
+                    char restore[AFE_PATH_MAX * 2 + 32];
+                    int rn = snprintf(restore, sizeof restore, "%s.restore-%ld", backup_buf,
+                                      (long)getpid());
+                    if (rn > 0 && rn < (int)sizeof restore) {
+                        if (ext_copy_tree(backup_buf, restore, 0)) {
+                            if (ext_rename(restore, dir) == 0) {
+                                restored = true;
+                                copied = true;
+                            } else {
+                                remove_tmp_dir(restore);
+                            }
+                        } else {
+                            remove_tmp_dir(restore);
+                        }
+                    }
+                }
+                if (!restored) {
+                    if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
+                    ext_set_error(error, error_cap, "替换扩展目录失败，回滚失败：%s", strerror(saved));
+                } else if (copied) {
+                    if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
+                    ext_set_error(error, error_cap,
+                                  "替换扩展目录失败，改名回滚失败，已从备份复制恢复旧版本：%s",
+                                  strerror(saved));
+                } else {
+                    ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(saved));
+                }
+                goto cleanup;
+            }
+        }
+    } else if (ext_rename(target, dir) != 0) {
         ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
         goto cleanup;
     }
-    if (rename(target, dir) != 0) {
-        int saved = errno;
-        if (had_old) (void)rename(backup, dir);
-        ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(saved));
-        goto cleanup;
+    if (had_old) {
+        if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
+        ext_prune_backups(root, name, backup_buf);
     }
-    (void)remove_tree(backup);
     ok = true;
 cleanup:
     if (!ok) remove_tmp_dir(target);
@@ -650,10 +998,56 @@ cleanup:
 }
 
 bool afe_ext_install_zip(const char *zip, bool theme, char *error, size_t error_cap) {
-    return ext_install_zip(zip, theme, NULL, error, error_cap);
+    return ext_install_zip(zip, theme, NULL, NULL, NULL, 0, error, error_cap);
 }
 
-static bool ext_update_work_once(afe_job *j, struct afe_ext_update *r) {
+bool afe_ext_install_zip_ex(const char *zip, bool theme, char *backup, size_t backup_cap,
+                            char *error, size_t error_cap) {
+    return ext_install_zip(zip, theme, NULL, NULL, backup, backup_cap, error, error_cap);
+}
+
+static bool ext_update_paths(struct afe_ext_update *r, char *root, size_t root_cap,
+                             char *dir, size_t dir_cap, char *zip, size_t zip_cap) {
+    if (!ext_paths_for(r->theme, root, root_cap, dir, dir_cap) || !afe_ext_ensure_dir(root)) return false;
+    const char *name = r->theme ? "theme" : "skills";
+    struct timeval now;
+    gettimeofday(&now, NULL);
+    if (snprintf(zip, zip_cap, "%s/.update-%s-%lld-%ld.zip", root, name,
+                 (long long)now.tv_sec, (long)getpid()) >= (int)zip_cap)
+        return false;
+    r->backup[0] = 0;
+    if (snprintf(r->backup_plan, sizeof r->backup_plan, "%s/.%s.old-%lld-%ld", root, name,
+                 (long long)now.tv_sec, (long)getpid()) >= (int)sizeof r->backup_plan)
+        return false;
+    struct stat st;
+    r->had_old = lstat(dir, &st) == 0;
+    if (!r->had_old) r->backup_plan[0] = 0;
+    return true;
+}
+
+static bool ext_update_read_digest(struct afe_ext_update *r, afe_job *j) {
+    if (r->sha256[0]) return true;
+    if (!r->digest_url[0]) return false;
+    char body[4096];
+    size_t len = 0;
+    int status = 0;
+    if (!afe_ext_http_latest(r->digest_url, &j->cancel, body, sizeof body, &len,
+                             r->error, sizeof r->error, &status)) {
+        if (!r->error[0]) ext_set_error(r->error, sizeof r->error, "下载 SHA-256 失败：HTTP %d", status);
+        return false;
+    }
+    if (status != 200) {
+        ext_set_error(r->error, sizeof r->error, "下载 SHA-256 失败：HTTP %d", status);
+        return false;
+    }
+    if (!ext_hex_sha256(body, len, r->sha256)) {
+        ext_set_error(r->error, sizeof r->error, "Release 的 SHA-256 格式有误");
+        return false;
+    }
+    return true;
+}
+
+static bool ext_update_check_once(afe_job *j, struct afe_ext_update *r) {
     if (afe_job_cancelled(j)) { ext_set_error(r->error, sizeof r->error, "更新已取消"); return false; }
     char body[AFE_EXT_JSON_MAX + 1];
     size_t len = 0;
@@ -669,30 +1063,58 @@ static bool ext_update_work_once(afe_job *j, struct afe_ext_update *r) {
         ext_set_error(r->error, sizeof r->error, "查询 Release 失败：HTTP %d", r->status);
         return false;
     }
-    char url[1024];
-    if (!ext_update_asset_url(body, len, r->theme, url, sizeof url)) {
-        ext_set_error(r->error, sizeof r->error, "最新 Release 里没有%s资产", r->theme ? "主题" : "技能");
-        return false;
-    }
+    if (!ext_update_metadata(body, len, r->theme, r, r->error, sizeof r->error)) return false;
     char root[AFE_PATH_MAX], dir[AFE_PATH_MAX], zip[AFE_PATH_MAX];
-    if (!ext_paths_for(r->theme, root, sizeof root, dir, sizeof dir) || !afe_ext_ensure_dir(root)) {
+    if (!ext_update_paths(r, root, sizeof root, dir, sizeof dir, zip, sizeof zip)) {
         ext_set_error(r->error, sizeof r->error, "扩展目录路径无效");
         return false;
     }
-    const char *name = r->theme ? "theme" : "skills";
-    char stamp[16];
-    struct timeval now;
-    gettimeofday(&now, NULL);
-    snprintf(stamp, sizeof stamp, "%lld", (long long)now.tv_sec);
-    if (snprintf(zip, sizeof zip, "%s/.update-%s-%s-%ld.zip", root, name, stamp, (long)getpid()) >= (int)sizeof zip) {
+    if (r->had_old) {
+        ext_meta_read_version(r->theme, r->current, sizeof r->current);
+        if (!r->current[0]) snprintf(r->current, sizeof r->current, "%s", "未记录");
+    } else {
+        snprintf(r->current, sizeof r->current, "%s", "未安装");
+    }
+    if (!ext_update_read_digest(r, j) && r->error[0]) return false;
+    r->verified = r->sha256[0] != 0;
+    return true;
+}
+
+static bool ext_update_install_once(afe_job *j, struct afe_ext_update *r) {
+    if (afe_job_cancelled(j)) { ext_set_error(r->error, sizeof r->error, "更新已取消"); return false; }
+    char root[AFE_PATH_MAX], dir[AFE_PATH_MAX], zip[AFE_PATH_MAX];
+    if (!ext_paths_for(r->theme, root, sizeof root, dir, sizeof dir) || !afe_ext_ensure_dir(root) ||
+        snprintf(zip, sizeof zip, "%s/.update-%s-%lld-%ld.zip", root, r->theme ? "theme" : "skills",
+                 (long long)time(NULL), (long)getpid()) >= (int)sizeof zip) {
         ext_set_error(r->error, sizeof r->error, "扩展目录路径无效");
         return false;
     }
     unlink(zip);
     bool ok = false;
-    if (!afe_ext_http_download(url, &j->cancel, zip, AFE_EXT_ZIP_MAX, r->error, sizeof r->error)) goto cleanup;
+    if (!afe_ext_http_download(r->asset_url, &j->cancel, zip, AFE_EXT_ZIP_MAX, r->error, sizeof r->error))
+        goto cleanup;
     if (afe_job_cancelled(j)) { ext_set_error(r->error, sizeof r->error, "更新已取消"); goto cleanup; }
-    ok = ext_install_zip(zip, r->theme, &j->cancel, r->error, sizeof r->error);
+    char got[65];
+    if (!ext_sha256_file(zip, got)) {
+        ext_set_error(r->error, sizeof r->error, "无法计算下载内容的 SHA-256");
+        goto cleanup;
+    }
+    if (!r->sha256[0] || strcmp(got, r->sha256) != 0) {
+        ext_set_error(r->error, sizeof r->error, "SHA-256 校验失败，未替换扩展");
+        goto cleanup;
+    }
+    char backup[AFE_PATH_MAX * 2];
+    ok = ext_install_zip(zip, r->theme, r->backup_plan, &j->cancel, backup, sizeof backup,
+                         r->error, sizeof r->error);
+    snprintf(r->backup, sizeof r->backup, "%s", backup);
+    if (ok) {
+        if (!ext_meta_write(r->theme, r)) {
+            r->meta_failed = true;
+            snprintf(r->current, sizeof r->current, "%s", "未记录");
+        } else {
+            snprintf(r->current, sizeof r->current, "%s", r->target);
+        }
+    }
 cleanup:
     unlink(zip);
     return ok;
@@ -700,8 +1122,8 @@ cleanup:
 
 static void ext_update_work(afe_job *j) {
     struct afe_ext_update *r = j->user;
-    if (ext_update_work_once(j, r)) return;
-    afe_job_fail(j);
+    bool ok = r->phase_install ? ext_update_install_once(j, r) : ext_update_check_once(j, r);
+    if (!ok) afe_job_fail(j);
 }
 
 static void ext_update_done(afe_job *j) {
@@ -713,12 +1135,22 @@ static void ext_update_done(afe_job *j) {
     }
     afe_app *a = r->app;
     bool success = !afe_job_cancelled(j) && !afe_job_failed(j);
+    if (success && !r->phase_install) {
+        r->state = AFE_EXT_UPDATE_CONFIRM;
+        if (a->ui) cui_request_redraw(a->ui);
+        if (a->ui) cui_request_wakeup(a->ui, 0.001f);
+        return;
+    }
     r->state = success ? AFE_EXT_UPDATE_SUCCESS : AFE_EXT_UPDATE_FAILED;
     if (!r->error[0] && !success) snprintf(r->error, sizeof r->error, "%s", "更新已取消");
     if (success) {
         if (r->theme) afe_theme_refresh(a, true);
         else afe_skills_refresh(a, true);
-        afe_note(a, r->theme ? "主题已更新" : "技能已更新", CUI_TONE_SUCCESS);
+        char msg[128];
+        snprintf(msg, sizeof msg, "%s%s%s", r->theme ? "主题已更新" : "技能已更新",
+                 r->backup[0] ? "，旧版本已备份" : "",
+                 r->meta_failed ? "（版本记录未保存）" : "");
+        afe_note(a, msg, CUI_TONE_SUCCESS);
     } else {
         afe_note(a, r->error[0] ? r->error : "扩展更新失败", CUI_TONE_DANGER);
     }
@@ -734,6 +1166,7 @@ static void ext_update_start(afe_app *a, bool theme) {
     if (!r) { afe_note(a, "内存不足，无法更新扩展", CUI_TONE_DANGER); return; }
     r->app = a;
     r->theme = theme;
+    r->phase_install = false;
     r->state = AFE_EXT_UPDATE_RUNNING;
     r->started_at = afe_now_ms();
     snprintf(r->request, sizeof r->request, "%s", ext_latest_url());
@@ -748,6 +1181,32 @@ static void ext_update_start(afe_app *a, bool theme) {
 
 void afe_ext_update_theme(afe_app *a) { ext_update_start(a, true); }
 void afe_ext_update_skills(afe_app *a) { ext_update_start(a, false); }
+void afe_ext_update_confirm(afe_app *a) {
+    if (!a || !a->ext_update || a->ext_update->state != AFE_EXT_UPDATE_CONFIRM) return;
+    struct afe_ext_update *r = a->ext_update;
+    if (!r->verified) {
+        ext_set_error(r->error, sizeof r->error, "无法验证下载完整性，已取消更新");
+        r->state = AFE_EXT_UPDATE_FAILED;
+        if (a->ui) cui_request_redraw(a->ui);
+        return;
+    }
+    r->phase_install = true;
+    r->state = AFE_EXT_UPDATE_RUNNING;
+    r->started_at = afe_now_ms();
+    r->job = afe_job_run(a, AFE_JOB_SCAN, ext_update_work, ext_update_done, r,
+                         r->theme ? "更新主题" : "更新技能");
+    if (!r->job) {
+        ext_set_error(r->error, sizeof r->error, "无法启动扩展更新");
+        r->state = AFE_EXT_UPDATE_FAILED;
+        afe_note(a, r->error, CUI_TONE_DANGER);
+    }
+    if (a->ui) cui_request_redraw(a->ui);
+}
+void afe_ext_update_cancel(afe_app *a) {
+    if (!a || !a->ext_update || a->ext_update->state != AFE_EXT_UPDATE_CONFIRM) return;
+    afe_ext_update_release(&a->ext_update);
+    if (a->ui) cui_request_redraw(a->ui);
+}
 void afe_ext_update_release(afe_ext_update **update) {
     if (!update || !*update) return;
     afe_ext_update *r = *update;
