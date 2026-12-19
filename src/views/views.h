@@ -12,6 +12,7 @@
 #define AFE_COL_DATE_W  176.0f
 #define AFE_COL_KIND_W  128.0f
 #define AFE_COL_MODE_W   64.0f   /* 权限列：755、644（等宽字体），带 setuid 这些位的写成四位 4755 */
+#define AFE_COL_SUBDIR_W 220.0f  /* 所在子目录：快照阶段算好的相对路径，不在这里拼字符串 */
 #define AFE_NAME_MIN    180.0f   /* 名称那一列至少这么宽：再窄就把别的列收起来（见 view_list.c）*/
 #define AFE_SIDEBAR_W   216.0f
 #define AFE_GRID_CELL_W 136.0f
@@ -21,6 +22,7 @@
 #define AFE_COLUMN_W          240.0f   /* 多栏视图每栏默认宽度（窗口不够宽时只画得下最后几栏）*/
 #define AFE_COLUMN_MIN_W      120.0f   /* 拖动时每栏至少保留的宽度 */
 #define AFE_COLUMN_HANDLE_W     7.0f   /* 栏间分隔条的布局宽度，也是拖动命中区宽度 */
+#define AFE_COLUMN_W_KEY       "column_w" /* 多栏视图各栏宽度（按栏序号，逗号分隔；和 sidebar_w 一样存设置）*/
 
 /* 三个非列表视图共用的外边距：对齐访达图标 / 分栏 / 画廊视图约 16–18pt 的留白。
  * 格子之间的缝隙用 AFE_GRID_GAP（照片视图用 AFE_PHOTO_GAP），不再让两张卡片

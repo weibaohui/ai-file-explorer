@@ -338,9 +338,20 @@ check "$(setting "$out" sort)|$(selected "$out")" \
       "4 1|sticky dir alias-dir suid run.sh binary alias-run mine open noexec.sh alias-no locked none broken " \
       "再点一次：权限大的在前（文件夹还是在前）"
 out=$(AFE_TEST_SIZE=760x480 run none "$EXE")
-check "$(setting "$out" cols)" "7" "最小的窗口里放不下五列：收起权限和种类，名称、大小和修改时间留着"
+check "$(setting "$out" cols)" "7" "最小的窗口里放不下六列：收起所在子目录、权限和种类，名称、大小和修改时间留着"
 out=$(AFE_TEST_SIZE=900x600 run none "$EXE")
-check "$(setting "$out" cols)" "15" "稍窄一点：收起权限，其余四列留着"
+check "$(setting "$out" cols)" "15" "稍窄一点：收起所在子目录和权限，其余四列留着"
+out=$(AFE_TEST_SIZE=1500x800 run subdircolumn "$EXE" 220)
+check "$(setting "$out" sort)" "5 0" "点「所在子目录」表头：按预计算的快照路径排序"
+subdir_cols=$(setting "$out" cols)
+check "$(( ${subdir_cols:-0} & 32 ))" "32" "宽窗口里画出了「所在子目录」列"
+epath=${EXE#/}
+edepth=$(echo "$epath" | awk -F/ '{print NF}')
+first_subdir=$(setting "$out" subdirs | tr ' ' '\n' | head -n 1)
+case "$first_subdir" in
+    *":${epath}:${edepth}") ok "所在子目录是快照阶段算好的相对路径（${first_subdir#*:}）" ;;
+    *) bad "所在子目录不对（期望后缀 :${epath}:${edepth}，实际「${first_subdir}」）" ;;
+esac
 out=$(run execgrid "$EXE")
 check "$(setting "$out" view)|$(setting "$out" execbadge)" "1|1" "图标视图里：可执行的格子也带徽标"
 out=$(run execclickgrid "$EXE" 200)
@@ -504,6 +515,8 @@ check "$(selected "$out")|$(setting "$out" sel)" "sub * a.txt b.txt link script.
 out=$(run marquee "$SRC" 240)                                # 从下面的空白拖到第四行上
 check "$(selected "$out")" "sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "列表视图：矩形碰到的行从第四行往下都选中了"
 check "$(setting "$out" mq)$(setting "$out" sel)" "06" "松手以后矩形没了，选着的留着"
+out=$(AFE_TEST_SIZE=1500x800 run marquee "$SRC" 240)          # 宽窗口多出「所在子目录」列：行命中区域仍对齐
+check "$(selected "$out")" "sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "宽窗口的六列表格里，框选命中的还是那几行"
 out=$(run marqueehold "$SRC" 240)                            # 一直按着不松
 check "$(setting "$out" mq)$(setting "$out" sel)" "16" "按着的时候矩形在画，选中的跟着矩形变"
 out=$(run marqueeadd "$SRC" 240)                             # 按着 ⌘ 框选
@@ -1117,6 +1130,17 @@ kv=$(setting "$out" key0)
 w0=${kv%% *}; w1=${kv##*key1=}
 check "${w0:-0}|${w1:-0}|$(setting "$out" col_trail)" \
       "320|120|$SRC|$SRC/sub" "拖动栏间分隔条：自由调宽，窄到最小宽度就停住"
+out=$(run columnpersistsave "$SRC" 520)                       # 两级栏各拖一次，松手存盘
+kv=$(setting "$out" key0)
+persist_w0=${kv%% *}; persist_w1=${kv##*key1=}
+check "${persist_w1:-0}" "120" "第二栏拖到最小宽度就停住"
+if [ "${persist_w0:-0}" -gt 120 ]; then
+    ok "第一栏拖宽了（${persist_w0}）"
+else
+    bad "第一栏没有变宽（${persist_w0:-0}）"
+fi
+out=$(run columnpersistcheck "$SRC" 420)                      # 重新启动一次，沿同样的栏轨迹展开
+check "$(setting "$out" col_widths)" "${persist_w0}|${persist_w1}" "重启后按栏序号恢复多栏宽度"
 
 echo "设置：用哪个终端、存盘（自测用 touch 代替，不会真的打开终端）"
 make_src
@@ -2651,7 +2675,7 @@ run none "$EXE" 90 "$EXE" exec-list >/dev/null              # 列表视图
 echo "    $SHOTS/exec-list.png"
 (AFE_THEME=light run none "$EXE" 90 "$EXE" exec-list-light >/dev/null)
 echo "    $SHOTS/exec-list-light.png"
-(AFE_TEST_SIZE=760x480 run none "$EXE" 90 "$EXE" exec-list-small >/dev/null)   # 小窗口：收起两列
+(AFE_TEST_SIZE=760x480 run none "$EXE" 90 "$EXE" exec-list-small >/dev/null)   # 小窗口：收起三列
 echo "    $SHOTS/exec-list-small.png"
 run cut "$EXE" 90 "$EXE" exec-cut >/dev/null                # 剪切以后：徽标变成灰的
 echo "    $SHOTS/exec-cut.png"

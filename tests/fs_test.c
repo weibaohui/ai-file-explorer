@@ -1,12 +1,24 @@
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
+#endif
+
 /* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
 #include "../src/fs.h"
 
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+static void *cancel_sort(void *arg) {
+    struct timespec delay = {0, 1000000};
+    nanosleep(&delay, NULL);
+    __atomic_store_n((volatile int *)arg, 1, __ATOMIC_RELAXED);
+    return NULL;
+}
 
 int main(void) {
     afe_dir reload = {0};
@@ -41,7 +53,7 @@ int main(void) {
         {.size = 15, .mtime = first, .is_hidden = true},
         {.size = 15, .mtime = first}, {.is_dir = true}
     };
-    char pool[128];
+    char pool[256];
     afe_dir dir = {.items = entries, .names = pool, .count = sizeof entries / sizeof entries[0]};
     CHECK(dir.count == sizeof names / sizeof names[0]);
     for (int i = 0; i < dir.count; ++i) {
@@ -53,10 +65,28 @@ int main(void) {
         CHECK(dir.names_len <= sizeof pool);
         memcpy(pool + e->name_off, names[i], e->name_len + 1);
     }
+    const char *subdirs[] = {"z", "a", "a", "m", "z", "a", "z"};
+    const uint16_t depths[] = {2, 1, 1, 3, 2, 1, 1};
+    for (int i = 0; i < dir.count; ++i) {
+        afe_entry *e = &entries[i];
+        e->subdir_off = (uint32_t)dir.names_len;
+        e->subdir_len = (uint32_t)strlen(subdirs[i]);
+        e->depth = depths[i];
+        dir.names_len += e->subdir_len + 1;
+        CHECK(dir.names_len <= sizeof pool);
+        memcpy(pool + e->subdir_off, subdirs[i], e->subdir_len + 1);
+    }
+    CHECK(!strcmp(afe_entry_subdir(&dir, 0), "z"));
+    CHECK(afe_entry_depth(&dir, 3) == 3);
 
     afe_dir_rebuild_view(&dir, AFE_SORT_SIZE, true, NULL, false, NULL);
     CHECK(dir.view_count == 6 && dir.view[0] == 6 && dir.view[1] == 3);
     CHECK(afe_view_row_of_item(&dir, 4) == -1);
+    afe_dir_rebuild_view(&dir, AFE_SORT_SUBDIR, false, NULL, true, NULL);
+    CHECK(dir.view_count == 7);
+    CHECK(dir.view[0] == 6);
+    CHECK(dir.view[1] == 1 && dir.view[2] == 2 && dir.view[3] == 5);
+    CHECK(dir.view[4] == 4 && dir.view[5] == 0 && dir.view[6] == 3);
 
     afe_filter f = {.type = AFE_TYPE_EXTENSION, .extension = "txt",
                     .date = AFE_DATE_CUSTOM, .start = {2024, 3, 10}, .end = {2024, 3, 10},
@@ -81,5 +111,38 @@ int main(void) {
     free(dir.view);
     free(dir.view_tmp);
     free(dir.row_of);
+
+    /* 十万项的后台排序要能在中途叫停：工作线程看到取消标志后不发布半份视图。 */
+    enum { BIG = 200000 };
+    afe_dir big = {0};
+    big.items = calloc(BIG, sizeof *big.items);
+    big.names = calloc((size_t)BIG * 9 + 16, 1);
+    CHECK(big.items && big.names);
+    big.count = big.cap = BIG;
+    for (int i = 0; i < BIG; i++) {
+        afe_entry *e = &big.items[i];
+        e->name_off = (uint32_t)i * 9;
+        e->name_len = 8;
+        e->kind = AFE_KIND_FILE;
+        e->size = (uint64_t)((i * 2654435761u) % 1000000);
+        snprintf(big.names + e->name_off, 9, "f%06d", BIG - i);
+        big.names_len += 9;
+    }
+    uint32_t subdir_off = (uint32_t)big.names_len;
+    memcpy(big.names + subdir_off, "tmp/big", 8);
+    big.names_len += 8;
+    for (int i = 0; i < BIG; i++) {
+        big.items[i].subdir_off = subdir_off;
+        big.items[i].subdir_len = 7;
+        big.items[i].depth = 2;
+    }
+    volatile int cancel = 0;
+    pthread_t canceller;
+    CHECK(pthread_create(&canceller, NULL, cancel_sort, (void *)&cancel) == 0);
+    CHECK(!afe_dir_rebuild_cancelable(&big, AFE_SORT_SUBDIR, false, NULL, true, NULL, &cancel));
+    CHECK(pthread_join(canceller, NULL) == 0);
+    CHECK(big.view_count == 0);
+    free(big.items);
+    free(big.names);
     return 0;
 }

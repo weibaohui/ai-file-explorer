@@ -18,6 +18,8 @@ typedef enum {
 
 typedef struct afe_entry {
     uint32_t name_off, name_len;   /* 名字在 dir->names 里的位置 */
+    uint32_t subdir_off, subdir_len; /* 所在目录相对路径（在 dir->names 里，读目录时预计算）*/
+    uint16_t depth;                /* 所在目录相对 $HOME（家目录外相对文件系统根）的层数 */
     uint64_t size;
     int64_t  mtime;                /* 秒，UTC */
     uint8_t  kind;
@@ -26,7 +28,10 @@ typedef struct afe_entry {
     bool is_dir, is_link, is_hidden, is_exec;   /* is_exec：可执行文件，见 afe_dir_load 里的说明 */
 } afe_entry;
 
-typedef enum { AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_COUNT } afe_sort_key;
+typedef enum {
+    AFE_SORT_NAME = 0, AFE_SORT_SIZE, AFE_SORT_MTIME, AFE_SORT_KIND, AFE_SORT_MODE,
+    AFE_SORT_SUBDIR, AFE_SORT_COUNT
+} afe_sort_key;
 
 /* 筛选条件取交集，与文件名过滤一起作用于当前目录的视图索引。 */
 typedef enum {
@@ -88,6 +93,10 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
 bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
                                 bool show_hidden, const afe_filter *filter, const volatile int *cancel);
 const char *afe_entry_name(const afe_dir *d, int i);
+/* 所在目录的相对路径（相对 $HOME，家目录外相对文件系统根）和层数。
+ * 两者都在 afe_dir 快照阶段算好；界面线程只读，不做拼接。 */
+const char *afe_entry_subdir(const afe_dir *d, int i);
+int afe_entry_depth(const afe_dir *d, int i);
 afe_kind afe_kind_of(const char *name, bool is_dir);   /* 按扩展名认种类（fs.c 列表行用的同一个）*/
 const char *afe_kind_label(afe_kind k);
 bool afe_filter_active(const afe_filter *filter);

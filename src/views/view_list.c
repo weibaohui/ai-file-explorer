@@ -24,22 +24,26 @@
 #include <stdio.h>
 #include <string.h>
 
-static const char *const k_titles[AFE_SORT_COUNT] = {"名称", "大小", "修改时间", "种类", "权限"};
+static const char *const k_titles[AFE_SORT_COUNT] = {"名称", "大小", "修改时间", "种类", "权限", "所在子目录"};
 
 /* 画哪几列（名称一直在，不算在内）：位号同 afe_sort_key */
 #define COL_SIZE (1u << AFE_SORT_SIZE)
 #define COL_DATE (1u << AFE_SORT_MTIME)
 #define COL_KIND (1u << AFE_SORT_KIND)
 #define COL_MODE (1u << AFE_SORT_MODE)
+#define COL_SUBDIR (1u << AFE_SORT_SUBDIR)
 #define COLS_ALL ((1u << AFE_SORT_COUNT) - 1u)
 
 /* 这一帧画哪几列。名称那一列是弹性的，别的几列宽度固定；名称被挤到 AFE_NAME_MIN 以下时，
- * 从最不要紧的那一列起收起来：先是权限（属性和“显示更多列”里还能看到），再是种类，最后是大小；
- * 最后至少留下名称和修改时间。按上一帧文件区域的宽度算（同图标视图算每行几个格子的办法），
+ * 从最不要紧的那一列起收起来：先是所在子目录，再是权限（属性和“显示更多列”里还能看到），
+ * 再是种类，最后是大小；最后至少留下名称和修改时间。按上一帧文件区域的宽度算
+ * （同图标视图算每行几个格子的办法），
  * 表头和行用同一份结果，列才对得齐 */
 static unsigned list_cols(cui_ctx *ui) {
-    static const unsigned drop[] = { COL_MODE, COL_KIND, COL_SIZE };   /* 收起的先后 */
-    static const float width[AFE_SORT_COUNT] = { 0, AFE_COL_SIZE_W, AFE_COL_DATE_W, AFE_COL_KIND_W, AFE_COL_MODE_W };
+    static const unsigned drop[] = { COL_SUBDIR, COL_MODE, COL_KIND, COL_SIZE };   /* 收起的先后 */
+    static const float width[AFE_SORT_COUNT] = {
+        0, AFE_COL_SIZE_W, AFE_COL_DATE_W, AFE_COL_KIND_W, AFE_COL_MODE_W, AFE_COL_SUBDIR_W
+    };
     cui_rect area = cui_get_rect(ui, cui_make_id(ui, "filearea"));
     unsigned cols = COLS_ALL;
     int n = AFE_SORT_COUNT;                     /* 现在画着几列 */
@@ -61,6 +65,7 @@ static float col_width(afe_sort_key k) {
     case AFE_SORT_MTIME: return AFE_COL_DATE_W;
     case AFE_SORT_KIND:  return AFE_COL_KIND_W;
     case AFE_SORT_MODE:  return AFE_COL_MODE_W;
+    case AFE_SORT_SUBDIR: return AFE_COL_SUBDIR_W;
     default:             return 0;   /* 名称列弹性 */
     }
 }
@@ -154,6 +159,13 @@ static void list_row(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, int fir
                 if (cut) mc = cui_alpha(mc, 0.45f);
                 cui_text(ui, mode, .size = 12, .font = CUI_FONT_MONO, .width = CUI_PX(AFE_COL_MODE_W),
                          .align = CUI_TEXT_RIGHT, .color = mc);
+            }
+            if (cols & COL_SUBDIR) {
+                cui_color sc = e->is_hidden ? cui_color_of(ui, CUI_COLOR_TEXT_MUTED)
+                                            : cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
+                if (cut) sc = cui_alpha(sc, 0.45f);
+                cui_text(ui, afe_entry_subdir(&p->dir, item), .size = 12, .nowrap = true,
+                         .width = CUI_PX(AFE_COL_SUBDIR_W), .color = sc);
             }
         }
     }

@@ -37,7 +37,7 @@ option(AFE_ENABLE_AI "带上 AI 文件管理功能（智能重命名）" ON)
 add_library(afe_fs STATIC src/fs.c)
 target_compile_options(afe_fs PRIVATE -Wall -Wextra)
 add_executable(afe-fs-test EXCLUDE_FROM_ALL tests/fs_test.c)
-target_link_libraries(afe-fs-test PRIVATE afe_fs)
+target_link_libraries(afe-fs-test PRIVATE afe_fs Threads::Threads)
 
 # 任务生命周期测试用假的唤醒函数，线程创建失败只在该目标注入。
 add_executable(afe-jobs-test EXCLUDE_FROM_ALL tests/jobs_test.c src/jobs.c src/diagnostics.c)

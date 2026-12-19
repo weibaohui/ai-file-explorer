@@ -58,10 +58,10 @@ static float columns_resize_max(const afe_pane *p, int column, int first, float 
     return max_w > AFE_COLUMN_MIN_W ? max_w : AFE_COLUMN_MIN_W;
 }
 
-static void columns_resize_tick(cui_ctx *ui, afe_pane *p, float area_w, int *first) {
+static void columns_resize_tick(cui_ctx *ui, afe_app *a, afe_pane *p, float area_w, int *first) {
     if (p->column_resize < 0) return;
     int column = p->column_resize;
-    if (column < 0 || column >= p->col_count || !cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+    if (column < 0 || column >= p->col_count) {
         p->column_resize = -1;
         return;
     }
@@ -71,6 +71,10 @@ static void columns_resize_tick(cui_ctx *ui, afe_pane *p, float area_w, int *fir
     float max_w = columns_resize_max(p, column, frozen, area_w);
     float width = p->column_resize_w0 + (cui_mouse_pos(ui).x - p->column_resize_x0);
     p->cols[column].width = AFE_MIN(AFE_MAX(width, AFE_COLUMN_MIN_W), max_w);
+    if (!cui_mouse_down(ui, CUI_MOUSE_LEFT)) {
+        p->column_resize = -1;
+        if (!afe_columns_save_widths(a, p)) p->cols[column].width = p->column_resize_w0;
+    }
 }
 
 static void center_row(cui_ctx *ui, int row, int page) {
@@ -228,7 +232,7 @@ void afe_ui_columns(cui_ctx *ui, afe_app *a, afe_pane *p) {
     int page = page_rows_for(area);
     int logical = p->col_count + 1;
     int first = columns_first_visible(p, w);
-    columns_resize_tick(ui, p, w, &first);
+    columns_resize_tick(ui, a, p, w, &first);
 
     bool retry = false;
     int action = 0;

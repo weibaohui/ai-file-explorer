@@ -65,6 +65,13 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         /* 按「权限」列排序：点表头一次升序，sortmodedesc 再点一次降序 */
         if (frame == 5) afe_sort_click(a, AFE_SORT_MODE);
         if (!strcmp(what, "sortmodedesc") && frame == 6) afe_sort_click(a, AFE_SORT_MODE);
+    } else if (!strcmp(what, "subdircolumn")) {
+        /* 点「所在子目录」表头：排序键在建快照时就算好，点一下只换索引。 */
+        if (frame == 5) a->test.dump_after = 100;
+        if (frame >= 20) {
+            cui_rect hdr = cui_get_rect(ui, cui_make_id(ui, "hdr5"));
+            selftest_click_rect(ui, hdr, frame, 40);
+        }
     } else if (!strcmp(what, "execgrid") || !strcmp(what, "execnonegrid")) {
         /* 图标视图里可执行文件的徽标（execnonegrid 换到一个没有可执行文件的文件夹：不该有徽标）*/
         if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
