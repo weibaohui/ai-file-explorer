@@ -5,6 +5,9 @@
 #include "internal.h"
 #include "../monotonic.h"
 
+#include <math.h>
+#include <stdlib.h>
+
 /* ------------------------------------------------------------------ */
 /* 读目录：读取和排序全部放在后台线程                            */
 /* ------------------------------------------------------------------ */
@@ -61,7 +64,7 @@ static void load_work(afe_job *j) {
 }
 
 static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
-static void columns_push_current(afe_pane *p, int lead_item);
+static void columns_push_current(afe_app *a, afe_pane *p, int lead_item);
 
 static void columns_clear(afe_pane *p) {
     for (int i = 0; i < p->col_count; i++) {
@@ -159,7 +162,7 @@ static void load_done(afe_job *j) {
                     }
                 } else if (r->column_from < 0) {
                     int lead = r->column_item >= 0 && r->column_item < p->dir.count ? r->column_item : -1;
-                    columns_push_current(p, lead);
+                    columns_push_current(a, p, lead);
                 } else if (r->column_from < p->col_count) {
                     int from = r->column_from;
                     for (int i = from + 1; i < p->col_count; i++) {
@@ -409,16 +412,63 @@ void afe_set_view(afe_app *a, afe_view_mode v) {
     afe_folder_view_save(a, p->dir.path, v);
 }
 
-static void columns_push_current(afe_pane *p, int lead_item) {
+void afe_columns_load_widths(afe_app *a) {
+    memset(a->browser.column_w, 0, sizeof a->browser.column_w);
+    const char *value = afe_settings_get(a, AFE_COLUMN_W_KEY);
+    for (int i = 0; i < AFE_COLUMN_MAX && *value; i++) {
+        char *end = NULL;
+        float w = strtof(value, &end);
+        if (end == value) break;
+        if (isfinite(w) && w >= AFE_COLUMN_MIN_W && w <= AFE_COLUMN_W_MAX)
+            a->browser.column_w[i] = w;
+        value = end;
+        if (*value == ',') value++;
+    }
+}
+
+bool afe_columns_save_widths(afe_app *a, const afe_pane *p) {
+    char value[AFE_SET_VALUE_MAX];
+    int widths[AFE_COLUMN_MAX] = {0};
+    int last = -1;
+    for (int i = 0; i < AFE_COLUMN_MAX; i++) {
+        float width = i < p->col_count ? p->cols[i].width : a->browser.column_w[i];
+        if (isfinite(width) && width >= AFE_COLUMN_MIN_W && width <= AFE_COLUMN_W_MAX) {
+            widths[i] = (int)(width + 0.5f);
+            last = i;
+        }
+    }
+    size_t used = 0;
+    value[0] = 0;
+    for (int i = 0; i <= last && used < sizeof value; i++)
+        used += (size_t)snprintf(value + used, sizeof value - used, "%s%d", i ? "," : "", widths[i]);
+    bool ok = afe_settings_set_persistent(a, AFE_COLUMN_W_KEY, value);
+    if (ok) {
+        for (int i = 0; i < AFE_COLUMN_MAX; i++)
+            a->browser.column_w[i] = widths[i] ? (float)widths[i] : 0;
+    } else if (!afe_settings_get(a, AFE_COLUMN_W_KEY)[0]) {
+        afe_note(a, "设置存满了，多栏宽度没有存上", CUI_TONE_WARNING);
+    }
+    return ok;
+}
+
+static float cached_column_width(const afe_app *a, int column) {
+    float width = a->browser.column_w[column];
+    return isfinite(width) && width >= AFE_COLUMN_MIN_W && width <= AFE_COLUMN_W_MAX
+        ? width : AFE_COLUMN_W;
+}
+
+static void columns_push_current(afe_app *a, afe_pane *p, int lead_item) {
     if (p->col_count >= AFE_COLUMN_MAX) {
         afe_dir_free(&p->cols[0].dir);
         memmove(p->cols, p->cols + 1, (size_t)(AFE_COLUMN_MAX - 1) * sizeof p->cols[0]);
         p->col_count = AFE_COLUMN_MAX - 1;
+        for (int i = 0; i < p->col_count; i++)
+            p->cols[i].width = cached_column_width(a, i);
     }
     p->cols[p->col_count].dir = p->dir;
     p->cols[p->col_count].lead_item = lead_item;
     p->cols[p->col_count].reveal = true;
-    p->cols[p->col_count].width = AFE_COLUMN_W;
+    p->cols[p->col_count].width = cached_column_width(a, p->col_count);
     p->col_count++;
     memset(&p->dir, 0, sizeof p->dir);
 }

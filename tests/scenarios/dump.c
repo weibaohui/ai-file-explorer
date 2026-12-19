@@ -70,6 +70,14 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET execbadge=%d\n", a->test.exec.h > 0 ? 1 : 0);
     printf("SET cols=%u\n", a->test.list_cols);
     printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
+    /* 所在子目录：视图里每一项的「名字:相对路径:层数」。路径是读目录时就算好的，界面只读指针 */
+    printf("SET subdirs=");
+    for (int r = 0; r < p->dir.view_count && r < 500; r++) {
+        int i = p->dir.view[r];
+        printf("%s%s:%s:%d", r ? " " : "", afe_entry_name(&p->dir, i),
+               afe_entry_subdir(&p->dir, i), afe_entry_depth(&p->dir, i));
+    }
+    printf("\n");
     /* 外观（theme*、accent* 场景）：设置里选的是哪种明暗（system / light / dark）、界面此刻是不是深色（1 / 0）；
      * 现在用的主题色，竖线隔开三栏：CUI 给它起的名字、设置里代表它的色块画的颜色、界面上实际用的颜色（rrggbb）——
      * 对比默认主题色的色块和界面实际配色。 */
@@ -173,6 +181,9 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET col_trail=");
     for (int i = 0; i < p->col_count; i++) printf("%s|", p->cols[i].dir.path);
     printf("%s\n", p->dir.path);
+    printf("SET col_widths=");
+    for (int i = 0; i < p->col_count; i++) printf("%s%d", i ? "|" : "", (int)(p->cols[i].width + 0.5f));
+    printf("\n");
     printf("SET thumb=%d %d\n", a->images.count, a->images.queued);       /* 缓存里几张、还排着几张 */
     printf("SET thumbcell=%.0f %.0f\n", a->test.thumb.w, a->test.thumb.h);   /* 缩略图视图头一个格子的大小 */
     {
