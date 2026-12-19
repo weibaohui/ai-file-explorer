@@ -4,8 +4,8 @@
  * 一次任务一份 JSON，放在 ~/.FileExplorer/ai-tasks/<任务编号>.json：每一项原来的名字、
  * 新的名字、模型的理由、文件的身份（设备号、inode、大小、修改时间）和做到了哪一步。
  * 动手以前先写一份全是「待办」的，之后每改一项再写一次，撤销也一样。这样改到一半断电、
- * 被强制退出，都能对着记录知道改到了哪一步、把改过的改回去（第一版还不在界面里做这件事，
- * 记录先留着，历史和恢复界面是下一阶段的）。
+ * 被强制退出，都能对着记录知道改到了哪一步、把改过的改回去（只读历史见 journal_view.c，
+ * 保守恢复见 recover.c）。
  *
  * 写不下来就不动任何文件。写法是先写临时文件、fsync、再改名顶替，不会留下半份。
  * 文件里只有名字，没有密钥、没有正文。最多留 50 份，多的从最旧的删起。
@@ -32,7 +32,7 @@ bool afe_ai_journal_dir(char *out, size_t cap) {
     return false;
 }
 
-static const char *status_name(int s) {
+const char *afe_ai_status_name(int s) {
     switch (s) {
     case AFE_AI_S_PENDING: return "pending";
     case AFE_AI_S_DONE: return "done";
@@ -134,7 +134,15 @@ bool afe_ai_journal_save(const char *id, const char *root, const char *state, co
                 yyjson_mut_obj_add_val(md, o, "fp", fp);
             }
         }
-        yyjson_mut_obj_add_str(md, o, "status", status_name(r->status));
+        if (r->have_mk) {
+            yyjson_mut_val *mk = yyjson_mut_obj(md);
+            if (mk) {
+                yyjson_mut_obj_add_int(md, mk, "dev", (int64_t)r->mk_dev);
+                yyjson_mut_obj_add_uint(md, mk, "ino", (uint64_t)r->mk_ino);
+                yyjson_mut_obj_add_val(md, o, "mk", mk);
+            }
+        }
+        yyjson_mut_obj_add_str(md, o, "status", afe_ai_status_name(r->status));
         yyjson_mut_obj_add_str(md, o, "error", r->error ? r->error : "");
         if (!yyjson_mut_arr_append(ops, o)) whole = false;
     }

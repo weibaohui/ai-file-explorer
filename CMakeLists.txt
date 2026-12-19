@@ -160,6 +160,8 @@ if(AFE_ENABLE_AI)
     src/ai/rename/execute.c
     src/ai/rename/task.c
     src/ai/rename/ai_journal.c
+    src/ai/rename/journal_view.c
+    src/ai/rename/recover.c
     src/ai/rename/dupe.c
     src/ai/rename/dupe_scan.c
     src/ai/rename/dupe_advise.c
@@ -195,9 +197,16 @@ endif()
 if(APPLE)
   list(APPEND AFE_SOURCES src/platform/native_mac.m src/platform/media_mac.c)
   set_source_files_properties(src/platform/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  if(AFE_ENABLE_AI)
+    list(APPEND AFE_SOURCES src/platform/keychain_mac.m)
+    set_source_files_properties(src/platform/keychain_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  endif()
 else()
   # 剪贴板这类原生助手在别的平台上还没有实现：接口照常编进去，一调就返回失败（同 ai_http_none.c）
   list(APPEND AFE_SOURCES src/platform/native_none.c src/platform/media_none.c)
+  if(AFE_ENABLE_AI)
+    list(APPEND AFE_SOURCES src/platform/keychain_none.c)
+  endif()
 endif()
 
 add_executable(FileExplorer ${AFE_SOURCES})
@@ -217,6 +226,9 @@ if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreFoundation")
   target_link_libraries(FileExplorer PRIVATE "-framework IOKit")
   target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
+  if(AFE_ENABLE_AI)
+    target_link_libraries(FileExplorer PRIVATE "-framework Security")
+  endif()
   # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
   # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），
   # 所以 native_mac.m 在第一次按空格的时候才 dlopen 它

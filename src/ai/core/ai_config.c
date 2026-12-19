@@ -5,13 +5,16 @@
  *   ai.enabled   1 是开着。默认是关的：没开就不发任何请求、不起任何后台任务
  *   ai.url       接口地址，默认 https://api.minimax.cn/v1
  *   ai.model     模型的名字，默认 MiniMax-M4
- *   ai.key       密钥。第一版明文存在设置文件里（那个文件只有本人读得到，权限 600），
- *                以后再换成钥匙串
+ *   ai.key       密钥。macOS 钥匙串里存一份（platform/keychain_mac.m）；旧版本留在
+ *                settings.conf 里的会在启动时搬进钥匙串并从文件里删掉。钥匙串不可用时
+ *                明确退回 settings.conf（权限 600），功能照常
  *   ai.effort    模型思考的力度，默认 low（起名字这件事不用想太久，快很多）；none 是不传
  *   ai.models    记下的模型名单（逗号分隔，最多 8 个）：模型选择器从这里读，
  *                「换模型」不用每次把名字重新敲一遍
  */
 #include "config.h"
+#include "../ai_internal.h"
+#include "../../platform/keychain.h"
 #include "../../settings.h"
 
 #include <ctype.h>
@@ -23,6 +26,7 @@
 #define AI_MODEL_DEFAULT  "MiniMax-M4"
 #define AI_EFFORT_DEFAULT "low"
 #define AI_TIMEOUT_DEFAULT 60
+#define AI_KEYCHAIN_ACCOUNT "ai.key"
 
 static void copy_set(const afe_app *a, const char *key, char *out, size_t cap, const char *def) {
     const char *v = afe_settings_get(a, key);
@@ -37,7 +41,9 @@ void afe_ai_cfg_load(const afe_app *a, afe_ai_cfg *c) {
     copy_set(a, "ai.url", c->url, sizeof c->url, AI_URL_DEFAULT);
     copy_set(a, "ai.model", c->model, sizeof c->model, AI_MODEL_DEFAULT);
     copy_set(a, "ai.effort", c->effort, sizeof c->effort, AI_EFFORT_DEFAULT);
-    snprintf(c->key, sizeof c->key, "%s", afe_settings_get(a, "ai.key"));
+    const afe_ai *ai = a->ai;
+    if (ai && ai->key_loaded) snprintf(c->key, sizeof c->key, "%s", ai->key);
+    else snprintf(c->key, sizeof c->key, "%s", afe_settings_get(a, "ai.key"));
     c->enabled = !strcmp(afe_settings_get(a, "ai.enabled"), "1");
     const char *t = afe_settings_get(a, "ai.temperature");
     if (t && *t) {                                    /* 空着是不传，让模型用自己的默认值；0 是有效值 */
@@ -45,6 +51,76 @@ void afe_ai_cfg_load(const afe_app *a, afe_ai_cfg *c) {
         if (temp >= 0 && temp <= 2) { c->have_temp = true; c->temperature = temp; }
     }
     c->max_tokens = afe_ai_max_tokens(a);
+}
+
+/* 启动时把密钥从旧设置文件搬到钥匙串。钥匙串里有就用它；没有就搬旧的；钥匙串不可用就原地退回
+ * settings.conf，不删用户的密钥、也不让功能不可用。 */
+void afe_ai_key_init(afe_app *a) {
+    afe_ai *ai = a ? a->ai : NULL;
+    if (!ai) return;
+    char kc[AFE_AI_KEY_MAX] = "";
+    int got = afe_keychain_get(AI_KEYCHAIN_ACCOUNT, kc, sizeof kc);
+    const char *conf = afe_settings_get(a, "ai.key");
+    bool have_conf = conf && *conf;
+    if (got == AFE_KEYCHAIN_OK && kc[0]) {
+        snprintf(ai->key, sizeof ai->key, "%s", kc);
+        ai->key_degraded = false;
+        snprintf(ai->key_src, sizeof ai->key_src, "keychain");
+        if (have_conf) (void)afe_settings_set(a, "ai.key", "");
+    } else if (got == AFE_KEYCHAIN_UNAVAILABLE) {
+        snprintf(ai->key, sizeof ai->key, "%s", have_conf ? conf : "");
+        ai->key_degraded = true;
+        snprintf(ai->key_src, sizeof ai->key_src, have_conf ? "settings" : "none");
+    } else if (have_conf) {
+        if (afe_keychain_set(AI_KEYCHAIN_ACCOUNT, conf) == AFE_KEYCHAIN_OK) {
+            snprintf(ai->key, sizeof ai->key, "%s", conf);
+            ai->key_degraded = false;
+            snprintf(ai->key_src, sizeof ai->key_src, "keychain");
+            (void)afe_settings_set(a, "ai.key", "");   /* 迁移成功：设置文件里不再留明文 */
+        } else {
+            snprintf(ai->key, sizeof ai->key, "%s", conf);
+            ai->key_degraded = true;
+            snprintf(ai->key_src, sizeof ai->key_src, "settings");
+        }
+    } else {
+        ai->key[0] = 0;
+        ai->key_degraded = false;
+        snprintf(ai->key_src, sizeof ai->key_src, "none");
+    }
+    ai->key_loaded = true;
+}
+
+/* 设置框改了密钥。钥匙串能用就只写钥匙串，并把设置文件里的旧值删掉；用不了就退回设置文件，
+ * 当前这一趟照常能用。返回 false 只表示钥匙串和设置文件都没存上。 */
+bool afe_ai_key_store(afe_app *a, const char *key) {
+    afe_ai *ai = a ? a->ai : NULL;
+    if (!ai) return false;
+    key = key ? key : "";
+    if (!*key) {
+        int r = afe_keychain_delete(AI_KEYCHAIN_ACCOUNT);
+        (void)afe_settings_set(a, "ai.key", "");
+        ai->key[0] = 0;
+        ai->key_loaded = true;
+        ai->key_degraded = r == AFE_KEYCHAIN_UNAVAILABLE;
+        snprintf(ai->key_src, sizeof ai->key_src, "none");
+        return true;
+    }
+    snprintf(ai->key, sizeof ai->key, "%s", key);
+    ai->key_loaded = true;
+    if (afe_keychain_set(AI_KEYCHAIN_ACCOUNT, key) == AFE_KEYCHAIN_OK) {
+        (void)afe_settings_set(a, "ai.key", "");
+        ai->key_degraded = false;
+        snprintf(ai->key_src, sizeof ai->key_src, "keychain");
+        return true;
+    }
+    bool saved = afe_settings_set(a, "ai.key", key);
+    ai->key_degraded = true;
+    snprintf(ai->key_src, sizeof ai->key_src, "settings");
+    return saved;
+}
+
+bool afe_ai_key_degraded(const afe_app *a) {
+    return a && a->ai && a->ai->key_degraded;
 }
 
 bool afe_ai_ready(const afe_app *a) {

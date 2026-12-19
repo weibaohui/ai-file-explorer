@@ -14,6 +14,8 @@ APP=${APP:-build/FileExplorer}
 SHOTS=${1:-build/shots}
 mkdir -p "$SHOTS"
 SANDBOX=$(mktemp -d /tmp/afe-selftest.XXXXXX)
+# 钥匙串也指到沙盒里的夹具文件：不管是不是走 run/airun，自测里的每一次启动都不碰真的登录钥匙串
+export AFE_KEYCHAIN_FILE=${AFE_KEYCHAIN_FILE:-$SANDBOX/keychain}
 UPDATE_SERVER_PID=""
 UPDATE_SERVER_URL=""
 DENIED_APP="$SANDBOX/afe-openwith-denied.app"
@@ -149,6 +151,7 @@ run() {
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
+    AFE_KEYCHAIN_FILE=${AFE_KEYCHAIN_FILE:-$SANDBOX/keychain} \
     AFE_EXTENSIONS_DIR=$SANDBOX/extensions \
     AFE_SKILLS_DIR=$SANDBOX/skills \
     AFE_TEST_RELEASE_API=${AFE_TEST_RELEASE_API:-} \
@@ -2564,6 +2567,7 @@ else
     make_ai() {
         chmod -R u+w "$AISRC" 2>/dev/null
         rm -rf "$AISRC" "$SANDBOX/ai-tasks"; mkdir -p "$AISRC"
+        rm -f "$SANDBOX/keychain"
         printf 'alpha\n'                                   > "$AISRC/a.txt"
         printf 'bravo\n'                                   > "$AISRC/b.txt"
         printf '# 笔记\n这是我的笔记，记着一些事情。\n'     > "$AISRC/notes.md"
@@ -2588,6 +2592,7 @@ else
     # 顺手种上「智能重命名」的技能夹具（kind=rename，现在它就是技能）：走右键菜单的场景靠它。
     # 专门测技能的场景会在这之后把 skills/ 整个删掉换成自己的，两不耽误
     ai_settings() {
+        rm -f "$SANDBOX/keychain"
         { echo "ai.enabled = 1"
           echo "ai.url = http://127.0.0.1:${2:-$(cat "$MOCK/port.txt")}/v1"
           echo "ai.model = $1"
@@ -2626,6 +2631,11 @@ else
     journals() {   # 操作记录里各种状态各几项，按状态的字母顺序排（done:4 failed:1 ）
         sed -n 's/^ *"status": "\([a-z_]*\)",*$/\1/p' "$SANDBOX/ai-tasks/"*.json 2>/dev/null | sort | uniq -c | awk '{ print $2 ":" $1 }' | sort | tr '\n' ' '
     }
+    jhistline() { echo "$1" | sed -n "s/^JHIST $2 //p"; }                         # 历史列表第几项
+    jhistf() { echo "$(jhistline "$1" "$2")" | tr ' ' '\n' | sed -n "s/^$3=//p"; } # 那一项里的哪一栏
+    jop() { echo "$1" | sed -n "s/^JOP $2 //p"; }                                 # 详情里的第几条
+    jopf() { echo "$(jop "$1" "$2")" | tr ' ' '\n' | sed -n "s/^$3=//p"; }        # 那一条里的哪一栏
+    joperr() { echo "$1" | sed -n "s/^JOP $2 .* err=//p"; }                       # 那一条的失败原因（在最后，有空格）
     # 同 run，只是多给 AFE_AI_EARLY：转储一打完就退（这些场景只看转储，不为截图，不用干等到帧数上限）
     # AFE_TEST_HOME：把「个人文件夹」指到沙盒里（清走的那几份进的是沙盒的废纸篓，不是用户真的那个）
     airun() {
@@ -2637,6 +2647,8 @@ else
         AFE_SELFTEST=$1 AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 AFE_DUMP_VIEW=1 AFE_AI_EARLY=1 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
         AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=${AFE_AI_TASKS_DIR:-$SANDBOX/ai-tasks} \
+        AFE_KEYCHAIN_FILE=${AFE_KEYCHAIN_FILE:-$SANDBOX/keychain} \
+        AFE_KEYCHAIN_DISABLE=${AFE_KEYCHAIN_DISABLE:-} AFE_AI_TEST_KEY=${AFE_AI_TEST_KEY:-} \
         AFE_EXTENSIONS_DIR=${AFE_EXTENSIONS_DIR:-$SANDBOX/extensions} \
         AFE_SKILLS_DIR=${AFE_SKILLS_DIR:-$SANDBOX/skills} \
         AFE_TEST_RELEASE_API=${AFE_TEST_RELEASE_API:-} \
@@ -2664,6 +2676,45 @@ else
     check "$(journals)" "done:5 " "操作记录里 5 项都是「改好了」"
     check "$(stat -f '%Lp' "$SANDBOX/ai-tasks/"*.json) $(stat -f '%Lp' "$SANDBOX/ai-tasks")" "600 700" "操作记录只有本人读得到"
     aishot 'airename-sel+begin+start+confirm' 260 airename
+
+    echo "  API 密钥：从 settings.conf 迁移到钥匙串；重启照样读得到；钥匙串不可用时明确退回"
+    make_ai; ai_settings mock-ok; mockclear
+    check "$(grep -c '^ai.key = ' "$SANDBOX/settings.conf")|$(ls "$SANDBOX/keychain" 2>/dev/null | wc -l | tr -d ' ')" "1|0" "迁移前：明文密钥在设置文件里，钥匙串里还没有"
+    out=$(airun aikeychain)
+    check "$(setting "$out" ai.keysrc)|$(setting "$out" ai.keydegraded)|$(setting "$out" ai.keylen)" "keychain|0|27" "启动时把旧设置文件里的密钥搬进钥匙串，长度没变"
+    check "$(grep -c '^ai.key = ' "$SANDBOX/settings.conf")" "0" "迁移成功以后设置文件里不再留明文密钥"
+    check "$(cat "$SANDBOX/keychain" 2>/dev/null)" "$AIKEY" "钥匙串里放着那把密钥（自测用的是沙盒里的文件钥匙串）"
+    check "$(stat -f '%Lp' "$SANDBOX/keychain" 2>/dev/null)" "600" "钥匙串夹具文件也只有本人读得到"
+    check "$(echo "$out" | grep -c "$AIKEY")" "0" "转储里不出现密钥本身"
+    out=$(airun aikeychain)
+    check "$(setting "$out" ai.keysrc)|$(setting "$out" ai.keydegraded)|$(setting "$out" ai.keylen)" "keychain|0|27" "重启以后继续从钥匙串读密钥"
+    check "$(grep -c '^ai.key = ' "$SANDBOX/settings.conf")" "0" "重启也没有把密钥写回设置文件"
+    mockclear
+    out=$(airun aikeychain-req)
+    check "$(aist "$out" state) $(aist "$out" ok)|$(mockreq)" "done 5|1" "迁移并重启以后，改名请求照常带着密钥发出去"
+    check "$(mockline 1 | sed 's/ len=[0-9]*//')" "model=mock-ok auth=yes files=5" "请求头里有钥匙串里的密钥"
+    check "$(echo "$out" | grep -c "$AIKEY")" "0" "请求和转储里都不出现密钥本身"
+
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(export AFE_KEYCHAIN_DISABLE=1; airun aikeychain)
+    check "$(setting "$out" ai.keysrc)|$(setting "$out" ai.keydegraded)|$(setting "$out" ai.keylen)" "settings|1|27" "钥匙串不可用：明确标成降级，密钥从设置文件读"
+    check "$(grep -c '^ai.key = ' "$SANDBOX/settings.conf")|$(ls "$SANDBOX/keychain" 2>/dev/null | wc -l | tr -d ' ')" "1|0" "钥匙串不可用时不删设置文件里的密钥，也不假装写进钥匙串"
+    mockclear
+    out=$(export AFE_KEYCHAIN_DISABLE=1; airun aikeychain-req)
+    check "$(aist "$out" state) $(aist "$out" ok)|$(mockreq)" "done 5|1" "钥匙串不可用：降级以后改名功能照常"
+    check "$(mockline 1 | sed 's/ len=[0-9]*//')" "model=mock-ok auth=yes files=5" "降级以后请求照样带着设置文件里的密钥"
+    check "$(grep -c '^ai.key = ' "$SANDBOX/settings.conf")|$(echo "$out" | grep -c "$AIKEY")" "1|0" "降级时密钥留在设置文件里，但转储仍然不出现它"
+
+    NEWKEY=sk-selftest-keychain-updated-key
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(export AFE_AI_TEST_KEY="$NEWKEY"; airun aikeychain-set)
+    check "$(setting "$out" ai.keysrc)|$(setting "$out" ai.keydegraded)|$(setting "$out" ai.keylen)" "keychain|0|32" "在设置框里改密钥：写进钥匙串"
+    check "$(cat "$SANDBOX/keychain" 2>/dev/null)|$(grep -c '^ai.key = ' "$SANDBOX/settings.conf")" "$NEWKEY|0" "新密钥只在钥匙串里，设置文件里没有明文"
+    check "$(echo "$out" | grep -c "$NEWKEY")" "0" "改密钥的场景转储里同样不出现密钥"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(export AFE_KEYCHAIN_DISABLE=1 AFE_AI_TEST_KEY="$NEWKEY"; airun aikeychain-set)
+    check "$(setting "$out" ai.keysrc)|$(setting "$out" ai.keydegraded)|$(setting "$out" ai.keylen)" "settings|1|32" "钥匙串不可用时在设置框里改密钥：退回设置文件并明确降级"
+    check "$(grep -c "^ai.key = $NEWKEY$" "$SANDBOX/settings.conf")|$(ls "$SANDBOX/keychain" 2>/dev/null | wc -l | tr -d ' ')" "1|0" "降级保存确实写进了设置文件，没有碰钥匙串"
 
     # 清单里每行的修改时间得是它自己的。以前拼清单的循环里用一个栈上的缓冲排时间、JSON 里只存了它的
     # 指针：真到写请求的时候缓冲早出作用域，每一行的修改时间都成了最后一个文件的（ASan 抓的）
@@ -2782,7 +2833,7 @@ else
     mkdir -p "$SANDBOX/home"; AFE_TEST_HOME=$SANDBOX/home; export AFE_TEST_HOME
     rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"   # 前面的场景也用这个假家目录：从空的对起
     make_dupe; ai_settings mock-dupe-keep; mockclear
-    out=$(airun 'aidupe-confirm')
+    out=$(airun 'aidupe-confirm-aijhist')   # 后面的 aijhist 历史检查也靠这份清理记录
     check "$(dupest "$out" state)|$(dupest "$out" groups)|$(dupest "$out" ok)" "done|2|2" "扫到 2 组重复，AI 建议以后清走了 2 份"
     check "$(dupest "$out" advised)" "1" "AI 的保留建议用上了"
     check "$(mockreq)" "1" "找重复本身不联网：只有 AI 建议这一个请求"
@@ -2794,6 +2845,13 @@ else
     check "$(ls "$SANDBOX/ai-tasks" | sed -n 's/^\([a-z]\)-.*/\1/p' | sort -u | tr '\n' ' ')" "d " "清理任务的操作记录用 d- 开头（同一天同一个序号也不会和改名、整理的 t- 撞成同一个文件）"
     set -- $(journaldisk "$AISRC") 0 0
     [ "$1" -eq 2 ] && [ "$2" -eq 0 ] && ok "操作记录和磁盘对得上（清走的都不在了）" || bad "操作记录和磁盘对不上（done=$1 bad=$2）"
+    mockclear
+    out=$(airun 'aijhist-open+pick+force')
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jrecover)" "1|done|0" "清理记录能在历史里打开，但没有自动恢复入口"
+    check "$(jhistf "$out" 0 ops)|$(jhistf "$out" 0 done)|$(jhistf "$out" 0 recoverable)" "2|2|0" "清理记录 2 项都已移入废纸篓，标成不可恢复"
+    case "$(setting "$out" ai.jwhy)" in *"重复文件清理不支持自动恢复"*) ok "拒绝原因写明重复文件清理不自动恢复";; *) bad "清理记录的拒绝原因不对（实际「$(setting "$out" ai.jwhy)」）";; esac
+    check "$(sorted "$AISRC")|$(ls "$SANDBOX/home/.Trash" | LC_ALL=C sort | tr '\n' ' ')" ".apple-hidden b.txt d.txt sub |a.txt c.txt " "清理记录被拒绝恢复以后，废纸篓里的没有回来，文件夹也没动"
+    check "$(mockreq)" "0" "打开清理历史没有联网"
 
     # 建议不合格（保了个组里没有的文件）：当它没说，用本地默认（每组保最旧的），照样能清
     make_dupe; ai_settings mock-dupe-bad; mockclear
@@ -3289,6 +3347,138 @@ EOF
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)|$(sorted "$AISRC")" "done 0 0|$AI_FILES" "撤销过一次再叫它撤销：什么都不发生"
     check "$(setting "$out" ai.undo)" "0" "没有可以撤销的了，「撤销改名」按钮收起来"
 
+    echo "  操作记录历史：只读列表和详情，重启后从磁盘读，不动文件、不联网"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(airun aijhist-seed)
+    check "$(aist "$out" state) $(aist "$out" ok)|$(journals)" "done 5|done:5 " "先做一次改名，磁盘上留下一份改好的记录"
+    snap0=$(stat -f '%N %i %z %m' "$AISRC"/* "$AISRC" | LC_ALL=C sort)
+    mockclear
+    out=$(airun 'aijhist-open+pick')
+    snap1=$(stat -f '%N %i %z %m' "$AISRC"/* "$AISRC" | LC_ALL=C sort)
+    check "$(setting "$out" ai.task)|$(setting "$out" ai.jhist)|$(setting "$out" ai.jview)" "0|1|1" "重启打开面板：没有任务，历史里有 1 份，点开进了详情"
+    check "$(jhistf "$out" 0 state)|$(jhistf "$out" 0 corrupt)|$(jhistf "$out" 0 ops)|$(jhistf "$out" 0 done)|$(jhistf "$out" 0 recoverable)|$(jhistf "$out" 0 root)" \
+          "done|0|5|5|1|$AISRC" "历史摘要：状态、计数、根文件夹都对"
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jrecover)|$(setting "$out" ai.jwhy)|$(setting "$out" ai.jviewmsg)" "done|1|-|-" "详情：已完成、可保守恢复，还没有结果文案"
+    check "$(jop "$out" 0)|$(jop "$out" 4)" \
+          "action=rename from=a.txt to=AI-a.txt status=1 err=-|action=rename from=README to=AI-README status=1 err=-" "详情逐项列出动作、前后名字和状态"
+    check "$(mockreq)" "0" "打开历史和详情没有发任何模型请求"
+    [ "$snap1" = "$snap0" ] && ok "读历史和详情没有改、删、建文件夹里的任何东西" || bad "读历史时文件夹被动了（${snap0} -> ${snap1}）"
+    out=$(airun 'aijhist-open+pick+back')
+    check "$(setting "$out" ai.jview)|$(setting "$out" ai.jhist)|$(mockreq)" "0|1|0" "点「返回」回到历史列表，仍然没有联网"
+
+    echo "  保守恢复：把改好的文件名倒回去，全程本地"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(airun aijhist-seed)
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 5" "先改名留下记录"
+    mockclear
+    out=$(airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jviewmsg)|$(setting "$out" ai.jrecover)" "undone|恢复了 5 项|0" "恢复以后记录是已撤销，结果说清楚恢复了 5 项，恢复入口收起"
+    check "$(sorted "$AISRC")" "$AI_FILES" "5 个文件都改回了原来的名字"
+    check "$(jopf "$out" 0 status)|$(jopf "$out" 4 status)|$(journals)" "4|4|undone:5 " "逐项和操作记录都记成已撤销"
+    check "$(jhistf "$out" 0 state)|$(jhistf "$out" 0 undone)|$(jhistf "$out" 0 recoverable)" "undone|5|0" "历史列表同步成已撤销、没有可再恢复的"
+    check "$(mockreq)" "0" "恢复没有调用模型或网络"
+
+    echo "  保守恢复逐项拒绝：指纹变了、原位置被占、目标不在，各拒各的"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(airun aijhist-seed)
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 5" "先改名留下记录"
+    printf 'changed\n'  > "$AISRC/AI-a.txt"
+    printf 'occupied\n' > "$AISRC/b.txt"
+    rm -f "$AISRC/AI-data.csv"
+    mockclear
+    out=$(airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jviewmsg)|$(setting "$out" ai.jrecover)" \
+          "partial|恢复了 2 项，3 项被拒绝|0" "逐项核对：能恢复的恢复，不能恢复的逐项拒绝并留下结果"
+    check "$(jopf "$out" 0 status)|$(joperr "$out" 0)" "5|指纹变了（改完以后又变过了）" "a.txt 改完以后内容变了：拒绝恢复，写明指纹变化"
+    check "$(jopf "$out" 1 status)|$(joperr "$out" 1)" "5|原来的名字被占了" "b.txt 原名被别的文件占了：拒绝恢复，不覆盖"
+    check "$(jopf "$out" 2 status)|$(joperr "$out" 2)" "5|目标不在了" "data.csv 的目标不在：这一项拒绝"
+    check "$(jopf "$out" 3 status)|$(joperr "$out" 3)" "4|-" "notes.md 指纹没变、目标还在：这一项恢复"
+    check "$(jopf "$out" 4 status)|$(joperr "$out" 4)" "4|-" "README 的目标还在：这一项恢复"
+    check "$(sorted "$AISRC")" "AI-a.txt AI-b.txt README b.txt notes.md " "被拒的留在改完后的位置，能恢复的两项回去了"
+    check "$(cat "$AISRC/AI-a.txt")|$(cat "$AISRC/b.txt")" "changed|occupied" "改过的文件和占名的文件都没有被覆盖"
+    check "$(journals)" "undo_failed:3 undone:2 " "操作记录逐项记下三次拒绝、两次恢复"
+    check "$(jhistf "$out" 0 state)|$(jhistf "$out" 0 undo_failed)|$(jhistf "$out" 0 undone)|$(jhistf "$out" 0 recoverable)" "partial|3|2|0" "历史摘要里的失败计数和状态也对得上"
+    check "$(mockreq)" "0" "逐项拒绝和恢复都没有联网"
+
+    echo "  保守恢复 AI 整理：挪回去、收掉建出来的空文件夹"
+    make_ai_dir; ai_settings mock-organize; mockclear
+    out=$(airun aijhist-seed-organize)
+    check "$(aist "$out" state) $(aist "$out" ok)|$(journals)" "done 3|done:3 " "先做一次整理，留下建文件夹和挪文件的记录"
+    mockclear
+    out=$(airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jviewmsg)" "undone|恢复了 3 项" "整理记录恢复完成"
+    check "$(sorted "$AISRC")" "$AI_DIR_FILES" "挪走的回到原地，建出来的空文件夹收掉了"
+    check "$(jopf "$out" 0 action)|$(jopf "$out" 0 status)|$(jopf "$out" 1 action)|$(jopf "$out" 1 status)|$(jopf "$out" 2 action)|$(jopf "$out" 2 status)" \
+          "mkdir|4|move|4|move|4" "逐项记录：建目录和挪动都标成已撤销"
+    check "$(journals)" "undone:3 " "操作记录也全是已撤销"
+    check "$(mockreq)" "0" "整理恢复没有调用模型或网络"
+
+    echo "  保守恢复：目标文件夹里多了东西，文件夹收不掉，别的照常挪回去"
+    make_ai_dir; ai_settings mock-organize; mockclear
+    out=$(airun aijhist-seed-organize)
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 3" "先做一次整理"
+    printf 'extra\n' > "$AISRC/文档/extra.txt"
+    mockclear
+    out=$(airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jviewmsg)|$(setting "$out" ai.jrecover)" \
+          "partial|恢复了 2 项，1 项被拒绝|0" "多出来的文件占着目标文件夹：只拒绝收文件夹这一项"
+    check "$(jopf "$out" 0 status)|$(joperr "$out" 0)" "5|文件夹不是空的，里面的东西先挪回去" "建文件夹那一项写明为什么收不掉"
+    check "$(sorted "$AISRC")" "README a.txt b.txt data.csv link notes.md proj.backup sub 文档 " "挪走的都回原位，文件夹留着"
+    check "$(sorted "$AISRC/文档")" "extra.txt " "别人放进文件夹里的东西原封不动"
+    check "$(mockreq)" "0" "拒绝和恢复都没有联网"
+
+    echo "  历史：损坏的 JSON 也列出来，但明确拒绝恢复"
+    make_ai; ai_settings mock-ok
+    rm -rf "$SANDBOX/ai-tasks"; mkdir -p "$SANDBOX/ai-tasks"
+    printf '{"v":1,"root":"%s","state":"done","ops":[' "$AISRC" > "$SANDBOX/ai-tasks/bad.json"
+    snap0=$(stat -f '%N %i %z %m' "$AISRC"/* "$AISRC" | LC_ALL=C sort)
+    mockclear
+    out=$(airun 'aijhist-open+pick+force')
+    snap1=$(stat -f '%N %i %z %m' "$AISRC"/* "$AISRC" | LC_ALL=C sort)
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jview)|$(setting "$out" ai.jviewstate)" "1|1|corrupt" "损坏记录照样列在历史里，点开显示损坏"
+    check "$(jhistf "$out" 0 corrupt)|$(jhistf "$out" 0 recoverable)|$(jhistf "$out" 0 name)" "1|0|bad.json" "摘要标成损坏、不可恢复"
+    check "$(setting "$out" ai.jrecover)|$(setting "$out" ai.jbusy)" "0|0" "损坏记录不显示恢复入口，也不起后台任务"
+    case "$(setting "$out" ai.jwhy)" in *"记录损坏"*) ok "拒绝原因写明记录损坏";; *) bad "拒绝原因没说记录损坏（实际「$(setting "$out" ai.jwhy)」）";; esac
+    case "$(setting "$out" ai.jviewmsg)" in *"记录损坏"*) ok "直接调用恢复也留下可读的拒绝结果";; *) bad "直接调用恢复没有留下原因（实际「$(setting "$out" ai.jviewmsg)」）";; esac
+    [ "$snap1" = "$snap0" ] && ok "损坏记录被拒绝以后磁盘没有被碰" || bad "损坏记录被拒绝时磁盘被动了"
+    check "$(mockreq)" "0" "损坏记录不联网"
+
+    echo "  历史：重启留下的 executing 记录只读展示，拒绝恢复"
+    make_ai; ai_settings mock-ok
+    rm -rf "$SANDBOX/ai-tasks"; mkdir -p "$SANDBOX/ai-tasks"
+    printf '{\n  "v": 1,\n  "id": "unfinished",\n  "root": "%s",\n  "state": "executing",\n  "time": 1,\n  "ops": [\n    {"action": "rename", "from": "a.txt", "to": "AI-a.txt", "reason": "", "status": "done", "error": ""}\n  ]\n}\n' "$AISRC" > "$SANDBOX/ai-tasks/unfinished.json"
+    mockclear
+    out=$(airun 'aijhist-open+pick+force')
+    check "$(jhistf "$out" 0 state)|$(jhistf "$out" 0 corrupt)|$(jhistf "$out" 0 ops)|$(jhistf "$out" 0 done)|$(jhistf "$out" 0 recoverable)" \
+          "executing|0|1|1|0" "没跑完的记录能列出来，标成未完成、不可恢复"
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jrecover)|$(setting "$out" ai.jbusy)" "executing|0|0" "详情显示未完成，不给恢复入口也不起后台任务"
+    case "$(setting "$out" ai.jwhy)" in *"没有正常结束"*) ok "拒绝原因写明上次没有正常结束";; *) bad "拒绝原因没写未完成（实际「$(setting "$out" ai.jwhy)」）";; esac
+    check "$(mockreq)" "0" "读未完成记录不联网"
+    [ -f "$AISRC/a.txt" ] && [ ! -e "$AISRC/AI-a.txt" ] && ok "未完成记录被拒绝以后文件原样" || bad "未完成记录把文件动了"
+
+    echo "  保守恢复可以叫停：已经做的一项留着，没轮到的不动"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(airun aijhist-seed)
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 5" "先改名留下记录"
+    mockclear
+    out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'aijhist-open+pick+recover+waitfirst+cancel+waitidle' 1800)
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jrecover)|$(setting "$out" ai.jbusy)" "partial|1|0" "叫停以后记录停在部分完成，还能再恢复"
+    case "$(setting "$out" ai.jviewmsg)" in *"恢复叫停了"*"1 项"*) ok "结果里写明叫停和恢复了 1 项";; *) bad "叫停结果不对（实际「$(setting "$out" ai.jviewmsg)」）";; esac
+    check "$(sorted "$AISRC")" "AI-a.txt AI-b.txt AI-data.csv AI-notes.md README " "只恢复了已经轮到的头一项（倒着来是 README）"
+    check "$(journals)" "done:4 undone:1 " "操作记录里 1 项已撤销、4 项还改着"
+    check "$(mockreq)" "0" "叫停恢复也没有联网"
+
+    echo "  撤销改到一半叫停：记录停在部分完成，重启后还能从历史接着保守恢复"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun aijhist-undostop)
+    check "$(aist "$out" state)|$(aist "$out" ok)|$(journals)" "partial|4|done:4 undone:1 " "撤销做到一半叫停：面板是部分完成，操作记录也留在部分完成"
+    mockclear
+    out=$(airun 'aijhist-open+pick+recover+waitidle')
+    check "$(jhistf "$out" 0 state)|$(jhistf "$out" 0 done)|$(jhistf "$out" 0 undone)|$(jhistf "$out" 0 recoverable)" \
+          "undone|0|5|0" "重启后在历史里看到剩下的 4 项仍可恢复，恢复完变成已撤销"
+    check "$(setting "$out" ai.jviewmsg)|$(sorted "$AISRC")|$(mockreq)" "恢复了 4 项|$AI_FILES|0" "历史保守恢复把剩下的 4 项改回原名，全程不联网"
+    check "$(journals)" "undone:5 " "操作记录全部写成已撤销"
+
     echo "  从右键菜单走：全选 → 右键 → AI 智能操作 › → 智能重命名… → 开始分析 → 确认"
     make_ai; ai_settings mock-ok; mockclear
     out=$(airun 'airename-sel+menu+start+confirm')
@@ -3501,7 +3691,8 @@ EOF
     rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST='airename-sel+begin+start+confirm' AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 AFE_TEST_AI_EXEC_DELAY=1500 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-        AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks CUI_SCREENSHOT_FRAMES=18000 \
+        AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
+        AFE_KEYCHAIN_FILE=$SANDBOX/keychain CUI_SCREENSHOT_FRAMES=18000 \
         "$APP" --hidden "$AISRC" > /dev/null 2> "$SANDBOX/kill.err" &
     killpid=$!
     # 等到第一项改成（每改一项以前睡 1.5 秒，来得及）。机器再忙也给它 90 秒：等到了立刻往下走，平时不多花时间
@@ -3614,7 +3805,8 @@ EOF
     rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST=wakeai AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-        AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks "$APP" --hidden "$AISRC" > "$SANDBOX/wakeai.out" 2>/dev/null &
+        AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
+        AFE_KEYCHAIN_FILE=$SANDBOX/keychain "$APP" --hidden "$AISRC" > "$SANDBOX/wakeai.out" 2>/dev/null &
     wakepid=$!
     i=0
     while kill -0 "$wakepid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.5; i=$((i + 1)); done
@@ -3631,7 +3823,8 @@ EOF
     rm -f "$SANDBOX/session.txt"
     AFE_WAKEAI_CLOSED=1 AFE_SELFTEST=wakeai AFE_SELFTEST_IN=$AISRC AFE_SELFTEST_ARG=$AISRC AFE_HIDDEN=1 \
         AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
-        AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks "$APP" --hidden "$AISRC" > "$SANDBOX/wakeai.out" 2>/dev/null &
+        AFE_SESSION_FILE=$SANDBOX/session.txt AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
+        AFE_KEYCHAIN_FILE=$SANDBOX/keychain "$APP" --hidden "$AISRC" > "$SANDBOX/wakeai.out" 2>/dev/null &
     wakepid=$!
     i=0
     while kill -0 "$wakepid" 2>/dev/null && [ "$i" -lt 30 ]; do sleep 0.5; i=$((i + 1)); done

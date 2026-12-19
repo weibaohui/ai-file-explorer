@@ -238,6 +238,43 @@ typedef struct afe_ai_dupe {
     cui_id dbg_chk0;
 } afe_ai_dupe;
 
+/* ------------------------------------------------------------------ */
+/* 操作记录历史（journal_view.c）与保守恢复（recover.c）               */
+/* ------------------------------------------------------------------ */
+#define AFE_AI_JHIST_MAX 50
+typedef struct afe_ai_jsum {
+    char file[AFE_PATH_MAX];       /* 记录文件的完整路径 */
+    char name[64];                 /* 文件名（不含目录）*/
+    char id[64];                   /* 记录里的 id（没有就用文件名）*/
+    char root[AFE_PATH_MAX];       /* 这些文件所在的文件夹 */
+    char state[24];                /* done / partial / executing / undoing / undone / corrupt */
+    int64_t time;
+    long mtime;
+    bool corrupt;                  /* JSON 坏了或者格式不对：只列出、不恢复 */
+    char error[192];               /* 损坏 / 不合法时的一句话 */
+    int op_n, done, failed, skipped, undone, undo_failed, pending;
+    bool recoverable;              /* 有已改好、且可保守恢复的项 */
+} afe_ai_jsum;
+
+typedef struct afe_ai_joprec {
+    int action;                    /* AFE_AI_A_* */
+    char from[AFE_NAME_MAX], to[AFE_NAME_MAX];
+    char reason[AFE_AI_REASON_MAX];
+    int status;                    /* AFE_AI_S_* */
+    char error[160];
+    afe_ai_fp fp;  bool have_fp;
+    bool have_mk;  dev_t mk_dev;  ino_t mk_ino;
+} afe_ai_joprec;
+
+typedef struct afe_ai_jview {
+    bool open, loaded;
+    int index;                     /* 在历史列表里的位置 */
+    afe_ai_jsum sum;
+    afe_ai_joprec *ops;
+    int op_n;
+    char msg[256];                 /* 恢复结果 / 拒绝原因 */
+} afe_ai_jview;
+
 struct afe_ai {                      /* 不透明的类型在 app.h 里已经声明过了（typedef struct afe_ai afe_ai）*/
     bool panel;                    /* 右边的面板开着 */
     afe_ai_result *result;         /* 面板上挂着的技能对话（output=panel；当前的一场）*/
@@ -279,6 +316,16 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     char s_url[256], s_model[64], s_key[AFE_AI_KEY_MAX];
     char s_temp[16], s_max[8], s_hist[8], s_follow[8], s_ctx[16];   /* 温度、回复上限、历史场数、追问轮数、上下文长度 */
     bool s_filled;
+    /* API 密钥缓存：优先来自钥匙串；钥匙串不可用时退回 settings.conf */
+    char key[AFE_AI_KEY_MAX];
+    bool key_loaded, key_degraded;
+    char key_src[12];              /* keychain / settings / none */
+    /* 操作记录历史与保守恢复：列表只读；详情按需读一份；恢复在后台跑 */
+    afe_ai_jsum *jlist;
+    int jlist_n;
+    bool jlist_loaded, jlist_dirty;
+    afe_ai_jview jview;
+    afe_job *jhist_job;
     bool reveal;                   /* 设置框画出来以后要把 AI 那一栏滚进可见范围 */
     cui_id sec_id;                 /* 设置框里 AI 那一栏的编号 */
     cui_rect dbg_sec;              /* 自测：那一栏上一帧的矩形 */
@@ -304,6 +351,11 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     cui_rect dbg_test;             /* 设置框里的「测试连接」*/
     cui_rect dbg_switch;           /* 设置框里的「启用 AI 功能」*/
     cui_rect dbg_url;              /* 设置框里的接口地址 */
+    cui_rect dbg_key;              /* 设置框里的 API 密钥输入框 */
+    cui_rect dbg_jitem;            /* 面板历史列表里的第一项 */
+    cui_rect dbg_jback;            /* 历史详情里的「返回」 */
+    cui_rect dbg_jrecover;         /* 历史详情里的「恢复」 */
+    cui_rect dbg_jcancel;          /* 恢复进行中的「叫停」 */
     cui_rect dbg_pack_sw[4];       /* 设置框「AI 菜单」里前 4 个包开关的矩形 */
 };
 
@@ -354,6 +406,7 @@ typedef struct afe_ai_row {
     const char *from, *to, *reason;
     int action;                    /* AFE_AI_A_*（写进操作记录的 action 字段）*/
     afe_ai_fp fp;  bool have_fp;
+    bool have_mk;  dev_t mk_dev;  ino_t mk_ino;   /* mkdir 建成的是哪一个（恢复时核对）*/
     int status;                    /* AFE_AI_S_* */
     const char *error;
 } afe_ai_row;
@@ -392,6 +445,24 @@ bool afe_ai_streaming(const afe_app *a);          /* 有流式回答正在到货
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
                          char *file_out, size_t cap, char *err, size_t errcap);
 bool afe_ai_journal_dir(char *out, size_t cap);   /* 操作记录放在哪个文件夹 */
+const char *afe_ai_status_name(int s);            /* pending/done/failed/skipped/undone/undo_failed */
+
+/* ------------------------------------------------------------------ */
+/* 密钥（ai_config.c）与操作记录历史/恢复                               */
+/* ------------------------------------------------------------------ */
+void afe_ai_key_init(afe_app *a);                  /* 启动：钥匙串优先，旧 settings.conf 迁移，失败退回 */
+bool afe_ai_key_store(afe_app *a, const char *key);/* 设置框改了密钥：写钥匙串；不可用时退回设置文件 */
+bool afe_ai_key_degraded(const afe_app *a);
+
+void afe_ai_jhist_list_ensure(afe_app *a);         /* 需要时读 ai-tasks 里的记录（只读）*/
+void afe_ai_jhist_list_reload(afe_app *a);
+bool afe_ai_jhist_open(afe_app *a, int index);     /* 读一份记录的详情（只读）*/
+void afe_ai_jhist_close(afe_app *a);
+void afe_ai_jhist_release(afe_app *a);
+const char *afe_ai_jhist_state_label(const char *state);
+bool afe_ai_jhist_can_recover(const afe_ai_jview *v, char *why, size_t whycap);
+bool afe_ai_jhist_recover(afe_app *a);             /* 起后台任务，保守恢复 */
+void afe_ai_jhist_cancel(afe_app *a);
 
 /* ------------------------------------------------------------------ */
 /* dupe.c：重复文件清理                                                   */

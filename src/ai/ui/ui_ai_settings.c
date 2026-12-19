@@ -6,7 +6,8 @@
  * 接口地址填得不合规矩（不是 https；是 http 却不是本机的地址；带着用户名密码、? 或 #）当场写在
  * 输入框下面。存是照存的：存下来的值不合规矩时 AI 就当没配好，不会拿着它去发请求。
  *
- * 密钥第一版明文存在设置文件里（那个文件只有本人读得到），输入框默认画成点，这里直说放在哪儿。
+ * 密钥存在 macOS 钥匙串里；钥匙串用不了时明确退回 settings.conf（权限 600），功能照常。
+ * 输入框默认画成点，转储、提示里都不出现密钥本身。
  * 「测试连接」发一次最短的对话，在后台做：连没连上、密钥对不对、有没有这个模型，一句话说清楚。
  */
 #include "../ai_internal.h"
@@ -126,7 +127,13 @@ void afe_ai_settings(cui_ctx *ui, afe_app *a) {
     bool key_long = strlen(ai->s_key) >= AFE_SET_VALUE_MAX - 1;
     f = cui_input(ui, "aikey", ai->s_key, sizeof ai->s_key, .label = "API 密钥", .password = true,
                   .error = key_long ? "密钥太长了（最多 255 个字符）" : NULL);
-    if ((f & (CUI_CHANGED | CUI_SUBMITTED)) && !key_long) afe_settings_set(a, "ai.key", ai->s_key);
+    if ((f & (CUI_CHANGED | CUI_SUBMITTED)) && !key_long) {
+        if (!afe_ai_key_store(a, ai->s_key)) afe_note(a, "密钥没存上", CUI_TONE_DANGER);
+    }
+    ai->dbg_key = cui_get_rect(ui, cui_last_id(ui));
+    if (ai->key_degraded)
+        cui_text(ui, ai->key[0] ? "钥匙串不可用，密钥存在设置文件" : "钥匙串不可用",
+                 .size = 12, .color = CUI_COLOR_WARNING);
 
     /* 支持图片：关了的话，input=image 的技能不出现在右键菜单里 */
     bool vision = afe_ai_vision(a);

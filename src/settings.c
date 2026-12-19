@@ -5,6 +5,7 @@
  *   ~/.FileExplorer/settings.conf
  * 不认识的键原样留着：以后加的新设置、用户手动加的，存盘时都不会被冲掉。
  * 文件不在就全按默认值；存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
+ * AI 的密钥默认不在这里（在 macOS 钥匙串里）；只有钥匙串不可用时才退回这里保存。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -43,8 +44,8 @@ static bool save(const afe_app *a) {
     if (!fp) return false;
     fprintf(fp, "# FileExplorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
 #ifdef AFE_ENABLE_AI
-    fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.key / ai.effort 是 AI 功能的设置：启用、接口地址、模型、密钥、思考力度\n");
-    fprintf(fp, "# ai.key 是明文存的，这个文件因此只有本人读得到；不想把密钥放在这里，把那一行删掉就行\n");
+    fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.effort 是 AI 功能的设置：启用、接口地址、模型、思考力度\n");
+    fprintf(fp, "# AI 密钥保存在 macOS 钥匙串里；只有钥匙串不可用时，ai.key 才会退回这里保存（权限 600）\n");
 #endif
     fprintf(fp, "# terminal 是「在终端中打开」执行的命令，{path} 会换成文件夹的路径\n");
     fprintf(fp, "# places_hidden 是个人收藏里不在侧栏显示的那几项（home desktop documents downloads applications"

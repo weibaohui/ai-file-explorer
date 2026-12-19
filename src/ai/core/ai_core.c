@@ -20,6 +20,7 @@ void afe_ai_init(afe_app *a) {
     if (!ai) return;                 /* 建不出来就当这次没带 AI：菜单里的入口是灰的，别的照常 */
     ai->opt_strategy = AFE_AI_STRAT_PLAIN;
     a->ai = ai;
+    afe_ai_key_init(a);               /* 旧 settings.conf 的明文密钥搬进钥匙串；不可用时原地退回 */
     afe_skills_refresh(a, false);
 }
 
@@ -31,6 +32,7 @@ void afe_ai_release(afe_app *a) {
     afe_skill_release(a);             /* 技能的转换任务一并叫停 */
     afe_ai_result_release(a);         /* 面板上挂着的技能对话也放掉 */
     afe_ai_hist_clear(a);             /* 历史里的对话一起放掉 */
+    afe_ai_jhist_release(a);          /* 操作记录历史与恢复任务 */
     /* 还在跑的叫停。进程都要退出了，它们的收尾不会再跑：请求、任务连同它们各一份的拷贝就不放了。
      * 改名改到一半的那一个：等它把手上的这一项做完、操作记录跟上再走（最多等两秒） */
     afe_job_detach(&ai->job);
@@ -44,8 +46,8 @@ void afe_ai_release(afe_app *a) {
 void afe_ai_panel_toggle(afe_app *a) {
     afe_ai *ai = a->ai;
     if (!ai) return;
-    if (!ai->panel) { ai->panel = true; return; }
-    if (afe_ai_busy(a)) { afe_note(a, "正在改名字", CUI_TONE_WARNING); return; }
+    if (!ai->panel) { ai->panel = true; ai->jlist_dirty = true; return; }
+    if (afe_ai_busy(a)) { afe_note(a, ai->jhist_job ? "正在恢复" : "正在改名字", CUI_TONE_WARNING); return; }
     /* 做完的任务留着：下次打开面板还能看到结果、还能撤销。没做完的（还没改过盘上的东西）不要了。
      * 挂着的技能对话也留着（正在生成的追问一起留着：收尾自己会处理） */
     if (!ai->task || !afe_ai_task_is_result(ai->task->state)) afe_ai_task_dismiss(a);
@@ -72,7 +74,7 @@ cui_rect afe_ai_button_rect(const afe_app *a) {
 
 bool afe_ai_busy(const afe_app *a) {
     const afe_ai *ai = a->ai;
-    return ai && ai->task && ai->task->state == AFE_AI_EXECUTING;
+    return ai && ((ai->task && ai->task->state == AFE_AI_EXECUTING) || ai->jhist_job);
 }
 
 bool afe_ai_streaming(const afe_app *a) {
@@ -99,6 +101,8 @@ void afe_ai_dump(const afe_app *a) {
     }
     set_str("ai.host", url_ok ? host : "!");
     set_int("ai.keylen", c.key[0] ? (long)strlen(c.key) : 0);
+    set_str("ai.keysrc", ai->key_src[0] ? ai->key_src : "none");
+    set_int("ai.keydegraded", ai->key_degraded ? 1 : 0);
     set_int("ai.panel", ai->panel);
     set_int("ai.result", ai->result ? 1 : 0);         /* 面板上挂着技能对话（output=panel 的回答）*/
     set_int("ai.turns", ai->result ? ai->result->turn_n : 0);   /* 对话走到第几轮（请求 + 回答各算一轮）*/
@@ -132,6 +136,30 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.menuready", ai->menu_drawn ? ai->ready : -1);   /* -1：还没画过这个菜单 */
     set_str("ai.menuhint", ai->menu_drawn ? ai->hint : "-");
     set_int("ai.busy", afe_ai_busy(a));
+    if (ai->jlist_loaded && ai->jlist_dirty) afe_ai_jhist_list_reload((afe_app *)a);
+    set_int("ai.jhist", ai->jlist_n);
+    for (int i = 0; i < ai->jlist_n; i++) {
+        const afe_ai_jsum *e = &ai->jlist[i];
+        printf("JHIST %d state=%s corrupt=%d ops=%d done=%d failed=%d skipped=%d undone=%d undo_failed=%d recoverable=%d name=%s root=%s\n",
+               i, e->state, e->corrupt ? 1 : 0, e->op_n, e->done, e->failed, e->skipped, e->undone,
+               e->undo_failed, e->recoverable ? 1 : 0, e->name, e->root[0] ? e->root : "-");
+    }
+    set_int("ai.jview", ai->jview.open ? 1 : 0);
+    if (ai->jview.open) {
+        char why[160] = "";
+        bool can = afe_ai_jhist_can_recover(&ai->jview, why, sizeof why);
+        set_str("ai.jviewstate", ai->jview.sum.state);
+        set_str("ai.jviewmsg", ai->jview.msg[0] ? ai->jview.msg : "-");
+        set_str("ai.jwhy", can || !why[0] ? "-" : why);
+        set_int("ai.jrecover", can ? 1 : 0);
+        set_int("ai.jbusy", ai->jhist_job ? 1 : 0);
+        for (int i = 0; i < ai->jview.op_n; i++) {
+            const afe_ai_joprec *op = &ai->jview.ops[i];
+            printf("JOP %d action=%s from=%s to=%s status=%d err=%s\n", i,
+                   afe_ai_op_action_name(op->action), op->from, op->to, op->status,
+                   op->error[0] ? op->error : "-");
+        }
+    }
     afe_ai_dupe_dump(ai->dupe);       /* 重复文件清理任务开着就多打一份它的转储 */
     {                                 /* AI 筛选应用的结果（测试断言用）*/
         afe_pane *fp = afe_active((afe_app *)a);

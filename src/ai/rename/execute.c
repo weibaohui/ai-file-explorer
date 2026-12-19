@@ -69,6 +69,9 @@ static bool journal_write(afe_ai_ex *x, const char *state) {
         rows[i].reason = x->plan[i].reason;
         rows[i].fp = x->plan[i].fp;
         rows[i].have_fp = x->plan[i].have_fp;
+        rows[i].have_mk = x->plan[i].have_mk;
+        rows[i].mk_dev = x->plan[i].mk_dev;
+        rows[i].mk_ino = x->plan[i].mk_ino;
         /* 还没轮到的那几项：改名的时候是「待办」，撤销的时候还是上一次做完时的样子 */
         rows[i].status = x->res[i].status >= 0 ? x->res[i].status : (x->undo ? x->plan[i].status : AFE_AI_S_PENDING);
         rows[i].error = x->res[i].error;
@@ -230,6 +233,9 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         char e[128] = "";
         int status = AFE_AI_S_UNDONE;
         if (it->status != AFE_AI_S_DONE) continue;     /* 当初就没改成的：不动它，操作记录里留着原来的结果 */
+        if (x->done > 0 && afe_ai_test_delay_ms > 0) {  /* 自测：把撤销拖慢，好在中途叫停 */
+            for (int ms = 0; ms < afe_ai_test_delay_ms && !afe_job_cancelled(j); ms += 10) usleep(10000);
+        }
         if (afe_job_cancelled(j)) { res_set(x, i, -1, ""); x->stopped = 1; continue; }   /* 没轮到它：还是改过以后的样子 */
         if (it->action == AFE_AI_A_MKDIR) {
             /* 建出来的文件夹往回收：rmdir 只收得走空文件夹——里面的东西还没挪回去时它收不走，
@@ -297,7 +303,12 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             break;
         }
     }
-    (void)journal_write(x, x->failed ? "partial" : "undone");
+    int left = 0;                                      /* 叫停以后还没轮到的：顶层状态得停在部分完成，重启后还能接着恢复 */
+    for (int i = 0; i < x->n; i++) {
+        int st = x->res[i].status >= 0 ? x->res[i].status : x->plan[i].status;
+        if (st == AFE_AI_S_DONE) left++;
+    }
+    (void)journal_write(x, (x->failed || left) ? "partial" : "undone");
 }
 
 static void ex_work(afe_job *j) {
@@ -389,6 +400,7 @@ static void ex_done(afe_job *j) {
             }
             recount(t);
             snprintf(t->journal, sizeof t->journal, "%s", x->journal);
+            if (ai) ai->jlist_dirty = true;
             refresh_pane(a, t);
             if (x->undo) {
                 t->state = (x->failed || t->ok > 0) ? AFE_AI_PARTIAL : AFE_AI_DONE;
