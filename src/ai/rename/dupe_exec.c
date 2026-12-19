@@ -216,6 +216,7 @@ static void dupe_ex_done(afe_job *j) {
     afe_ai *ai = a ? a->ai : NULL;
     if (ai && ai->dupe && ai->dupe->seq == x->seq) {
         afe_ai_dupe *d = ai->dupe;
+        ai->jlist_dirty = true;
         if (ai->dupe_ex_job == j) ai->dupe_ex_job = NULL;
         for (int i = 0; i < x->n; i++) {
             afe_dupe_member *m = &d->group[x->items[i].group].member[x->items[i].member];

@@ -103,6 +103,25 @@ static void screen_hint(cui_ctx *ui, afe_app *a) {
         cui_text(ui, "还没有启用", .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
         if (cui_button(ui, "去设置", .icon = CUI_ICON_SETTINGS)) afe_defer_ai_settings(a);
     }
+    /* 操作记录历史：只读列表，点开看逐项明细。即使 AI 没启用也能看 */
+    afe_ai_jhist_list_ensure(a);
+    int jn = a->ai->jlist_n;
+    if (jn > 0) {
+        cui_label(ui, "任务记录");
+        for (int k = 0; k < jn; k++) {
+            const afe_ai_jsum *e = &a->ai->jlist[k];
+            char trail[32];
+            snprintf(trail, sizeof trail, "%d/%d", e->done, e->op_n);
+            cui_push_id_int(ui, k);
+            if (cui_list_item(ui, afe_ai_jhist_state_label(e->state),
+                              .icon = e->corrupt ? CUI_ICON_CIRCLE_ALERT : CUI_ICON_HISTORY,
+                              .subtitle = e->corrupt ? e->name : e->root[0] ? e->root : e->name,
+                              .trailing = e->corrupt ? NULL : trail))
+                afe_ai_jhist_open(a, k);
+            if (k == 0) a->ai->dbg_jitem = cui_get_rect(ui, cui_last_id(ui));
+            cui_pop_id(ui);
+        }
+    }
 }
 
 /* ------------------------------------------------------------------ */
@@ -746,6 +765,106 @@ static void screen_dupe(cui_ctx *ui, afe_app *a) {
     }
 }
 
+/* ------------------------------------------------------------------ */
+/* 操作记录历史：只读列表在空面板里，点开看逐项明细；能恢复的给一个入口   */
+/* ------------------------------------------------------------------ */
+static const char *jop_status_label(const afe_ai_joprec *op) {
+    switch (op->status) {
+    case AFE_AI_S_PENDING: return "待办";
+    case AFE_AI_S_DONE: return op->action == AFE_AI_A_TRASH ? "已移入废纸篓" : "改好了";
+    case AFE_AI_S_FAILED: return "没改成";
+    case AFE_AI_S_SKIPPED: return "跳过";
+    case AFE_AI_S_UNDONE: return "已撤销";
+    case AFE_AI_S_UNDO_FAILED: return "撤销失败";
+    default: return "?";
+    }
+}
+
+static void jop_row(cui_ctx *ui, afe_app *a, int i) {
+    const afe_ai_joprec *op = &a->ai->jview.ops[i];
+    const char *icon = CUI_ICON_CIRCLE;
+    cui_color color = CUI_COLOR_TEXT_SECONDARY;
+    if (op->status == AFE_AI_S_DONE) { icon = CUI_ICON_CIRCLE_CHECK; color = CUI_COLOR_SUCCESS; }
+    else if (op->status == AFE_AI_S_FAILED || op->status == AFE_AI_S_UNDO_FAILED) { icon = CUI_ICON_CIRCLE_X; color = CUI_COLOR_DANGER; }
+    else if (op->status == AFE_AI_S_SKIPPED) { icon = CUI_ICON_CIRCLE_ALERT; color = CUI_COLOR_WARNING; }
+    else if (op->status == AFE_AI_S_UNDONE) icon = CUI_ICON_ROTATE_CCW;
+    char title[AFE_NAME_MAX * 2 + 32], detail[256];
+    if (op->action == AFE_AI_A_MKDIR) snprintf(title, sizeof title, "新建 %s", op->to);
+    else if (op->action == AFE_AI_A_TRASH) snprintf(title, sizeof title, "%s → 废纸篓", op->from);
+    else snprintf(title, sizeof title, "%s → %s", op->from, op->to);
+    const char *label = jop_status_label(op);
+    if (op->error[0]) snprintf(detail, sizeof detail, "%s：%s", label, op->error);
+    else snprintf(detail, sizeof detail, "%s", label);
+    cui_push_id_int(ui, i);
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .pad_top = 8, .align = CUI_ALIGN_START, .clip = true) {
+        cui_icon(ui, icon, 16, color);
+        cui_column(ui, .width = CUI_FILL, .gap = 2) {
+            cui_text(ui, title, .size = 13, .font = CUI_FONT_MEDIUM, .nowrap = true);
+            cui_text(ui, detail, .size = 12, .color = op->error[0] ? color : CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+        }
+    }
+    cui_pop_id(ui);
+}
+
+static void screen_jhist(cui_ctx *ui, afe_app *a) {
+    afe_ai *ai = a->ai;
+    afe_ai_jview *v = &ai->jview;
+    char line[256];
+    cui_column(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .gap = 8) {
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+            if (cui_button(ui, "返回", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
+                           .icon = CUI_ICON_ARROW_LEFT, .disabled = ai->jhist_job != NULL))
+                afe_ai_jhist_close(a);
+            ai->dbg_jback = cui_get_rect(ui, cui_last_id(ui));
+            cui_spacer(ui);
+            if (ai->jhist_job) {
+                int done = 0, total = 0;
+                afe_job_read(ai->jhist_job, NULL, NULL, &done, &total, NULL);
+                snprintf(line, sizeof line, "%d / %d", done, total);
+                cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+            }
+        }
+        cui_label(ui, afe_ai_jhist_state_label(v->sum.state));
+        if (v->sum.root[0])
+            cui_text(ui, v->sum.root, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+        if (v->sum.corrupt) {
+            cui_alert(ui, "记录损坏", .description = v->sum.error[0] ? v->sum.error : "读不出来",
+                      .tone = CUI_TONE_DANGER);
+        } else {
+            snprintf(line, sizeof line, "%d 项 · 改好 %d · 失败 %d · 跳过 %d · 已撤销 %d · 撤销失败 %d",
+                     v->sum.op_n, v->sum.done, v->sum.failed, v->sum.skipped, v->sum.undone, v->sum.undo_failed);
+            cui_text(ui, line, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY, .nowrap = true);
+        }
+    }
+    if (!v->sum.corrupt && v->op_n > 0) {
+        cui_box(ui, .width = CUI_FILL, .height = CUI_FILL, .pad_x = 12) {
+            int first, last;
+            cui_virtual_list(ui, "jops", v->op_n, 62.0f, CUI_FILL, &first, &last) {
+                for (int i = first; i < last; i++) jop_row(ui, a, i);
+            }
+        }
+    } else {
+        cui_spacer(ui);
+    }
+    cui_separator(ui);
+    cui_column(ui, .width = CUI_FILL, .pad_x = 12, .pad_top = 10, .pad_bottom = 12, .gap = 8) {
+        char why[180] = "";
+        bool can = afe_ai_jhist_can_recover(v, why, sizeof why);
+        if (ai->jhist_job) {
+            if (cui_button(ui, "叫停", .icon = CUI_ICON_X, .full_width = true)) afe_ai_jhist_cancel(a);
+            ai->dbg_jcancel = cui_get_rect(ui, cui_last_id(ui));
+        } else if (can) {
+            if (cui_button(ui, "恢复", .variant = CUI_BUTTON_PRIMARY, .icon = CUI_ICON_ROTATE_CCW,
+                           .full_width = true))
+                afe_ai_jhist_recover(a);
+            ai->dbg_jrecover = cui_get_rect(ui, cui_last_id(ui));
+        } else if (why[0] && !v->msg[0]) {
+            cui_text(ui, why, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+        }
+        if (v->msg[0]) cui_text(ui, v->msg, .size = 12, .color = CUI_COLOR_TEXT_SECONDARY);
+    }
+}
+
 void afe_ai_panel(cui_ctx *ui, afe_app *a) {
     afe_ai *ai = a->ai;
     const afe_ai_task *t = ai->task;
@@ -755,7 +874,7 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
 
     ai->dbg_chk = ai->dbg_edit = ai->dbg_start = ai->dbg_confirm = ai->dbg_reset = ai->dbg_cancel = ai->dbg_undo =
         ai->dbg_done = ai->dbg_text = ai->dbg_copy = ai->dbg_result_done = ai->dbg_composer = ai->dbg_model =
-        (cui_rect){ 0, 0, 0, 0 };
+        ai->dbg_jitem = ai->dbg_jback = ai->dbg_jrecover = ai->dbg_jcancel = (cui_rect){ 0, 0, 0, 0 };
 
     cui_separator(ui);                             /* 和文件区域之间的一道线，同侧栏那一道 */
     /* 宽度不写：这行包住「把手 + 面板」，排在本行（侧栏 + 文件区域）的最后——
@@ -765,8 +884,10 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
         cui_column(ui, .id = "aipanel", .width = CUI_PX(w), .height = CUI_FILL, .bg = CUI_COLOR_SURFACE) {
         panel_header(ui, a,
                      ai->dupe ? "查找重复文件" : t ? (t->kind == AFE_AI_TASK_ORGANIZE ? "AI 整理此文件夹" : "智能重命名")
-                     : ai->result ? ai->result->skill : ai->skill_job ? ai->live_skill : "AI 智能操作",
-                     state == AFE_AI_EXECUTING || (ai->dupe && (ai->dupe->state == AFE_DUPE_EXECUTING)));
+                     : ai->result ? ai->result->skill : ai->skill_job ? ai->live_skill
+                     : ai->jview.open ? "任务记录" : "AI 智能操作",
+                     state == AFE_AI_EXECUTING || (ai->dupe && (ai->dupe->state == AFE_DUPE_EXECUTING)) ||
+                     ai->jhist_job != NULL);
         cui_separator(ui);
 
         if (ai->dupe) {
@@ -790,6 +911,8 @@ void afe_ai_panel(cui_ctx *ui, afe_app *a) {
             screen_skill_result(ui, a);            /* 技能的对话（output=panel）：任务优先，任务收了再显示它 */
         } else if (!t && ai->skill_job) {
             screen_skill_live(ui, a);              /* 技能还在跑：打字三点、出了字就流式渲染 */
+        } else if (!t && ai->jview.open) {
+            screen_jhist(ui, a);                   /* 操作记录详情：只读 + 保守恢复 */
         } else {
             cui_scroll(ui, .id = "aibody", .width = CUI_FILL, .height = CUI_FILL, .pad = 12, .gap = 10) {
                 if (!t) screen_hint(ui, a);

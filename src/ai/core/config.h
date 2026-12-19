@@ -9,7 +9,7 @@ typedef struct afe_ai_cfg {
     bool enabled;
     char url[256];                 /* 接口地址，不带结尾的 /chat/completions */
     char model[64];
-    char key[AFE_AI_KEY_MAX];      /* 明文，只在本进程和设置文件里 */
+    char key[AFE_AI_KEY_MAX];      /* 明文只在内存里：macOS 钥匙串，不可用时退回设置文件 */
     char effort[16];               /* 思考力度 low / medium / high；none 是不传 */
     bool have_temp;  float temperature;   /* 采样温度（ai.temperature，空是不传）*/
     int max_tokens;                /* 单次回复的 token 上限（ai.max_tokens，载入时算好）*/

@@ -5,6 +5,7 @@
  *   ~/.FileExplorer/settings.conf
  * 不认识的键原样留着：以后加的新设置、用户手动加的，存盘时都不会被冲掉。
  * 文件不在就全按默认值；存不了（磁盘满、没权限）也不影响本次使用，只是下次启动就不在了。
+ * AI 的密钥默认不在这里（在 macOS 钥匙串里）；只有钥匙串不可用时才退回这里保存。
  */
 #if !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -43,8 +44,8 @@ static bool save(const afe_app *a) {
     if (!fp) return false;
     fprintf(fp, "# FileExplorer 的设置：一行一项「键 = 值」，可以手动改，重新启动后生效\n");
 #ifdef AFE_ENABLE_AI
-    fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.key / ai.effort 是 AI 功能的设置：启用、接口地址、模型、密钥、思考力度\n");
-    fprintf(fp, "# ai.key 是明文存的，这个文件因此只有本人读得到；不想把密钥放在这里，把那一行删掉就行\n");
+    fprintf(fp, "# ai.enabled / ai.url / ai.model / ai.effort 是 AI 功能的设置：启用、接口地址、模型、思考力度\n");
+    fprintf(fp, "# AI 密钥保存在 macOS 钥匙串里；只有钥匙串不可用时，ai.key 才会退回这里保存（权限 600）\n");
 #endif
     fprintf(fp, "# terminal 是「在终端中打开」执行的命令，{path} 会换成文件夹的路径\n");
     fprintf(fp, "# places_hidden 是个人收藏里不在侧栏显示的那几项（home desktop documents downloads applications"
@@ -95,7 +96,7 @@ const char *afe_settings_get(const afe_app *a, const char *key) {
     return "";
 }
 
-static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
+static bool mem_set(afe_app *a, const char *key, const char *value) {
     if (!key || !*key || strlen(key) >= sizeof a->settings.items[0].key) return false;
     if (value && strlen(value) >= AFE_SET_VALUE_MAX) return false;
     char v[AFE_SET_VALUE_MAX];
@@ -119,9 +120,14 @@ static bool set_value(afe_app *a, const char *key, const char *value, bool requi
         }
         snprintf(a->settings.items[at].value, sizeof a->settings.items[0].value, "%s", v);
     }
+    return true;
+}
+
+static bool set_value(afe_app *a, const char *key, const char *value, bool require_disk) {
+    if (!mem_set(a, key, value)) return false;
     bool saved = save(a);
     if (!require_disk || saved) afe_save_result(a, SAVE_SETTINGS, saved);
-    return saved || !require_disk;
+    return !require_disk || saved;
 }
 
 void afe_settings_retry(afe_app *a) {
@@ -140,6 +146,21 @@ bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value)
     memcpy(a->settings.items, saved, sizeof saved);
     a->settings.count = count;
     return false;
+}
+
+bool afe_settings_set_pair_keep(afe_app *a, const char *key1, const char *value1,
+                                const char *key2, const char *value2) {
+    afe_setting saved[AFE_SETTINGS_MAX];
+    memcpy(saved, a->settings.items, sizeof saved);
+    int count = a->settings.count;
+    if (!mem_set(a, key1, value1) || !mem_set(a, key2, value2)) {
+        memcpy(a->settings.items, saved, sizeof saved);
+        a->settings.count = count;
+        return false;
+    }
+    bool saved_ok = save(a);
+    afe_save_result(a, SAVE_SETTINGS, saved_ok);
+    return saved_ok;
 }
 
 /* 缩略图格子的边长（设置里的 thumb_size，64–256，默认 112） */

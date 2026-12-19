@@ -147,6 +147,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     else if (!strcmp(st, "done")) ready = state >= 0 && state != AFE_AI_EXECUTING && idle && ai->dbg_done.h > 0;
     else if (!strcmp(st, "on")) ready = settled && ai->dbg_switch.h > 0;
     else if (!strncmp(st, "url:", 4)) ready = settled && ai->dbg_url.h > 0;
+    else if (!strncmp(st, "key:", 4)) ready = settled && ai->dbg_key.h > 0;
     else if (!strcmp(st, "ping")) ready = settled && ai->dbg_test.h > 0;
     else if (!strcmp(st, "btn")) ready = ai->dbg_btn.h > 0;
     else if (!strcmp(st, "retrytask")) ready = idle && (state == AFE_AI_FAILED || state == AFE_AI_CANCELLED);
@@ -186,9 +187,11 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         if (frame >= at + 206) next = true;
         return;
     }
-    if (!strcmp(st, "edit") || !strncmp(st, "url:", 4)) {
+    if (!strcmp(st, "edit") || !strncmp(st, "url:", 4) || !strncmp(st, "key:", 4)) {
         /* 点进输入框，全选，打字（打进去的字替掉原来选中的）*/
-        selftest_click_rect(ui, !strcmp(st, "edit") ? ai->dbg_edit : ai->dbg_url, frame, at);
+        cui_rect inp = !strcmp(st, "edit") ? ai->dbg_edit
+                     : !strncmp(st, "url:", 4) ? ai->dbg_url : ai->dbg_key;
+        selftest_click_rect(ui, inp, frame, at);
         if (frame == at + 6) cui_input_key(ui, CUI_KEY_A, true, CUI_MOD_PRIMARY);
         if (frame == at + 7) cui_input_key(ui, CUI_KEY_A, false, CUI_MOD_PRIMARY);
         if (frame == at + 8) cui_input_key(ui, CUI_KEY_NONE, false, 0);   /* 松开 ⌘：按着它的时候打进去的字不算数 */
@@ -294,6 +297,91 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         /* 带说明的勾选框、开关：记下的矩形连说明文字一起，中心不在那个框上。点它左上角的那一块 */
         if (!strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "on")) r = (cui_rect){ r.x, r.y, AFE_MIN(r.w, 20.0f), AFE_MIN(r.h, 20.0f) };
         selftest_click_rect(ui, r, frame, at);
+    }
+    if (frame >= at + 4) next = true;
+}
+
+/* 操作记录历史与保守恢复：aijhist-<步骤>+<步骤>…
+ *   open        打开 AI 面板（没有任务时显示只读历史列表）
+ *   pick        点历史列表里的第一项，进详情
+ *   recover     点详情里的「恢复」，等后台任务跑完
+ *   force       不经过按钮直接调恢复（测损坏/未完成记录被拒绝）
+ *   waitfirst   等恢复至少做完一项（配 AFE_TEST_AI_EXEC_DELAY 好在中途叫停）
+ *   cancel      点「叫停」
+ *   waitidle    等后台恢复结束、留下可读结果
+ *   back        点「返回」回到历史列表
+ * 结束时转储；设了 AFE_AI_EARLY 的，转储完就退出 */
+static void jhist_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const char *in) {
+    afe_ai *ai = a->ai;
+    if (!ai) return;
+    static char steps[10][64];
+    static int nsteps, idx;
+    static bool armed, acted, next;
+    static uint64_t since, at, quit_at;
+    const char *active = afe_active(a)->dir.path;
+    size_t inlen = in ? strlen(in) : 0;
+    if (!inlen || strncmp(active, in, inlen) || (active[inlen] && active[inlen] != '/')) return;
+    if (frame == 5) {
+        nsteps = idx = 0; armed = acted = next = false; since = at = quit_at = 0;
+        const char *p = strchr(what, '-');
+        for (const char *s = p ? p + 1 : what; *s && nsteps < 10; ) {
+            const char *plus = strchr(s, '+');
+            size_t len = plus ? (size_t)(plus - s) : strlen(s);
+            if (len >= sizeof steps[0]) len = sizeof steps[0] - 1;
+            memcpy(steps[nsteps], s, len);
+            steps[nsteps][len] = 0;
+            nsteps++;
+            if (!plus) break;
+            s = plus + 1;
+        }
+        a->test.dump_after = 1000000;
+        afe_ai_test_delay_ms = atoi(getenv("AFE_TEST_AI_EXEC_DELAY") ? getenv("AFE_TEST_AI_EXEC_DELAY") : "0");
+    }
+    if (next) { idx++; since = 0; acted = false; next = false; }
+    if (idx >= nsteps) {
+        if (!armed) { armed = true; a->test.dump_after = (int)frame + 30; }
+        cui_request_wakeup(ui, 0.01f);
+        if (getenv("AFE_AI_EARLY") && a->test.dumped) {
+            if (!quit_at) quit_at = frame + 3;
+            if (frame >= quit_at) cui_app_quit(NULL);
+        }
+        return;
+    }
+    cui_request_wakeup(ui, 0.01f);
+    const char *st = steps[idx];
+    bool ready = false;
+    if (!strcmp(st, "open")) ready = frame >= 8;
+    else if (!strcmp(st, "pick")) ready = ai->panel && ai->dbg_jitem.w > 0 && !ai->jview.open && !ai->jhist_job;
+    else if (!strcmp(st, "recover")) ready = ai->jview.open && ai->dbg_jrecover.w > 0 && !ai->jhist_job;
+    else if (!strcmp(st, "force")) ready = ai->jview.open && !ai->jhist_job;
+    else if (!strcmp(st, "waitfirst")) {
+        int done = 0;
+        if (ai->jhist_job) afe_job_read(ai->jhist_job, NULL, NULL, &done, NULL, NULL);
+        ready = ai->jhist_job && done >= 1;
+    } else if (!strcmp(st, "cancel")) ready = ai->jhist_job && ai->dbg_jcancel.w > 0;
+    else if (!strcmp(st, "waitidle")) ready = !ai->jhist_job && ai->jview.msg[0];
+    else if (!strcmp(st, "back")) ready = ai->jview.open && ai->dbg_jback.w > 0 && !ai->jhist_job;
+    if (!ready && !acted) { since = 0; return; }
+    if (!acted) {
+        if (!since) since = frame;
+        if (frame < since + 4) return;
+        acted = true;
+        at = since + 4;
+        if (getenv("AFE_TRACE")) fprintf(stderr, "TRACE jhist step=%s at=%llu\n", st, (unsigned long long)at);
+    }
+    if (!strcmp(st, "waitfirst") || !strcmp(st, "waitidle")) { next = true; return; }
+    if (!strcmp(st, "open")) {
+        if (!ai->panel) afe_ai_panel_toggle(a);
+    } else if (!strcmp(st, "pick")) {
+        selftest_click_rect(ui, ai->dbg_jitem, frame, at);
+    } else if (!strcmp(st, "recover")) {
+        selftest_click_rect(ui, ai->dbg_jrecover, frame, at);
+    } else if (!strcmp(st, "cancel")) {
+        selftest_click_rect(ui, ai->dbg_jcancel, frame, at);
+    } else if (!strcmp(st, "back")) {
+        selftest_click_rect(ui, ai->dbg_jback, frame, at);
+    } else if (!strcmp(st, "force")) {
+        afe_ai_jhist_recover(a);
     }
     if (frame >= at + 4) next = true;
 }
@@ -468,6 +556,37 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
                                                    * （选择器选中那一下的同一个入口）：名单、当前模型都该存住 */
         if (frame == 5) a->test.dump_after = 1000000;
         if (frame == 150) { afe_ai_model_use(a, "mock-echo"); a->test.dump_after = frame + 30; }
+    }
+    else if (!strcmp(what, "aikeychain")) {
+        if (frame == 5) a->test.dump_after = 80;
+    }
+    else if (!strcmp(what, "aikeychain-req")) {
+        rename_steps(ui, a, "airename-sel+begin+start+confirm", frame, in);   /* 迁移/回退以后照样能带着密钥发请求 */
+    }
+    else if (!strcmp(what, "aikeychain-set")) {
+        char sc[160];
+        const char *k = getenv("AFE_AI_TEST_KEY");
+        snprintf(sc, sizeof sc, "aiset-key:%s", k ? k : "");
+        rename_steps(ui, a, sc, frame, in);
+    }
+    else if (!strcmp(what, "aikeychain-clear")) {
+        if (frame == 5) a->test.dump_after = 1000000;
+        if (frame == 40) { afe_ai_key_store(a, ""); a->test.dump_after = 80; }
+    }
+    else if (!strcmp(what, "aijhist-seed")) {
+        rename_steps(ui, a, "airename-sel+begin+start+confirm", frame, in);
+    }
+    else if (!strcmp(what, "aijhist-seed-organize")) {
+        rename_steps(ui, a, "aiorganize-obegin+start+confirm", frame, in);
+    }
+    else if (!strcmp(what, "aijhist-undostop")) {
+        rename_steps(ui, a, "airename-sel+begin+start+confirm+undo+stop", frame, in);
+    }
+    else if (!strcmp(what, "aijhist-undostop-organize")) {
+        rename_steps(ui, a, "aiorganize-obegin+start+confirm+undo+stop", frame, in);
+    }
+    else if (!strncmp(what, "aijhist", 7)) {
+        jhist_steps(ui, a, what, frame, in);
     }
     else if (!strcmp(what, "renamemenu")) {       /* 智能重命名现在是 kind=rename 的技能：右键 →
                                                    * AI 智能操作 › 技能项，点下去建的是同一个重命名任务、

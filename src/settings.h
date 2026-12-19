@@ -39,6 +39,9 @@ const char *afe_settings_get(const afe_app *a, const char *key);   /* 没有这�
  * 表满了存不进去时返回 false（内存里不变） */
 bool afe_settings_set(afe_app *a, const char *key, const char *value);
 bool afe_settings_set_persistent(afe_app *a, const char *key, const char *value); /* 存盘失败时保留原值 */
+/* 同时改两项并只存一次盘。存盘失败时内存里留着新值（自动重试会再写），返回值是这一次有没有落盘 */
+bool afe_settings_set_pair_keep(afe_app *a, const char *key1, const char *value1,
+                                const char *key2, const char *value2);
 
 bool afe_resident_on(const afe_app *a);          /* 常驻系统状态栏开着没有（默认开）*/
 void afe_set_resident(afe_app *a, bool on);      /* 改了就存盘，并当场切换（native_mac.m 加减状态栏图标）*/
