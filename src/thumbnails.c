@@ -19,6 +19,7 @@
 #endif
 
 #include "app.h"
+#include "monotonic.h"
 #include "platform/media.h"
 
 #include <pthread.h>
@@ -63,10 +64,14 @@ static void thumb_work(afe_job *j) {
     if (afe_job_cancelled(j)) return;
     pthread_mutex_lock(&g_gate);
     if (!afe_job_cancelled(j)) {
+        const bool diag = afe_diagnostics();
+        const double t0 = diag ? afe_now_ms() : 0;
+        bool ok;
         if (r->kind == AFE_KIND_PDF)
-            afe_render_pdf(r->path, 1, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
+            ok = afe_render_pdf(r->path, 1, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
         else
-            afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
+            ok = afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
+        if (diag && ok) afe_diag_thumb_decode(r->size, afe_now_ms() - t0);
     }
     pthread_mutex_unlock(&g_gate);
 }
@@ -323,6 +328,8 @@ static void thumb_done(afe_job *j) {
 
 void afe_thumbs_release(afe_app *a) {
     uint64_t total = a->images.hits + a->images.misses;
+    if (afe_diagnostics())
+        afe_diag_thumbs(a->images.hits, a->images.misses, a->images.bytes, a->images.evictions);
     if (afe_diagnostics() && total)
         fprintf(stderr, "afe thumbs hit=%.1f%% bytes=%zu evictions=%llu\n",
                 100.0 * a->images.hits / total, a->images.bytes, (unsigned long long)a->images.evictions);

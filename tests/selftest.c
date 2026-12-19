@@ -20,6 +20,7 @@ static selftest_scenario *const scenarios[] = {
     selftest_appearance,
     selftest_usage,
     selftest_columns,
+    selftest_bench,
 };
 
 void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame) {

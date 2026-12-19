@@ -138,6 +138,10 @@ typedef struct {
     int dbg_finished;             /* 最近一次扫描是不是走完了 */
     int dbg_manual_cancel;        /* 自测：手动扫描刚启动时有没有被 tick 取消 */
     int dbg_refresh_open_calls;   /* 自测：局部刷新实际 opendir 的次数 */
+    /* 最近一次局部刷新的真实成本（含 partial_save_index 的整份 compact + reload）*/
+    int dbg_partial_updated, dbg_partial_scanned, dbg_partial_records;
+    double dbg_partial_scan_ms, dbg_partial_compact_ms, dbg_partial_load_ms, dbg_partial_total_ms;
+    uint64_t dbg_partial_bytes, dbg_partial_load_bytes;
 
     /* 空间分析工作区：当前目录的树、选择、过滤、视图和待删列表 */
     afe_usage_node *tree;

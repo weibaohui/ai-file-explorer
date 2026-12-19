@@ -447,7 +447,8 @@ AI 改名以前写的操作记录在 `~/.FileExplorer/ai-tasks/` 里，一次任
 - 缩略图按宽 × 高 × 4 字节计算 RGBA 数据量，最多 96 MiB 或 400 项，先淘汰最久未使用的项。预算不含图形驱动开销和解码中的临时缓冲。
 - 启动时在后台读取本地技能。距上次成功扫描满 5 秒后，再打开菜单或设置会触发异步刷新，期间仍可使用上一份结果。「设置 → AI 菜单 → 重新扫描」可立即刷新。
 - 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。
-- 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`。退出时显示缩略图查找命中率、当前像素字节数和淘汰次数。诊断默认关闭，不记录文件路径或提示词。
+- 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`；退出时另外显示帧和任务的 P50/P95、最近 32 条慢帧/慢任务、磁盘 I/O 摘要（文件读写条数、字节、耗时和目录加载），以及缩略图查找命中率、当前像素字节数和淘汰次数。
+- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial` 和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描、`partial_save_index()` 整份 compact 与 reload 的耗时和字节数（`compact_ms`、`load_ms`、`write_bytes`、`read_bytes`），不会把大索引局部刷新的真实成本隐掉。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
 
 </details>
 
@@ -485,3 +486,13 @@ AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只�
 （好好答、乱答、回 401、429、500、跳转、迟迟不回……）。自测不碰真的模型，不花一个 token；沙盒里用的密钥是假的。
 
 全量 `./selftest.sh` 只在收尾（准备合并 PR 前）和改了测试基础设施的时候跑。
+
+100k/200k 目录基准不进 CI 的确定性全集，需要时单独跑：
+
+```sh
+./tests/bench.sh                              # 依次跑 100000 和 200000
+./tests/bench.sh 100000                       # 只跑指定规模
+AFE_BENCH_FIXTURE_DIR=/tmp/afe-bench-fixtures AFE_BENCH_REUSE=1 ./tests/bench.sh
+```
+
+`tests/bench_fixture.py` 造一份可复现夹具：索引根下有 `a_small/`、8 张 BMP 的 `b_media/` 和浏览器打开的 `big/`；`big/` 正好有 N 项（`a_target/`、3 个小文件和 N-4 个空目录，不放隐藏标记文件）。`AFE_SELFTEST=bench` 依次走首次读目录、后台排序、筛选、搜索防抖、鼠标框选、缩略图解码、多栏后台重排、空间分析全量扫描和 `a_small` 的局部刷新；`AFE_DIAGNOSTICS=json` 汇总帧 P50/P95、任务排队/执行 P50/P95、I/O 摘要和 compact+reload 成本。结果存到 `build/bench/bench-<规模>.json`，规模、总超时和单阶段超时可用 `AFE_BENCH_SIZES`、`AFE_BENCH_TIMEOUT`、`AFE_BENCH_PHASE_TIMEOUT_MS` 调整。该基准不在 `CI_ONLY` 里，`AFE_CI=1 ./selftest.sh` 不会运行它。

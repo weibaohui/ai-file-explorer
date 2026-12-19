@@ -1,0 +1,557 @@
+/*
+ * diagnostics.c —— 性能诊断的汇总和可选 JSON
+ *
+ * 以往 AFE_DIAGNOSTICS 只在任务、慢帧和缩略图释放时各打一行。这里把同一批观测
+ * 收集成一份进程退出摘要：帧和任务的排队/执行耗时分布（P50/P95）、最近 N 条慢
+ * 任务/慢帧、磁盘 I/O 摘要，以及空间分析局部刷新里 compact + reload 的成本。
+ * 诊断默认关闭；关闭时所有入口只做一次 pthread_once 后的模式判断，不读时钟、
+ * 不分配内存，也不申请唤醒。界面和任务线程都能调用，计数用同一把锁保护。
+ */
+#include "diagnostics.h"
+#include "jobs.h"
+#include "monotonic.h"
+
+#include <pthread.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define DIAG_OFF             0
+#define DIAG_TEXT            1
+#define DIAG_JSON            2
+
+#define DIAG_HISTORY         32
+#define DIAG_FRAME_CAP       200000
+#define DIAG_JOB_CAP         65536
+#define DIAG_JOB_KINDS       16
+#define DIAG_SLOW_JOB_MS     200.0
+#define DIAG_SLOW_FRAME_MS   50.0
+
+typedef struct {
+    uint64_t seq;
+    double at_ms;
+    double ui_ms;
+} frame_sample;
+
+typedef struct {
+    uint64_t seq;
+    double at_ms;
+    double queue_ms, work_ms;
+    int kind;
+    bool cancelled;
+} job_sample;
+
+typedef struct {
+    uint64_t seq;
+    double at_ms;
+    double scan_ms, compact_ms, load_ms, total_ms;
+    int scanned, records;
+    uint64_t write_bytes, read_bytes;
+    bool updated;
+} partial_event;
+
+typedef struct {
+    uint64_t reads, read_bytes, writes, write_bytes;
+    uint64_t dir_loads, dir_entries, dir_name_bytes;
+    double read_ms, write_ms, dir_ms;
+} io_stats;
+
+typedef struct {
+    uint64_t hits, misses, bytes, evictions;
+    uint64_t decode_reads, decode_bytes;
+    double decode_ms;
+} thumb_stats;
+
+static pthread_once_t g_once = PTHREAD_ONCE_INIT;
+static int g_mode = DIAG_OFF;
+static double g_started_ms;
+
+static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool g_finished;
+
+static frame_sample *g_frame_samples;
+static uint64_t g_frame_total;
+static size_t g_frame_stored;
+static size_t g_frame_pos;
+static frame_sample g_slow_frames[DIAG_HISTORY];
+static size_t g_slow_frame_head, g_slow_frame_count;
+static uint64_t g_slow_frame_total;
+
+static job_sample *g_job_samples;
+static uint64_t g_job_total;
+static size_t g_job_stored;
+static size_t g_job_pos;
+static job_sample g_recent_jobs[DIAG_HISTORY];
+static size_t g_recent_job_head, g_recent_job_count;
+static job_sample g_slow_jobs[DIAG_HISTORY];
+static size_t g_slow_job_head, g_slow_job_count;
+static uint64_t g_slow_job_total;
+
+static partial_event g_partials[DIAG_HISTORY];
+static size_t g_partial_head, g_partial_count;
+static uint64_t g_partial_total;
+
+static io_stats g_io;
+static thumb_stats g_thumbs;
+
+static void init_diagnostics(void) {
+    const char *v = getenv("AFE_DIAGNOSTICS");
+    if (v && !strcmp(v, "1")) g_mode = DIAG_TEXT;
+    else if (v && !strcmp(v, "json")) g_mode = DIAG_JSON;
+    if (g_mode != DIAG_OFF) g_started_ms = afe_now_ms();
+}
+
+bool afe_diagnostics(void) {
+    pthread_once(&g_once, init_diagnostics);
+    return g_mode != DIAG_OFF;
+}
+
+static double diag_at_ms(void) {
+    return afe_now_ms() - g_started_ms;
+}
+
+static double clean_ms(double v) {
+    return (v >= 0.0 && v < 1e15) ? v : 0.0;
+}
+
+static size_t ring_index(size_t head, size_t count, size_t cap, size_t i) {
+    return (head + cap - count + i) % cap;
+}
+
+static const char *job_kind_name(int kind) {
+    switch (kind) {
+    case AFE_JOB_LOAD: return "LOAD";
+    case AFE_JOB_TRANSFER: return "TRANSFER";
+    case AFE_JOB_DELETE: return "DELETE";
+    case AFE_JOB_LAUNCH: return "LAUNCH";
+    case AFE_JOB_QUICKLOOK: return "QUICKLOOK";
+    case AFE_JOB_PROPS: return "PROPS";
+    case AFE_JOB_AI: return "AI";
+    case AFE_JOB_PREFLIGHT: return "PREFLIGHT";
+    case AFE_JOB_INDEX: return "INDEX";
+    case AFE_JOB_DUPE: return "DUPE";
+    case AFE_JOB_SCAN: return "SCAN";
+    case AFE_JOB_USAGE: return "USAGE";
+    default: return "OTHER";
+    }
+}
+
+void afe_diag_frame(double ui_ms) {
+    if (!afe_diagnostics()) return;
+    ui_ms = clean_ms(ui_ms);
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        if (!g_frame_samples)
+            g_frame_samples = calloc(DIAG_FRAME_CAP, sizeof *g_frame_samples);
+        uint64_t seq = ++g_frame_total;
+        frame_sample s = { .seq = seq, .at_ms = diag_at_ms(), .ui_ms = ui_ms };
+        if (g_frame_samples) {
+            if (g_frame_stored < DIAG_FRAME_CAP) g_frame_samples[g_frame_stored] = s;
+            else {
+                g_frame_samples[g_frame_pos] = s;
+                g_frame_pos = (g_frame_pos + 1) % DIAG_FRAME_CAP;
+            }
+            g_frame_stored++;
+        }
+        if (ui_ms >= DIAG_SLOW_FRAME_MS) {
+            g_slow_frames[g_slow_frame_head] = s;
+            g_slow_frame_head = (g_slow_frame_head + 1) % DIAG_HISTORY;
+            if (g_slow_frame_count < DIAG_HISTORY) g_slow_frame_count++;
+            g_slow_frame_total++;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_job(int kind, double queue_ms, double work_ms, bool cancelled) {
+    if (!afe_diagnostics()) return;
+    queue_ms = clean_ms(queue_ms);
+    work_ms = clean_ms(work_ms);
+    double total_ms = queue_ms + work_ms;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        if (!g_job_samples)
+            g_job_samples = calloc(DIAG_JOB_CAP, sizeof *g_job_samples);
+        uint64_t seq = ++g_job_total;
+        job_sample s = { .seq = seq, .at_ms = diag_at_ms(), .queue_ms = queue_ms,
+                         .work_ms = work_ms, .kind = kind, .cancelled = cancelled };
+        if (g_job_samples) {
+            if (g_job_stored < DIAG_JOB_CAP) g_job_samples[g_job_stored] = s;
+            else {
+                g_job_samples[g_job_pos] = s;
+                g_job_pos = (g_job_pos + 1) % DIAG_JOB_CAP;
+            }
+            g_job_stored++;
+        }
+        g_recent_jobs[g_recent_job_head] = s;
+        g_recent_job_head = (g_recent_job_head + 1) % DIAG_HISTORY;
+        if (g_recent_job_count < DIAG_HISTORY) g_recent_job_count++;
+        if (total_ms >= DIAG_SLOW_JOB_MS) {
+            g_slow_jobs[g_slow_job_head] = s;
+            g_slow_job_head = (g_slow_job_head + 1) % DIAG_HISTORY;
+            if (g_slow_job_count < DIAG_HISTORY) g_slow_job_count++;
+            g_slow_job_total++;
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_io_read(uint64_t bytes, double ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_io.reads++;
+        g_io.read_bytes += bytes;
+        g_io.read_ms += clean_ms(ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_io_write(uint64_t bytes, double ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_io.writes++;
+        g_io.write_bytes += bytes;
+        g_io.write_ms += clean_ms(ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_io_dir(int entries, uint64_t name_bytes, double ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_io.dir_loads++;
+        g_io.dir_entries += entries > 0 ? (uint64_t)entries : 0;
+        g_io.dir_name_bytes += name_bytes;
+        g_io.dir_ms += clean_ms(ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_usage_partial(double scan_ms, double compact_ms, double load_ms, double total_ms,
+                            int scanned, int records, uint64_t write_bytes, uint64_t read_bytes,
+                            bool updated) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        partial_event e = {
+            .seq = ++g_partial_total,
+            .at_ms = diag_at_ms(),
+            .scan_ms = clean_ms(scan_ms),
+            .compact_ms = clean_ms(compact_ms),
+            .load_ms = clean_ms(load_ms),
+            .total_ms = clean_ms(total_ms),
+            .scanned = scanned > 0 ? scanned : 0,
+            .records = records > 0 ? records : 0,
+            .write_bytes = write_bytes,
+            .read_bytes = read_bytes,
+            .updated = updated,
+        };
+        g_partials[g_partial_head] = e;
+        g_partial_head = (g_partial_head + 1) % DIAG_HISTORY;
+        if (g_partial_count < DIAG_HISTORY) g_partial_count++;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_thumb_decode(uint64_t bytes, double ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_thumbs.decode_reads++;
+        g_thumbs.decode_bytes += bytes;
+        g_thumbs.decode_ms += clean_ms(ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_thumbs(uint64_t hits, uint64_t misses, size_t bytes, uint64_t evictions) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_thumbs.hits = hits;
+        g_thumbs.misses = misses;
+        g_thumbs.bytes = bytes;
+        g_thumbs.evictions = evictions;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+typedef struct {
+    char *data;
+    size_t len, cap;
+} jbuf;
+
+static bool jb_reserve(jbuf *b, size_t add) {
+    if (add > SIZE_MAX - b->len - 1) return false;
+    size_t need = b->len + add + 1;
+    if (need <= b->cap) return true;
+    size_t cap = b->cap ? b->cap : 512;
+    while (cap < need) {
+        if (cap > SIZE_MAX / 2) { cap = need; break; }
+        cap *= 2;
+    }
+    char *p = realloc(b->data, cap);
+    if (!p) return false;
+    b->data = p;
+    b->cap = cap;
+    return true;
+}
+
+static void jb_printf(jbuf *b, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    va_list cp;
+    va_copy(cp, ap);
+    int n = vsnprintf(NULL, 0, fmt, cp);
+    va_end(cp);
+    if (n < 0 || !jb_reserve(b, (size_t)n)) { va_end(ap); return; }
+    vsnprintf(b->data + b->len, b->cap - b->len, fmt, ap);
+    b->len += (size_t)n;
+    va_end(ap);
+}
+
+static int cmp_double(const void *a, const void *b) {
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y ? 1 : 0;
+}
+
+static double percentile(const double *sorted, size_t n, double p) {
+    if (!n) return 0.0;
+    if (n == 1) return sorted[0];
+    double pos = p * (double)(n - 1);
+    size_t lo = (size_t)pos;
+    size_t hi = lo + 1 < n ? lo + 1 : lo;
+    double frac = pos - (double)lo;
+    return sorted[lo] + (sorted[hi] - sorted[lo]) * frac;
+}
+
+static double mean_sorted(const double *v, size_t n) {
+    if (!n) return 0.0;
+    double sum = 0.0;
+    for (size_t i = 0; i < n; i++) sum += v[i];
+    return sum / (double)n;
+}
+
+typedef struct {
+    uint64_t count;
+    double queue_p50, queue_p95, queue_max;
+    double work_p50, work_p95, work_max;
+} kind_summary;
+
+static void job_json(jbuf *b, const job_sample *s) {
+    double total = s->queue_ms + s->work_ms;
+    jb_printf(b, "{\"seq\":%llu,\"at_ms\":%.3f,\"kind\":%d,\"name\":\"%s\","
+              "\"queue_ms\":%.3f,\"work_ms\":%.3f,\"total_ms\":%.3f,"
+              "\"cancelled\":%s,\"slow\":%s}",
+              (unsigned long long)s->seq, clean_ms(s->at_ms), s->kind, job_kind_name(s->kind),
+              clean_ms(s->queue_ms), clean_ms(s->work_ms), clean_ms(total),
+              s->cancelled ? "true" : "false", total >= DIAG_SLOW_JOB_MS ? "true" : "false");
+}
+
+void afe_diag_finish(void) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (g_finished) { pthread_mutex_unlock(&g_lock); return; }
+    g_finished = true;
+
+    size_t nf = g_frame_samples
+                    ? (g_frame_stored < DIAG_FRAME_CAP ? g_frame_stored : DIAG_FRAME_CAP)
+                    : 0;
+    double *frame_ms = nf ? malloc(nf * sizeof *frame_ms) : NULL;
+    if (frame_ms) {
+        for (size_t i = 0; i < nf; i++) frame_ms[i] = g_frame_samples[i].ui_ms;
+        qsort(frame_ms, nf, sizeof *frame_ms, cmp_double);
+    }
+    double frame_avg = frame_ms ? mean_sorted(frame_ms, nf) : 0.0;
+    double frame_p50 = frame_ms ? percentile(frame_ms, nf, 0.50) : 0.0;
+    double frame_p95 = frame_ms ? percentile(frame_ms, nf, 0.95) : 0.0;
+    double frame_p99 = frame_ms ? percentile(frame_ms, nf, 0.99) : 0.0;
+    double frame_max = frame_ms && nf ? frame_ms[nf - 1] : 0.0;
+
+    size_t nj = g_job_samples
+                    ? (g_job_stored < DIAG_JOB_CAP ? g_job_stored : DIAG_JOB_CAP)
+                    : 0;
+    double *job_q = nj ? malloc(nj * sizeof *job_q) : NULL;
+    double *job_w = nj ? malloc(nj * sizeof *job_w) : NULL;
+    double queue_p50 = 0.0, queue_p95 = 0.0, queue_max = 0.0;
+    double work_p50 = 0.0, work_p95 = 0.0, work_max = 0.0;
+    if (job_q && job_w && nj) {
+        for (size_t i = 0; i < nj; i++) {
+            job_q[i] = g_job_samples[i].queue_ms;
+            job_w[i] = g_job_samples[i].work_ms;
+        }
+        qsort(job_q, nj, sizeof *job_q, cmp_double);
+        qsort(job_w, nj, sizeof *job_w, cmp_double);
+        queue_p50 = percentile(job_q, nj, 0.50);
+        queue_p95 = percentile(job_q, nj, 0.95);
+        queue_max = job_q[nj - 1];
+        work_p50 = percentile(job_w, nj, 0.50);
+        work_p95 = percentile(job_w, nj, 0.95);
+        work_max = job_w[nj - 1];
+    }
+
+    kind_summary kinds[DIAG_JOB_KINDS];
+    memset(kinds, 0, sizeof kinds);
+    if (g_job_samples) {
+        size_t kc[DIAG_JOB_KINDS] = {0};
+        for (size_t i = 0; i < nj; i++) {
+            int k = g_job_samples[i].kind;
+            if (k >= 0 && k < DIAG_JOB_KINDS) kc[k]++;
+        }
+        double *kq[DIAG_JOB_KINDS] = {0}, *kw[DIAG_JOB_KINDS] = {0};
+        for (int k = 0; k < DIAG_JOB_KINDS; k++) {
+            if (!kc[k]) continue;
+            kq[k] = malloc(kc[k] * sizeof **kq);
+            kw[k] = malloc(kc[k] * sizeof **kw);
+        }
+        size_t at[DIAG_JOB_KINDS] = {0};
+        for (size_t i = 0; i < nj; i++) {
+            int k = g_job_samples[i].kind;
+            if (k < 0 || k >= DIAG_JOB_KINDS || !kq[k] || !kw[k]) continue;
+            kq[k][at[k]] = g_job_samples[i].queue_ms;
+            kw[k][at[k]] = g_job_samples[i].work_ms;
+            at[k]++;
+        }
+        for (int k = 0; k < DIAG_JOB_KINDS; k++) {
+            if (!kc[k] || !kq[k] || !kw[k]) { free(kq[k]); free(kw[k]); continue; }
+            qsort(kq[k], kc[k], sizeof **kq, cmp_double);
+            qsort(kw[k], kc[k], sizeof **kw, cmp_double);
+            kinds[k].count = kc[k];
+            kinds[k].queue_p50 = percentile(kq[k], kc[k], 0.50);
+            kinds[k].queue_p95 = percentile(kq[k], kc[k], 0.95);
+            kinds[k].queue_max = kq[k][kc[k] - 1];
+            kinds[k].work_p50 = percentile(kw[k], kc[k], 0.50);
+            kinds[k].work_p95 = percentile(kw[k], kc[k], 0.95);
+            kinds[k].work_max = kw[k][kc[k] - 1];
+            free(kq[k]);
+            free(kw[k]);
+        }
+    }
+
+    jbuf out = {0};
+    jb_printf(&out,
+              "afe diag frames count=%llu avg_ms=%.1f p50_ms=%.1f p95_ms=%.1f max_ms=%.1f slow=%llu\n"
+              "afe diag jobs count=%llu queue_p50_ms=%.1f queue_p95_ms=%.1f work_p50_ms=%.1f work_p95_ms=%.1f slow=%llu\n"
+              "afe diag io reads=%llu read_bytes=%llu read_ms=%.1f writes=%llu write_bytes=%llu write_ms=%.1f "
+              "dir_loads=%llu dir_entries=%llu dir_ms=%.1f\n"
+              "afe diag thumbs decode_reads=%llu decode_bytes=%llu decode_ms=%.1f\n",
+              (unsigned long long)g_frame_total, clean_ms(frame_avg), clean_ms(frame_p50),
+              clean_ms(frame_p95), clean_ms(frame_max), (unsigned long long)g_slow_frame_total,
+              (unsigned long long)g_job_total, clean_ms(queue_p50), clean_ms(queue_p95),
+              clean_ms(work_p50), clean_ms(work_p95), (unsigned long long)g_slow_job_total,
+              (unsigned long long)g_io.reads, (unsigned long long)g_io.read_bytes,
+              clean_ms(g_io.read_ms), (unsigned long long)g_io.writes,
+              (unsigned long long)g_io.write_bytes, clean_ms(g_io.write_ms),
+              (unsigned long long)g_io.dir_loads, (unsigned long long)g_io.dir_entries,
+              clean_ms(g_io.dir_ms), (unsigned long long)g_thumbs.decode_reads,
+              (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
+    for (size_t i = 0; i < g_slow_job_count; i++) {
+        const job_sample *s = &g_slow_jobs[ring_index(g_slow_job_head, g_slow_job_count,
+                                                      DIAG_HISTORY, i)];
+        jb_printf(&out, "afe diag slow job seq=%llu kind=%s queue_ms=%.1f work_ms=%.1f total_ms=%.1f cancelled=%d\n",
+                  (unsigned long long)s->seq, job_kind_name(s->kind), clean_ms(s->queue_ms),
+                  clean_ms(s->work_ms), clean_ms(s->queue_ms + s->work_ms),
+                  s->cancelled ? 1 : 0);
+    }
+    for (size_t i = 0; i < g_slow_frame_count; i++) {
+        const frame_sample *s = &g_slow_frames[ring_index(g_slow_frame_head, g_slow_frame_count,
+                                                           DIAG_HISTORY, i)];
+        jb_printf(&out, "afe diag slow frame seq=%llu at_ms=%.1f ui_ms=%.1f\n",
+                  (unsigned long long)s->seq, clean_ms(s->at_ms), clean_ms(s->ui_ms));
+    }
+    if (g_mode == DIAG_JSON) {
+        jb_printf(&out, "AFE_DIAG_JSON {\"version\":1,\"elapsed_ms\":%.3f,"
+                  "\"recent_limit\":%d,\"thresholds\":{\"slow_job_ms\":%.1f,\"slow_frame_ms\":%.1f},"
+                  "\"frames\":{\"count\":%llu,\"sampled\":%zu,\"avg_ms\":%.3f,\"p50_ms\":%.3f,"
+                  "\"p95_ms\":%.3f,\"p99_ms\":%.3f,\"max_ms\":%.3f,\"slow\":%llu},",
+                  clean_ms(diag_at_ms()), DIAG_HISTORY, DIAG_SLOW_JOB_MS, DIAG_SLOW_FRAME_MS,
+                  (unsigned long long)g_frame_total, nf, clean_ms(frame_avg), clean_ms(frame_p50),
+                  clean_ms(frame_p95), clean_ms(frame_p99), clean_ms(frame_max),
+                  (unsigned long long)g_slow_frame_total);
+        jb_printf(&out, "\"slow_frames\":[");
+        for (size_t i = 0; i < g_slow_frame_count; i++) {
+            const frame_sample *s = &g_slow_frames[ring_index(g_slow_frame_head, g_slow_frame_count,
+                                                                DIAG_HISTORY, i)];
+            if (i) jb_printf(&out, ",");
+            jb_printf(&out, "{\"seq\":%llu,\"at_ms\":%.3f,\"ui_ms\":%.3f}",
+                      (unsigned long long)s->seq, clean_ms(s->at_ms), clean_ms(s->ui_ms));
+        }
+        jb_printf(&out, "],\"jobs\":{\"count\":%llu,\"sampled\":%zu,\"queue_p50_ms\":%.3f,"
+                  "\"queue_p95_ms\":%.3f,\"queue_max_ms\":%.3f,\"work_p50_ms\":%.3f,"
+                  "\"work_p95_ms\":%.3f,\"work_max_ms\":%.3f,\"slow\":%llu,\"by_kind\":[",
+                  (unsigned long long)g_job_total, nj, clean_ms(queue_p50), clean_ms(queue_p95),
+                  clean_ms(queue_max), clean_ms(work_p50), clean_ms(work_p95), clean_ms(work_max),
+                  (unsigned long long)g_slow_job_total);
+        bool first_kind = true;
+        for (int k = 0; k < DIAG_JOB_KINDS; k++) {
+            if (!kinds[k].count) continue;
+            if (!first_kind) jb_printf(&out, ",");
+            first_kind = false;
+            jb_printf(&out, "{\"kind\":%d,\"name\":\"%s\",\"count\":%llu,\"queue_p50_ms\":%.3f,"
+                      "\"queue_p95_ms\":%.3f,\"queue_max_ms\":%.3f,\"work_p50_ms\":%.3f,"
+                      "\"work_p95_ms\":%.3f,\"work_max_ms\":%.3f}",
+                      k, job_kind_name(k), (unsigned long long)kinds[k].count,
+                      clean_ms(kinds[k].queue_p50), clean_ms(kinds[k].queue_p95),
+                      clean_ms(kinds[k].queue_max), clean_ms(kinds[k].work_p50),
+                      clean_ms(kinds[k].work_p95), clean_ms(kinds[k].work_max));
+        }
+        jb_printf(&out, "]},\"recent_jobs\":[");
+        for (size_t i = 0; i < g_recent_job_count; i++) {
+            const job_sample *s = &g_recent_jobs[ring_index(g_recent_job_head, g_recent_job_count,
+                                                            DIAG_HISTORY, i)];
+            if (i) jb_printf(&out, ",");
+            job_json(&out, s);
+        }
+        jb_printf(&out, "],\"slow_jobs\":[");
+        for (size_t i = 0; i < g_slow_job_count; i++) {
+            const job_sample *s = &g_slow_jobs[ring_index(g_slow_job_head, g_slow_job_count,
+                                                          DIAG_HISTORY, i)];
+            if (i) jb_printf(&out, ",");
+            job_json(&out, s);
+        }
+        jb_printf(&out, "],\"io\":{\"reads\":%llu,\"read_bytes\":%llu,\"read_ms\":%.3f,"
+                  "\"writes\":%llu,\"write_bytes\":%llu,\"write_ms\":%.3f,"
+                  "\"dir_loads\":%llu,\"dir_entries\":%llu,\"dir_name_bytes\":%llu,\"dir_ms\":%.3f},",
+                  (unsigned long long)g_io.reads, (unsigned long long)g_io.read_bytes,
+                  clean_ms(g_io.read_ms), (unsigned long long)g_io.writes,
+                  (unsigned long long)g_io.write_bytes, clean_ms(g_io.write_ms),
+                  (unsigned long long)g_io.dir_loads, (unsigned long long)g_io.dir_entries,
+                  (unsigned long long)g_io.dir_name_bytes, clean_ms(g_io.dir_ms));
+        jb_printf(&out, "\"usage\":{\"partial_count\":%llu,\"partial\":[",
+                  (unsigned long long)g_partial_total);
+        for (size_t i = 0; i < g_partial_count; i++) {
+            const partial_event *e = &g_partials[ring_index(g_partial_head, g_partial_count,
+                                                            DIAG_HISTORY, i)];
+            if (i) jb_printf(&out, ",");
+            jb_printf(&out, "{\"seq\":%llu,\"at_ms\":%.3f,\"scanned\":%d,\"records\":%d,"
+                      "\"scan_ms\":%.3f,\"compact_ms\":%.3f,\"load_ms\":%.3f,\"total_ms\":%.3f,"
+                      "\"write_bytes\":%llu,\"read_bytes\":%llu,\"updated\":%s}",
+                      (unsigned long long)e->seq, clean_ms(e->at_ms), e->scanned, e->records,
+                      clean_ms(e->scan_ms), clean_ms(e->compact_ms), clean_ms(e->load_ms),
+                      clean_ms(e->total_ms), (unsigned long long)e->write_bytes,
+                      (unsigned long long)e->read_bytes, e->updated ? "true" : "false");
+        }
+        jb_printf(&out, "]},\"thumbs\":{\"hits\":%llu,\"misses\":%llu,\"bytes\":%llu,"
+                  "\"evictions\":%llu,\"decode_reads\":%llu,\"decode_bytes\":%llu,"
+                  "\"decode_ms\":%.3f}}",
+                  (unsigned long long)g_thumbs.hits, (unsigned long long)g_thumbs.misses,
+                  (unsigned long long)g_thumbs.bytes, (unsigned long long)g_thumbs.evictions,
+                  (unsigned long long)g_thumbs.decode_reads,
+                  (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
+    }
+    if (out.len) jb_printf(&out, "\n");
+    free(job_q);
+    free(job_w);
+    free(frame_ms);
+    pthread_mutex_unlock(&g_lock);
+
+    if (out.len && out.data) {
+        fwrite(out.data, 1, out.len, stderr);
+        fflush(stderr);
+    }
+    free(out.data);
+}
