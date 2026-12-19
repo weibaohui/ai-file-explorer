@@ -661,9 +661,13 @@ static void scan_write(usage_scan *c, const char *path, int64_t mtime, uint64_t 
     if (!db_set(c->db, path, mtime, bytes, disk, files, dirs, flags)) r->failed = true;
     if (!c->out) return;
     if (strchr(path, '\t') || strchr(path, '\n')) { r->unreadable++; return; }
+    double w0 = c->diag ? now_ms() : 0;
     int wrote = fprintf(c->out, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)mtime,
                         (unsigned long long)bytes, (unsigned long long)disk, files, dirs, flags);
-    if (c->diag && wrote > 0) c->diag_bytes += (uint64_t)wrote;
+    if (c->diag) {
+        if (wrote > 0) c->diag_bytes += (uint64_t)wrote;
+        c->diag_write_ms += now_ms() - w0;
+    }
     c->written++;
     if (ferror(c->out) || ftell(c->out) > (long)USAGE_MAX_BYTES) {
         r->too_big = true;
@@ -676,16 +680,20 @@ static void scan_invalidate(usage_scan *c, const char *path) {
     if (!c->db || !db_find(c->db, path)) return;
     db_kill(c->db, path);
     if (!c->out) return;
+    double w0 = c->diag ? now_ms() : 0;
     int wrote = fprintf(c->out, "I\t%s\n", path);
-    if (c->diag && wrote > 0) c->diag_bytes += (uint64_t)wrote;
+    if (c->diag) {
+        if (wrote > 0) c->diag_bytes += (uint64_t)wrote;
+        c->diag_write_ms += now_ms() - w0;
+    }
     if (ferror(c->out)) {
         r->failed = true;
         c->stopped = true;
         return;
     }
-    double w0 = c->diag ? now_ms() : 0;
+    double f0 = c->diag ? now_ms() : 0;
     fflush(c->out);                         /* 作废先落盘：崩了以后父目录一定要再进 */
-    if (c->diag) c->diag_write_ms += now_ms() - w0;
+    if (c->diag) c->diag_write_ms += now_ms() - f0;
     if (ferror(c->out)) { r->failed = true; c->stopped = true; }
 }
 
@@ -911,25 +919,26 @@ static bool partial_merge_subtree(afe_usage_db *shared, afe_usage_db *sub, const
 static bool partial_save_index(usage_req *r, afe_usage_db *db) {
     char file[AFE_PATH_MAX];
     idx_path(r->root, file, sizeof file);
-    double all0 = now_ms();
+    const bool diag = afe_diagnostics();
+    double all0 = diag ? now_ms() : 0;
     r->partial_write_bytes = 0;
     r->partial_read_bytes = 0;
-    double t = now_ms();
+    double t = diag ? now_ms() : 0;
     bool compacted = db_compact(db, file, &r->partial_write_bytes);
-    r->partial_compact_ms = now_ms() - t;
+    r->partial_compact_ms = diag ? now_ms() - t : 0;
     if (!compacted) {
         r->partial_load_ms = 0;
-        r->partial_total_ms = now_ms() - all0;
+        r->partial_total_ms = diag ? now_ms() - all0 : 0;
         return false;
     }
-    t = now_ms();
+    if (diag) t = now_ms();
     db_reset(db);
     db_load(db, file, &r->partial_read_bytes);
     r->partial_records = db->count;
-    r->partial_load_ms = now_ms() - t;
+    r->partial_load_ms = diag ? now_ms() - t : 0;
     usage_rec *rootrec = db_find(db, r->root);
     if (!rootrec) {
-        r->partial_total_ms = now_ms() - all0;
+        r->partial_total_ms = diag ? now_ms() - all0 : 0;
         return false;
     }
     r->meta.bytes = rootrec->bytes;
@@ -949,7 +958,7 @@ static bool partial_save_index(usage_req *r, afe_usage_db *db) {
         r->meta.dirty = false;
     }
     bool saved = meta_save(r->root, &r->meta);
-    r->partial_total_ms = now_ms() - all0;
+    r->partial_total_ms = diag ? now_ms() - all0 : 0;
     return saved;
 }
 

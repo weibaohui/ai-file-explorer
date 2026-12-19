@@ -42,7 +42,8 @@ for size in $SIZES; do
 
     if [ -n "${AFE_BENCH_FIXTURE_DIR:-}" ]; then
         mkdir -p "$AFE_BENCH_FIXTURE_DIR"
-        ROOT="$AFE_BENCH_FIXTURE_DIR/$size"
+        FIXTURE_BASE=$(cd "$AFE_BENCH_FIXTURE_DIR" && pwd -P)
+        ROOT="$FIXTURE_BASE/$size"
     else
         ROOT="$SANDBOX/fixture-$size"
     fi
@@ -186,7 +187,10 @@ print(
 )
 print(
     f"  thumbs: hits={thumbs['hits']} misses={thumbs['misses']} "
-    f"bytes={thumbs['bytes']} evictions={thumbs['evictions']}"
+    f"bytes={thumbs['bytes']} evictions={thumbs['evictions']} "
+    f"decode_reads={thumbs.get('decode_reads', 0)} "
+    f"decode_bytes={thumbs.get('decode_bytes', 0)} "
+    f"decode_ms={thumbs.get('decode_ms', 0.0):.1f}"
 )
 print(f"  json:   {out_path}")
 PY

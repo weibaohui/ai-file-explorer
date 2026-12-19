@@ -448,7 +448,7 @@ AI 改名以前写的操作记录在 `~/.FileExplorer/ai-tasks/` 里，一次任
 - 启动时在后台读取本地技能。距上次成功扫描满 5 秒后，再打开菜单或设置会触发异步刷新，期间仍可使用上一份结果。「设置 → AI 菜单 → 重新扫描」可立即刷新。
 - 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。
 - 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`；退出时另外显示帧和任务的 P50/P95、最近 32 条慢帧/慢任务、磁盘 I/O 摘要（文件读写条数、字节、耗时和目录加载），以及缩略图查找命中率、当前像素字节数和淘汰次数。
-- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial` 和 `thumbs`。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描、`partial_save_index()` 整份 compact 与 reload 的耗时和字节数（`compact_ms`、`load_ms`、`write_bytes`、`read_bytes`），不会把大索引局部刷新的真实成本隐掉。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
+- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial` 和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描、`partial_save_index()` 整份 compact 与 reload 的耗时和字节数（`compact_ms`、`load_ms`、`write_bytes`、`read_bytes`），不会把大索引局部刷新的真实成本隐掉。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
 
 </details>
 

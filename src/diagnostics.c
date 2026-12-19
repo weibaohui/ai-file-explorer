@@ -59,6 +59,8 @@ typedef struct {
 
 typedef struct {
     uint64_t hits, misses, bytes, evictions;
+    uint64_t decode_reads, decode_bytes;
+    double decode_ms;
 } thumb_stats;
 
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
@@ -70,6 +72,7 @@ static bool g_finished;
 
 static frame_sample *g_frame_samples;
 static uint64_t g_frame_total;
+static size_t g_frame_stored;
 static size_t g_frame_pos;
 static frame_sample g_slow_frames[DIAG_HISTORY];
 static size_t g_slow_frame_head, g_slow_frame_count;
@@ -77,6 +80,7 @@ static uint64_t g_slow_frame_total;
 
 static job_sample *g_job_samples;
 static uint64_t g_job_total;
+static size_t g_job_stored;
 static size_t g_job_pos;
 static job_sample g_recent_jobs[DIAG_HISTORY];
 static size_t g_recent_job_head, g_recent_job_count;
@@ -143,11 +147,12 @@ void afe_diag_frame(double ui_ms) {
         uint64_t seq = ++g_frame_total;
         frame_sample s = { .seq = seq, .at_ms = diag_at_ms(), .ui_ms = ui_ms };
         if (g_frame_samples) {
-            if (seq <= DIAG_FRAME_CAP) g_frame_samples[seq - 1] = s;
+            if (g_frame_stored < DIAG_FRAME_CAP) g_frame_samples[g_frame_stored] = s;
             else {
                 g_frame_samples[g_frame_pos] = s;
                 g_frame_pos = (g_frame_pos + 1) % DIAG_FRAME_CAP;
             }
+            g_frame_stored++;
         }
         if (ui_ms >= DIAG_SLOW_FRAME_MS) {
             g_slow_frames[g_slow_frame_head] = s;
@@ -172,11 +177,12 @@ void afe_diag_job(int kind, double queue_ms, double work_ms, bool cancelled) {
         job_sample s = { .seq = seq, .at_ms = diag_at_ms(), .queue_ms = queue_ms,
                          .work_ms = work_ms, .kind = kind, .cancelled = cancelled };
         if (g_job_samples) {
-            if (seq <= DIAG_JOB_CAP) g_job_samples[seq - 1] = s;
+            if (g_job_stored < DIAG_JOB_CAP) g_job_samples[g_job_stored] = s;
             else {
                 g_job_samples[g_job_pos] = s;
                 g_job_pos = (g_job_pos + 1) % DIAG_JOB_CAP;
             }
+            g_job_stored++;
         }
         g_recent_jobs[g_recent_job_head] = s;
         g_recent_job_head = (g_recent_job_head + 1) % DIAG_HISTORY;
@@ -247,6 +253,17 @@ void afe_diag_usage_partial(double scan_ms, double compact_ms, double load_ms, d
         g_partials[g_partial_head] = e;
         g_partial_head = (g_partial_head + 1) % DIAG_HISTORY;
         if (g_partial_count < DIAG_HISTORY) g_partial_count++;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_thumb_decode(uint64_t bytes, double ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_thumbs.decode_reads++;
+        g_thumbs.decode_bytes += bytes;
+        g_thumbs.decode_ms += clean_ms(ms);
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -342,7 +359,7 @@ void afe_diag_finish(void) {
     g_finished = true;
 
     size_t nf = g_frame_samples
-                    ? (g_frame_total < DIAG_FRAME_CAP ? (size_t)g_frame_total : DIAG_FRAME_CAP)
+                    ? (g_frame_stored < DIAG_FRAME_CAP ? g_frame_stored : DIAG_FRAME_CAP)
                     : 0;
     double *frame_ms = nf ? malloc(nf * sizeof *frame_ms) : NULL;
     if (frame_ms) {
@@ -356,24 +373,26 @@ void afe_diag_finish(void) {
     double frame_max = frame_ms && nf ? frame_ms[nf - 1] : 0.0;
 
     size_t nj = g_job_samples
-                    ? (g_job_total < DIAG_JOB_CAP ? (size_t)g_job_total : DIAG_JOB_CAP)
+                    ? (g_job_stored < DIAG_JOB_CAP ? g_job_stored : DIAG_JOB_CAP)
                     : 0;
     double *job_q = nj ? malloc(nj * sizeof *job_q) : NULL;
     double *job_w = nj ? malloc(nj * sizeof *job_w) : NULL;
-    if (job_q && job_w) {
+    double queue_p50 = 0.0, queue_p95 = 0.0, queue_max = 0.0;
+    double work_p50 = 0.0, work_p95 = 0.0, work_max = 0.0;
+    if (job_q && job_w && nj) {
         for (size_t i = 0; i < nj; i++) {
             job_q[i] = g_job_samples[i].queue_ms;
             job_w[i] = g_job_samples[i].work_ms;
         }
         qsort(job_q, nj, sizeof *job_q, cmp_double);
         qsort(job_w, nj, sizeof *job_w, cmp_double);
+        queue_p50 = percentile(job_q, nj, 0.50);
+        queue_p95 = percentile(job_q, nj, 0.95);
+        queue_max = job_q[nj - 1];
+        work_p50 = percentile(job_w, nj, 0.50);
+        work_p95 = percentile(job_w, nj, 0.95);
+        work_max = job_w[nj - 1];
     }
-    double queue_p50 = job_q ? percentile(job_q, nj, 0.50) : 0.0;
-    double queue_p95 = job_q ? percentile(job_q, nj, 0.95) : 0.0;
-    double queue_max = job_q && nj ? job_q[nj - 1] : 0.0;
-    double work_p50 = job_w ? percentile(job_w, nj, 0.50) : 0.0;
-    double work_p95 = job_w ? percentile(job_w, nj, 0.95) : 0.0;
-    double work_max = job_w && nj ? job_w[nj - 1] : 0.0;
 
     kind_summary kinds[DIAG_JOB_KINDS];
     memset(kinds, 0, sizeof kinds);
@@ -418,7 +437,8 @@ void afe_diag_finish(void) {
               "afe diag frames count=%llu avg_ms=%.1f p50_ms=%.1f p95_ms=%.1f max_ms=%.1f slow=%llu\n"
               "afe diag jobs count=%llu queue_p50_ms=%.1f queue_p95_ms=%.1f work_p50_ms=%.1f work_p95_ms=%.1f slow=%llu\n"
               "afe diag io reads=%llu read_bytes=%llu read_ms=%.1f writes=%llu write_bytes=%llu write_ms=%.1f "
-              "dir_loads=%llu dir_entries=%llu dir_ms=%.1f\n",
+              "dir_loads=%llu dir_entries=%llu dir_ms=%.1f\n"
+              "afe diag thumbs decode_reads=%llu decode_bytes=%llu decode_ms=%.1f\n",
               (unsigned long long)g_frame_total, clean_ms(frame_avg), clean_ms(frame_p50),
               clean_ms(frame_p95), clean_ms(frame_max), (unsigned long long)g_slow_frame_total,
               (unsigned long long)g_job_total, clean_ms(queue_p50), clean_ms(queue_p95),
@@ -427,7 +447,8 @@ void afe_diag_finish(void) {
               clean_ms(g_io.read_ms), (unsigned long long)g_io.writes,
               (unsigned long long)g_io.write_bytes, clean_ms(g_io.write_ms),
               (unsigned long long)g_io.dir_loads, (unsigned long long)g_io.dir_entries,
-              clean_ms(g_io.dir_ms));
+              clean_ms(g_io.dir_ms), (unsigned long long)g_thumbs.decode_reads,
+              (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
     for (size_t i = 0; i < g_slow_job_count; i++) {
         const job_sample *s = &g_slow_jobs[ring_index(g_slow_job_head, g_slow_job_count,
                                                       DIAG_HISTORY, i)];
@@ -515,10 +536,14 @@ void afe_diag_finish(void) {
                       (unsigned long long)e->read_bytes, e->updated ? "true" : "false");
         }
         jb_printf(&out, "]},\"thumbs\":{\"hits\":%llu,\"misses\":%llu,\"bytes\":%llu,"
-                  "\"evictions\":%llu}}",
+                  "\"evictions\":%llu,\"decode_reads\":%llu,\"decode_bytes\":%llu,"
+                  "\"decode_ms\":%.3f}}",
                   (unsigned long long)g_thumbs.hits, (unsigned long long)g_thumbs.misses,
-                  (unsigned long long)g_thumbs.bytes, (unsigned long long)g_thumbs.evictions);
+                  (unsigned long long)g_thumbs.bytes, (unsigned long long)g_thumbs.evictions,
+                  (unsigned long long)g_thumbs.decode_reads,
+                  (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
     }
+    if (out.len) jb_printf(&out, "\n");
     free(job_q);
     free(job_w);
     free(frame_ms);
@@ -526,7 +551,6 @@ void afe_diag_finish(void) {
 
     if (out.len && out.data) {
         fwrite(out.data, 1, out.len, stderr);
-        fputc('\n', stderr);
         fflush(stderr);
     }
     free(out.data);

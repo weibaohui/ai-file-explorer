@@ -66,11 +66,12 @@ static void thumb_work(afe_job *j) {
     if (!afe_job_cancelled(j)) {
         const bool diag = afe_diagnostics();
         const double t0 = diag ? afe_now_ms() : 0;
+        bool ok;
         if (r->kind == AFE_KIND_PDF)
-            afe_render_pdf(r->path, 1, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
+            ok = afe_render_pdf(r->path, 1, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
         else
-            afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
-        if (diag) afe_diag_io_read(r->size, afe_now_ms() - t0);
+            ok = afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
+        if (diag && ok) afe_diag_thumb_decode(r->size, afe_now_ms() - t0);
     }
     pthread_mutex_unlock(&g_gate);
 }
