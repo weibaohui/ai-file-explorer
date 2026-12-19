@@ -558,5 +558,6 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     if (start) {
         double elapsed = afe_now_ms() - start;
         if (elapsed >= 50) fprintf(stderr, "afe slow ui_ms=%.1f\n", elapsed);
+        afe_diag_frame(elapsed);
     }
 }

@@ -905,6 +905,11 @@ if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
         check "$(usagef "$out" refresh_open 1)" "1" "刷新目录只 opendir 选中的目录本身"
         check "$(usagef "$out" refresh_state 1)|$(usagef "$out" refresh_state 2)" "0|0" \
               "刷新结束后不残留刷新状态"
+        check "$(usagef "$out" partial 1)" "1" "局部刷新把 compact + reload 的更新记了下来"
+        partial_bytes=$(usagef "$out" partial 8)
+        partial_load_bytes=$(usagef "$out" partial 9)
+        [ "${partial_bytes:-0}" -gt 0 ] && [ "${partial_load_bytes:-0}" -gt 0 ] \
+            && ok "局部刷新记录了写盘和重载的字节数" || bad "局部刷新没有记录 compact/reload 字节数"
     fi
     if only_on usagerefreshfile; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -915,6 +920,11 @@ if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
         check "$(usagef "$out" refresh_checks 1)" "8192" \
               "刷新文件：大小变化反映到节点、祖先和根，索引同步更新"
         check "$(usagef "$out" refresh_open 1)" "0" "刷新文件只 lstat，不扫目录"
+        check "$(usagef "$out" partial 1)" "1" "刷新文件后同样留下了 compact + reload 的完整成本"
+        partial_bytes=$(usagef "$out" partial 8)
+        partial_load_bytes=$(usagef "$out" partial 9)
+        [ "${partial_bytes:-0}" -gt 0 ] && [ "${partial_load_bytes:-0}" -gt 0 ] \
+            && ok "刷新文件记录了写盘和重载的字节数" || bad "刷新文件没有记录 compact/reload 字节数"
     fi
     if only_on usagerefreshremoved; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"

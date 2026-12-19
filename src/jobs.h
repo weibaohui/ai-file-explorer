@@ -53,7 +53,6 @@ struct afe_job {
     afe_job *app_next;            /* a->jobs 链表，只有界面线程碰 */
 };
 
-bool afe_diagnostics(void);
 /* 每组最多等候 64 项。入队失败返回 NULL，user 仍归调用方。成功后 work 在后台执行，done 在界面线程收尾。 */
 afe_job *afe_job_run(afe_app *a, afe_job_kind kind, afe_job_work work, afe_job_done done, void *user, const char *title);
 /* 同上，多带一句目标说明（任务管理器里显示）。*/

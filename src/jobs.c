@@ -40,19 +40,6 @@ static job_queue navigation = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
 static job_queue models = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
 static job_queue usage = { .ready = PTHREAD_COND_INITIALIZER, .limit = 1 };
 
-static pthread_once_t diag_once = PTHREAD_ONCE_INIT;
-static bool diagnostics;
-
-static void init_diagnostics(void) {
-    const char *v = getenv("AFE_DIAGNOSTICS");
-    diagnostics = v && !strcmp(v, "1");
-}
-
-bool afe_diagnostics(void) {
-    pthread_once(&diag_once, init_diagnostics);
-    return diagnostics;
-}
-
 static void *thread_main(void *arg) {
     job_queue *q = arg;
     pthread_mutex_lock(&g_lock);
@@ -72,9 +59,12 @@ static void *thread_main(void *arg) {
         j->work(j);
         if (start) {
             double end = afe_now_ms();
+            double queue_ms = start - j->queued_at, work_ms = end - start;
+            int cancelled = afe_job_cancelled(j);
             fprintf(stderr, "afe job=%d queue_ms=%.1f work_ms=%.1f cancelled=%d%s\n",
-                    j->kind, start - j->queued_at, end - start, afe_job_cancelled(j),
+                    j->kind, queue_ms, work_ms, cancelled,
                     end - j->queued_at >= 200 ? " slow" : "");
+            afe_diag_job(j->kind, queue_ms, work_ms, cancelled != 0);
         }
 
         pthread_mutex_lock(&g_lock);

@@ -119,6 +119,10 @@ typedef struct {
     uint64_t old_bytes, old_disk;
     uint32_t old_files, old_dirs;
     bool index_updated;
+    double partial_scan_ms, partial_compact_ms, partial_load_ms, partial_total_ms;
+    int partial_scanned, partial_records;
+    uint64_t partial_write_bytes, partial_read_bytes;
+    int partial_updated;
     char keep_sel[AFE_PATH_MAX];
     char keep_expand[AFE_PATH_MAX];
     bool keep_expand_on;
@@ -147,6 +151,9 @@ typedef struct {
     uint64_t pend_bytes;
     int pend_items;
     double last_flush;
+    bool diag;
+    uint64_t diag_bytes;
+    double diag_write_ms;
     usage_ino_set inos;
     bool stopped;
 } usage_scan;
@@ -517,14 +524,19 @@ static int db_live_count(const afe_usage_db *db) {
     return n;
 }
 
-static void db_load(afe_usage_db *db, const char *file) {
+static void db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
     db->loaded = true;
+    if (out_bytes) *out_bytes = 0;
     FILE *fp = fopen(file, "r");
     if (!fp) return;
+    bool diag = afe_diagnostics();
+    double t0 = diag ? now_ms() : 0;
+    uint64_t total = 0;
     char *line = NULL;
     size_t cap = 0;
     ssize_t n;
     while ((n = getline(&line, &cap, fp)) >= 0) {
+        total += (uint64_t)n;
         bool had_nl = n > 0 && line[n - 1] == '\n';
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
         if (!had_nl) break;                 /* 写到一半留下的残行：丢掉 */
@@ -549,6 +561,8 @@ static void db_load(afe_usage_db *db, const char *file) {
     }
     free(line);
     fclose(fp);
+    if (out_bytes) *out_bytes = total;
+    if (diag) afe_diag_io_read(total, now_ms() - t0);
 }
 
 /* 一份 db 同一时间只代表一个根：换根先清空，免得把上一个卷的记录混进来。 */
@@ -559,23 +573,31 @@ static void db_use_root(afe_usage_db *db, const char *root) {
     snprintf(db->root, sizeof db->root, "%s", root);
     char file[AFE_PATH_MAX];
     idx_path(root, file, sizeof file);
-    db_load(db, file);
+    db_load(db, file, NULL);
 }
 
-static bool db_compact(afe_usage_db *db, const char *file) {
+static bool db_compact(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
+    if (out_bytes) *out_bytes = 0;
     char tmp[AFE_PATH_MAX + 16];
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
     if (!fp) return false;
+    bool diag = afe_diagnostics();
+    double t0 = diag ? now_ms() : 0;
+    uint64_t total = 0;
     for (int i = 0; i < db->count; i++) {
         usage_rec *r = &db->rec[i];
         if (r->dead) continue;
         const char *path = rec_path(db, r);
         if (strchr(path, '\t') || strchr(path, '\n')) continue;
-        fprintf(fp, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)r->mtime,
-                (unsigned long long)r->bytes, (unsigned long long)r->disk, r->files, r->dirs,
-                r->flags == REC_COMPLETE ? REC_COMPLETE : REC_PARTIAL);
+        int wrote = fprintf(fp, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)r->mtime,
+                            (unsigned long long)r->bytes, (unsigned long long)r->disk, r->files,
+                            r->dirs, r->flags == REC_COMPLETE ? REC_COMPLETE : REC_PARTIAL);
+        if (wrote > 0) total += (uint64_t)wrote;
     }
-    return afe_user_data_end(fp, file, tmp);
+    bool ok = afe_user_data_end(fp, file, tmp);
+    if (out_bytes) *out_bytes = total;
+    if (diag) afe_diag_io_write(total, now_ms() - t0);
+    return ok;
 }
 
 /* ------------------------------------------------------------------ */
@@ -639,8 +661,9 @@ static void scan_write(usage_scan *c, const char *path, int64_t mtime, uint64_t 
     if (!db_set(c->db, path, mtime, bytes, disk, files, dirs, flags)) r->failed = true;
     if (!c->out) return;
     if (strchr(path, '\t') || strchr(path, '\n')) { r->unreadable++; return; }
-    fprintf(c->out, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)mtime,
-            (unsigned long long)bytes, (unsigned long long)disk, files, dirs, flags);
+    int wrote = fprintf(c->out, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)mtime,
+                        (unsigned long long)bytes, (unsigned long long)disk, files, dirs, flags);
+    if (c->diag && wrote > 0) c->diag_bytes += (uint64_t)wrote;
     c->written++;
     if (ferror(c->out) || ftell(c->out) > (long)USAGE_MAX_BYTES) {
         r->too_big = true;
@@ -653,13 +676,16 @@ static void scan_invalidate(usage_scan *c, const char *path) {
     if (!c->db || !db_find(c->db, path)) return;
     db_kill(c->db, path);
     if (!c->out) return;
-    fprintf(c->out, "I\t%s\n", path);
+    int wrote = fprintf(c->out, "I\t%s\n", path);
+    if (c->diag && wrote > 0) c->diag_bytes += (uint64_t)wrote;
     if (ferror(c->out)) {
         r->failed = true;
         c->stopped = true;
         return;
     }
+    double w0 = c->diag ? now_ms() : 0;
     fflush(c->out);                         /* 作废先落盘：崩了以后父目录一定要再进 */
+    if (c->diag) c->diag_write_ms += now_ms() - w0;
     if (ferror(c->out)) { r->failed = true; c->stopped = true; }
 }
 
@@ -667,7 +693,9 @@ static void scan_flush(usage_scan *c, bool force) {
     if (!c->out) return;
     double t = now_ms();
     if (force || c->written >= USAGE_FLUSH_RECORDS || t - c->last_flush >= USAGE_FLUSH_MS) {
+        double w0 = c->diag ? now_ms() : 0;
         fflush(c->out);
+        if (c->diag) c->diag_write_ms += now_ms() - w0;
         c->written = 0;
         c->last_flush = t;
     }
@@ -883,11 +911,27 @@ static bool partial_merge_subtree(afe_usage_db *shared, afe_usage_db *sub, const
 static bool partial_save_index(usage_req *r, afe_usage_db *db) {
     char file[AFE_PATH_MAX];
     idx_path(r->root, file, sizeof file);
-    if (!db_compact(db, file)) return false;
+    double all0 = now_ms();
+    r->partial_write_bytes = 0;
+    r->partial_read_bytes = 0;
+    double t = now_ms();
+    bool compacted = db_compact(db, file, &r->partial_write_bytes);
+    r->partial_compact_ms = now_ms() - t;
+    if (!compacted) {
+        r->partial_load_ms = 0;
+        r->partial_total_ms = now_ms() - all0;
+        return false;
+    }
+    t = now_ms();
     db_reset(db);
-    db_load(db, file);
+    db_load(db, file, &r->partial_read_bytes);
+    r->partial_records = db->count;
+    r->partial_load_ms = now_ms() - t;
     usage_rec *rootrec = db_find(db, r->root);
-    if (!rootrec) return false;
+    if (!rootrec) {
+        r->partial_total_ms = now_ms() - all0;
+        return false;
+    }
     r->meta.bytes = rootrec->bytes;
     r->meta.disk = rootrec->disk;
     r->meta.files = rootrec->files;
@@ -904,7 +948,9 @@ static bool partial_save_index(usage_req *r, afe_usage_db *db) {
         r->meta.last_full = r->meta.last_complete;
         r->meta.dirty = false;
     }
-    return meta_save(r->root, &r->meta);
+    bool saved = meta_save(r->root, &r->meta);
+    r->partial_total_ms = now_ms() - all0;
+    return saved;
 }
 
 static void partial_scan(usage_req *r, afe_job *j) {
@@ -968,14 +1014,32 @@ out:
         }
         if (merged) {
             partial_index_update(r, r->db);
+            r->partial_scan_ms = r->scan_ms;
+            r->partial_scanned = r->records;
             if (partial_save_index(r, r->db)) r->index_updated = true;
             else { r->failed = true; r->err = EIO; }
+            r->partial_updated = r->index_updated ? 1 : 0;
+            if (afe_diagnostics()) {
+                fprintf(stderr,
+                        "afe usage partial scan_ms=%.1f compact_ms=%.1f load_ms=%.1f total_ms=%.1f "
+                        "scanned=%d records=%d bytes=%llu load_bytes=%llu updated=%d%s\n",
+                        r->partial_scan_ms, r->partial_compact_ms, r->partial_load_ms,
+                        r->partial_total_ms, r->partial_scanned, r->partial_records,
+                        (unsigned long long)r->partial_write_bytes,
+                        (unsigned long long)r->partial_read_bytes, r->partial_updated,
+                        r->partial_total_ms >= 200.0 ? " slow" : "");
+                afe_diag_usage_partial(r->partial_scan_ms, r->partial_compact_ms,
+                                       r->partial_load_ms, r->partial_total_ms,
+                                       r->partial_scanned, r->partial_records,
+                                       r->partial_write_bytes, r->partial_read_bytes,
+                                       r->partial_updated != 0);
+            }
         }
         if (!r->index_updated) {
             char file[AFE_PATH_MAX];
             idx_path(r->root, file, sizeof file);
             db_reset(r->db);
-            db_load(r->db, file);
+            db_load(r->db, file, NULL);
         }
     }
     db_free(sub);
@@ -991,6 +1055,7 @@ static void scan_run(usage_req *r, afe_job *j) {
     memset(&c, 0, sizeof c);
     c.r = r;
     c.j = j;
+    c.diag = afe_diagnostics();
     if (!r->db) { r->db = db_new(); r->db_owned = true; }
     if (!r->db) { r->failed = true; r->err = ENOMEM; goto out; }
     scan_prepare(&c);
@@ -1050,7 +1115,15 @@ static void scan_run(usage_req *r, afe_job *j) {
     if (c.stopped) r->stopped = true;
     if (r->too_big) r->stopped = true;
     scan_flush(&c, true);
-    if (c.out) { fclose(c.out); c.out = NULL; }
+    if (c.out) {
+        double w0 = c.diag ? now_ms() : 0;
+        fclose(c.out);
+        c.out = NULL;
+        if (c.diag) {
+            c.diag_write_ms += now_ms() - w0;
+            if (c.diag_bytes) afe_diag_io_write(c.diag_bytes, c.diag_write_ms);
+        }
+    }
 
 out:
     if (c.stopped) r->stopped = true;
@@ -1082,7 +1155,7 @@ out:
         r->meta.dirty = false;
         char file[AFE_PATH_MAX];
         idx_path(r->root, file, sizeof file);
-        compacted = db_compact(c.db, file);
+        compacted = db_compact(c.db, file, NULL);
         if (!compacted) {
             r->meta.dirty = was_dirty;
             r->failed = true;
@@ -1765,6 +1838,15 @@ static void usage_done(afe_job *j) {
         u->refreshing = false;
         u->dbg_refresh_open_calls = r->open_calls;
         u->dbg_finished = r->finished ? 1 : 0;
+        u->dbg_partial_updated = r->partial_updated;
+        u->dbg_partial_scanned = r->partial_scanned;
+        u->dbg_partial_records = r->partial_records;
+        u->dbg_partial_scan_ms = r->partial_scan_ms;
+        u->dbg_partial_compact_ms = r->partial_compact_ms;
+        u->dbg_partial_load_ms = r->partial_load_ms;
+        u->dbg_partial_total_ms = r->partial_total_ms;
+        u->dbg_partial_bytes = r->partial_write_bytes;
+        u->dbg_partial_load_bytes = r->partial_read_bytes;
         if (u->refresh_node < 0) u->dbg_refresh_open_calls = -1;
         bool cancelled = afe_job_cancelled(j) || r->stopped;
         int node = u->refresh_node;

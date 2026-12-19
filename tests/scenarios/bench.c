@@ -1,0 +1,486 @@
+/*
+ * 100k/200k 目录基准（tests/bench.sh 配套，AFE_SELFTEST=bench）。
+ *
+ * 夹具布局见 tests/bench_fixture.py：索引根下有 a_small（局部刷新目标）、
+ * b_media（8 张 BMP）和 big（正好 AFE_BENCH_SIZE 项，内含 a_target 小目录）。
+ * 场景按顺序走：
+ * 首次读目录、后台排序、筛选、搜索防抖 + 后台索引、真实鼠标框选、缩略图解码、
+ * 多栏后台重排、空间分析全量扫描、打开面板、对 a_small 做局部刷新。
+ *
+ * 每一步都等真实状态（加载/索引/解码/刷新任务结束），不按固定帧数判断结果；
+ * 运行期间每帧申请一次唤醒，让界面在后台任务跑着的时候持续出帧供诊断统计。
+ * 结束时打印 BENCH 行并退出；bench.sh 从 stderr 里取 AFE_DIAG_JSON。
+ */
+#include "internal.h"
+
+enum {
+    BENCH_LOAD = 0,
+    BENCH_SORT,
+    BENCH_FILTER_ON,
+    BENCH_FILTER_OFF,
+    BENCH_QUERY_1,
+    BENCH_QUERY_2,
+    BENCH_MARQUEE,
+    BENCH_QUERY_OFF,
+    BENCH_MEDIA_LOAD,
+    BENCH_THUMBS,
+    BENCH_ROOT_RETURN,
+    BENCH_COLUMNS_OPEN,
+    BENCH_COLUMNS_SORT,
+    BENCH_COLUMNS_FILTER,
+    BENCH_COLUMNS_FILTER_OFF,
+    BENCH_ROOT_CLEAN,
+    BENCH_USAGE_SCAN,
+    BENCH_USAGE_PANEL,
+    BENCH_USAGE_REFRESH,
+    BENCH_DONE
+};
+
+static int bench_phase = -1;
+static bool bench_started;
+static bool bench_done;
+static bool bench_failed;
+static int bench_stage;
+static double bench_phase_start;
+static double bench_timeout_ms = 300000.0;
+static int bench_size;
+static int bench_scan_records;
+static char bench_root[AFE_PATH_MAX];
+static char bench_target[AFE_PATH_MAX];
+static char bench_media[AFE_PATH_MAX];
+static char bench_usage_root[AFE_PATH_MAX];
+static char bench_small[AFE_PATH_MAX];
+static cui_vec2 bench_mq_from, bench_mq_to;
+
+static void bench_fail(const char *msg) {
+    if (!bench_failed) {
+        printf("BENCH error=%s\n", msg);
+        fflush(stdout);
+    }
+    bench_failed = true;
+    bench_done = true;
+    cui_app_quit(NULL);
+}
+
+static void bench_mark(const char *name, const char *detail) {
+    if (detail && *detail) printf("BENCH phase=%s %s\n", name, detail);
+    else printf("BENCH phase=%s\n", name);
+    fflush(stdout);
+}
+
+static void bench_next(int phase) {
+    bench_phase = phase;
+    bench_started = false;
+    bench_stage = 0;
+    bench_phase_start = afe_now_ms();
+}
+
+static void bench_copy_path(char *dst, size_t cap, const char *src) {
+    snprintf(dst, cap, "%s", src ? src : "");
+    size_t n = strlen(dst);
+    while (n > 1 && dst[n - 1] == '/') dst[--n] = 0;
+}
+
+/* 窗口放到两分钟以后：手动重新分析照常跑，但 tick 不会在扫描结束后又自己起一遍。 */
+static void bench_usage_outside_window(afe_app *a) {
+    time_t t = time(NULL);
+    struct tm lt;
+    localtime_r(&t, &lt);
+    int now = lt.tm_hour * 60 + lt.tm_min;
+    int start = (now + 2) % (24 * 60), end = (start + 1) % (24 * 60);
+    char win[16];
+    snprintf(win, sizeof win, "%02d:%02d-%02d:%02d",
+             start / 60, start % 60, end / 60, end % 60);
+    afe_settings_set(a, "usage.window", win);
+}
+
+bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
+    (void)frame;
+    if (strcmp(what, "bench") != 0) return false;
+    if (bench_done) return true;
+
+    if (bench_phase < 0) {
+        if (!paths->in || !*paths->in) { bench_fail("missing AFE_SELFTEST_IN"); return true; }
+        bench_copy_path(bench_root, sizeof bench_root, paths->in);
+        if (paths->arg && *paths->arg) bench_copy_path(bench_media, sizeof bench_media, paths->arg);
+        else {
+            snprintf(bench_usage_root, sizeof bench_usage_root, "%s", bench_root);
+            char *slash = strrchr(bench_usage_root, '/');
+            if (slash && !strcmp(slash + 1, "big")) *slash = 0;
+            snprintf(bench_media, sizeof bench_media, "%s/b_media", bench_usage_root);
+        }
+        const char *usage_root = getenv("AFE_BENCH_USAGE_ROOT");
+        if (usage_root && *usage_root) bench_copy_path(bench_usage_root, sizeof bench_usage_root, usage_root);
+        else if (!bench_usage_root[0]) {
+            bench_copy_path(bench_usage_root, sizeof bench_usage_root, bench_media);
+            char *slash = strrchr(bench_usage_root, '/');
+            if (slash && !strcmp(slash + 1, "b_media")) *slash = 0;
+        }
+        snprintf(bench_small, sizeof bench_small, "%s/a_small", bench_usage_root);
+        snprintf(bench_target, sizeof bench_target, "%s/a_target", bench_root);
+        const char *sz = getenv("AFE_BENCH_SIZE");
+        bench_size = sz ? atoi(sz) : 0;
+        const char *to = getenv("AFE_BENCH_PHASE_TIMEOUT_MS");
+        if (to && atof(to) > 0) bench_timeout_ms = atof(to);
+        a->test.dump_after = 1000000000;
+        bench_next(BENCH_LOAD);
+    }
+
+    if (afe_now_ms() - bench_phase_start > bench_timeout_ms) {
+        char msg[96];
+        snprintf(msg, sizeof msg, "phase %d timeout", bench_phase);
+        bench_fail(msg);
+        return true;
+    }
+    cui_request_wakeup(ui, 0.016f);
+
+    afe_pane *p = afe_active(a);
+    switch (bench_phase) {
+    case BENCH_LOAD:
+        if (p->loading || p->index_job) break;
+        if (strcmp(p->dir.path, bench_root) != 0) break;
+        if (p->dir.truncated) { bench_fail("root directory truncated"); break; }
+        if (bench_size > 0 && p->dir.count != bench_size) {
+            char msg[128];
+            snprintf(msg, sizeof msg, "root count %d != %d", p->dir.count, bench_size);
+            bench_fail(msg);
+            break;
+        }
+        {
+            char detail[160];
+            snprintf(detail, sizeof detail, "entries=%d load_ms=%.1f", p->dir.count, p->dir.load_ms);
+            bench_mark("load", detail);
+        }
+        bench_next(BENCH_SORT);
+        break;
+
+    case BENCH_SORT:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_sort(a, AFE_SORT_SIZE);
+            break;
+        }
+        if (p->loading || p->index_job || p->sort != AFE_SORT_SIZE) break;
+        if (bench_size > 0 && p->dir.view_count != bench_size) break;
+        {
+            char detail[128];
+            snprintf(detail, sizeof detail, "entries=%d", p->dir.view_count);
+            bench_mark("sort", detail);
+        }
+        bench_next(BENCH_FILTER_ON);
+        break;
+
+    case BENCH_FILTER_ON:
+        if (!bench_started) {
+            bench_started = true;
+            afe_filter f = { .type = AFE_TYPE_IMAGE };
+            afe_set_filter(a, &f);
+            break;
+        }
+        if (p->loading || p->index_job || p->filter.type != AFE_TYPE_IMAGE) break;
+        if (p->dir.view_count != 1) { bench_fail("image filter did not match one file"); break; }
+        bench_mark("filter", "type=image entries=1");
+        bench_next(BENCH_FILTER_OFF);
+        break;
+
+    case BENCH_FILTER_OFF:
+        if (!bench_started) {
+            bench_started = true;
+            afe_filter f = {0};
+            afe_set_filter(a, &f);
+            break;
+        }
+        if (p->loading || p->index_job || p->filter.type != AFE_TYPE_ANY) break;
+        if (bench_size > 0 && p->dir.view_count != bench_size) break;
+        bench_mark("filter_off", "type=any");
+        bench_next(BENCH_QUERY_1);
+        break;
+
+    case BENCH_QUERY_1:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_query(a, "d000");
+            break;
+        }
+        if (p->loading || p->index_due || p->index_job || strcmp(p->query, "d000") != 0) break;
+        if (p->dir.view_count != 1000) break;
+        bench_mark("query", "q=d000 entries=1000");
+        bench_next(BENCH_QUERY_2);
+        break;
+
+    case BENCH_QUERY_2:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_query(a, "d00000");
+            break;
+        }
+        if (p->loading || p->index_due || p->index_job || strcmp(p->query, "d00000") != 0) break;
+        if (p->dir.view_count != 10) break;
+        bench_mark("query2", "q=d00000 entries=10");
+        bench_next(BENCH_MARQUEE);
+        break;
+
+    case BENCH_MARQUEE: {
+        cui_rect area = a->test.list;
+        cui_rect row0 = a->test.row_count > 0 ? a->test.row[0] : area;
+        if (area.w <= 0 || area.h <= 0 || row0.h <= 0) break;
+        if (bench_stage == 0) {
+            afe_clear_selection(a);
+            bench_mq_from = (cui_vec2){ area.x + area.w * 0.8f, area.y + area.h - 24.0f };
+            bench_mq_to = (cui_vec2){ area.x + area.w * 0.5f,
+                                      row0.y + 3 * AFE_ROW_H + AFE_ROW_H * 0.5f };
+            bench_stage = 1;
+            break;
+        }
+        if (bench_stage == 1) {
+            cui_input_mouse_move(ui, bench_mq_from.x, bench_mq_from.y);
+            bench_stage = 2;
+        } else if (bench_stage == 2) {
+            cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            bench_stage = 3;
+        } else if (bench_stage == 3) {
+            cui_input_mouse_move(ui, bench_mq_to.x, bench_mq_to.y);
+            bench_stage = 4;
+        } else if (bench_stage < 14) {
+            bench_stage++;
+        } else if (bench_stage == 14) {
+            cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+            bench_stage = 15;
+        } else {
+            if (p->sel.count <= 0) { bench_fail("marquee selected nothing"); break; }
+            char detail[64];
+            snprintf(detail, sizeof detail, "selected=%d", p->sel.count);
+            afe_clear_selection(a);
+            bench_mark("marquee", detail);
+            bench_next(BENCH_QUERY_OFF);
+        }
+        break;
+    }
+
+    case BENCH_QUERY_OFF:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_query(a, "");
+            break;
+        }
+        if (p->loading || p->index_due || p->index_job || p->query[0] != 0) break;
+        if (bench_size > 0 && p->dir.view_count != bench_size) break;
+        bench_mark("query_off", "q=");
+        bench_next(BENCH_MEDIA_LOAD);
+        break;
+
+    case BENCH_MEDIA_LOAD:
+        if (!bench_started) {
+            bench_started = true;
+            afe_go(a, bench_media, true);
+            break;
+        }
+        if (p->loading || p->index_job || strcmp(p->dir.path, bench_media) != 0) break;
+        if (p->dir.count < 8) break;
+        {
+            char detail[128];
+            snprintf(detail, sizeof detail, "entries=%d", p->dir.count);
+            bench_mark("media_load", detail);
+        }
+        bench_next(BENCH_THUMBS);
+        break;
+
+    case BENCH_THUMBS:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_view(a, AFE_VIEW_THUMB);
+            break;
+        }
+        if (p->view != AFE_VIEW_THUMB || p->loading) break;
+        if (a->images.queued > 0 || a->images.thumb_job || a->images.count < 8) break;
+        {
+            char detail[160];
+            snprintf(detail, sizeof detail, "cached=%d hits=%llu misses=%llu bytes=%zu",
+                     a->images.count, (unsigned long long)a->images.hits,
+                     (unsigned long long)a->images.misses, a->images.bytes);
+            bench_mark("thumbs", detail);
+        }
+        bench_next(BENCH_ROOT_RETURN);
+        break;
+
+    case BENCH_ROOT_RETURN:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_view(a, AFE_VIEW_LIST);
+            afe_go(a, bench_root, false);
+            break;
+        }
+        if (p->loading || p->index_job || strcmp(p->dir.path, bench_root) != 0) break;
+        if (p->view != AFE_VIEW_LIST || p->filter.type != AFE_TYPE_ANY) break;
+        if (bench_size > 0 && p->dir.count != bench_size) break;
+        bench_mark("root_return", "view=list");
+        bench_next(BENCH_COLUMNS_OPEN);
+        break;
+
+    case BENCH_COLUMNS_OPEN:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+            int item = -1;
+            for (int i = 0; i < p->dir.count; i++)
+                if (!strcmp(afe_entry_name(&p->dir, i), "a_target")) { item = i; break; }
+            if (item < 0) { bench_fail("a_target missing in root"); break; }
+            afe_columns_open_item(a, item);
+            break;
+        }
+        if (p->loading || p->index_job || p->col_count != 1) break;
+        if (strcmp(p->cols[0].dir.path, bench_root) != 0 || strcmp(p->dir.path, bench_target) != 0) break;
+        if (bench_size > 0 && p->cols[0].dir.count != bench_size) break;
+        bench_mark("columns_open", "cols=1");
+        bench_next(BENCH_COLUMNS_SORT);
+        break;
+
+    case BENCH_COLUMNS_SORT:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_sort(a, AFE_SORT_MTIME);
+            break;
+        }
+        if (p->loading || p->index_job || p->col_count < 1 || p->sort != AFE_SORT_MTIME) break;
+        if (bench_size > 0 && p->cols[0].dir.view_count != bench_size) break;
+        bench_mark("columns_sort", "sort=mtime");
+        bench_next(BENCH_COLUMNS_FILTER);
+        break;
+
+    case BENCH_COLUMNS_FILTER:
+        if (!bench_started) {
+            bench_started = true;
+            afe_filter f = { .type = AFE_TYPE_FOLDER };
+            afe_set_filter(a, &f);
+            break;
+        }
+        if (p->loading || p->index_job || p->col_count < 1 || p->filter.type != AFE_TYPE_FOLDER) break;
+        if (bench_size > 0 && p->cols[0].dir.view_count != bench_size - 3) break;
+        bench_mark("columns_filter", "type=folder");
+        bench_next(BENCH_COLUMNS_FILTER_OFF);
+        break;
+
+    case BENCH_COLUMNS_FILTER_OFF:
+        if (!bench_started) {
+            bench_started = true;
+            afe_filter f = {0};
+            afe_set_filter(a, &f);
+            break;
+        }
+        if (p->loading || p->index_job || p->col_count < 1 || p->filter.type != AFE_TYPE_ANY) break;
+        if (bench_size > 0 && p->cols[0].dir.view_count != bench_size) break;
+        bench_mark("columns_filter_off", "type=any");
+        bench_next(BENCH_ROOT_CLEAN);
+        break;
+
+    case BENCH_ROOT_CLEAN:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_view(a, AFE_VIEW_LIST);
+            afe_go(a, bench_root, false);
+            break;
+        }
+        if (bench_stage == 0) {
+            if (p->loading || p->index_job || strcmp(p->dir.path, bench_root) != 0) break;
+            if (bench_size > 0 && p->dir.count != bench_size) break;
+            bench_stage = 1;
+            afe_set_view(a, AFE_VIEW_LIST);
+            break;
+        }
+        if (p->loading || p->index_job || p->view != AFE_VIEW_LIST || p->col_count != 0) break;
+        bench_mark("root_clean", "view=list cols=0");
+        bench_next(BENCH_USAGE_SCAN);
+        break;
+
+    case BENCH_USAGE_SCAN:
+        if (!bench_started) {
+            bench_started = true;
+            afe_settings_set(a, "usage.enabled", "1");
+            bench_usage_outside_window(a);
+            afe_settings_set(a, "usage.stale_days", "7");
+            afe_usage_reanalyze(a);
+            break;
+        }
+        if (a->usage.job || a->usage.dbg_scans <= 0 || !a->usage.dbg_finished) break;
+        if (a->usage.dbg_records <= 0) { bench_fail("usage scan recorded nothing"); break; }
+        {
+            char detail[160];
+            snprintf(detail, sizeof detail, "records=%d open_calls=%d",
+                     a->usage.dbg_records, a->usage.dbg_open_calls);
+            bench_mark("usage_scan", detail);
+        }
+        bench_scan_records = a->usage.dbg_records;
+        bench_next(BENCH_USAGE_PANEL);
+        break;
+
+    case BENCH_USAGE_PANEL: {
+        if (!bench_started) {
+            bench_started = true;
+            afe_usage_open(a);
+            break;
+        }
+        if (!a->dialogs.usage || a->usage.job || a->usage.view_state != 2 || a->usage.tree_count <= 0) break;
+        int node = -1;
+        for (int i = 0; i < a->usage.tree_count; i++) {
+            char got[AFE_PATH_MAX];
+            if (!afe_usage_node_path(a, i, got, sizeof got)) continue;
+            if (!strcmp(got, bench_small)) { node = i; break; }
+        }
+        if (node < 0) { bench_fail("a_small missing in usage tree"); break; }
+        afe_usage_refresh_node(a, node);
+        if (!a->usage.job) { bench_fail("usage refresh did not start"); break; }
+        {
+            char detail[128];
+            snprintf(detail, sizeof detail, "nodes=%d refresh_node=%d",
+                     a->usage.tree_count, node);
+            bench_mark("usage_panel", detail);
+        }
+        bench_next(BENCH_USAGE_REFRESH);
+        break;
+    }
+
+    case BENCH_USAGE_REFRESH:
+        if (!bench_started) {
+            bench_started = true;
+            break;
+        }
+        if (a->usage.job || a->usage.refreshing) break;
+        if (!a->usage.dbg_partial_updated) { bench_fail("usage partial refresh failed"); break; }
+        if (bench_scan_records > 0 && a->usage.dbg_partial_records < bench_scan_records) {
+            bench_fail("usage partial reload lost records");
+            break;
+        }
+        if (a->usage.dbg_partial_bytes == 0 || a->usage.dbg_partial_load_bytes == 0) {
+            bench_fail("usage partial compact/reload bytes missing");
+            break;
+        }
+        {
+            char detail[320];
+            snprintf(detail, sizeof detail,
+                     "scanned=%d records=%d scan_ms=%.1f compact_ms=%.1f load_ms=%.1f "
+                     "total_ms=%.1f write_bytes=%llu read_bytes=%llu",
+                     a->usage.dbg_partial_scanned, a->usage.dbg_partial_records,
+                     a->usage.dbg_partial_scan_ms, a->usage.dbg_partial_compact_ms,
+                     a->usage.dbg_partial_load_ms, a->usage.dbg_partial_total_ms,
+                     (unsigned long long)a->usage.dbg_partial_bytes,
+                     (unsigned long long)a->usage.dbg_partial_load_bytes);
+            bench_mark("usage_refresh", detail);
+        }
+        afe_usage_close(a);
+        bench_next(BENCH_DONE);
+        break;
+
+    case BENCH_DONE:
+        if (bench_started) break;
+        bench_started = true;
+        bench_mark("done", "");
+        bench_done = true;
+        cui_app_quit(NULL);
+        break;
+
+    default:
+        bench_fail("invalid phase");
+        break;
+    }
+    return true;
+}

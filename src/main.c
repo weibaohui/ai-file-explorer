@@ -224,5 +224,6 @@ int main(int argc, char **argv) {
     afe_icons_release(&app);        /* 套餐贴图一样要在 CUI 上下文销毁前放掉 */
     cui_app_destroy(ca);
     afe_app_free(&app);
+    afe_diag_finish();
     return 0;
 }

@@ -3,6 +3,7 @@
 #endif
 
 #include "internal.h"
+#include "../monotonic.h"
 
 /* ------------------------------------------------------------------ */
 /* 读目录：读取和排序全部放在后台线程                            */
@@ -51,7 +52,11 @@ typedef struct afe_load_req {
 static void load_work(afe_job *j) {
     afe_load_req *r = j->user;
     if (!afe_job_cancelled(j)) afe_watch_resolve(r->dir.path, r->watch_path, sizeof r->watch_path);
-    if (afe_dir_load_cancelable(&r->dir, r->dir.path, -1.0, &j->cancel) == AFE_LOAD_OK)
+    double t0 = afe_diagnostics() ? afe_now_ms() : 0;
+    afe_load_status loaded = afe_dir_load_cancelable(&r->dir, r->dir.path, -1.0, &j->cancel);
+    if (t0 && loaded == AFE_LOAD_OK)
+        afe_diag_io_dir(r->dir.count, r->dir.names_len, afe_now_ms() - t0);
+    if (loaded == AFE_LOAD_OK)
         afe_dir_rebuild_cancelable(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter, &j->cancel);
 }
 

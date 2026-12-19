@@ -2,6 +2,7 @@
 #define AFE_APP_H
 
 #include "browser/browser.h"
+#include "diagnostics.h"
 #include "places.h"
 #include "thumbnails.h"
 #include "transfer.h"
