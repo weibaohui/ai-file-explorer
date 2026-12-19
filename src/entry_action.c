@@ -19,6 +19,7 @@ typedef struct {
     bool have_target;
     afe_check_kind check_kind;
     bool replaceable;
+    afe_conflict_policy policy;
     afe_entry_action action;
     char dir[AFE_PATH_MAX], target_path[AFE_PATH_MAX], name[AFE_NAME_MAX], error[256];
     bool ok;
@@ -43,13 +44,21 @@ static void commit_work(afe_job *j) {
             r->check_kind = AFE_CHECK_ERROR;
             return;
         }
+        if (r->policy == AFE_CONFLICT_KEEP_BOTH) {
+            if (!afe_op_unique_name(r->dir, r->name, r->name, sizeof r->name)) {
+                r->check_kind = AFE_CHECK_ERROR;
+                snprintf(r->error, sizeof r->error, "找不到可用的新名字");
+                return;
+            }
+            r->have_target = false;
+        }
         struct stat src;
         if (lstat(r->target_path, &src) != 0) {
             r->check_kind = AFE_CHECK_SOURCE_MISSING;
             snprintf(r->error, sizeof r->error, "要改名的项目不在了");
             return;
         }
-        if (!afe_fp_matches(&src, &r->source)) {
+        if (!afe_fp_matches_item(&src, &r->source)) {
             r->check_kind = AFE_CHECK_SOURCE_CHANGED;
             snprintf(r->error, sizeof r->error, "要改名的项目变过了");
             return;
@@ -58,7 +67,7 @@ static void commit_work(afe_job *j) {
             char dst[AFE_PATH_MAX];
             struct stat expected;
             if (!rename_destination(r, dst, sizeof dst) ||
-                lstat(dst, &expected) != 0 || !afe_fp_matches(&expected, &r->target)) {
+                lstat(dst, &expected) != 0 || !afe_fp_matches_item(&expected, &r->target)) {
                 r->check_kind = AFE_CHECK_TARGET_EXISTS;
                 snprintf(r->error, sizeof r->error, "目标在确认后变化了，未替换");
                 return;
@@ -88,7 +97,7 @@ static void commit_done(afe_job *j) {
             a->dialogs.text[0] && !strcmp(a->dialogs.text, r->name)) {
             char dst[AFE_PATH_MAX];
             if (rename_destination(r, dst, sizeof dst) && lstat(dst, &now) == 0) {
-                if (!afe_fp_matches(&now, &r->target)) afe_fp_of(&now, &r->target);
+                if (!afe_fp_matches_item(&now, &r->target)) afe_fp_of(&now, &r->target);
                 bool replaceable = now.st_dev != r->source.dev || now.st_ino != r->source.ino;
                 rename_conflict_open(a, r, AFE_CHECK_TARGET_EXISTS, replaceable);
                 reopened = true;
@@ -238,20 +247,13 @@ void afe_entry_rename_resolve(afe_app *a, afe_conflict_policy policy) {
     afe_pane *p = afe_active(a);
     entry_request *r = xmalloc(sizeof *r);
     *r = (entry_request){ .app = a, .uid = p->uid, .action = AFE_ENTRY_RENAME,
-                          .check_kind = AFE_CHECK_NONE };
+                          .check_kind = AFE_CHECK_NONE, .policy = policy };
     snprintf(r->dir, sizeof r->dir, "%s", p->dir.path);
     snprintf(r->target_path, sizeof r->target_path, "%s", a->dialogs.target);
     snprintf(r->name, sizeof r->name, "%s", a->dialogs.text);
     r->source = a->dialogs.rename_check.source;
     r->target = a->dialogs.rename_check.target;
     r->have_target = a->dialogs.rename_check.kind == AFE_CHECK_TARGET_EXISTS;
-    if (policy == AFE_CONFLICT_KEEP_BOTH && !afe_op_unique_name(r->dir, r->name, r->name, sizeof r->name)) {
-        free(r);
-        a->dialogs.rename = true;
-        afe_note(a, "找不到可用的新名字", CUI_TONE_DANGER);
-        return;
-    }
-    if (policy == AFE_CONFLICT_KEEP_BOTH) r->have_target = false;
     a->dialogs.entry_job = afe_job_run(a, AFE_JOB_LAUNCH, commit_work, commit_done, r, "更新文件");
     if (!a->dialogs.entry_job) {
         free(r);

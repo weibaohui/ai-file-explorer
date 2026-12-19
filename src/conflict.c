@@ -38,6 +38,11 @@ bool afe_fp_matches(const struct stat *st, const afe_fp *fp) {
     return afe_fp_same(&now, fp);
 }
 
+bool afe_fp_matches_item(const struct stat *st, const afe_fp *fp) {
+    if (S_ISDIR(st->st_mode)) return st->st_dev == fp->dev && st->st_ino == fp->ino;
+    return afe_fp_matches(st, fp);
+}
+
 static bool dir_writable(int dirfd) {
     return faccessat(dirfd, ".", W_OK, AT_EACCESS) == 0;
 }
@@ -56,11 +61,7 @@ static afe_check check_source(int dirfd, const char *from, afe_check c, const af
         return fail(errno == ENOENT ? AFE_CHECK_SOURCE_MISSING : AFE_CHECK_ERROR, c);
     if (S_ISLNK(c.source.st_mode)) return fail(AFE_CHECK_SOURCE_SYMLINK, c);
     if (!source_ok(&c.source)) return fail(AFE_CHECK_SOURCE_INVALID, c);
-    if (approved) {
-        afe_fp now;
-        afe_fp_of(&c.source, &now);
-        if (!afe_fp_same(&now, approved)) return fail(AFE_CHECK_SOURCE_CHANGED, c);
-    }
+    if (approved && !afe_fp_matches_item(&c.source, approved)) return fail(AFE_CHECK_SOURCE_CHANGED, c);
     return c;
 }
 

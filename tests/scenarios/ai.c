@@ -90,6 +90,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     bool result = state == AFE_AI_DONE || state == AFE_AI_PARTIAL || state == AFE_AI_RECOVERY;
 
     if (idx >= nsteps) {
+        if (a->test.dumped) chmod(in, 0755);   /* ro 场景改过权限：转储打完就恢复，沙盒才删得掉 */
         if (!armed) { armed = 1; a->test.dump_after = (int)frame + 30; }
         /* 自己约着下一帧（同属性那几个场景，见 wakeprops 前面的说明）*/
         cui_request_wakeup(ui, 0.01f);
@@ -113,7 +114,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     static const char *const at3[] = { "stop", "grab", "quit", NULL };
     static const char *const at4[] = { "orig", "undo", "undocall", NULL };
     int need = !strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "novision") ? 0
-             : !strcmp(st, "go") ? 1 : !strncmp(st, "symdir:", 7) ? 2 : -1;
+             : !strcmp(st, "ro") ? 0 : !strcmp(st, "go") ? 1 : !strncmp(st, "symdir:", 7) ? 2 : -1;
     for (int i = 0; need < 0 && at2[i]; i++) need = !strcmp(st, at2[i]) ? 2 : need;
     for (int i = 0; need < 0 && at3[i]; i++) need = !strcmp(st, at3[i]) ? 3 : need;
     for (int i = 0; need < 0 && at4[i]; i++) need = !strcmp(st, at4[i]) ? 4 : need;
@@ -128,7 +129,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     uint64_t wait = 20;
     int done_items = 0;
     if (ai->job) afe_job_read(ai->job, NULL, NULL, &done_items, NULL, NULL);
-    if (!strcmp(st, "sel") || !strcmp(st, "begin") || !strcmp(st, "obegin") || !strcmp(st, "toggle") || !strcmp(st, "menu") || !strcmp(st, "menuset") ||
+    if (!strcmp(st, "sel") || !strcmp(st, "begin") || !strcmp(st, "obegin") || !strcmp(st, "ro") || !strcmp(st, "toggle") || !strcmp(st, "menu") || !strcmp(st, "menuset") ||
         !strncmp(st, "selone:", 7) || !strncmp(st, "addfile:", 8))
         ready = frame >= 8;
     else if (!strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "novision")) ready = state == AFE_AI_CREATED;
@@ -219,6 +220,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         }
         else if (!strcmp(st, "begin")) afe_ai_task_begin(a, afe_active(a));
         else if (!strcmp(st, "obegin")) afe_ai_organize_begin(a, afe_active(a));
+        else if (!strcmp(st, "ro")) chmod(in, 0555);   /* 方案出来以前把文件夹变成只读：预检该报不可写 */
         else if (!strcmp(st, "toggle")) afe_ai_panel_toggle(a);
         else if (!strcmp(st, "novision")) afe_settings_set(a, "ai.vision", "0");   /* 勾了看图以后，用户在设置里把「支持图片输入」关了 */
         else if (!strncmp(st, "symdir:", 7)) {
@@ -518,7 +520,20 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
             cui_input_mouse_move(ui, r.x + r.w * 0.5f, r.y + r.h * 0.5f);
         }
     }
-    else if (
+    else if (!strcmp(what, "aiorganize-crossvol")) {
+        /* AI 方案路径的跨卷映射：直接拿 /dev 当目标文件夹跑一次共享核对，不碰盘上的东西 */
+        if (frame == 5) {
+            a->test.dump_after = 60;
+            int fd = open(in, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+            if (fd >= 0) {
+                const char *why = "";
+                int c = afe_ai_disk_check(fd, AFE_AI_A_MOVE, "a.txt", "a.txt", "/dev", false,
+                                          NULL, false, false, &why);
+                snprintf(a->test.ai_disk, sizeof a->test.ai_disk, "%s|%s", afe_ai_conflict_name(c), why);
+                close(fd);
+            }
+        }
+    } else if (
                !strncmp(what, "airename", 8) || !strncmp(what, "aiorganize", 10) || !strncmp(what, "aiset", 5)) {
         rename_steps(ui, a, what, frame, in);
     } else if (!strcmp(what, "wakeai")) {

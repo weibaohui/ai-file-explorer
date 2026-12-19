@@ -24,6 +24,7 @@
 #include <string.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <yyjson.h>
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
@@ -148,6 +149,10 @@ bool afe_ai_fp_matches(const struct stat *st, const afe_ai_fp *fp) {
 }
 
 /* 一条方案和磁盘对一遍。和手工重命名共用 conflict.c 的检查，exec 决定用动手前那套提示语。 */
+static bool ai_dir_writable(int dfd) {
+    return faccessat(dfd, ".", W_OK, AT_EACCESS) == 0;
+}
+
 int afe_ai_disk_check(int dfd, int action, const char *from, const char *to,
                       const char *target_dir, bool planned_dir,
                       const afe_ai_fp *fp, bool have_fp, bool exec, const char **why) {
@@ -157,6 +162,14 @@ int afe_ai_disk_check(int dfd, int action, const char *from, const char *to,
         if (fstatat(dfd, to, &st, AT_SYMLINK_NOFOLLOW) == 0) {
             *why = "已经有同名的项目了";
             return AFE_AI_C_TAKEN;
+        }
+        if (errno != ENOENT) {
+            *why = "无法检查目标";
+            return AFE_AI_C_GONE;
+        }
+        if (!ai_dir_writable(dfd)) {
+            *why = "目标文件夹不能写入";
+            return AFE_AI_C_GONE;
         }
         return AFE_AI_C_NONE;
     }
@@ -205,7 +218,13 @@ int afe_ai_disk_check(int dfd, int action, const char *from, const char *to,
         *why = exec ? "目标文件夹已经不是文件夹了" : "目标文件夹不是文件夹";
         return exec ? AFE_AI_C_GONE : AFE_AI_C_NOSUCH;
     case AFE_CHECK_TARGET_DIR_MISSING:
-        if (planned_dir) return AFE_AI_C_NONE;
+        if (planned_dir) {
+            if (!ai_dir_writable(dfd)) {
+                *why = "目标文件夹不能写入";
+                return AFE_AI_C_GONE;
+            }
+            return AFE_AI_C_NONE;
+        }
         *why = exec ? "要挪进去的文件夹不存在（要建它的那一条没勾上，或者它被删了）"
                     : "目标文件夹不存在，方案里也没有要建它";
         return AFE_AI_C_NOSUCH;
