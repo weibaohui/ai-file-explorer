@@ -3169,6 +3169,7 @@ else
     check "$(setting "$out" ai.filterset | cut -d' ' -f1)" "1" "模型给的条件应用上了（列表在筛选）"
     check "$(echo "$out" | sed -n 's/^SET ai.filterset=[^ ]* type=\([0-9]*\) size=[^ ]* date=[^ ]* ext=\([^ ]*\).*/\1 \2/p')" \
           "9 pdf" "条件是「扩展名 pdf」（type 9 = EXTENSION）"
+    check "$(setting "$out" sort)" "0 0" "AI 筛选后排序键没有被弹层下的表头改掉"
     check "$(viewrows "$out")" "空白.pdf " "列表里只剩符合条件的那一份（别的都筛掉了）"
     mockbody 1 | grep -Fq '找 pdf' && ok "模型收到的是用户输入的那句话" || bad "请求里没有用户的那句话"
     check "$(mockreq)|$(setting "$out" ai.filtertabs)" "1|1" "筛选只发这一个请求；开着的那一个页签在筛选"

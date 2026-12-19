@@ -213,34 +213,44 @@ static void relative_path(const char *path, char *out, size_t cap, int *depth) {
 }
 
 static void path_normalize_segments(char *path) {
-    const char *read = path;
+    char *read = path;
     const bool absolute = *read == '/';
-    char *base = path + absolute;
-    char *write = base;
-    int depth = absolute ? 0 : -1;
+    const size_t root = absolute ? 1 : 0;
+    size_t write = root;
     while (*read) {
         while (*read == '/') read++;
         if (!*read) break;
-        const char *start = read;
+        char *start = read;
         while (*read && *read != '/') read++;
         size_t len = (size_t)(read - start);
         if (len == 1 && start[0] == '.') continue;
         if (len == 2 && start[0] == '.' && start[1] == '.') {
-            if (depth > 0) {
-                while (write > base && write[-1] != '/') write--;
-                if (write > path && write[-1] == '/') write--;
-                depth--;
+            if (write == root) {
+                if (!absolute) {
+                    if (write) path[write++] = '/';
+                    memmove(path + write, start, len);
+                    write += len;
+                }
                 continue;
             }
-            if (depth == 0) continue;
+            size_t segment = write;
+            while (segment > root && path[segment - 1] != '/') segment--;
+            if (!absolute && write - segment == 2 && path[segment] == '.' && path[segment + 1] == '.') {
+                path[write++] = '/';
+                memmove(path + write, start, len);
+                write += len;
+                continue;
+            }
+            write = segment;
+            if (write > root) write--;
+            continue;
         }
-        if (write > base && write[-1] != '/') *write++ = '/';
-        memmove(write, start, len);
+        if (write > root) path[write++] = '/';
+        memmove(path + write, start, len);
         write += len;
-        depth++;
     }
-    if (write == base) *write++ = absolute ? '/' : '.';
-    *write = 0;
+    if (!absolute && write == 0) path[write++] = '.';
+    path[write] = 0;
 }
 
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel) {
@@ -322,24 +332,26 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     /* 快照阶段就把“所在子目录”和层数算好：同一目录里的条目共用一份字符串，
      * 十万项也不会在界面线程上逐个拼路径。这个偏移也是 AFE_SORT_SUBDIR 的排序键。 */
     char subdir[AFE_PATH_MAX];
-    char absolute[AFE_PATH_MAX];
+    char normalized[AFE_PATH_MAX];
     snprintf(subdir, sizeof subdir, "%s", ".");
     int depth = 0;
-    const char *snapshot_path = d->path;
     if (d->path[0] != '/') {
         char cwd[AFE_PATH_MAX];
         if (!getcwd(cwd, sizeof cwd)) goto metadata_error;
         size_t used = strlen(cwd);
-        if (used + 1 + strlen(d->path) >= sizeof absolute) {
+        if (used + 1 + strlen(d->path) >= sizeof normalized) {
             goto metadata_error;
         }
-        memcpy(absolute, cwd, used + 1);
-        absolute[used] = '/';
-        memcpy(absolute + used + 1, d->path, strlen(d->path) + 1);
-        path_normalize_segments(absolute);
-        snapshot_path = absolute;
+        memcpy(normalized, cwd, used + 1);
+        normalized[used] = '/';
+        memcpy(normalized + used + 1, d->path, strlen(d->path) + 1);
+    } else {
+        size_t used = strlen(d->path);
+        if (used >= sizeof normalized) goto metadata_error;
+        memcpy(normalized, d->path, used + 1);
     }
-    relative_path(snapshot_path, subdir, sizeof subdir, &depth);
+    path_normalize_segments(normalized);
+    relative_path(normalized, subdir, sizeof subdir, &depth);
     uint32_t subdir_off = names_push(d, subdir, strlen(subdir));
     uint32_t subdir_len = (uint32_t)strlen(subdir);
     for (int i = 0; i < d->count; i++) {
