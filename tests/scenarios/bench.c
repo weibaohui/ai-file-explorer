@@ -16,6 +16,7 @@
 enum {
     BENCH_LOAD = 0,
     BENCH_SORT,
+    BENCH_SUBDIR,
     BENCH_FILTER_ON,
     BENCH_FILTER_OFF,
     BENCH_QUERY_1,
@@ -166,6 +167,24 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             char detail[128];
             snprintf(detail, sizeof detail, "entries=%d", p->dir.view_count);
             bench_mark("sort", detail);
+        }
+        bench_next(BENCH_SUBDIR);
+        break;
+
+    case BENCH_SUBDIR:
+        if (!bench_started) {
+            bench_started = true;
+            afe_set_sort(a, AFE_SORT_SUBDIR);
+            break;
+        }
+        if (p->loading || p->index_job || p->sort != AFE_SORT_SUBDIR) break;
+        if (bench_size > 0 && p->dir.view_count != bench_size) break;
+        {
+            int item = p->dir.view_count > 0 ? p->dir.view[0] : -1;
+            char detail[256];
+            snprintf(detail, sizeof detail, "entries=%d subdir=%s depth=%d",
+                     p->dir.view_count, afe_entry_subdir(&p->dir, item), afe_entry_depth(&p->dir, item));
+            bench_mark("subdir_sort", detail);
         }
         bench_next(BENCH_FILTER_ON);
         break;

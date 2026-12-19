@@ -10,6 +10,7 @@ typedef struct {
     afe_pane tabs[AFE_MAX_TABS];
     int count, active;
     uint64_t next_uid;                /* 给新页签发稳定身份 */
+    float column_w[AFE_COLUMN_MAX];   /* 多栏视图各栏宽度（按栏序号，启动时从设置读回）*/
     bool session_dirty;               /* 开着的标签页变了，session 还没存盘 */
 } afe_browser_state;
 
@@ -79,6 +80,8 @@ void afe_columns_activate(afe_app *a, int column, int item);
 void afe_toggle_hidden(afe_app *a);
 void afe_set_sort(afe_app *a, afe_sort_key key);
 void afe_sort_click(afe_app *a, afe_sort_key key);
+void afe_columns_load_widths(afe_app *a);
+bool afe_columns_save_widths(afe_app *a, const afe_pane *p);
 void afe_index_tick(afe_app *a);
 void afe_set_query(afe_app *a, const char *q);
 void afe_set_filter(afe_app *a, const afe_filter *filter);

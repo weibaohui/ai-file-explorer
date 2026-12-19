@@ -27,6 +27,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_icons_init(a);
     a->sidebar.hidden = !strcmp(afe_settings_get(a, "sidebar_hidden"), "1");
     a->sidebar.width = (float)atoi(afe_settings_get(a, "sidebar_w"));
+    afe_columns_load_widths(a);
     a->images.thumb_size = afe_settings_thumb_size(a);
     a->images.photo_size = afe_settings_photo_size(a);
     afe_ai_init(a);                   /* AI 文件管理（不带 AI 的构建里什么都不做）*/

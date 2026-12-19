@@ -24,6 +24,7 @@
 #include <strings.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <unistd.h>
 #include <time.h>
 
 /* ------------------------------------------------------------------ */
@@ -91,6 +92,15 @@ static uint32_t names_push(afe_dir *d, const char *name, size_t len) {
 const char *afe_entry_name(const afe_dir *d, int i) {
     if (i < 0 || i >= d->count) return "";
     return d->names + d->items[i].name_off;
+}
+
+const char *afe_entry_subdir(const afe_dir *d, int i) {
+    if (i < 0 || i >= d->count || !d->items[i].subdir_len) return "";
+    return d->names + d->items[i].subdir_off;
+}
+
+int afe_entry_depth(const afe_dir *d, int i) {
+    return i < 0 || i >= d->count ? 0 : d->items[i].depth;
 }
 
 /* ------------------------------------------------------------------ */
@@ -165,6 +175,82 @@ afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
 
 static bool cancelled(const volatile int *flag) {
     return flag && __atomic_load_n(flag, __ATOMIC_RELAXED);
+}
+
+/* path 是不是 root 本身或在 root 下面（按路径边界判断，/a/bc 不算在 /a/b 下面）。 */
+static bool path_within(const char *path, const char *root, size_t root_len) {
+    if (strncmp(path, root, root_len)) return false;
+    return path[root_len] == 0 || path[root_len] == '/' || (root_len == 1 && root[0] == '/');
+}
+
+/* 把一条绝对路径变成相对 $HOME 的路径；不在家目录下时相对文件系统根。
+ * 只做一次，结果放进 afe_dir 的名字池，界面和排序都直接读指针。 */
+static void relative_path(const char *path, char *out, size_t cap, int *depth) {
+    const char *home = getenv("HOME");
+    const char *rel = path;
+    size_t home_len = 0;
+    if (home && *home) {
+        home_len = strlen(home);
+        while (home_len > 1 && home[home_len - 1] == '/') home_len--;
+    }
+    if (home_len && path_within(path, home, home_len)) {
+        rel = path + home_len;
+        while (*rel == '/') rel++;
+    } else if (path[0] == '/') {
+        rel = path + 1;
+        while (*rel == '/') rel++;
+    }
+    if (!*rel) {
+        snprintf(out, cap, ".");
+        *depth = 0;
+        return;
+    }
+    snprintf(out, cap, "%s", rel);
+    int n = 0;
+    for (const char *p = rel; *p; p++)
+        if (*p != '/' && (p == rel || p[-1] == '/')) n++;
+    *depth = n;
+}
+
+static void path_normalize_segments(char *path) {
+    char *read = path;
+    const bool absolute = *read == '/';
+    const size_t root = absolute ? 1 : 0;
+    size_t write = root;
+    while (*read) {
+        while (*read == '/') read++;
+        if (!*read) break;
+        char *start = read;
+        while (*read && *read != '/') read++;
+        size_t len = (size_t)(read - start);
+        if (len == 1 && start[0] == '.') continue;
+        if (len == 2 && start[0] == '.' && start[1] == '.') {
+            if (write == root) {
+                if (!absolute) {
+                    if (write) path[write++] = '/';
+                    memmove(path + write, start, len);
+                    write += len;
+                }
+                continue;
+            }
+            size_t segment = write;
+            while (segment > root && path[segment - 1] != '/') segment--;
+            if (!absolute && write - segment == 2 && path[segment] == '.' && path[segment + 1] == '.') {
+                path[write++] = '/';
+                memmove(path + write, start, len);
+                write += len;
+                continue;
+            }
+            write = segment;
+            if (write > root) write--;
+            continue;
+        }
+        if (write > root) path[write++] = '/';
+        memmove(path + write, start, len);
+        write += len;
+    }
+    if (!absolute && write == 0) path[write++] = '.';
+    path[write] = 0;
 }
 
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel) {
@@ -243,6 +329,39 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
         return AFE_LOAD_CANCELLED;
     }
 
+    /* 快照阶段就把“所在子目录”和层数算好：同一目录里的条目共用一份字符串，
+     * 十万项也不会在界面线程上逐个拼路径。这个偏移也是 AFE_SORT_SUBDIR 的排序键。 */
+    char subdir[AFE_PATH_MAX];
+    char normalized[AFE_PATH_MAX];
+    snprintf(subdir, sizeof subdir, "%s", ".");
+    int depth = 0;
+    if (d->path[0] != '/') {
+        char cwd[AFE_PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd)) goto metadata_error;
+        size_t used = strlen(cwd);
+        if (used + 1 + strlen(d->path) >= sizeof normalized) {
+            goto metadata_error;
+        }
+        memcpy(normalized, cwd, used + 1);
+        normalized[used] = '/';
+        memcpy(normalized + used + 1, d->path, strlen(d->path) + 1);
+    } else {
+        size_t used = strlen(d->path);
+        if (used >= sizeof normalized) goto metadata_error;
+        memcpy(normalized, d->path, used + 1);
+    }
+    path_normalize_segments(normalized);
+    relative_path(normalized, subdir, sizeof subdir, &depth);
+    uint32_t subdir_off = names_push(d, subdir, strlen(subdir));
+    uint32_t subdir_len = (uint32_t)strlen(subdir);
+    for (int i = 0; i < d->count; i++) {
+        d->items[i].subdir_off = subdir_off;
+        d->items[i].subdir_len = subdir_len;
+        d->items[i].depth = (uint16_t)(depth > UINT16_MAX ? UINT16_MAX : depth);
+    }
+    (void)subdir_off;
+
+metadata_error:;
     struct statvfs vfs;
     if (statvfs(d->path, &vfs) == 0) {
         d->free_bytes = (uint64_t)vfs.f_bavail * (uint64_t)vfs.f_frsize;
@@ -296,6 +415,12 @@ static bool entry_before(const afe_dir *d, int a, int b, afe_sort_key key, bool 
     case AFE_SORT_MTIME: c = (ea->mtime > eb->mtime) - (ea->mtime < eb->mtime); break;
     case AFE_SORT_KIND:  c = (int)ea->kind - (int)eb->kind; break;
     case AFE_SORT_MODE:  c = (int)(ea->mode & 07777) - (int)(eb->mode & 07777); break;
+    case AFE_SORT_SUBDIR:
+        c = (int)ea->depth - (int)eb->depth;
+        /* 同一个快照里的条目通常共用一份“所在子目录”：偏移相同就不用再比字符串。 */
+        if (!c && ea->subdir_off != eb->subdir_off && ea->subdir_len && eb->subdir_len)
+            c = strcmp(d->names + ea->subdir_off, d->names + eb->subdir_off);
+        break;
     default: break;
     }
     const char *na = d->names + ea->name_off, *nb = d->names + eb->name_off;

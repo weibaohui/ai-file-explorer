@@ -4,6 +4,7 @@
 #endif
 
 #include "app.h"
+#include "ai/ai.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -23,7 +24,7 @@ bool afe_any_dialog(const afe_app *a) {
 }
 
 bool afe_input_free(cui_ctx *ui, afe_app *a) {
-    if (afe_any_dialog(a) || a->filter.open) return false;
+    if (afe_any_dialog(a) || a->filter.open || afe_ai_filter_open(a)) return false;
     /* 右键菜单打开期间（及其后两帧的淡出）不响应底下的手动命中 */
     return cui_frame_count(ui) > a->menu.open_frame + 2;
 }

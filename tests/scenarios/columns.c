@@ -243,6 +243,116 @@ bool selftest_columns(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame,
                 stage = 3;
             }
         }
+    } else if (!strcmp(what, "columnpersistsave")) {
+        static bool armed;
+        static int stage = -1, drag_at = -1;
+        static float x0, y0;
+        static char sub[AFE_PATH_MAX], deep[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            drag_at = -1;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            snprintf(deep, sizeof deep, "%s/sub/deeper", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (!armed || p->loading) return true;
+        if (stage == 0 && p->view == AFE_VIEW_COLUMNS && !strcmp(p->dir.path, in) && p->dir.view_count > 0) {
+            afe_columns_open_item(a, p->dir.view[0]);
+            stage = 1;
+        } else if (stage == 1 && !strcmp(p->dir.path, sub) && p->dir.view_count > 0) {
+            afe_columns_open_item(a, p->dir.view[0]);
+            stage = 2;
+        } else if (stage == 2 && !strcmp(p->dir.path, deep) && p->col_count == 2) {
+            if (drag_at < 0) {
+                cui_rect r = column_split_rect(ui, 0);
+                if (r.w <= 0) return true;
+                x0 = r.x + r.w * 0.5f;
+                y0 = r.y + r.h * 0.5f;
+                drag_at = (int)frame + 2;
+            }
+            if (frame == (uint64_t)drag_at) cui_input_mouse_move(ui, x0, y0);
+            if (frame == (uint64_t)drag_at + 1) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == (uint64_t)drag_at + 2) cui_input_mouse_move(ui, x0 + 80.0f, y0);
+            if (frame == (uint64_t)drag_at + 5) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+            if (frame == (uint64_t)drag_at + 8) {
+                a->test.key[0] = (int)(p->cols[0].width + 0.5f);
+                stage = 3;
+                drag_at = -1;
+            }
+        } else if (stage == 3 && p->col_count == 2) {
+            if (drag_at < 0) {
+                cui_rect r = column_split_rect(ui, 1);
+                if (r.w <= 0) return true;
+                x0 = r.x + r.w * 0.5f;
+                y0 = r.y + r.h * 0.5f;
+                drag_at = (int)frame + 2;
+            }
+            if (frame == (uint64_t)drag_at) cui_input_mouse_move(ui, x0, y0);
+            if (frame == (uint64_t)drag_at + 1) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == (uint64_t)drag_at + 2) cui_input_mouse_move(ui, x0 - 1000.0f, y0);
+            if (frame == (uint64_t)drag_at + 5) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+            if (frame == (uint64_t)drag_at + 8) {
+                a->test.key[1] = (int)(p->cols[1].width + 0.5f);
+                a->test.dump_after = (int)frame + 2;
+                stage = 4;
+            }
+        }
+    } else if (!strcmp(what, "columnpersistcheck")) {
+        static bool armed;
+        static int stage = -1;
+        static char sub[AFE_PATH_MAX], deep[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = in_src;
+            stage = 0;
+            snprintf(sub, sizeof sub, "%s/sub", in);
+            snprintf(deep, sizeof deep, "%s/sub/deeper", in);
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (!armed || p->loading) return true;
+        if (stage == 0 && p->view == AFE_VIEW_COLUMNS && !strcmp(p->dir.path, in) && p->dir.view_count > 0) {
+            afe_columns_open_item(a, p->dir.view[0]);
+            stage = 1;
+        } else if (stage == 1 && !strcmp(p->dir.path, sub) && p->dir.view_count > 0) {
+            afe_columns_open_item(a, p->dir.view[0]);
+            stage = 2;
+        } else if (stage == 2 && !strcmp(p->dir.path, deep) && p->col_count == 2) {
+            a->test.dump_after = (int)frame + 2;
+            stage = 3;
+        }
+    } else if (!strcmp(what, "columndeep")) {
+        static int stage = -1;
+        static char target[AFE_PATH_MAX];
+        if (frame == 5) {
+            stage = 0;
+            size_t used = (size_t)snprintf(target, sizeof target, "%s", in);
+            for (int i = 1; i <= 9; i++) {
+                if (used >= sizeof target) break;
+                int n = snprintf(target + used, sizeof target - used, "/d%d", i);
+                if (n < 0) break;
+                used += (size_t)n;
+            }
+            a->test.dump_after = 100000;
+            afe_set_view(a, AFE_VIEW_COLUMNS);
+        }
+        afe_pane *p = afe_active(a);
+        if (stage < 0 || p->loading || p->view != AFE_VIEW_COLUMNS) return true;
+        if (stage < 9) {
+            if (p->dir.view_count > 0) {
+                int item = p->dir.view[0];
+                if (p->dir.items[item].is_dir) {
+                    afe_columns_open_item(a, item);
+                    stage++;
+                }
+            }
+        } else if (stage == 9 && !strcmp(p->dir.path, target) && p->col_count == AFE_COLUMN_MAX) {
+            stage = 10;
+            a->test.dump_after = (int)frame + 2;
+        }
     } else return false;
     return true;
 }
