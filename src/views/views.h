@@ -21,6 +21,7 @@
 #define AFE_GRID_ROW_H  (AFE_GRID_CELL_H + AFE_GRID_GAP)
 #define AFE_COLUMN_W          240.0f   /* 多栏视图每栏默认宽度（窗口不够宽时只画得下最后几栏）*/
 #define AFE_COLUMN_MIN_W      120.0f   /* 拖动时每栏至少保留的宽度 */
+#define AFE_COLUMN_W_MAX    100000.0f  /* 设置里能接受的宽度上限：挡住 inf 和不能安全转成整数的值 */
 #define AFE_COLUMN_HANDLE_W     7.0f   /* 栏间分隔条的布局宽度，也是拖动命中区宽度 */
 #define AFE_COLUMN_W_KEY       "column_w" /* 多栏视图各栏宽度（按栏序号，逗号分隔；和 sidebar_w 一样存设置）*/
 

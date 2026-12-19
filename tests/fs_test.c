@@ -5,20 +5,13 @@
 /* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
 #include "../src/fs.h"
 
-#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
-
-static void *cancel_sort(void *arg) {
-    struct timespec delay = {0, 1000000};
-    nanosleep(&delay, NULL);
-    __atomic_store_n((volatile int *)arg, 1, __ATOMIC_RELAXED);
-    return NULL;
-}
 
 int main(void) {
     afe_dir reload = {0};
@@ -34,6 +27,22 @@ int main(void) {
     CHECK(afe_dir_load_cancelable(&reload, ".", -1, &stop) == AFE_LOAD_OK);
     CHECK(afe_dir_rebuild_cancelable(&reload, AFE_SORT_NAME, false, NULL, true, NULL, &stop));
     CHECK(reload.count == reload.view_count);
+    const char *old_home = getenv("HOME");
+    char saved_home[AFE_PATH_MAX];
+    if (old_home) snprintf(saved_home, sizeof saved_home, "%s", old_home);
+    char cwd[AFE_PATH_MAX];
+    CHECK(getcwd(cwd, sizeof cwd));
+    char home[AFE_PATH_MAX];
+    snprintf(home, sizeof home, "%s/", cwd);
+    CHECK(setenv("HOME", home, 1) == 0);
+    afe_dir athome = {0};
+    CHECK(afe_dir_load(&athome, cwd, -1) == AFE_LOAD_OK);
+    CHECK(athome.count > 0);
+    CHECK(!strcmp(afe_entry_subdir(&athome, 0), "."));
+    CHECK(afe_entry_depth(&athome, 0) == 0);
+    afe_dir_free(&athome);
+    if (old_home) CHECK(setenv("HOME", saved_home, 1) == 0);
+    else CHECK(unsetenv("HOME") == 0);
     afe_dir snapshot = {0};
     afe_dir_share_entries(&snapshot, &reload);
     CHECK(snapshot.items == reload.items && snapshot.names == reload.names && !snapshot.view);
@@ -112,7 +121,8 @@ int main(void) {
     free(dir.view_tmp);
     free(dir.row_of);
 
-    /* 十万项的后台排序要能在中途叫停：工作线程看到取消标志后不发布半份视图。 */
+    /* 十万项的后台排序能走完；取消标志一开始就置位时不发布半份视图。
+     * 不靠线程和固定延时抢时序，后台任务的暂停/停止由 jobs_test 单独覆盖。 */
     enum { BIG = 200000 };
     afe_dir big = {0};
     big.items = calloc(BIG, sizeof *big.items);
@@ -137,10 +147,11 @@ int main(void) {
         big.items[i].depth = 2;
     }
     volatile int cancel = 0;
-    pthread_t canceller;
-    CHECK(pthread_create(&canceller, NULL, cancel_sort, (void *)&cancel) == 0);
+    CHECK(afe_dir_rebuild_cancelable(&big, AFE_SORT_SUBDIR, false, NULL, true, NULL, &cancel));
+    CHECK(big.view_count == BIG);
+    CHECK(big.view[0] == BIG - 1 && big.view[BIG - 1] == 0);
+    cancel = 1;
     CHECK(!afe_dir_rebuild_cancelable(&big, AFE_SORT_SUBDIR, false, NULL, true, NULL, &cancel));
-    CHECK(pthread_join(canceller, NULL) == 0);
     CHECK(big.view_count == 0);
     free(big.items);
     free(big.names);

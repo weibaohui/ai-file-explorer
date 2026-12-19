@@ -1130,14 +1130,27 @@ kv=$(setting "$out" key0)
 w0=${kv%% *}; w1=${kv##*key1=}
 check "${w0:-0}|${w1:-0}|$(setting "$out" col_trail)" \
       "320|120|$SRC|$SRC/sub" "拖动栏间分隔条：自由调宽，窄到最小宽度就停住"
-out=$(run columnpersistsave "$SRC" 520)                       # 两级栏各拖一次，松手存盘
-kv=$(setting "$out" key0)
-persist_w0=${kv%% *}; persist_w1=${kv##*key1=}
-check "${persist_w1:-0}" "120" "第二栏拖到最小宽度就停住"
-if [ "${persist_w0:-0}" -gt 120 ]; then
-    ok "第一栏拖宽了（${persist_w0}）"
-else
-    bad "第一栏没有变宽（${persist_w0:-0}）"
+persist_w0=; persist_w1=
+if any_on columnpersistsave columnpersistcheck; then
+    if only_on columnpersistcheck && ! only_on columnpersistsave; then
+        only0=$ONLY; ONLY=
+        out=$(run columnpersistsave "$SRC" 520)               # 单跑恢复检查时也要先存一份基准
+        ONLY=$only0
+    else
+        out=$(run columnpersistsave "$SRC" 520)               # 两级栏各拖一次，松手存盘
+    fi
+    kv=$(setting "$out" key0)
+    persist_w0=${kv%% *}; persist_w1=${kv##*key1=}
+    if only_on columnpersistsave; then
+        check "${persist_w1:-0}" "120" "第二栏拖到最小宽度就停住"
+        if [ "${persist_w0:-0}" -gt 120 ]; then
+            ok "第一栏拖宽了（${persist_w0}）"
+        else
+            bad "第一栏没有变宽（${persist_w0:-0}）"
+        fi
+    else
+        : > "$SKIPF"
+    fi
 fi
 out=$(run columnpersistcheck "$SRC" 420)                      # 重新启动一次，沿同样的栏轨迹展开
 check "$(setting "$out" col_widths)" "${persist_w0}|${persist_w1}" "重启后按栏序号恢复多栏宽度"

@@ -177,10 +177,9 @@ static bool cancelled(const volatile int *flag) {
 }
 
 /* path 是不是 root 本身或在 root 下面（按路径边界判断，/a/bc 不算在 /a/b 下面）。 */
-static bool path_within(const char *path, const char *root) {
-    size_t n = strlen(root);
-    if (strncmp(path, root, n)) return false;
-    return path[n] == 0 || path[n] == '/' || (n == 1 && root[0] == '/');
+static bool path_within(const char *path, const char *root, size_t root_len) {
+    if (strncmp(path, root, root_len)) return false;
+    return path[root_len] == 0 || path[root_len] == '/' || (root_len == 1 && root[0] == '/');
 }
 
 /* 把一条绝对路径变成相对 $HOME 的路径；不在家目录下时相对文件系统根。
@@ -188,8 +187,13 @@ static bool path_within(const char *path, const char *root) {
 static void relative_path(const char *path, char *out, size_t cap, int *depth) {
     const char *home = getenv("HOME");
     const char *rel = path;
-    if (home && *home && path_within(path, home)) {
-        rel = path + strlen(home);
+    size_t home_len = 0;
+    if (home && *home) {
+        home_len = strlen(home);
+        while (home_len > 1 && home[home_len - 1] == '/') home_len--;
+    }
+    if (home_len && path_within(path, home, home_len)) {
+        rel = path + home_len;
         while (*rel == '/') rel++;
     } else if (path[0] == '/') {
         rel = path + 1;

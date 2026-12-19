@@ -5,6 +5,7 @@
 #include "internal.h"
 #include "../monotonic.h"
 
+#include <math.h>
 #include <stdlib.h>
 
 /* ------------------------------------------------------------------ */
@@ -418,7 +419,8 @@ void afe_columns_load_widths(afe_app *a) {
         char *end = NULL;
         float w = strtof(value, &end);
         if (end == value) break;
-        if (w >= AFE_COLUMN_MIN_W) a->browser.column_w[i] = w;
+        if (isfinite(w) && w >= AFE_COLUMN_MIN_W && w <= AFE_COLUMN_W_MAX)
+            a->browser.column_w[i] = w;
         value = end;
         if (*value == ',') value++;
     }
@@ -430,7 +432,7 @@ bool afe_columns_save_widths(afe_app *a, const afe_pane *p) {
     int last = -1;
     for (int i = 0; i < AFE_COLUMN_MAX; i++) {
         float width = i < p->col_count ? p->cols[i].width : a->browser.column_w[i];
-        if (width >= AFE_COLUMN_MIN_W) {
+        if (isfinite(width) && width >= AFE_COLUMN_MIN_W && width <= AFE_COLUMN_W_MAX) {
             widths[i] = (int)(width + 0.5f);
             last = i;
         }
@@ -449,17 +451,24 @@ bool afe_columns_save_widths(afe_app *a, const afe_pane *p) {
     return ok;
 }
 
+static float cached_column_width(const afe_app *a, int column) {
+    float width = a->browser.column_w[column];
+    return isfinite(width) && width >= AFE_COLUMN_MIN_W && width <= AFE_COLUMN_W_MAX
+        ? width : AFE_COLUMN_W;
+}
+
 static void columns_push_current(afe_app *a, afe_pane *p, int lead_item) {
     if (p->col_count >= AFE_COLUMN_MAX) {
         afe_dir_free(&p->cols[0].dir);
         memmove(p->cols, p->cols + 1, (size_t)(AFE_COLUMN_MAX - 1) * sizeof p->cols[0]);
         p->col_count = AFE_COLUMN_MAX - 1;
+        for (int i = 0; i < p->col_count; i++)
+            p->cols[i].width = cached_column_width(a, i);
     }
     p->cols[p->col_count].dir = p->dir;
     p->cols[p->col_count].lead_item = lead_item;
     p->cols[p->col_count].reveal = true;
-    float width = a->browser.column_w[p->col_count];
-    p->cols[p->col_count].width = width >= AFE_COLUMN_MIN_W ? width : AFE_COLUMN_W;
+    p->cols[p->col_count].width = cached_column_width(a, p->col_count);
     p->col_count++;
     memset(&p->dir, 0, sizeof p->dir);
 }
