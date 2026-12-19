@@ -120,7 +120,7 @@ static void dialog_rename_conflict(cui_ctx *ui, afe_app *a) {
     snprintf(desc, sizeof desc, "%s\n%s", afe_check_text(kind), name);
     bool busy = a->dialogs.entry_job != NULL;
     cui_dialog(ui, "重命名", &a->dialogs.rename_conflict,
-               .width = 460, .description = desc, .persistent = busy, .no_close_button = true) {
+               .width = 460, .description = desc, .persistent = true, .no_close_button = true) {
         if (busy) cui_text(ui, "正在处理…");
         cui_dialog_footer(ui) {
             if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST, .disabled = busy))

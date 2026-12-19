@@ -204,6 +204,14 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->dialogs.rename_conflict = true;
             }
         }
+    } else if (!strcmp(what, "renpreflight-badname")) {
+        if (in_src && frame == 5) {
+            a->test.dump_after = 60;
+            afe_select_by_name(a, "a.txt");
+            afe_rename(a);
+            snprintf(a->dialogs.text, sizeof a->dialogs.text, "../outside.txt");
+            afe_entry_submit(a, AFE_ENTRY_RENAME);
+        }
     } else if (!strncmp(what, "renpreflight", 12) && (what[12] == 0 || what[12] == '-')) {
         if (in_src && frame == 5) {
             a->test.dump_after = 90;

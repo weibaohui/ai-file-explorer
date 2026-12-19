@@ -39,6 +39,10 @@ static bool rename_destination(const entry_request *r, char *dst, size_t cap) {
 static void commit_work(afe_job *j) {
     entry_request *r = j->user;
     if (r->action == AFE_ENTRY_RENAME) {
+        if (!afe_op_name_ok(r->name, r->error, sizeof r->error)) {
+            r->check_kind = AFE_CHECK_ERROR;
+            return;
+        }
         struct stat src;
         if (lstat(r->target_path, &src) != 0) {
             r->check_kind = AFE_CHECK_SOURCE_MISSING;
@@ -84,9 +88,9 @@ static void commit_done(afe_job *j) {
             a->dialogs.text[0] && !strcmp(a->dialogs.text, r->name)) {
             char dst[AFE_PATH_MAX];
             if (rename_destination(r, dst, sizeof dst) && lstat(dst, &now) == 0) {
-                bool same = afe_fp_matches(&now, &r->target);
-                if (!same) afe_fp_of(&now, &r->target);
-                rename_conflict_open(a, r, AFE_CHECK_TARGET_EXISTS, !same);
+                if (!afe_fp_matches(&now, &r->target)) afe_fp_of(&now, &r->target);
+                bool replaceable = now.st_dev != r->source.dev || now.st_ino != r->source.ino;
+                rename_conflict_open(a, r, AFE_CHECK_TARGET_EXISTS, replaceable);
                 reopened = true;
             }
         }
@@ -200,6 +204,12 @@ void afe_entry_submit(afe_app *a, afe_entry_action action) {
         return;
     }
     r->check_kind = AFE_CHECK_NONE;
+    char name_err[128];
+    if (!afe_op_name_ok(r->name, name_err, sizeof name_err)) {
+        free(r);
+        afe_note(a, name_err, CUI_TONE_DANGER);
+        return;
+    }
     a->dialogs.entry_job = afe_job_run(a, AFE_JOB_PREFLIGHT, check_work, check_done, r, "正在检查同名项目");
     if (!a->dialogs.entry_job) {
         free(r);

@@ -391,9 +391,10 @@ out=$(run renpreflight "$SRC")
 check "$(setting "$out" rename_conflict)" "1 1 1" "提交前查到同名：冲突框开着，替换可用"
 check "$(sorted "$SRC")" "$ALL_SORTED" "预检阶段没有改文件"
 make_src
-out=$(run renpreflight-replace "$SRC")
+out=$(AFE_TRASH_DIR="$SANDBOX/rename-trash" run renpreflight-replace "$SRC")
 check "$(sorted "$SRC")" "$(printf 'b.txt link script.sh sub 报告.pdf 文件 10.txt 文件 2.txt 照片.jpg ')" "替换用排他改名：目标名变成了源文件"
 if [ "$(cat "$SRC/b.txt" 2>/dev/null)" = alpha ]; then ok "替换的是整个文件，不是往旧文件里写"; else bad "替换后内容不对"; fi
+check "$(cat "$SANDBOX/rename-trash/a.txt" 2>/dev/null)" "bravo bravo" "被替换的旧目标进了沙盒废纸篓"
 make_src
 out=$(run renpreflight-keep "$SRC")
 check "$(sorted "$SRC")" "b 2.txt b.txt link script.sh sub 报告.pdf 文件 10.txt 文件 2.txt 照片.jpg " "保留两者做出带序号的新名字"
@@ -404,6 +405,10 @@ check "$(sorted "$SRC")" "$ALL_SORTED" "取消没有改文件"
 make_src
 out=$(run renpreflight-skip "$SRC")
 check "$(sorted "$SRC")" "$ALL_SORTED" "跳过没有改文件"
+make_src
+out=$(run renpreflight-badname "$SRC")
+check "$(setting "$out" rename_open)|$(setting "$out" rename_conflict)" "1|0 0 0" "名字带路径：输入框留着，不启动预检"
+[ ! -e "$SANDBOX/outside.txt" ] && ok "没有动到文件夹外面" || bad "改名跑到了文件夹外面"
 
 echo "手工重命名预检：目标在确认后被换掉，排他改名安全失败"
 make_src

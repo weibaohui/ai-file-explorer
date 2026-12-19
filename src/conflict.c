@@ -52,7 +52,8 @@ static bool source_ok(const struct stat *st) {
 }
 
 static afe_check check_source(int dirfd, const char *from, afe_check c, const afe_fp *approved) {
-    if (fstatat(dirfd, from, &c.source, AT_SYMLINK_NOFOLLOW) != 0) return fail(AFE_CHECK_SOURCE_MISSING, c);
+    if (fstatat(dirfd, from, &c.source, AT_SYMLINK_NOFOLLOW) != 0)
+        return fail(errno == ENOENT ? AFE_CHECK_SOURCE_MISSING : AFE_CHECK_ERROR, c);
     if (S_ISLNK(c.source.st_mode)) return fail(AFE_CHECK_SOURCE_SYMLINK, c);
     if (!source_ok(&c.source)) return fail(AFE_CHECK_SOURCE_INVALID, c);
     if (approved) {
@@ -66,16 +67,15 @@ static afe_check check_source(int dirfd, const char *from, afe_check c, const af
 afe_check afe_conflict_check_at(int dirfd, const char *from, const char *to, const char *target_dir,
                                 bool require_target_dir, bool require_same_volume,
                                 const afe_fp *approved_source) {
-    afe_check c = { .kind = AFE_CHECK_ERROR };
+    afe_check c = { .kind = AFE_CHECK_NONE };
     if (dirfd < 0 || !from || !*from || !to || !*to) return fail(AFE_CHECK_ERROR, c);
 
     c = check_source(dirfd, from, c, approved_source);
-    if (c.kind != AFE_CHECK_ERROR && c.kind != AFE_CHECK_NONE) return c;
-    c.kind = AFE_CHECK_NONE;
+    if (c.kind != AFE_CHECK_NONE) return c;
 
     if (require_target_dir && target_dir && *target_dir) {
         if (fstatat(dirfd, target_dir, &c.target_dir, AT_SYMLINK_NOFOLLOW) != 0)
-            return fail(AFE_CHECK_TARGET_DIR_MISSING, c);
+            return fail(errno == ENOENT ? AFE_CHECK_TARGET_DIR_MISSING : AFE_CHECK_ERROR, c);
         if (S_ISLNK(c.target_dir.st_mode)) return fail(AFE_CHECK_TARGET_DIR_SYMLINK, c);
         if (!S_ISDIR(c.target_dir.st_mode)) return fail(AFE_CHECK_TARGET_DIR_NOT_DIR, c);
         struct stat root;
