@@ -1,3 +1,11 @@
+#if defined(__APPLE__)
+#if !defined(_DARWIN_C_SOURCE)
+#define _DARWIN_C_SOURCE 1
+#endif
+#elif !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
+
 /* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
 #include "../src/fs.h"
 
