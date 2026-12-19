@@ -51,7 +51,7 @@ bool afe_op_same_volume(const char *a, const char *b) {
     return stat(a, &sa) == 0 && stat(b, &sb) == 0 && sa.st_dev == sb.st_dev;
 }
 
-static bool name_ok(const char *name, char *err, size_t errcap) {
+bool afe_op_name_ok(const char *name, char *err, size_t errcap) {
     if (!name || !*name) { snprintf(err, errcap, "名称不能为空"); return false; }
     if (strchr(name, '/')) { snprintf(err, errcap, "名称里不能有 /"); return false; }
     if (!strcmp(name, ".") || !strcmp(name, "..")) { snprintf(err, errcap, "名称无效"); return false; }
@@ -60,7 +60,7 @@ static bool name_ok(const char *name, char *err, size_t errcap) {
 }
 
 bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap) {
-    if (!name_ok(name, err, errcap)) return false;
+    if (!afe_op_name_ok(name, err, errcap)) return false;
     char path[AFE_PATH_MAX];
     afe_path_join(path, sizeof path, dir, name);
     if (afe_op_exists(path)) { snprintf(err, errcap, "已存在同名项目"); return false; }
@@ -72,7 +72,7 @@ bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap) {
 }
 
 bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap) {
-    if (!name_ok(name, err, errcap)) return false;
+    if (!afe_op_name_ok(name, err, errcap)) return false;
     char path[AFE_PATH_MAX];
     afe_path_join(path, sizeof path, dir, name);
     int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
@@ -86,7 +86,7 @@ bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap) {
 }
 
 bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap) {
-    if (!name_ok(new_name, err, errcap)) return false;
+    if (!afe_op_name_ok(new_name, err, errcap)) return false;
     char parent[AFE_PATH_MAX], target[AFE_PATH_MAX];
     if (!afe_path_parent(path, parent, sizeof parent)) {
         snprintf(err, errcap, "无法重命名根目录");

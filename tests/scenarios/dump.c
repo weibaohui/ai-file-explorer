@@ -317,6 +317,15 @@ void selftest_dump(afe_app *a, uint64_t frame) {
            a->usage.col_stack[1]);
     printf("SET usage_checks=%d\n", a->usage.dbg_workspace_checks);
     printf("SET rename_open=%d\n", a->dialogs.rename);
+    printf("SET rename_target=%s\n", a->dialogs.target);
+    printf("SET rename_text=%s\n", a->dialogs.text);
+    printf("SET rename_conflict=%d %d %d\n", a->dialogs.rename_conflict,
+           !a->dialogs.rename_conflict ? 0 :
+           a->dialogs.rename_check.kind == AFE_CHECK_TARGET_EXISTS ? 1 :
+           a->dialogs.rename_check.kind == AFE_CHECK_TARGET_UNWRITABLE ? 2 :
+           a->dialogs.rename_check.kind == AFE_CHECK_CROSS_VOLUME ? 3 : 0,
+           a->dialogs.rename_conflict && a->dialogs.rename_check.replaceable ? 1 : 0);
+    printf("SET ai_disk=%s\n", a->test.ai_disk);
     printf("SET ql_delete_open=%d\n", a->dialogs.ql_delete);   /* 快速预览里 ⌥⌘⌫ 弹出来的确认框 */
     printf("SET dbg_eject_n=%d\n", a->test.eject_before_click);
     printf("SET dbg_imgready=%d\n", a->test.img_click_at);   /* 双击图片场景：贴图哪一帧就绪（0=点击窗口内一直没就绪）*/

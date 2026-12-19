@@ -21,6 +21,7 @@ typedef struct {
     int row_count;
     int pick;                     /* 自测用：设置框里记下的那个单选项是表里的第几项（矩形在 row[2]），0 没有 */
     int dump_after;                   /* 自测用：视图转储最早等到第几帧（场景里有稍后发生的动作时用）*/
+    char ai_disk[192];                /* 自测用：AI 方案路径直接跑一次磁盘核对的结果（conflict 名|原因）*/
     int fg[3];                    /* 自测用：termfg 场景的三个观测值（见 tests/enabled.c）*/
     bool menu_seen;               /* 自测用：modclick 场景里，这中间右键菜单开过没有 */
     cui_rect list;                /* 自测用：文件区域上一帧的矩形（空白处右键点在它的空白部分）*/

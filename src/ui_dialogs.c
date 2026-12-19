@@ -110,6 +110,31 @@ static void dialog_conflict(cui_ctx *ui, afe_app *a) {
     }
 }
 
+/* 手工重命名的同名/目标问题。取消后回到原来的输入框 */
+static void dialog_rename_conflict(cui_ctx *ui, afe_app *a) {
+    afe_check_kind kind = a->dialogs.rename_check.kind;
+    bool replaceable = a->dialogs.rename_check.replaceable;
+    char name[AFE_NAME_MAX + 96];
+    snprintf(name, sizeof name, "%s", a->dialogs.text);
+    char desc[AFE_NAME_MAX + 256];
+    snprintf(desc, sizeof desc, "%s\n%s", afe_check_text(kind), name);
+    bool busy = a->dialogs.entry_job != NULL;
+    cui_dialog(ui, "重命名", &a->dialogs.rename_conflict,
+               .width = 460, .description = desc, .persistent = true, .no_close_button = true) {
+        if (busy) cui_text(ui, "正在处理…");
+        cui_dialog_footer(ui) {
+            if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST, .disabled = busy))
+                afe_entry_rename_resolve(a, AFE_CONFLICT_ASK);
+            if (cui_button(ui, "跳过", .variant = CUI_BUTTON_SECONDARY, .disabled = busy))
+                afe_entry_rename_resolve(a, AFE_CONFLICT_SKIP);
+            if (cui_button(ui, "保留两者", .variant = CUI_BUTTON_SECONDARY, .disabled = busy || !replaceable))
+                afe_entry_rename_resolve(a, AFE_CONFLICT_KEEP_BOTH);
+            if (cui_button(ui, "替换", .variant = CUI_BUTTON_DANGER, .disabled = busy || !replaceable))
+                afe_entry_rename_resolve(a, AFE_CONFLICT_REPLACE);
+        }
+    }
+}
+
 static void shortcut_row(cui_ctx *ui, const char *keys, const char *what) {
     cui_row(ui, .width = CUI_FILL, .align = CUI_ALIGN_CENTER, .gap = 12) {
         cui_box(ui, .width = CUI_PX(168)) { cui_kbd(ui, keys); }
@@ -178,6 +203,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dialogs.new_file)   dialog_entry(ui, a, &a->dialogs.new_file, "新建文件", "名称（含扩展名）", "创建",
                                             "在当前文件夹里创建一个空的文件", AFE_ENTRY_FILE);
     if (a->dialogs.rename)     dialog_entry(ui, a, &a->dialogs.rename, "重命名", "新名称", "确定", NULL, AFE_ENTRY_RENAME);
+    if (a->dialogs.rename_conflict) dialog_rename_conflict(ui, a);
     if (a->dialogs.goto_open)       dialog_goto(ui, a);
     if (a->dialogs.delete)     dialog_delete(ui, a);
     if (a->dialogs.ql_delete)  dialog_ql_delete(ui, a);

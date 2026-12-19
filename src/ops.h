@@ -13,6 +13,8 @@ bool afe_op_replace(const char *src, const char *dst, bool move, const struct st
 bool afe_op_mkdir(const char *dir, const char *name, char *err, size_t errcap);
 bool afe_op_touch(const char *dir, const char *name, char *err, size_t errcap);   /* 新建空文件 */
 bool afe_op_rename(const char *path, const char *new_name, char *err, size_t errcap);
+/* 新建/改名共用的单层名字校验：不能为空、不能带 /，不能是 . 或 .. */
+bool afe_op_name_ok(const char *name, char *err, size_t errcap);
 bool afe_op_trash(const char *path, char *err, size_t errcap);
 /* 在 dirfd（打开着的文件夹）里改名：目标已经有了就失败，绝不覆盖（给 AI 改名用，见 ops.c）*/
 bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, size_t errcap);

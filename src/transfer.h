@@ -2,6 +2,7 @@
 #define AFE_TRANSFER_H
 
 #include "nav.h"
+#include "conflict.h"
 #include <cui/cui.h>
 
 /* 应用的文件剪贴板（拷贝/剪切）。只在本程序内有效，不写系统剪贴板 */

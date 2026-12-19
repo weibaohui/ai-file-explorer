@@ -2,6 +2,7 @@
 #define AFE_VIEWS_VIEWS_H
 
 #include "../nav.h"
+#include "../conflict.h"
 #include <cui/cui.h>
 
 /* 布局常量：表头与行内容必须共用，保证列对齐 */
@@ -58,8 +59,14 @@ typedef struct {
 } afe_tabbar_state;
 
 typedef struct {
+    afe_check_kind kind;
+    bool replaceable;
+    afe_fp source, target;
+} afe_rename_preflight;
+
+typedef struct {
     /* 对话框 */
-    bool new_folder, new_file, rename, delete, ql_delete, conflict, shortcuts, about;
+    bool new_folder, new_file, rename, delete, ql_delete, conflict, rename_conflict, shortcuts, about;
     bool settings;
     afe_job *entry_job;
     afe_job *goto_job;
@@ -70,6 +77,7 @@ typedef struct {
     char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
     char text[AFE_NAME_MAX];
     char target[AFE_PATH_MAX];
+    afe_rename_preflight rename_check;
 } afe_dialogs_state;
 
 typedef struct {

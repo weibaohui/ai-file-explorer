@@ -99,50 +99,13 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     int bad = 0;
     for (int i = 0; i < x->n; i++) {
         afe_ai_item *it = &x->plan[i];
-        struct stat st, st2;
-        afe_ai_fp now;
-        int c = 0;
+        bool planned = false;              /* 目标文件夹是这一趟里要建的：还没有不算问题 */
+        if (it->action == AFE_AI_A_MOVE)
+            for (int k = 0; k < x->n && !planned; k++)
+                planned = x->plan[k].action == AFE_AI_A_MKDIR && !strcmp(x->plan[k].to, it->target_dir);
         const char *why = "";
-        if (it->action == AFE_AI_A_MKDIR) {
-            if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) == 0) {
-                c = AFE_AI_C_TAKEN;
-                why = "已经有同名的项目了";
-            }
-        } else if (it->action == AFE_AI_A_MOVE) {
-            if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
-                c = AFE_AI_C_GONE;
-                why = "分析之后不在了";
-            } else {
-                afe_ai_fp_of(&st, &now);
-                if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
-                    c = AFE_AI_C_GONE;
-                    why = "分析之后变过了";
-                } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
-                           !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
-                    c = AFE_AI_C_TAKEN;
-                    why = "目标里面已经有同名的项目了";
-                } else {
-                    bool planned = false;              /* 目标文件夹是这一趟里要建的：还没有不算问题 */
-                    for (int k = 0; k < x->n && !planned; k++)
-                        planned = x->plan[k].action == AFE_AI_A_MKDIR && !strcmp(x->plan[k].to, it->target_dir);
-                    why = move_target_why(dfd, root_dev, it->target_dir, planned);
-                    if (why) c = AFE_AI_C_GONE;
-                }
-            }
-        } else if (fstatat(dfd, it->from, &st, AT_SYMLINK_NOFOLLOW) != 0 || !afe_ai_rename_stat_ok(&st)) {
-            c = AFE_AI_C_GONE;
-            why = "分析之后不在了";
-        } else {
-            afe_ai_fp_of(&st, &now);
-            if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
-                c = AFE_AI_C_GONE;
-                why = "分析之后变过了";
-            } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) == 0 &&
-                       !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
-                c = AFE_AI_C_TAKEN;
-                why = "已经有同名的项目了";
-            }
-        }
+        int c = afe_ai_disk_check(dfd, it->action, it->from, it->to, it->target_dir, planned,
+                                  &it->fp, it->have_fp, true, &why);
         if (c) {
             x->conflict[i] = c;
             snprintf(x->why[i], sizeof x->why[i], "%s", why);
@@ -220,7 +183,7 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             snprintf(e, sizeof e, "不在了");
         } else {
             afe_ai_fp_of(&st, &now);
-            if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
+            if (it->have_fp && !afe_ai_fp_matches(&st, &it->fp)) {
                 status = AFE_AI_S_SKIPPED;
                 snprintf(e, sizeof e, "分析之后变过了");
             } else if (!afe_op_rename_at(dfd, it->from, it->to, e, sizeof e)) {

@@ -6,16 +6,14 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "app.h"
+#include "conflict.h"
 #include "ops.h"
 #include "alloc.h"
 #include <sys/stat.h>
 #include <errno.h>
 
 typedef struct {
-    dev_t device;
-    ino_t inode;
-    off_t size;
-    struct timespec modified;
+    afe_fp fp;
     bool present;
 } target_identity;
 
@@ -105,14 +103,6 @@ static void transfer_free(afe_transfer *t) {
 
 
 /* 预检和写入分别在后台执行。弹窗只展示这次预检的快照。 */
-static struct timespec modified_time(const struct stat *st) {
-#ifdef __APPLE__
-    return st->st_mtimespec;
-#else
-    return st->st_mtim;
-#endif
-}
-
 static void check_work(afe_job *j) {
     afe_transfer *t = j->user;
     afe_conflicts *c = &t->conflicts;
@@ -133,7 +123,8 @@ static void check_work(afe_job *j) {
             snprintf(t->error, sizeof t->error, "无法检查目标文件：%s", strerror(errno));
             return;
         }
-        t->targets[i] = (target_identity){st.st_dev, st.st_ino, st.st_size, modified_time(&st), true};
+        afe_fp_of(&st, &t->targets[i].fp);
+        t->targets[i].present = true;
         c->count++;
         if (c->shown < (int)(sizeof c->examples / sizeof c->examples[0]))
             c->examples[c->shown++] = t->names[i];
@@ -146,10 +137,9 @@ static bool can_replace(const afe_transfer *t, int i, const char *src, const cha
     struct stat from, to;
     if (!old->present || lstat(src, &from) || lstat(dst, &to)) return false;
     *expected = to;
-    struct timespec modified = modified_time(&to);
-    return old->size == to.st_size && old->modified.tv_sec == modified.tv_sec &&
-           old->modified.tv_nsec == modified.tv_nsec && old->device == to.st_dev && old->inode == to.st_ino &&
-           (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
+    afe_fp now;
+    afe_fp_of(&to, &now);
+    return afe_fp_same(&old->fp, &now) && (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
 }
 
 static void transfer_work(afe_job *j) {

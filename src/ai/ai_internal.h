@@ -330,6 +330,10 @@ void afe_ai_op_fix_ext(afe_ai_op *op, uint8_t kind);
 void afe_ai_plan_validate(afe_ai_task *t, int dfd);
 void afe_ai_fp_of(const struct stat *st, afe_ai_fp *fp);
 bool afe_ai_fp_same(const afe_ai_fp *a, const afe_ai_fp *b);
+bool afe_ai_fp_matches(const struct stat *st, const afe_ai_fp *fp);
+int afe_ai_disk_check(int dfd, int action, const char *from, const char *to,
+                      const char *target_dir, bool planned_dir,
+                      const afe_ai_fp *fp, bool have_fp, bool exec, const char **why);
 const char *afe_ai_state_name(int state);
 const char *afe_ai_op_action_name(int action);           /* rename / mkdir / move / trash（转储、操作记录用）*/
 const char *afe_ai_conflict_name(int c);
