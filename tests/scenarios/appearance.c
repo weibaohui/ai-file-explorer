@@ -39,16 +39,29 @@ bool selftest_appearance(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             a->test.dump_after = 180;
         }
         selftest_click_rect(ui, a->test.theme_download, frame, 120);
-    } else if (!strcmp(what, "extupdatefail") || !strcmp(what, "extupdateok")) {
+    } else if (!strcmp(what, "extupdatefail") || !strcmp(what, "extupdateok") ||
+               !strcmp(what, "extupdatebadsha") || !strcmp(what, "extupdatecancel") ||
+               !strcmp(what, "extupdatenosha")) {
         if (frame == 5) {
             afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
-            a->test.dump_after = 200;
+            a->test.dump_after = (!strcmp(what, "extupdatecancel") || !strcmp(what, "extupdatenosha")) ? 240 : 320;
         }
         selftest_click_rect(ui, a->test.theme_download, frame, 70);
+        if (!strcmp(what, "extupdatenosha")) {
+            /* 停在确认阶段：没有 SHA-256 时「更新」按钮是灰的。 */
+        } else if (!strcmp(what, "extupdatecancel"))
+            selftest_click_rect(ui, a->test.theme_cancel, frame, 160);
+        else if (strcmp(what, "extupdatefail") != 0)
+            selftest_click_rect(ui, a->test.theme_confirm, frame, 160);
     } else if (!strcmp(what, "extthemeopen")) {
         if (frame == 5) {
             afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
             a->test.dump_after = 180;
+        }
+    } else if (!strcmp(what, "extthemelimit")) {
+        if (frame == 5) {
+            afe_theme_refresh(a, true);
+            a->test.dump_after = 260;
         }
     } else if (!strcmp(what, "extthemesurface")) {
         if (frame == 5) a->test.dump_after = 200;

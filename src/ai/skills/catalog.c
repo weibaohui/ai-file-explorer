@@ -137,7 +137,7 @@ static bool state_set_enabled(afe_app *a, const char *id, bool is_pack, bool def
     return afe_settings_set_persistent(a, key, out);
 }
 
-#define SKILL_SCAN_NAMES 128
+#define SKILL_SCAN_NAMES 512
 #define SKILL_MANIFEST_MAX 16383u
 #define SKILL_META_MAX 8191u
 #define SKILL_PROMPT_MAX (256u << 10)
@@ -146,17 +146,22 @@ static int skill_name_cmp(const void *left, const void *right) {
     return strcmp((const char *)left, (const char *)right);
 }
 
-static int list_subdirs(int dirfd, char (*names)[AFE_NAME_MAX], int cap) {
+static int list_subdirs(int dirfd, char (*names)[AFE_NAME_MAX], int cap, bool *truncated) {
+    if (truncated) *truncated = false;
     int lsfd = dup(dirfd);
     if (lsfd < 0) return 0;
     DIR *dp = fdopendir(lsfd);
     if (!dp) { close(lsfd); return 0; }
     int n = 0;
     struct dirent *de;
-    while (n < cap && (de = readdir(dp)) != NULL) {
+    while ((de = readdir(dp)) != NULL) {
         if (de->d_name[0] == '.') continue;
         struct stat st;
         if (fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (n >= cap) {
+            if (truncated) *truncated = true;
+            continue;
+        }
         snprintf(names[n], AFE_NAME_MAX, "%s", de->d_name);
         n++;
     }
@@ -247,7 +252,10 @@ static void load_skill_folder(afe_skill_catalog *ai, int subfd, const char *slug
         if (load_single_skill(ai, subfd, slug, -1)) return;
         if (!has_skills) return;
     }
-    if (ai->pack_n >= PACK_MAX) return;
+    if (ai->pack_n >= PACK_MAX) {
+        ai->partial = true;
+        return;
+    }
 
     afe_ai_pack pk;
     memset(&pk, 0, sizeof pk);
@@ -323,7 +331,9 @@ append_pack:
     }
     char (*names)[AFE_NAME_MAX] = calloc(SKILL_SCAN_NAMES, sizeof *names);
     if (names) {
-        int n = list_subdirs(skillsfd, names, SKILL_SCAN_NAMES);
+        bool truncated = false;
+        int n = list_subdirs(skillsfd, names, SKILL_SCAN_NAMES, &truncated);
+        if (truncated || n > SKILL_MAX) ai->partial = true;
         for (int i = 0; i < n && ai->skill_n < SKILL_MAX; i++) {
             int sfd = openat(skillsfd, names[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (sfd < 0) continue;
@@ -353,7 +363,9 @@ static void scan_work(afe_job *j) {
         if (!afe_ext_open_dir(dir, &rootfd)) continue;
         char (*names)[AFE_NAME_MAX] = calloc(SKILL_SCAN_NAMES, sizeof *names);
         if (!names) { close(rootfd); continue; }
-        int n = list_subdirs(rootfd, names, SKILL_SCAN_NAMES);
+        bool truncated = false;
+        int n = list_subdirs(rootfd, names, SKILL_SCAN_NAMES, &truncated);
+        if (truncated || n > SKILL_MAX) ai->partial = true;
         for (int i = 0; i < n && !afe_job_cancelled(j); i++) {
             int subfd = openat(rootfd, names[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (subfd < 0) continue;
@@ -395,7 +407,8 @@ static void scan_done(afe_job *j) {
     ai->scan_after = afe_now_ms() + 5000;
     if (notify) {
         char msg[128];
-        snprintf(msg, sizeof msg, "已识别 %d 个技能包，%d 个独立技能", c->pack_n, standalone);
+        snprintf(msg, sizeof msg, "已识别 %d 个技能包，%d 个独立技能%s", c->pack_n, standalone,
+                 c->partial ? "（达到上限）" : "");
         afe_note(r->a, msg, CUI_TONE_SUCCESS);
     }
     if (r->a->ui) cui_request_wakeup(r->a->ui, 0.001f);

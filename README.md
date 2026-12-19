@@ -110,7 +110,7 @@
 
 ## 下载
 
-GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。标签构建同时上传 `FileExplorer-theme-v<版本>.zip` 和 `FileExplorer-skills-v<版本>.zip`，压缩包顶层分别是 `theme/`、`skills/`。设置里的「更新」按钮会从最新 Release 下载对应资产并直接装进 `~/.FileExplorer/extensions/{theme,skills}`。
+GitHub Actions 每次推送都会编出 macOS 的三个包（Apple Silicon、Intel、universal 两种芯片都行），在 [Actions](https://github.com/weibaohui/ai-file-explorer/actions) 页面对应那次运行的 Artifacts 里下载；打 `v*` 的 tag（`git tag v0.2.0 && git push --tags`）时自动挂到 [Releases](https://github.com/weibaohui/ai-file-explorer/releases)。标签构建同时上传 `FileExplorer-theme-v<版本>.zip`、`FileExplorer-skills-v<版本>.zip` 以及各自的 `.sha256`，压缩包顶层分别是 `theme/`、`skills/`。设置里的「更新」按钮会先查最新 Release，显示当前/目标版本、来源、资产和 SHA-256；确认后才下载，校验通过才替换 `~/.FileExplorer/extensions/{theme,skills}`。旧目录保留为旁边的 `.theme.old-*` / `.skills.old-*` 备份，本地修改也随旧目录一起保留；没有 SHA-256 或版本对不上时只能取消。
 
 zip 解压后把 FileExplorer.app 拖进「应用程序」就能用。构建没有苹果开发者签名（ad-hoc 签名），第一次打开被拦就右键点它选「打开」，或者：
 
@@ -318,8 +318,9 @@ build/FileExplorer [要打开的文件夹]
 后两个是文件夹技能（`"input":"dirlisting"`），就是上面说的 `{{dirlisting}}` 那一路。
 
 技能只是一段提示词加一条菜单文案：执行不了代码，也扩大不了这个应用自己的权限；密钥照旧只在请求头里，不进请求正文。
-设置 → AI 菜单的「更新技能」从最新 GitHub Release 下载 `FileExplorer-skills-*.zip`，替换技能扩展目录后立刻重新扫描；
-更新只处理普通文件和文件夹，压缩包里出现符号链接、越界路径、特殊文件、超限大小或数量时整体放弃。
+设置 → AI 菜单的「更新技能」从最新 GitHub Release 下载与 Release 标签完全匹配的 `FileExplorer-skills-<标签>.zip`，
+先显示当前/目标版本、来源和 SHA-256，确认并校验通过后替换技能扩展目录并立刻重新扫描；旧目录保留成 `.skills.old-*` 备份。
+更新只处理普通文件和文件夹，压缩包里出现符号链接、越界路径、特殊文件、超限大小或数量时整体放弃，原目录不动。
 
 </details>
 
@@ -327,7 +328,8 @@ build/FileExplorer [要打开的文件夹]
 <summary><b>主题扩展</b></summary>
 
 主题放在 `~/.FileExplorer/extensions/theme/`，设置 → 外观里可以重新扫描、打开目录或更新；「更新主题」从最新 GitHub Release
-下载 `FileExplorer-theme-*.zip`，替换主题目录后立刻重新扫描。更新采用同样的压缩包安全限制。
+下载与 Release 标签完全匹配的 `FileExplorer-theme-<标签>.zip`，先显示当前/目标版本、来源和 SHA-256，确认并校验通过后替换主题目录，
+旧目录保留成 `.theme.old-*` 备份并立刻重新扫描。更新采用同样的压缩包安全限制。
 
 - 原生 JSON：一个主题一个 `<id>.json`，`id` 必填，`name`、`version`、`author` 可选；`light`、`dark` 两组可选，缺的那组由另一组推导。键名使用 CUI 的 34 个 token（`background`、`surface`、`accent`、`series_1` 等），值为 `#RRGGBB`；缺省 token 回退到内置默认。
 - 终端配色：`.itermcolors` 和 Ghostty 文本可直接导入。背景、前景、光标、选区和 16 个 ANSI 色映射到界面色；其余层级、控件和图表色按亮度、混合与对比度推导，并根据背景亮度生成浅色 / 深色两套。
@@ -454,6 +456,9 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 - 文件监听使用后台解析的真实路径。同一页签最后一次变动后等待 150 毫秒再刷新，连续变化时最多合并 1 秒，加载中收到的变动留待完成后处理。
 - 缩略图按宽 × 高 × 4 字节计算 RGBA 数据量，最多 96 MiB 或 400 项，先淘汰最久未使用的项。预算不含图形驱动开销和解码中的临时缓冲。
 - 启动时在后台读取本地技能。距上次成功扫描满 5 秒后，再打开菜单或设置会触发异步刷新，期间仍可使用上一份结果。「设置 → AI 菜单 → 重新扫描」可立即刷新。
+- 扩展扫描先按名字排序再截断：主题最多 32 个、文件图标套餐最多 16 个、技能包最多 16 个、技能最多 32 个；达到上限时重新扫描的提示会注明「达到上限」，不会让无效目录挤掉后面有效的扩展。
+- 扩展更新下载最多 32 MiB；解压后单个文件最多 32 MiB、总量最多 96 MiB、最多 4096 个文件或 256 个文件夹。资产名必须和 Release 标签一致，SHA-256 对不上、没有 SHA-256 或压缩包不安全时不替换目录。
+- 打开方式的应用列表按名字排序后截断：单种文件最多 128 个应用，常见位置最多扫 256 个；图标缓存按路径最多记 512 个，满了先换掉最久没用的。
 - 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。
 - 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`；退出时另外显示帧和任务的 P50/P95、最近 32 条慢帧/慢任务、磁盘 I/O 摘要（文件读写条数、字节、耗时和目录加载），以及缩略图查找命中率、当前像素字节数和淘汰次数。
 - 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial` 和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描、`partial_save_index()` 整份 compact 与 reload 的耗时和字节数（`compact_ms`、`load_ms`、`write_bytes`、`read_bytes`），不会把大索引局部刷新的真实成本隐掉。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。

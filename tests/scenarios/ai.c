@@ -617,16 +617,23 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
         selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);
     }
-    else if (!strcmp(what, "aiextupdatefail") || !strcmp(what, "aiextupdateok")) {
+    else if (!strcmp(what, "aiextupdatefail") || !strcmp(what, "aiextupdateok") ||
+             !strcmp(what, "aiextupdatebadsha")) {
         if (frame == 5) {
             afe_settings_open(a);
-            a->test.dump_after = 260;
+            a->test.dump_after = 360;
         }
         selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_AI_MENUS], frame, 70);
         selftest_click_rect(ui, a->test.ai_skills_download, frame, 120);
+        if (strcmp(what, "aiextupdatefail") != 0)
+            selftest_click_rect(ui, a->test.ai_skills_confirm, frame, 200);
     }
     else if (!strcmp(what, "aiextskills")) {
         if (frame == 5) a->test.dump_after = 200;
+    }
+    else if (!strcmp(what, "aiextskillslimit")) {
+        if (frame == 5) afe_skills_refresh(a, true);
+        if (frame == 5) a->test.dump_after = 260;
     }
     else if (!strcmp(what, "aimenudisabled") || !strcmp(what, "aimenuenabled")) { /* 对照技能包开关前后的级联菜单 */
         if (frame == 5) a->test.dump_after = 200;

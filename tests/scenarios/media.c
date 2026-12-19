@@ -128,6 +128,7 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             else if (strstr(what, "light")) afe_theme_set(a, AFE_THEME_LIGHT);
             if (!strcmp(what, "iconpackclick")) afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
             else if (strcmp(what, "iconpack")) afe_set_view(a, AFE_VIEW_GRID);
+            if (!strcmp(what, "iconpacklimit")) afe_icons_refresh(a, true);
             a->test.dump_after = !strcmp(what, "iconpackclick") ? 260 : 260;
         }
         if (!strcmp(what, "iconpackclick")) selftest_click_rect(ui, a->test.icon_pack, frame, 130);

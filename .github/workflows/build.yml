@@ -141,6 +141,8 @@ jobs:
             dist/FileExplorer-${{ env.PKG_REF }}-${{ matrix.suffix }}.zip
             ${{ matrix.name == 'macos-universal' && format('dist/extensions/FileExplorer-theme-{0}.zip', env.EXT_REF) || '' }}
             ${{ matrix.name == 'macos-universal' && format('dist/extensions/FileExplorer-skills-{0}.zip', env.EXT_REF) || '' }}
+            ${{ matrix.name == 'macos-universal' && format('dist/extensions/FileExplorer-theme-{0}.zip.sha256', env.EXT_REF) || '' }}
+            ${{ matrix.name == 'macos-universal' && format('dist/extensions/FileExplorer-skills-{0}.zip.sha256', env.EXT_REF) || '' }}
           if-no-files-found: error
 
   release:
@@ -170,6 +172,8 @@ jobs:
             test -s "$file"
           done
           test "${#files[@]}" -eq 5
+          test -s "dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-$EXT_REF.zip.sha256"
+          test -s "dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-$EXT_REF.zip.sha256"
 
       - name: Upload architecture package (arm64)
         uses: svenstaro/upload-release-action@v2
@@ -212,6 +216,24 @@ jobs:
         with:
           repo_token: ${{ secrets.GITHUB_TOKEN }}
           file: dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ needs.build.outputs.extension_ref }}.zip
+          tag: ${{ github.ref }}
+          release_name: Release ${{ github.ref_name }}
+          overwrite: true
+
+      - name: Upload theme checksum
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-theme-${{ needs.build.outputs.extension_ref }}.zip.sha256
+          tag: ${{ github.ref }}
+          release_name: Release ${{ github.ref_name }}
+          overwrite: true
+
+      - name: Upload skills checksum
+        uses: svenstaro/upload-release-action@v2
+        with:
+          repo_token: ${{ secrets.GITHUB_TOKEN }}
+          file: dist/FileExplorer-macos-universal/extensions/FileExplorer-skills-${{ needs.build.outputs.extension_ref }}.zip.sha256
           tag: ${{ github.ref }}
           release_name: Release ${{ github.ref_name }}
           overwrite: true

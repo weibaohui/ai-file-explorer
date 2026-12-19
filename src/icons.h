@@ -51,6 +51,7 @@ typedef struct {
     afe_job *scan_job;
     afe_job *load_job;
     bool scan_notify;
+    bool scan_truncated;
 } afe_icons_state;
 
 void afe_icons_init(afe_app *a);
