@@ -11,7 +11,8 @@
 #include <sys/stat.h>
 
 static void add_root_done(afe_app *a, const char *path) {
-    if (path && *path) afe_global_search_add_root(a, path);
+    if (path && *path && !afe_global_search_add_root(a, path))
+        afe_note(a, "索引根没有保存", CUI_TONE_WARNING);
 }
 
 static int live_entries(const afe_global_search *s) {
@@ -92,6 +93,9 @@ static void index_roots(cui_ctx *ui, afe_app *a) {
     cui_separator(ui);
     cui_label(ui, "索引根目录");
     for (int i = 0; i < s->root_count; i++) {
+        bool removed = false;
+        cui_push_id(ui, "index-roots");
+        cui_push_id_int(ui, i);
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             cui_icon(ui, s->roots[i].available ? CUI_ICON_FOLDER : CUI_ICON_SERVER, 14,
                      s->roots[i].available ? CUI_COLOR_TEXT_MUTED : CUI_COLOR_WARNING);
@@ -100,9 +104,17 @@ static void index_roots(cui_ctx *ui, afe_app *a) {
             if (*state) cui_text(ui, state, .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
             cui_spacer(ui);
             if (cui_button(ui, "移除", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
-                           .disabled = s->job != NULL))
-                afe_global_search_remove_root(a, i);
+                           .disabled = s->job != NULL)) {
+                if (!afe_global_search_remove_root(a, i))
+                    afe_note(a, "索引根没有移除", CUI_TONE_WARNING);
+                else
+                    removed = true;
+            }
+            s->dbg_root_remove[i] = cui_last_rect(ui);
         }
+        cui_pop_id(ui);
+        cui_pop_id(ui);
+        if (removed) break;
     }
 }
 
@@ -111,17 +123,29 @@ static void index_excludes(cui_ctx *ui, afe_app *a) {
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         cui_label(ui, "排除目录");
         if (cui_button(ui, "排除当前目录", .size = CUI_SIZE_SM,
-                       .disabled = s->exclude_count >= AFE_INDEX_EXCLUDES_MAX))
-            afe_global_search_add_exclude(a, afe_active(a)->dir.path);
+                       .disabled = s->exclude_count >= AFE_INDEX_EXCLUDES_MAX) &&
+            !afe_global_search_add_exclude(a, afe_active(a)->dir.path))
+            afe_note(a, "排除目录没有保存", CUI_TONE_WARNING);
     }
     for (int i = 0; i < s->exclude_count; i++) {
+        bool removed = false;
+        cui_push_id(ui, "index-excludes");
+        cui_push_id_int(ui, i);
         cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
             cui_icon(ui, CUI_ICON_MINUS, 12, CUI_COLOR_TEXT_MUTED);
             cui_text(ui, s->excludes[i], .size = 12, .nowrap = true);
             cui_spacer(ui);
-            if (cui_button(ui, "移除", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM))
-                afe_global_search_remove_exclude(a, i);
+            if (cui_button(ui, "移除", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM)) {
+                if (!afe_global_search_remove_exclude(a, i))
+                    afe_note(a, "排除目录没有移除", CUI_TONE_WARNING);
+                else
+                    removed = true;
+            }
+            s->dbg_exclude_remove[i] = cui_last_rect(ui);
         }
+        cui_pop_id(ui);
+        cui_pop_id(ui);
+        if (removed) break;
     }
 }
 
@@ -145,11 +169,15 @@ static void search_results(cui_ctx *ui, afe_app *a) {
             const afe_index_result *r = &s->results[i];
             char subtitle[AFE_PATH_MAX];
             snprintf(subtitle, sizeof subtitle, "%s", r->path);
+            cui_push_id(ui, "global-result");
+            cui_push_id(ui, r->path);
             if (cui_list_item(ui, r->name, .icon = r->is_dir ? CUI_ICON_FOLDER : CUI_ICON_FILE,
                               .subtitle = subtitle, .selected = i == s->selected)) {
                 s->selected = i;
                 afe_global_search_open_result(a, i);
             }
+            cui_pop_id(ui);
+            cui_pop_id(ui);
         }
     }
 }
@@ -171,8 +199,11 @@ void afe_ui_global_search_dialog(cui_ctx *ui, afe_app *a) {
             }
             bool show_manage = s->enabled || s->root_count > 0;
             if (show_manage) {
-                index_roots(ui, a);
-                index_excludes(ui, a);
+                cui_scroll(ui, .id = "global-manage", .width = CUI_FILL, .height = CUI_PX(160),
+                           .pad = 0, .fade_edges = true) {
+                    index_roots(ui, a);
+                    index_excludes(ui, a);
+                }
             }
         }
         search_results(ui, a);

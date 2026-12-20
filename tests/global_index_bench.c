@@ -71,8 +71,10 @@ int main(int argc, char **argv) {
         generated = true;
     }
 
+    char idxdir[] = "/tmp/afe-index-bench-idx.XXXXXX";
+    if (!mkdtemp(idxdir)) { perror("mkdtemp index"); return 1; }
     char idx[AFE_PATH_MAX];
-    snprintf(idx, sizeof idx, "%s/index.idx", root);
+    snprintf(idx, sizeof idx, "%s/index.idx", idxdir);
     afe_index_db *db = afe_index_new(root);
     if (!db) return 1;
     double t0 = now_ms();
@@ -122,22 +124,47 @@ int main(int argc, char **argv) {
     double query_total = now_ms() - t0;
     qsort(lat, Q, sizeof *lat, cmp_double);
 
-    /* 增量：在第一个目录里新建 100 个文件并刷新该目录。 */
+    /* 增量：在第一个目录里新建 100 个文件并刷新该目录。已有根也先建好 d00000。 */
     char d0[AFE_PATH_MAX], f[AFE_PATH_MAX];
     snprintf(d0, sizeof d0, "%s/d00000", root);
+    struct stat dst;
+    if (stat(d0, &dst) != 0) {
+        if (mkdir(d0, 0755) != 0 && errno != EEXIST) {
+            fprintf(stderr, "incremental fixture: %s: %s\n", d0, strerror(errno));
+            return 1;
+        }
+    } else if (!S_ISDIR(dst.st_mode)) {
+        fprintf(stderr, "incremental fixture is not a directory: %s\n", d0);
+        return 1;
+    }
     double ti = now_ms();
+    int made = 0;
     for (int i = 0; i < 100; i++) {
         snprintf(f, sizeof f, "%s/inc-%07d.dat", d0, i);
-        int fd = open(f, O_WRONLY | O_CREAT | O_EXCL, 0644);
-        if (fd >= 0) close(fd);
+        int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd < 0) {
+            fprintf(stderr, "incremental fixture: %s: %s\n", f, strerror(errno));
+            return 1;
+        }
+        close(fd);
+        made++;
     }
+    if (made != 100) return 1;
     const char *dirs[] = { "d00000" };
     bool subtrees[] = { false };
     st = afe_index_refresh(db, dirs, subtrees, 1, NULL);
     double inc = now_ms() - ti;
+    if (st != AFE_INDEX_OK) {
+        fprintf(stderr, "incremental refresh failed: %d\n", (int)st);
+        return 1;
+    }
     t0 = now_ms();
-    afe_index_save(db, idx, true);
+    st = afe_index_save(db, idx, true);
     double inc_save = now_ms() - t0;
+    if (st != AFE_INDEX_OK) {
+        fprintf(stderr, "incremental save failed: %d\n", (int)st);
+        return 1;
+    }
 
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);
@@ -158,6 +185,8 @@ int main(int argc, char **argv) {
            (unsigned long long)rss, st == AFE_INDEX_OK ? 1 : 0, generated ? 1 : 0);
     free(lat);
     afe_index_free(db);
+    unlink(idx);
+    rmdir(idxdir);
     if (generated) {
         char cmd[AFE_PATH_MAX + 16];
         snprintf(cmd, sizeof cmd, "rm -rf '%s'", root);

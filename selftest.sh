@@ -159,7 +159,7 @@ run() {
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
     AFE_INDEX_DIR=$SANDBOX/index-idx AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt \
-    AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt AFE_INDEX_POWER=1 AFE_INDEX_IDLE_SEC=0 \
+    AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt AFE_INDEX_POWER=1 AFE_INDEX_IDLE_SEC=3600 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 # 前置场景：下游任一场景被选中时照常启动它；它自己没被选中时把 SKIPF 留着，跳过它的核对。
@@ -1108,12 +1108,20 @@ rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/setting
 out=$(run globalsearchcorrupt "$SRC" 260)
 corrupt_n=$(setting "$out" index_debug | cut -d'|' -f5)
 [ "${corrupt_n:-0}" -ge 1 ] && ok "损坏的索引被识别并转入重建" || bad "损坏索引没有被识别（index_debug=${corrupt_n:-无}）"
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "损坏索引重建后有完整且已载入的索引"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "损坏索引重建后能查询到夹具"
 
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
 out=$(run indexroot "$SRC" 100)
 check "$(setting "$out" index_rootprobe)" "1|1|0" "根 / 归属 /Users，/Users 根不误吞 /Usersafe"
 check "$(setting "$out" index_rootmatch)" "1|0" "FSEvents 归属按最长根正确匹配 /Users"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexuiquit "$SRC" 220)
+check "$(setting "$out" index_uiquit)" "1|0" "点第二行移除只删第二行，排除行移除只删排除项"
+check "$(setting "$out" index | cut -d'|' -f2,5)" "1|0" "管理区点击后根数和任务状态正确"
 
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
@@ -1135,7 +1143,15 @@ ip_dirty=$(setting "$out" index_power | cut -d'|' -f4)
 
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexexclude "$SRC" 280)
+check "$(setting "$out" index | cut -d'|' -f2,4)" "1|0" "排除目录后已索引的名字立即失效"
+check "$(setting "$out" index_scope)" "1|inner" "排除场景仍然可以查询"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+export AFE_INDEX_TEST_HOLD_MS=1200
 out=$(run indexlostjob "$SRC" 320)
+unset AFE_INDEX_TEST_HOLD_MS
 check "$(setting "$out" index | cut -d'|' -f6)|$(setting "$out" index_meta | cut -d'|' -f2)" "1|1" \
     "任务运行中事件丢失，结束后仍保留不完整/待重建标记"
 unset AFE_INDEX_TEST_HOLD_MS
@@ -2859,6 +2875,9 @@ check "$(nitem "$out" 文件 重命名（Return）)" "- | 0 | 0 | 0" "选了好�
 out=$(nrun nmenudialog "$SRC" 150)                             # 设置框开着
 check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
       "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "对话框开着：应用自己的菜单项都灰了（打勾的照旧显示）"
+out=$(nrun nmenuglobal "$SRC" 150)                             # 全局搜索框开着
+check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
+      "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "全局搜索开着：底层文件菜单项也灰了"
 check "$(nitem "$out" "${APP##*/}" "退出 ${APP##*/}")" "q | 1 | 1 | 0" "系统的退出不受影响"
 out=$(nrun nmenuact "$SRC" 240)                                # 在菜单里点两项
 check "$(setting "$out" view)" "1" "显示 › 图标视图：换过去了"

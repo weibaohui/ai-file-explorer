@@ -103,12 +103,21 @@ static void normalize_root(const char *in, char *out, size_t cap) {
     while (n > 1 && out[n - 1] == '/') out[--n] = 0;
 }
 
+static bool root_is_symlink(const char *path) {
+    struct stat st;
+    return lstat(path, &st) == 0 && S_ISLNK(st.st_mode);
+}
+
 static bool path_under(const char *path, const char *root) {
     size_t n = strlen(root);
     if (!n) return false;
     if (n == 1 && root[0] == '/') return path[0] == '/';
     if (strncmp(path, root, n)) return false;
     return path[n] == 0 || path[n] == '/';
+}
+
+static bool path_has_linebreak(const char *path) {
+    return path && (strchr(path, '\n') || strchr(path, '\r'));
 }
 
 static void read_lines(const char *file, char list[][AFE_PATH_MAX], int *count, int max) {
@@ -118,23 +127,24 @@ static void read_lines(const char *file, char list[][AFE_PATH_MAX], int *count, 
     char line[AFE_PATH_MAX + 8];
     while (*count < max && fgets(line, sizeof line, fp)) {
         size_t n = strlen(line);
-        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r' || line[n - 1] == ' ' ||
-                     line[n - 1] == '\t')) line[--n] = 0;
-        char *p = line;
+        /* 只去掉记录分隔符；文件名两头的空格也是路径的一部分。带换行的路径不能无损表示，
+         * 在添加时就被拒绝，不会写到这里。 */
+        while (n && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+        const char *p = line;
         while (*p == ' ' || *p == '\t') p++;
         if (!*p || *p == '#') continue;
-        snprintf(list[*count], AFE_PATH_MAX, "%s", p);
+        snprintf(list[*count], AFE_PATH_MAX, "%s", line);
         (*count)++;
     }
     fclose(fp);
 }
 
-static void write_lines(const char *file, char list[][AFE_PATH_MAX], int count) {
+static bool write_lines(const char *file, char list[][AFE_PATH_MAX], int count) {
     char tmp[AFE_PATH_MAX + 8];
     FILE *fp = afe_user_data_begin(file, tmp, sizeof tmp);
-    if (!fp) return;
+    if (!fp) return false;
     for (int i = 0; i < count; i++) fprintf(fp, "%s\n", list[i]);
-    (void)afe_user_data_end(fp, file, tmp);
+    return afe_user_data_end(fp, file, tmp);
 }
 
 static void dirty_push(afe_app *a, int root, const char *path, bool subtree);
@@ -144,8 +154,9 @@ bool afe_global_search_enabled(const afe_app *a) { return a && a->globalsearch.e
 bool afe_global_search_set_enabled(afe_app *a, bool on) {
     afe_global_search *s = &a->globalsearch;
     if (s->enabled == on) return true;
-    s->enabled = on;
     bool ok = afe_settings_set(a, "index.enabled", on ? "1" : "");
+    if (!ok) return false;
+    s->enabled = on;
     if (!on) {
         pthread_mutex_lock(&s->save_lock);
         if (s->job) { afe_job_cancel(s->job); s->gen++; s->job = NULL; }
@@ -160,23 +171,55 @@ bool afe_global_search_set_enabled(afe_app *a, bool on) {
         s->need_rebuild = false;
         s->incomplete_pending = false;
         s->job_kind = AFE_INDEX_JOB_NONE;
+        s->job_manual = false;
+        s->manual = false;
+        s->build_failed = false;
+        s->watcher_failed = false;
     } else {
+        ensure_index_dir();
         bool rebuild = false;
         for (int i = 0; i < s->root_count; i++) {
-            s->roots[i].available = true;
+            char resolved[AFE_PATH_MAX];
+            s->roots[i].identity_changed = false;
+            if (root_is_symlink(s->roots[i].path)) {
+                /* 授权时记下的是目录本身；之后被换成链接就不能再 realpath 到新目标，
+                 * 否则等于静默扩大了授权范围。等用户显式移除/重建。 */
+                root_index_file(s->roots[i].path, s->roots[i].file, sizeof s->roots[i].file);
+                (void)afe_index_read_meta(s->roots[i].file, &s->roots[i].meta);
+                s->roots[i].available = false;
+                s->roots[i].identity_changed = true;
+                s->roots[i].incomplete = true;
+                s->roots[i].loaded = false;
+                continue;
+            }
+            normalize_root(s->roots[i].path, resolved, sizeof resolved);
+            snprintf(s->roots[i].path, sizeof s->roots[i].path, "%s", resolved);
+            root_index_file(s->roots[i].path, s->roots[i].file, sizeof s->roots[i].file);
+            struct stat st;
+            s->roots[i].available = stat(s->roots[i].path, &st) == 0 && S_ISDIR(st.st_mode);
             (void)afe_index_read_meta(s->roots[i].file, &s->roots[i].meta);
             s->roots[i].incomplete = s->roots[i].meta.incomplete;
             s->roots[i].loaded = false;
+            if (s->roots[i].available && s->roots[i].meta.root_dev &&
+                (s->roots[i].meta.root_dev != (uint64_t)st.st_dev ||
+                 (s->roots[i].meta.root_ino && s->roots[i].meta.root_ino != (uint64_t)st.st_ino))) {
+                s->roots[i].identity_changed = true;
+                s->roots[i].incomplete = true;
+            }
             if (s->roots[i].meta.corrupt || s->roots[i].meta.version_mismatch ||
                 s->roots[i].meta.last_full_sec == 0)
                 rebuild = true;
         }
+        for (int i = 0; i < s->exclude_count; i++) {
+            char resolved[AFE_PATH_MAX];
+            normalize_root(s->excludes[i], resolved, sizeof resolved);
+            snprintf(s->excludes[i], AFE_PATH_MAX, "%s", resolved);
+        }
         if (rebuild) {
             s->need_rebuild = true;
-            s->manual = true;          /* 刚显式启用：马上建一次，让用户看见进度 */
         }
     }
-    return ok;
+    return true;
 }
 
 bool afe_global_search_auto(const afe_app *a) { return a->globalsearch.auto_rebuild; }
@@ -229,38 +272,63 @@ bool afe_global_search_root_indexed(const afe_app *a, const char *path) {
 
 bool afe_global_search_add_root(afe_app *a, const char *path) {
     afe_global_search *s = &a->globalsearch;
-    if (!path || !*path || s->root_count >= AFE_INDEX_ROOTS_MAX) return false;
+    if (!path || !*path || path_has_linebreak(path) || s->root_count >= AFE_INDEX_ROOTS_MAX)
+        return false;
     char root[AFE_PATH_MAX];
     normalize_root(path, root, sizeof root);
+    if (path_has_linebreak(root)) return false;
     struct stat st;
     if (stat(root, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
     for (int i = 0; i < s->root_count; i++)
         if (!strcmp(s->roots[i].path, root)) return true;
-    afe_index_root *r = &s->roots[s->root_count++];
-    memset(r, 0, sizeof *r);
-    snprintf(r->path, sizeof r->path, "%s", root);
-    root_index_file(root, r->file, sizeof r->file);
-    r->available = true;
-    (void)afe_index_read_meta(r->file, &r->meta);
-    r->incomplete = r->meta.incomplete;
     ensure_index_dir();
+    afe_index_root candidate;
+    memset(&candidate, 0, sizeof candidate);
+    snprintf(candidate.path, sizeof candidate.path, "%s", root);
+    root_index_file(root, candidate.file, sizeof candidate.file);
+    candidate.available = true;
+    (void)afe_index_read_meta(candidate.file, &candidate.meta);
+    candidate.incomplete = candidate.meta.incomplete;
     char rf[AFE_PATH_MAX];
     roots_file(rf, sizeof rf);
     char paths[AFE_INDEX_ROOTS_MAX][AFE_PATH_MAX];
-    for (int i = 0; i < s->root_count; i++) snprintf(paths[i], sizeof paths[i], "%s", s->roots[i].path);
-    write_lines(rf, paths, s->root_count);
+    for (int i = 0; i < s->root_count; i++)
+        snprintf(paths[i], sizeof paths[i], "%s", s->roots[i].path);
+    snprintf(paths[s->root_count], sizeof paths[s->root_count], "%s", root);
+    if (!write_lines(rf, paths, s->root_count + 1)) return false;
+    s->roots[s->root_count++] = candidate;
     if (s->enabled) {
         s->need_rebuild = true;
-        s->manual = true;
+        if (s->job) s->rebuild_requested = true;
     }
     return true;
 }
 
-void afe_global_search_remove_root(afe_app *a, int index) {
+bool afe_global_search_remove_root(afe_app *a, int index) {
     afe_global_search *s = &a->globalsearch;
-    if (index < 0 || index >= s->root_count) return;
+    if (index < 0 || index >= s->root_count) return false;
+    char rf[AFE_PATH_MAX];
+    roots_file(rf, sizeof rf);
+    char paths[AFE_INDEX_ROOTS_MAX][AFE_PATH_MAX];
+    int n = 0;
+    for (int i = 0; i < s->root_count; i++)
+        if (i != index) snprintf(paths[n++], sizeof paths[n], "%s", s->roots[i].path);
+    /* 先把撤销写进授权列表；写不进去就不能删索引，否则重启后旧授权会复活。 */
+    if (!write_lines(rf, paths, n)) return false;
     pthread_mutex_lock(&s->save_lock);
-    if (s->job) { afe_job_cancel(s->job); s->gen++; s->job = NULL; s->job_kind = AFE_INDEX_JOB_NONE; }
+    if (s->job && s->job_root == index) {
+        afe_job_cancel(s->job);
+        s->gen++;
+        s->job = NULL;
+        s->job_kind = AFE_INDEX_JOB_NONE;
+        s->job_manual = false;
+        s->manual = false;
+    } else if (s->job) {
+        /* 只删被移除的根；别的根的任务继续，根数组左移后同步任务里的下标。 */
+        index_req *jr = s->job->user;
+        if (jr && jr->root_index > index) jr->root_index--;
+        if (s->job_root > index) s->job_root--;
+    }
     afe_index_free(s->db[index]);
     unlink(s->roots[index].file);
     pthread_mutex_unlock(&s->save_lock);
@@ -270,44 +338,81 @@ void afe_global_search_remove_root(afe_app *a, int index) {
     }
     s->root_count--;
     s->db[s->root_count] = NULL;
-    char rf[AFE_PATH_MAX];
-    roots_file(rf, sizeof rf);
-    char paths[AFE_INDEX_ROOTS_MAX][AFE_PATH_MAX];
-    for (int i = 0; i < s->root_count; i++) snprintf(paths[i], sizeof paths[i], "%s", s->roots[i].path);
-    write_lines(rf, paths, s->root_count);
-    s->dirty_count = 0;
+    int dn = 0;
+    for (int i = 0; i < s->dirty_count; i++) {
+        if (s->dirty[i].root == index) continue;
+        if (s->dirty[i].root > index) s->dirty[i].root--;
+        s->dirty[dn++] = s->dirty[i];
+    }
+    s->dirty_count = dn;
     s->result_count = 0;
+    s->selected = -1;
+    return true;
 }
 
 bool afe_global_search_add_exclude(afe_app *a, const char *path) {
     afe_global_search *s = &a->globalsearch;
-    if (!path || !*path || s->exclude_count >= AFE_INDEX_EXCLUDES_MAX) return false;
+    if (!path || !*path || path_has_linebreak(path) ||
+        s->exclude_count >= AFE_INDEX_EXCLUDES_MAX)
+        return false;
     char abs[AFE_PATH_MAX];
     normalize_root(path, abs, sizeof abs);
+    if (path_has_linebreak(abs)) return false;
     for (int i = 0; i < s->exclude_count; i++)
         if (!strcmp(s->excludes[i], abs)) return true;
-    snprintf(s->excludes[s->exclude_count++], AFE_PATH_MAX, "%s", abs);
+    char next[AFE_INDEX_EXCLUDES_MAX][AFE_PATH_MAX];
+    for (int i = 0; i < s->exclude_count; i++)
+        snprintf(next[i], AFE_PATH_MAX, "%s", s->excludes[i]);
+    snprintf(next[s->exclude_count], AFE_PATH_MAX, "%s", abs);
     char ef[AFE_PATH_MAX];
     excludes_file(ef, sizeof ef);
-    write_lines(ef, s->excludes, s->exclude_count);
-    int r = root_of_path(s, abs);
-    if (r >= 0) {
-        /* 让下一次增量把被排除的子树删掉。 */
-        dirty_push(a, r, abs, true);
+    if (!write_lines(ef, next, s->exclude_count + 1)) return false;
+    snprintf(s->excludes[s->exclude_count++], AFE_PATH_MAX, "%s", abs);
+    /* 排除是显式隐私边界：先让当前内存里的旧名字失效，再让每一棵相交的授权根都排在下一轮增量前。 */
+    pthread_mutex_lock(&s->save_lock);
+    if (s->job) {
+        afe_job_cancel(s->job);
+        s->gen++;
+        s->job = NULL;
+        s->job_kind = AFE_INDEX_JOB_NONE;
+        s->rebuild_requested = true;
     }
+    pthread_mutex_unlock(&s->save_lock);
+    for (int i = 0; i < s->root_count; i++) {
+        char rel[AFE_PATH_MAX];
+        if (path_under(s->roots[i].path, abs)) {
+            if (s->db[i]) afe_index_remove_subtree(s->db[i], "");
+            dirty_push(a, i, s->roots[i].path, true);
+        } else if (path_under(abs, s->roots[i].path)) {
+            size_t n = strlen(s->roots[i].path);
+            const char *p = abs + n;
+            while (*p == '/') p++;
+            snprintf(rel, sizeof rel, "%s", p);
+            if (s->db[i]) afe_index_remove_subtree(s->db[i], rel);
+            dirty_push(a, i, abs, true);
+        }
+    }
+    s->need_rebuild = true;
     return true;
 }
 
-void afe_global_search_remove_exclude(afe_app *a, int index) {
+bool afe_global_search_remove_exclude(afe_app *a, int index) {
     afe_global_search *s = &a->globalsearch;
-    if (index < 0 || index >= s->exclude_count) return;
-    for (int i = index; i < s->exclude_count - 1; i++)
-        snprintf(s->excludes[i], AFE_PATH_MAX, "%s", s->excludes[i + 1]);
-    s->exclude_count--;
+    if (index < 0 || index >= s->exclude_count) return false;
+    char next[AFE_INDEX_EXCLUDES_MAX][AFE_PATH_MAX];
+    int n = 0;
+    for (int i = 0; i < s->exclude_count; i++)
+        if (i != index) snprintf(next[n++], AFE_PATH_MAX, "%s", s->excludes[i]);
     char ef[AFE_PATH_MAX];
     excludes_file(ef, sizeof ef);
-    write_lines(ef, s->excludes, s->exclude_count);
-    if (s->enabled) s->need_rebuild = true;
+    if (!write_lines(ef, next, n)) return false;
+    for (int i = 0; i < n; i++) snprintf(s->excludes[i], AFE_PATH_MAX, "%s", next[i]);
+    s->exclude_count = n;
+    if (s->enabled) {
+        s->need_rebuild = true;
+        if (s->job) s->rebuild_requested = true;
+    }
+    return true;
 }
 
 /* ------------------------------------------------------------------ */
@@ -379,16 +484,23 @@ static bool internal_path(const char *path) {
 void afe_global_search_note_event(afe_app *a, const char *path, bool is_dir_event) {
     afe_global_search *s = &a->globalsearch;
     if (!s->enabled || !path || !*path || internal_path(path)) return;
-    int r = root_of_path(s, path);
-    if (r < 0) return;
+    bool matched = false;
+    for (int i = 0; i < s->root_count; i++)
+        if (path_under(path, s->roots[i].path)) matched = true;
+    if (!matched) return;
     s->stat_events++;
     if (s->dirty_count >= AFE_INDEX_DIRTY_MAX) { afe_global_search_mark_lost(a); return; }
-    const char *root = s->roots[r].path;
     char parent[AFE_PATH_MAX];
-    if (!strcmp(path, root)) snprintf(parent, sizeof parent, "%s", root);
-    else if (!afe_path_parent(path, parent, sizeof parent)) return;
-    dirty_push(a, r, parent, false);
-    if (is_dir_event && strcmp(path, root) != 0) dirty_push(a, r, path, true);
+    /* 相交的根都要更新：只更新最长根会让外层根的数据库继续返回同一子树。 */
+    for (int i = 0; i < s->root_count; i++) {
+        const char *root = s->roots[i].path;
+        if (!path_under(path, root)) continue;
+        if (!s->roots[i].available || s->roots[i].identity_changed) continue;
+        if (!strcmp(path, root)) snprintf(parent, sizeof parent, "%s", root);
+        else if (!afe_path_parent(path, parent, sizeof parent)) continue;
+        dirty_push(a, i, parent, false);
+        if (is_dir_event && strcmp(path, root) != 0) dirty_push(a, i, path, true);
+    }
     afe_native_wake();
 }
 
@@ -440,7 +552,7 @@ static void index_watch_stop(void) {
     g_watch_count = 0;
 }
 
-static void index_watch_update(afe_app *a) {
+static bool index_watch_update(afe_app *a) {
     afe_global_search *s = &a->globalsearch;
     int n = 0;
     char paths[AFE_INDEX_ROOTS_MAX][AFE_PATH_MAX];
@@ -450,11 +562,9 @@ static void index_watch_update(afe_app *a) {
     }
     bool same = n == g_watch_count;
     for (int i = 0; same && i < n; i++) same = !strcmp(paths[i], g_watch_paths[i]);
-    if (same) return;
+    if (same && (n == 0 || g_stream)) return true;
     index_watch_stop();
-    if (!n) return;
-    for (int i = 0; i < n; i++) snprintf(g_watch_paths[i], sizeof g_watch_paths[0], "%s", paths[i]);
-    g_watch_count = n;
+    if (!n) return true;
     CFStringRef cf[AFE_INDEX_ROOTS_MAX];
     for (int i = 0; i < n; i++) cf[i] = CFStringCreateWithCString(NULL, paths[i], kCFStringEncodingUTF8);
     CFArrayRef list = CFArrayCreate(NULL, (const void **)cf, n, &kCFTypeArrayCallBacks);
@@ -465,22 +575,26 @@ static void index_watch_update(afe_app *a) {
                                                   kFSEventStreamCreateFlagWatchRoot);
     for (int i = 0; i < n; i++) CFRelease(cf[i]);
     CFRelease(list);
-    if (!stream) return;
+    if (!stream) return false;
     FSEventStreamSetDispatchQueue(stream, dispatch_get_main_queue());
     if (!FSEventStreamStart(stream)) {
         FSEventStreamSetDispatchQueue(stream, NULL);
         FSEventStreamInvalidate(stream);
         FSEventStreamRelease(stream);
-        return;
+        return false;
     }
     g_stream = stream;
+    /* 只有 stream 真的启动成功才提交路径缓存；失败时下一 tick 还会重试。 */
+    for (int i = 0; i < n; i++) snprintf(g_watch_paths[i], sizeof g_watch_paths[0], "%s", paths[i]);
+    g_watch_count = n;
+    return true;
 }
 
 static void index_watch_release(void) {
     index_watch_stop();
 }
 #else
-static void index_watch_update(afe_app *a) { (void)a; }
+static bool index_watch_update(afe_app *a) { (void)a; return true; }
 static void index_watch_release(void) {}
 #endif
 
@@ -522,9 +636,11 @@ static void index_work(afe_job *j) {
     index_req *r = j->user;
     r->job = j;
     double t0 = afe_now_ms();
+    const char *excludes[AFE_INDEX_EXCLUDES_MAX];
+    for (int i = 0; i < r->exclude_count; i++) excludes[i] = r->excludes[i];
     afe_index_opts opts = {
         .cancel = &j->cancel,
-        .excludes = (const char *const *)r->excludes,
+        .excludes = excludes,
         .exclude_count = r->exclude_count,
         .max_depth = AFE_INDEX_MAX_DEPTH,
         .max_entries = AFE_INDEX_DEFAULT_ENTRIES,
@@ -599,20 +715,58 @@ static void index_work(afe_job *j) {
 
 static bool start_root_job(afe_app *a, int kind, int root_index, bool manual);
 
+static bool apply_root_excludes(afe_global_search *s, int index) {
+    if (index < 0 || index >= s->root_count || !s->db[index]) return false;
+    uint64_t before = afe_index_entry_count(s->db[index]);
+    const char *root = s->roots[index].path;
+    for (int i = 0; i < s->exclude_count; i++) {
+        const char *ex = s->excludes[i];
+        if (path_under(root, ex)) {
+            afe_index_remove_subtree(s->db[index], "");
+        } else if (path_under(ex, root)) {
+            const char *rel = ex + strlen(root);
+            while (*rel == '/') rel++;
+            afe_index_remove_subtree(s->db[index], rel);
+        }
+    }
+    return afe_index_entry_count(s->db[index]) != before;
+}
+
+static void request_query_refresh(afe_global_search *s) {
+    if (s->open && s->query[0]) {
+        s->query_pending = true;
+        s->query_due = 0;
+    }
+}
+
+static void free_index_req(index_req *r) {
+    if (!r) return;
+    for (int i = 0; i < r->rel_count; i++) free(r->rels[i]);
+    free(r->rels);
+    free(r->subtrees);
+    afe_index_free(r->db);
+    free(r);
+}
+
 static void index_done(afe_job *j) {
     index_req *r = j->user;
     afe_app *a = r->a;
     afe_global_search *s = &a->globalsearch;
+    bool owns = s->job == j && r->gen == s->gen;
     if (s->job == j) s->job = NULL;
-    bool cancelled = afe_job_cancelled(j) || r->cancelled || r->gen != s->gen;
+    if (!owns) {
+        /* 关闭、清理、移除根之后可能还有旧任务回来；它只能释放自己，不能改新任务的状态。 */
+        free_index_req(r);
+        return;
+    }
+    bool cancelled = afe_job_cancelled(j) || r->cancelled;
     if (cancelled) {
         s->dbg_cancelled++;
-        afe_index_free(r->db);
-        r->db = NULL;
         s->job_kind = AFE_INDEX_JOB_NONE;
         s->job_manual = false;
         s->manual = false;
-        goto out;
+        free_index_req(r);
+        return;
     }
     bool this_manual = s->job_manual;
     int idx = r->root_index;
@@ -628,17 +782,30 @@ static void index_done(afe_job *j) {
                 r->db = NULL;
                 root->loaded = true;
                 root->meta = r->meta;
-                root->incomplete = r->meta.incomplete || lost_during;
+                bool pruned = apply_root_excludes(s, idx);
+                root->incomplete = r->meta.incomplete || lost_during || s->watcher_failed;
                 root->meta.incomplete = root->incomplete;
+                root->meta.entries = afe_index_entry_count(s->db[idx]);
+                root->bytes = r->bytes;
                 root->available = true;
                 bool changed = false;
                 root->available = afe_index_root_available(s->db[idx], &changed);
                 root->identity_changed = changed;
-                if (changed) { root->incomplete = true; s->need_rebuild = true; }
+                if (changed) {
+                    /* 换挂载点/重建目录后不能静默把另一个卷当成原来授权的根；等用户显式重建。 */
+                    root->available = false;
+                    root->incomplete = true;
+                    drop_dirty_root_upto(s, idx, s->dirty_gen);
+                }
+                if (pruned) {
+                    s->need_rebuild = true;
+                    s->incomplete_pending = true;
+                }
                 if (lost_during) {
                     s->need_rebuild = true;
                     s->incomplete_pending = true;
                 }
+                request_query_refresh(s);
             } else {
                 root->loaded = true;       /* 缺失/损坏也记一笔，免得每次查询反复重试 */
                 root->meta.corrupt = r->status == AFE_INDEX_ERR_CORRUPT;
@@ -661,12 +828,17 @@ static void index_done(afe_job *j) {
                 root->meta.last_full_sec = r->kind == AFE_INDEX_JOB_BUILD ?
                     now_sec() : root->meta.last_full_sec;
                 root->meta.last_update_sec = now_sec();
-                root->incomplete = r->meta.incomplete || lost_during;
+                root->incomplete = r->meta.incomplete || lost_during || s->watcher_failed;
                 root->meta.incomplete = root->incomplete;
                 root->meta.corrupt = false;
                 bool changed = false;
                 root->available = afe_index_root_available(s->db[idx], &changed);
                 root->identity_changed = changed;
+                if (changed) {
+                    root->available = false;
+                    root->incomplete = true;
+                    drop_dirty_root_upto(s, idx, s->dirty_gen);
+                }
                 if (lost_during) {
                     s->need_rebuild = true;
                     s->incomplete_pending = true;
@@ -681,13 +853,16 @@ static void index_done(afe_job *j) {
                     drop_dirty_root_upto(s, idx, r->dirty_cutoff);
                 }
                 root->bytes = r->bytes;
+                request_query_refresh(s);
             } else if (r->status == AFE_INDEX_ERR_DENIED) {
                 root->incomplete = true;
                 root->meta.incomplete = true;
                 s->need_rebuild = true;
+                if (r->kind == AFE_INDEX_JOB_BUILD) s->build_failed = true;
             } else if (r->status != AFE_INDEX_ERR_CANCELLED) {
                 root->incomplete = true;
                 s->need_rebuild = true;
+                if (r->kind == AFE_INDEX_JOB_BUILD) s->build_failed = true;
             }
         }
     }
@@ -702,10 +877,17 @@ static void index_done(afe_job *j) {
             s->job_kind = AFE_INDEX_JOB_NONE;
             s->job_manual = false;
             if (r->kind == AFE_INDEX_JOB_BUILD) {
-                if (s->lost_gen == s->build_lost_gen) s->need_rebuild = false;
-                else s->need_rebuild = true;
+                if (s->lost_gen == s->build_lost_gen && !s->build_failed &&
+                    !s->rebuild_requested)
+                    s->need_rebuild = false;
+                else
+                    s->need_rebuild = true;
+                bool failed = s->build_failed;
+                if (failed) s->auto_hold_ms = afe_now_ms() + 60000.0;
+                s->build_failed = false;
+                s->rebuild_requested = false;
                 if (s->dirty_count > 0) s->manual = false;   /* 建完再接着增量 */
-                s->auto_hold_ms = 0;
+                if (!failed) s->auto_hold_ms = 0;
             }
             if (r->kind == AFE_INDEX_JOB_LOAD && s->query_pending) s->query_due = 0;
         }
@@ -713,12 +895,7 @@ static void index_done(afe_job *j) {
         s->job_kind = AFE_INDEX_JOB_NONE;
         s->job_manual = false;
     }
-out:
-    for (int i = 0; i < r->rel_count; i++) free(r->rels[i]);
-    free(r->rels);
-    free(r->subtrees);
-    afe_index_free(r->db);
-    free(r);
+    free_index_req(r);
 }
 
 static bool start_root_job(afe_app *a, int kind, int root_index, bool manual) {
@@ -790,6 +967,8 @@ static void start_build_all(afe_app *a) {
     if (s->job || !s->root_count) return;
     s->auto_hold_ms = 0;
     s->build_lost_gen = s->lost_gen;
+    s->build_failed = false;
+    s->rebuild_requested = false;
     start_root_job(a, AFE_INDEX_JOB_BUILD, 0, s->manual);
 }
 
@@ -835,6 +1014,16 @@ static bool result_exists(afe_global_search *s, const char *path) {
     return false;
 }
 
+static void result_insert(afe_global_search *s, const afe_index_result *hit) {
+    if (result_exists(s, hit->path)) return;
+    int pos = 0;
+    while (pos < s->result_count && s->results[pos].match <= hit->match) pos++;
+    if (pos >= AFE_INDEX_RESULTS_MAX) return;
+    if (s->result_count < AFE_INDEX_RESULTS_MAX) s->result_count++;
+    for (int i = s->result_count - 1; i > pos; i--) s->results[i] = s->results[i - 1];
+    s->results[pos] = *hit;
+}
+
 void afe_global_search_run(afe_app *a) {
     afe_global_search *s = &a->globalsearch;
     double t0 = afe_now_ms();
@@ -855,7 +1044,9 @@ void afe_global_search_run(afe_app *a) {
             r->is_dir = p->dir.items[i].is_dir;
         }
     } else {
-        for (int i = 0; i < s->root_count && s->result_count < AFE_INDEX_RESULTS_MAX; i++) {
+        afe_index_result *tmp = calloc(AFE_INDEX_RESULTS_MAX, sizeof *tmp);
+        if (!tmp) return;
+        for (int i = 0; i < s->root_count; i++) {
             afe_index_db *db = s->db[i];
             if (!db) continue;
             bool changed = false;
@@ -863,7 +1054,10 @@ void afe_global_search_run(afe_app *a) {
             if (!afe_index_root_available(db, &changed)) {
                 s->roots[i].available = false;
                 s->roots[i].identity_changed = changed;
-                if (changed) { s->roots[i].incomplete = true; s->need_rebuild = true; }
+                if (changed) {
+                    s->roots[i].incomplete = true;
+                    drop_dirty_root_upto(s, i, s->dirty_gen);
+                }
                 continue;
             }
             s->roots[i].available = true;
@@ -871,11 +1065,10 @@ void afe_global_search_run(afe_app *a) {
                 s->roots[i].incomplete = true;
                 s->need_rebuild = true;
             }
-            afe_index_result tmp[AFE_INDEX_RESULTS_MAX];
             int n = afe_index_search(db, s->query, tmp, AFE_INDEX_RESULTS_MAX);
-            for (int k = 0; k < n && s->result_count < AFE_INDEX_RESULTS_MAX; k++)
-                if (!result_exists(s, tmp[k].path)) s->results[s->result_count++] = tmp[k];
+            for (int k = 0; k < n; k++) result_insert(s, &tmp[k]);
         }
+        free(tmp);
     }
     s->dbg_queries++;
     s->dbg_results = s->result_count;
@@ -884,7 +1077,8 @@ void afe_global_search_run(afe_app *a) {
 
 void afe_global_search_set_query(afe_app *a, const char *q) {
     afe_global_search *s = &a->globalsearch;
-    snprintf(s->query, sizeof s->query, "%s", q ? q : "");
+    if (!q) q = "";
+    if (q != s->query) snprintf(s->query, sizeof s->query, "%s", q);
     s->query_pending = true;
     s->query_due = afe_now_ms() + 120.0;
     if (a->ui) cui_request_wakeup(a->ui, 0.12f);
@@ -905,13 +1099,15 @@ void afe_global_search_open(afe_app *a) {
     afe_global_search *s = &a->globalsearch;
     s->open = true;
     s->scope = s->enabled ? AFE_SEARCH_SCOPE_INDEX : AFE_SEARCH_SCOPE_CURRENT;
-    for (int i = 0; i < s->root_count; i++) {
-        if (!s->roots[i].available) {
-            struct stat st;
-            s->roots[i].available = stat(s->roots[i].path, &st) == 0 && S_ISDIR(st.st_mode);
+    if (s->enabled) {
+        for (int i = 0; i < s->root_count; i++) {
+            if (!s->roots[i].available) {
+                struct stat st;
+                s->roots[i].available = stat(s->roots[i].path, &st) == 0 && S_ISDIR(st.st_mode);
+            }
         }
+        if (s->root_count > 0 && !all_loaded(s)) start_load_all(a);
     }
-    if (s->enabled && s->root_count > 0 && !all_loaded(s)) start_load_all(a);
     if (s->query[0]) afe_global_search_run(a);
 }
 
@@ -922,7 +1118,7 @@ void afe_global_search_rebuild(afe_app *a) {
     if (!s->enabled || !s->root_count) return;
     s->need_rebuild = true;
     s->manual = true;
-    if (s->job) return;
+    if (s->job) { s->rebuild_requested = true; return; }
     start_build_all(a);
     s->manual = false;
 }
@@ -931,6 +1127,8 @@ void afe_global_search_cancel(afe_app *a) {
     afe_global_search *s = &a->globalsearch;
     if (s->job) afe_job_cancel(s->job);
     s->manual = false;
+    /* 用户按下取消：别在同一 idle 周期里立刻又自动重建；一分钟后再按门限重试。 */
+    s->auto_hold_ms = afe_now_ms() + 60000.0;
 }
 
 void afe_global_search_clear(afe_app *a) {
@@ -945,10 +1143,13 @@ void afe_global_search_clear(afe_app *a) {
         memset(&s->roots[i].meta, 0, sizeof s->roots[i].meta);
         s->roots[i].loaded = false;
         s->roots[i].incomplete = false;
+        s->roots[i].bytes = 0;
     }
     s->dirty_count = 0;
     s->dirty_lost = false;
     s->need_rebuild = false;
+    s->build_failed = false;
+    s->rebuild_requested = false;
     s->incomplete_pending = false;
     s->result_count = 0;
     s->selected = -1;
@@ -1025,13 +1226,41 @@ static void report_diag(const afe_global_search *s) {
 
 void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
     afe_global_search *s = &a->globalsearch;
-    index_watch_update(a);
+    bool watching = index_watch_update(a);
+    if (s->enabled && s->root_count && !watching) {
+        s->watcher_failed = true;
+        s->need_rebuild = true;
+        s->incomplete_pending = true;
+        for (int i = 0; i < s->root_count; i++) {
+            s->roots[i].incomplete = true;
+            s->roots[i].meta.incomplete = true;
+        }
+    } else if (watching) {
+        s->watcher_failed = false;
+    }
+    /* 当前目录搜索只读已打开的目录快照，不依赖索引是否启用或授权。 */
+    if (s->query_pending && afe_now_ms() >= s->query_due) {
+        if (s->scope == AFE_SEARCH_SCOPE_CURRENT) {
+            afe_global_search_run(a);
+        } else if (s->enabled && s->root_count) {
+            if (!all_loaded(s)) start_load_all(a);
+            else afe_global_search_run(a);
+            if (s->job) { report_diag(s); return; }
+        } else {
+            s->result_count = 0;
+            s->selected = -1;
+            s->query_pending = false;
+        }
+    }
     if (!s->enabled) {
         if (s->job) afe_job_cancel(s->job);
         report_diag(s);
         return;
     }
-    if (!s->root_count) return;
+    if (!s->root_count) {
+        report_diag(s);
+        return;
+    }
     if (s->incomplete_pending) {
         for (int i = 0; i < s->root_count; i++) {
             (void)afe_index_mark_file_incomplete(s->roots[i].file, true);
@@ -1046,24 +1275,23 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
     if (s->job) {
         if (!s->job_manual && s->job_kind != AFE_INDEX_JOB_LOAD && !ready) {
             s->need_rebuild = true;
-            afe_global_search_cancel(a);
+            afe_job_cancel(s->job);
+            s->manual = false;       /* 资源条件消失：条件恢复后立即继续，不加用户取消的退避 */
         }
         cui_request_wakeup(ui, 0.1f);
         report_diag(s);
         return;
-    }
-    if (s->query_pending && afe_now_ms() >= s->query_due) {
-        if (s->scope == AFE_SEARCH_SCOPE_INDEX && !all_loaded(s)) start_load_all(a);
-        else afe_global_search_run(a);
-        if (s->job) return;
     }
     if (s->dirty_count > 0 && !ready && !s->manual && !s->job) {
         if (!power) s->dbg_power_blocked++;
         else s->dbg_idle_blocked++;
     }
     bool hold = afe_now_ms() < s->auto_hold_ms;
+    bool identity_blocked = false;
+    for (int i = 0; i < s->root_count; i++)
+        if (s->roots[i].identity_changed) identity_blocked = true;
     bool auto_ok = s->auto_rebuild && ready && !hold;
-    if (s->manual || auto_ok) {
+    if (s->manual) {
         if (s->need_rebuild) {
             start_build_all(a);
         } else if (s->dirty_count > 0) {
@@ -1072,13 +1300,40 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
             start_build_all(a);
         }
         s->manual = false;
+    } else if (auto_ok) {
+        if (s->need_rebuild && !identity_blocked) {
+            start_build_all(a);
+        } else if (s->dirty_count > 0) {
+            start_incremental(a);
+        } else if (s->auto_rebuild && !identity_blocked && index_stale(a)) {
+            start_build_all(a);
+        }
     }
     if (s->job) {
         cui_request_wakeup(ui, 0.1f);
         return;
     }
+    bool maintenance_pending = s->need_rebuild || s->dirty_count > 0 ||
+                               (s->auto_rebuild && index_stale(a));
+    if (s->auto_rebuild && maintenance_pending) {
+        if (hold) {
+            double wait = (s->auto_hold_ms - afe_now_ms()) / 1000.0;
+            if (wait < 0.25) wait = 0.25;
+            if (wait > 3600.0) wait = 3600.0;
+            cui_request_wakeup(ui, (float)wait);
+        } else if (!ready) {
+            double wait = 30.0;       /* 电池：有界轮询，等到接电 */
+            if (power) {
+                int64_t remain = (int64_t)s->idle_sec * 1000 - idle;
+                wait = remain > 0 ? (double)remain / 1000.0 + 0.05 : 1.0;
+                if (wait < 0.25) wait = 0.25;
+                if (wait > 3600.0) wait = 3600.0;
+            }
+            cui_request_wakeup(ui, (float)wait);
+        }
+    }
     /* 启用且授权后才有的周期检查：只约到最早过期的那一刻，不每秒醒。 */
-    if (s->auto_rebuild && ready && !hold) {
+    if (s->auto_rebuild && ready && !hold && !maintenance_pending) {
         int64_t earliest = 0;
         for (int i = 0; i < s->root_count; i++) {
             int64_t due = s->roots[i].meta.last_full_sec + (int64_t)s->stale_days * 86400;
@@ -1089,6 +1344,7 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
         if (wait_ms > 3600000.0) wait_ms = 3600000.0;
         cui_request_wakeup(ui, (float)(wait_ms / 1000.0));
     }
+    if (s->watcher_failed && s->auto_rebuild) cui_request_wakeup(ui, 5.0f);
     report_diag(s);
 }
 
@@ -1118,22 +1374,44 @@ void afe_global_search_init(afe_app *a) {
     for (int i = 0; i < s->root_count; i++) {
         afe_index_root *r = &s->roots[i];
         memset(r, 0, sizeof *r);
-        normalize_root(roots[i], r->path, sizeof r->path);
-        root_index_file(r->path, r->file, sizeof r->file);
-        struct stat st;
-        r->available = stat(r->path, &st) == 0 && S_ISDIR(st.st_mode);
         if (s->enabled) {
+            if (root_is_symlink(roots[i])) {
+                /* 启动时保存的根已经变成链接：保留原路径，不跟到链接目标去索引。 */
+                afe_path_normalize(roots[i], r->path, sizeof r->path);
+                root_index_file(r->path, r->file, sizeof r->file);
+                (void)afe_index_read_meta(r->file, &r->meta);
+                r->available = false;
+                r->identity_changed = true;
+                r->incomplete = true;
+                continue;
+            }
+            normalize_root(roots[i], r->path, sizeof r->path);
+            root_index_file(r->path, r->file, sizeof r->file);
+            struct stat st;
+            r->available = stat(r->path, &st) == 0 && S_ISDIR(st.st_mode);
             (void)afe_index_read_meta(r->file, &r->meta);
             r->incomplete = r->meta.incomplete;
+            if (r->available && r->meta.root_dev &&
+                (r->meta.root_dev != (uint64_t)st.st_dev ||
+                 (r->meta.root_ino && r->meta.root_ino != (uint64_t)st.st_ino))) {
+                r->identity_changed = true;
+                r->incomplete = true;
+            }
+        } else {
+            /* 默认关闭：只保留配置里的路径，不 realpath、不 stat、不碰索引目录。 */
+            afe_path_normalize(roots[i], r->path, sizeof r->path);
+            r->available = true;
         }
     }
-    for (int i = 0; i < s->exclude_count; i++)
-        normalize_root(excludes[i], s->excludes[i], sizeof s->excludes[i]);
+    for (int i = 0; i < s->exclude_count; i++) {
+        if (s->enabled) normalize_root(excludes[i], s->excludes[i], sizeof s->excludes[i]);
+        else afe_path_normalize(excludes[i], s->excludes[i], sizeof s->excludes[i]);
+    }
     if (s->enabled) {
         for (int i = 0; i < s->root_count; i++)
             if (s->roots[i].meta.last_full_sec == 0 ||
                 s->roots[i].meta.corrupt || s->roots[i].meta.version_mismatch ||
-                s->roots[i].incomplete)
+                (s->roots[i].incomplete && !s->roots[i].identity_changed))
                 s->need_rebuild = true;
     }
 }

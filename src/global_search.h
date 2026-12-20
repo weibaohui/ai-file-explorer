@@ -77,6 +77,9 @@ typedef struct {
     bool dirty_lost;
     uint64_t lost_gen;
     uint64_t build_lost_gen;
+    bool build_failed;
+    bool rebuild_requested;
+    bool watcher_failed;
     bool need_rebuild;
     bool incomplete_pending;
     volatile int test_save_ready;     /* 自测：工作线程到保存点 */
@@ -93,6 +96,9 @@ typedef struct {
     int dbg_jobs, dbg_cancelled, dbg_queries, dbg_results;
     int dbg_power_blocked, dbg_idle_blocked, dbg_corrupt;
     int dbg_root_slash, dbg_root_users, dbg_root_usersafe;
+    cui_rect dbg_root_remove[AFE_INDEX_ROOTS_MAX];       /* 自测：根/排除行「移除」按钮上一帧的矩形 */
+    cui_rect dbg_exclude_remove[AFE_INDEX_EXCLUDES_MAX];
+    int dbg_uiquit_kept;                                 /* 自测：点第二行「移除」后留下的是第一个根 */
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);
@@ -110,9 +116,9 @@ int  afe_global_search_stale_days(const afe_app *a);
 bool afe_global_search_set_stale_days(afe_app *a, int days);
 
 bool afe_global_search_add_root(afe_app *a, const char *path);
-void afe_global_search_remove_root(afe_app *a, int index);
+bool afe_global_search_remove_root(afe_app *a, int index);
 bool afe_global_search_add_exclude(afe_app *a, const char *path);
-void afe_global_search_remove_exclude(afe_app *a, int index);
+bool afe_global_search_remove_exclude(afe_app *a, int index);
 bool afe_global_search_root_indexed(const afe_app *a, const char *path);
 
 void afe_global_search_open(afe_app *a);

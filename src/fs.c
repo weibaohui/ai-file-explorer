@@ -449,49 +449,67 @@ static uint16_t dtype_mode(unsigned char dtype) {
     }
 }
 
-afe_dir_iter *afe_dir_iter_open(const char *path) {
-    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (fd < 0) return NULL;
+afe_dir_iter *afe_dir_iter_open_fd(int fd) {
+    if (fd < 0) { errno = EINVAL; return NULL; }
+    int scan = openat(fd, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (scan < 0) {
+        int err = errno;
+        close(fd);
+        errno = err;
+        return NULL;
+    }
     afe_dir_iter *it = malloc(sizeof *it + AFE_BULK_BUF);
-    if (!it) { close(fd); errno = ENOMEM; return NULL; }
+    if (!it) { close(fd); close(scan); errno = ENOMEM; return NULL; }
     memset(it, 0, sizeof *it);
     it->fd = fd;
 #if defined(__APPLE__)
     uint32_t entries = 0;
     it->bulk = !(bulk_entry_count(fd, &entries) && entries > AFE_BULK_MAX_ENTRIES);
     if (it->bulk && bulk_fetch(it) < 0) {
-        /* 有些文件系统（网络卷、外置卷）不支持 getattrlistbulk：关掉重开，逐项 fstatat */
+        /* 有些文件系统（网络卷、外置卷）不支持 getattrlistbulk：换成独立描述符逐项 fstatat */
         close(it->fd);
-        it->fd = -1;
+        it->fd = scan;
         it->bulk = false;
         it->io_error = false;
         it->eof = false;
-        it->dir = opendir(path);
+        it->dir = fdopendir(scan);
         if (!it->dir) {
             int err = errno;
+            close(scan);
             free(it);
             errno = err;
             return NULL;
         }
         it->fd = dirfd(it->dir);
     } else if (!it->bulk) {
-        it->dir = fdopendir(fd);
+        close(it->fd);
+        it->fd = scan;
+        it->dir = fdopendir(scan);
         if (!it->dir) {
             int err = errno;
-            close(fd);
+            close(scan);
             free(it);
             errno = err;
             return NULL;
         }
         it->fd = dirfd(it->dir);
     }
+    if (it->bulk) close(scan);          /* 批量接口直接用 fd，scan 只是回退时用 */
 #else
     it->bulk = false;
-    it->dir = fdopendir(fd);
-    if (!it->dir) { close(fd); free(it); return NULL; }
+    close(fd);
+    it->fd = scan;
+    it->dir = fdopendir(scan);
+    if (!it->dir) { close(scan); free(it); return NULL; }
     it->fd = dirfd(it->dir);
 #endif
     return it;
+}
+
+afe_dir_iter *afe_dir_iter_open(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    return afe_dir_iter_open_fd(fd);
 }
 
 int afe_dir_iter_dirfd(const afe_dir_iter *it) { return it ? it->fd : -1; }

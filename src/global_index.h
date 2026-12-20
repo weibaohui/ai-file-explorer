@@ -88,6 +88,7 @@ typedef struct {
     char path[AFE_PATH_MAX];          /* 完整路径，根 + 相对路径 */
     char name[AFE_NAME_MAX];          /* 文件名 */
     char root[AFE_PATH_MAX];          /* 来自哪个授权根 */
+    int match;                        /* 0 精确、1 前缀、2 普通子串；跨根合并时按它排序 */
     bool is_dir;
 } afe_index_result;
 
