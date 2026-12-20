@@ -3,12 +3,14 @@
  *
  * 缩略图视图里，图片和 PDF 的第一页要画成小图。解码是慢活（一张几毫秒到几十毫秒，翻过一整屏
  * 照片就是几十张），全放到后台：界面线程只做两件便宜事——缓存里查、查不到就排队；后台一次只解
- * 一张（和快速预览一个道理：连着滚过一大屏照片时，排到后面的轮到它发现自己已经不在队列里了，
- * 白解的就不会堆起来）。解码好的贴图在界面线程上上传进缓存，按路径+修改时间+大小对号：
- * 文件改过就当没有，重新排。超过像素预算或数量上限时把最久没画上界面的放掉。
+ * 最多两张（接电源时两个，电池或取不到电源时一个；低 QoS、磁盘限流，翻过一大屏时队列有上限，
+ * 排到后面发现前面已经清队的会直接收手）。解码前先查应用缓存目录里的磁盘缩略图，命中就直接
+ * 拿来用；没命中才解码，解码成功再原子写回磁盘。内存缓存仍按路径+修改时间+大小对号，保留
+ * 400 项/96 MiB 的 LRU 预算，文件改过就当没有重新排。
  *
  * 解码用系统自带的 ImageIO（跟快速预览同一套）：解码时就把最长边缩到 AFE_THUMB_PIXELS，
- * 五千万像素的照片也占不了多少内存。PDF 用 CoreGraphics 画第一页。这两个只在 macOS 上有，
+ * 五千万像素的照片也占不了多少内存，输出尺寸/像素预算另有硬上限。PDF 用 CoreGraphics 画第一页。
+ * 这两个只在 macOS 上有，
  * 别的平台缩略图视图照常能用，只是图片先画种类图标（跟图标视图一样），不会有贴图换上来。
  *
  * 照片视图还要每张图的「像素宽高」（排瀑布用的比例）：后台再有一路只读文件头（不解码整张），
@@ -21,18 +23,63 @@
 #include "app.h"
 #include "monotonic.h"
 #include "platform/media.h"
+#include "platform/native.h"
 
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#include <time.h>
 
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 #define AFE_THUMB_QUEUE_MAX 24     /* 排队解码的最多这么多个：可见的格子一屏也就二三十个 */
 #define WAKE_STEP           (1.0f / 60.0f)   /* 解码链每一环隔多久续一次唤醒（一帧） */
 
-/* 排队用的锁：同一时刻只让一个线程解码 */
-static pthread_mutex_t g_gate = PTHREAD_MUTEX_INITIALIZER;
+typedef struct {
+#if defined(__APPLE__)
+    qos_class_t qos;
+    int rel;
+    bool qos_changed;
+    int io_policy;
+#else
+    int unused;
+#endif
+} thumb_prio_save;
+
+/* 缩略图是背景活：即使开两个 worker 也用低 QoS 和限流磁盘 I/O，别和前台操作抢资源。
+ * 共用 jobs.c 的工作线程，所以结束时恢复线程原来的优先级。 */
+static void thumb_prio_begin(thumb_prio_save *s) {
+    memset(s, 0, sizeof *s);
+#if defined(__APPLE__)
+    qos_class_t cur = QOS_CLASS_UNSPECIFIED;
+    int rel = 0;
+    if (pthread_get_qos_class_np(pthread_self(), &cur, &rel) == 0 &&
+        (cur == QOS_CLASS_UNSPECIFIED || cur > QOS_CLASS_UTILITY)) {
+        s->qos = cur;
+        s->rel = rel;
+        if (pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0) s->qos_changed = true;
+    }
+    s->io_policy = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
+    if (s->io_policy >= 0 && s->io_policy != IOPOL_THROTTLE)
+        (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+#endif
+}
+
+static void thumb_prio_end(thumb_prio_save *s) {
+#if defined(__APPLE__)
+    if (s->io_policy >= 0) (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, s->io_policy);
+    if (s->qos_changed) {
+        qos_class_t q = s->qos == QOS_CLASS_UNSPECIFIED ? QOS_CLASS_DEFAULT : s->qos;
+        (void)pthread_set_qos_class_self_np(q, s->rel);
+    }
+#else
+    (void)s;
+#endif
+}
 
 /* ------------------------------------------------------------------ */
 /* 解码（后台线程）                                                    */
@@ -61,9 +108,26 @@ void afe_draw_thumb_pic(cui_ctx *ui, cui_rect r, void *user) {
 
 static void thumb_work(afe_job *j) {
     afe_thumb_req *r = j->user;
-    if (afe_job_cancelled(j)) return;
-    pthread_mutex_lock(&g_gate);
-    if (!afe_job_cancelled(j)) {
+    if (!r || afe_job_cancelled(j)) return;
+    thumb_prio_save prio;
+    thumb_prio_begin(&prio);
+    /* 自测用：把解码按住一会儿，让换目录/换页签时的取消有确定的时间窗。 */
+    const char *hold = getenv("AFE_THUMB_TEST_HOLD_MS");
+    if (hold && *hold) {
+        int ms = atoi(hold);
+        while (ms > 0 && !afe_job_cancelled(j)) {
+            int chunk = ms < 10 ? ms : 10;
+            struct timespec ts = { .tv_sec = 0, .tv_nsec = (long)chunk * 1000000L };
+            nanosleep(&ts, NULL);
+            ms -= chunk;
+        }
+    }
+    afe_thumb_cache_key key;
+    afe_thumb_cache_make_key(&key, r->path, r->mtime, r->size, r->kind,
+                             AFE_THUMB_PIXELS, AFE_THUMB_CACHE_FORMAT_RGBA8);
+    bool disk_hit = !afe_job_cancelled(j) &&
+                    afe_thumb_cache_load(&r->a->images.disk_cache, &key, &r->bitmap);
+    if (!disk_hit && !afe_job_cancelled(j)) {
         const bool diag = afe_diagnostics();
         const double t0 = diag ? afe_now_ms() : 0;
         bool ok;
@@ -72,13 +136,61 @@ static void thumb_work(afe_job *j) {
         else
             ok = afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
         if (diag && ok) afe_diag_thumb_decode(r->size, afe_now_ms() - t0);
+        if (ok && r->bitmap.pixels && !afe_job_cancelled(j))
+            (void)afe_thumb_cache_store(&r->a->images.disk_cache, &key,
+                                        r->bitmap.w, r->bitmap.h, r->bitmap.pixels);
     }
-    pthread_mutex_unlock(&g_gate);
+    thumb_prio_end(&prio);
 }
 
 /* ------------------------------------------------------------------ */
 /* 缓存（界面线程）                                                    */
 /* ------------------------------------------------------------------ */
+
+static int thumb_setting_int(const afe_app *a, const char *key, int def, int lo, int hi) {
+    const char *v = afe_settings_get(a, key);
+    if (!v || !*v) return def;
+    char *end = NULL;
+    long n = strtol(v, &end, 10);
+    if (end == v) return def;
+    while (*end == ' ' || *end == '\t' || *end == '\r' || *end == '\n') end++;
+    if (*end) return def;
+    if (n < lo) n = lo;
+    if (n > hi) n = hi;
+    return (int)n;
+}
+
+void afe_thumbs_init(afe_app *a) {
+    int mb = thumb_setting_int(a, "thumb_cache_mb", AFE_THUMB_CACHE_DEFAULT_MB, 0, AFE_THUMB_CACHE_MAX_MB);
+    int days = thumb_setting_int(a, "thumb_cache_days", AFE_THUMB_CACHE_DEFAULT_DAYS, 0, AFE_THUMB_CACHE_MAX_DAYS);
+    int entries = thumb_setting_int(a, "thumb_cache_entries", AFE_THUMB_CACHE_DEFAULT_ENTRIES,
+                                    0, AFE_THUMB_CACHE_MAX_ENTRIES);
+    char dir[AFE_PATH_MAX];
+    if (!afe_thumb_cache_dir(dir, sizeof dir)) dir[0] = 0;
+    afe_thumb_cache_init(&a->images.disk_cache, dir, (uint64_t)mb << 20, days, entries);
+}
+
+int afe_thumb_active(const afe_app *a) {
+    int n = 0;
+    for (int i = 0; i < AFE_THUMB_WORKERS; i++)
+        if (a->images.thumb_jobs[i]) n++;
+    return n;
+}
+
+bool afe_thumb_busy(const afe_app *a) {
+    return a && (a->images.queued > 0 || afe_thumb_active(a) > 0);
+}
+
+static int thumb_worker_limit(void) {
+    const char *v = getenv("AFE_THUMB_WORKERS");
+    if (v && *v) {
+        int n = atoi(v);
+        if (n > 0) return n > AFE_THUMB_WORKERS ? AFE_THUMB_WORKERS : n;
+    }
+    const char *power = getenv("AFE_THUMB_POWER");
+    bool on_power = power && *power ? power[0] == '1' : afe_native_on_power();
+    return on_power ? AFE_THUMB_WORKERS : 1;
+}
 
 static unsigned thumb_hash(const char *s) {
     unsigned h = 2166136261u;
@@ -182,9 +294,11 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
     }
     a->images.misses++;
     /* 排队时已经有完整条目，解码时不再遍历当前目录。 */
-    if (a->images.thumb_job) {
-        const afe_thumb_req *running = a->images.thumb_job->user;
-        if (!strcmp(running->path, path)) return 0;
+    for (int i = 0; i < AFE_THUMB_WORKERS; i++) {
+        afe_job *j = a->images.thumb_jobs[i];
+        if (!j || afe_job_cancelled(j)) continue;
+        const afe_thumb_req *running = j->user;
+        if (running && !strcmp(running->path, path)) return 0;
     }
     for (int i = 0; i < a->images.queued; i++)
         if (!strcmp(a->images.queue[i].path, path)) return 0;
@@ -284,28 +398,66 @@ void afe_dim_tick(afe_app *a) {
 
 void afe_thumb_queue_clear(afe_app *a) {
     a->images.queued = 0;
+    for (int i = 0; i < AFE_THUMB_WORKERS; i++)
+        if (a->images.thumb_jobs[i]) afe_job_cancel(a->images.thumb_jobs[i]);
 }
 
 static void thumb_done(afe_job *j);           /* 解码完了在界面线程上接结果（定义在下面） */
 
-/* 排队的头一个交给后台（一次一张）；缓存超了放掉最久没画上界面的。
+/* 队列里的路径现在还在可见范围里吗？滚动把一屏翻过去以后，排在后面的旧项不再解码。 */
+static bool thumb_path_visible(afe_app *a, const char *path) {
+    const afe_pane *p = afe_active(a);
+    if (p->loading || !path || !*path) return false;
+    int lo = 0, hi = 0;
+    if (p->view == AFE_VIEW_THUMB) {
+        int cols = p->grid_cols > 0 ? p->grid_cols : 1;
+        lo = p->vis_first > 0 ? p->vis_first * cols : 0;
+        hi = p->vis_last > 0 ? p->vis_last * cols : 0;
+    } else if (p->view == AFE_VIEW_PHOTOS) {
+        lo = p->vis_first > 0 ? p->vis_first : 0;
+        hi = p->vis_last;
+    } else {
+        return false;
+    }
+    if (hi > p->dir.view_count) hi = p->dir.view_count;
+    if (lo < 0) lo = 0;
+    const char *dir = p->dir.path;
+    size_t dlen = strlen(dir);
+    bool root = dlen == 1 && dir[0] == '/';
+    if (strncmp(path, dir, dlen) != 0) return false;
+    if (!root && path[dlen] != '/') return false;
+    const char *name = root ? path + 1 : path + dlen + 1;
+    for (int r = lo; r < hi; r++)
+        if (!strcmp(afe_entry_name(&p->dir, p->dir.view[r]), name)) return true;
+    return false;
+}
+
+/* 排队的头几个交给后台（接电两个、电池一个）；缓存超了放掉最久没画上界面的。
  * 缩略图和照片视图共用队列，其他视图不续唤醒。 */
 void afe_thumb_tick(afe_app *a) {
     afe_view_mode view = afe_active(a)->view;
     if (view != AFE_VIEW_THUMB && view != AFE_VIEW_PHOTOS) return;
-    if (!a->images.thumb_job && a->images.queued > 0) {
+    while (a->images.queued > 0 && !thumb_path_visible(a, a->images.queue[0].path)) {
+        const afe_thumb_input *in = &a->images.queue[0];
+        memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
+    }
+    if (a->images.queued == 0) return;
+    int limit = thumb_worker_limit();
+    for (int slot = 0; slot < AFE_THUMB_WORKERS && a->images.queued > 0; slot++) {
+        if (a->images.thumb_jobs[slot]) continue;
+        if (afe_thumb_active(a) >= limit) break;
         afe_thumb_req *r = calloc(1, sizeof *r);
-        if (r) {
-            r->a = a;
-            const afe_thumb_input *in = &a->images.queue[0];
-            snprintf(r->path, sizeof r->path, "%s", in->path);
-            r->mtime = in->mtime;
-            r->size = in->size;
-            r->kind = in->kind;
-            memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
-            a->images.thumb_job = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
-            if (!a->images.thumb_job) { free(r); return; }
-        }
+        if (!r) return;
+        r->a = a;
+        const afe_thumb_input *in = &a->images.queue[0];
+        snprintf(r->path, sizeof r->path, "%s", in->path);
+        r->mtime = in->mtime;
+        r->size = in->size;
+        r->kind = in->kind;
+        memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
+        afe_job *j = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
+        if (!j) { free(r); return; }
+        a->images.thumb_jobs[slot] = j;
     }
 }
 
@@ -313,7 +465,14 @@ void afe_thumb_tick(afe_app *a) {
 static void thumb_done(afe_job *j) {
     afe_thumb_req *r = j->user;
     afe_app *a = r->a;
-    if (a->images.thumb_job == j) a->images.thumb_job = NULL;
+    for (int i = 0; i < AFE_THUMB_WORKERS; i++)
+        if (a->images.thumb_jobs[i] == j) a->images.thumb_jobs[i] = NULL;
+    if (afe_job_cancelled(j)) {
+        free(r->bitmap.pixels);
+        if (a->images.queued > 0) cui_request_wakeup(a->ui, WAKE_STEP);
+        free(r);
+        return;
+    }
     if (r->bitmap.pixels) {
         cui_texture tex = cui_image_create(a->ui, r->bitmap.w, r->bitmap.h, r->bitmap.pixels);
         if (tex) thumb_put(a, r, tex, r->bitmap.w, r->bitmap.h);
@@ -328,12 +487,18 @@ static void thumb_done(afe_job *j) {
 
 void afe_thumbs_release(afe_app *a) {
     uint64_t total = a->images.hits + a->images.misses;
-    if (afe_diagnostics())
+    afe_thumb_cache_stats disk;
+    afe_thumb_cache_snapshot(&a->images.disk_cache, &disk);
+    if (afe_diagnostics()) {
         afe_diag_thumbs(a->images.hits, a->images.misses, a->images.bytes, a->images.evictions);
-    if (afe_diagnostics() && total)
-        fprintf(stderr, "afe thumbs hit=%.1f%% bytes=%zu evictions=%llu\n",
-                100.0 * a->images.hits / total, a->images.bytes, (unsigned long long)a->images.evictions);
+        afe_diag_thumb_cache(&disk);
+        if (total)
+            fprintf(stderr, "afe thumbs hit=%.1f%% bytes=%zu evictions=%llu\n",
+                    100.0 * a->images.hits / total, a->images.bytes,
+                    (unsigned long long)a->images.evictions);
+    }
+    afe_thumb_queue_clear(a);
+    memset(a->images.thumb_jobs, 0, sizeof a->images.thumb_jobs);
     while (a->images.count) thumb_remove(a, a->images.count - 1);
     a->images.queued = 0;
-    a->images.thumb_job = NULL;
 }

@@ -2,7 +2,7 @@
 # bench.sh —— 手动性能基准（不加入 CI；按需单独跑）
 #
 # 用法:
-#   AFE_BENCH_MODE=startup|browse|batch|watch|filter ./tests/bench.sh
+#   AFE_BENCH_MODE=startup|browse|batch|watch|filter|thumb ./tests/bench.sh
 #   cmake --build build --target afe-filter-bench && ./build/afe-filter-bench
 #   AFE_BENCH_MODE=startup AFE_BENCH_SIZES="0 10000 100000 200000" ./tests/bench.sh
 #   AFE_BENCH_MODE=startup AFE_BENCH_STARTUP_KINDS="cold hot" AFE_BENCH_REPEATS=3 ./tests/bench.sh
@@ -38,15 +38,16 @@ die_usage() {
 }
 
 if [ -z "${AFE_BENCH_MODE:-}" ]; then
-    die_usage "必须指定 AFE_BENCH_MODE=startup|browse|batch|watch|filter"
+    die_usage "必须指定 AFE_BENCH_MODE=startup|browse|batch|watch|filter|thumb"
 fi
 MODE=${AFE_BENCH_MODE}
 case "$MODE" in
-    startup|browse|batch|watch|filter) ;;
+    startup|browse|batch|watch|filter|thumb) ;;
     *) die_usage "AFE_BENCH_MODE 只支持 startup|browse|batch|watch|filter: $MODE" ;;
 esac
 case "$MODE" in
     startup) DEFAULT_SIZES="0 10000 100000 200000"; MIN_SIZE=0 ;;
+    thumb) DEFAULT_SIZES="0"; MIN_SIZE=0 ;;
     filter) DEFAULT_SIZES="1000 2000 4000 8000 16000"; MIN_SIZE=1000 ;;
     browse) DEFAULT_SIZES="100000 200000"; MIN_SIZE=4096 ;;
     batch|watch) DEFAULT_SIZES="10000"; MIN_SIZE=1 ;;
@@ -199,13 +200,15 @@ for variant in $VARIANTS; do
         FIXTURE_PATH=$ROOT
         repeat=$REPEAT_START
         repeat_end=$((REPEAT_START + REPEATS - 1))
+        THUMB_CACHE="$SANDBOX/thumb-cache-$PREFIX-$size"
+        if [ "$MODE" = thumb ]; then rm -rf "$THUMB_CACHE"; fi
         while [ "$repeat" -le "$repeat_end" ]; do
             FIXTURE_OK=1
             if [ "$KIND" = cold ] || [ "$MODE" = batch ] || [ "$MODE" = watch ]; then
                 AFE_BENCH_MODE="$MODE" AFE_BENCH_BATCH_FILES="$BATCH_FILES" \
                     AFE_BENCH_BATCH_KB="$BATCH_KB" \
                     python3 tests/bench_fixture.py "$ROOT" "$size" || FIXTURE_OK=0
-            elif [ "$KIND" = hot ] || [ "${AFE_BENCH_REUSE:-0}" = 1 ]; then
+            elif [ "$KIND" = hot ] || [ "$MODE" = thumb ] || [ "${AFE_BENCH_REUSE:-0}" = 1 ]; then
                 AFE_BENCH_MODE="$MODE" AFE_BENCH_BATCH_FILES="$BATCH_FILES" \
                     AFE_BENCH_BATCH_KB="$BATCH_KB" \
                     python3 tests/bench_fixture.py "$ROOT" "$size" --reuse || FIXTURE_OK=0
@@ -277,6 +280,7 @@ for variant in $VARIANTS; do
                 AFE_EXTENSIONS_DIR="$RUNDIR/extensions" \
                 AFE_SKILLS_DIR="$RUNDIR/skills" \
                 AFE_ICONS_DIR="$RUNDIR/icons" \
+                AFE_THUMB_CACHE_DIR="$([ "$MODE" = thumb ] && printf %s "$THUMB_CACHE")" \
                 "$APP" --hidden "$ROOT/big" >"$OUT" 2>"$ERR" &
             pid=$!
             ( sleep "$TOTAL_TIMEOUT"; kill -TERM "$pid" 2>/dev/null ) &
@@ -340,13 +344,15 @@ for variant in $VARIANTS; do
             fi
 
             cp "$ERR" "$LOG_OUT" 2>/dev/null || true
+            CACHE_KIND=$([ "$repeat" -eq "$REPEAT_START" ] && printf cold || printf warm)
             if ! python3 - "$ERR" "$size" "$JSON_OUT" "$FIXTURE_PATH" "$SCENARIO" \
-                "$MODE" "$KIND" "$BATCH_FILES" "$BATCH_KB" <<'PY'
+                "$MODE" "$KIND" "$CACHE_KIND" \
+                "$BATCH_FILES" "$BATCH_KB" <<'PY'
 import json
 import sys
 
-(err_path, size_text, out_path, fixture_path, scenario, mode, kind,
- batch_files_text, batch_kb_text) = sys.argv[1:10]
+(err_path, size_text, out_path, fixture_path, scenario, mode, kind, cache_kind,
+ batch_files_text, batch_kb_text) = sys.argv[1:11]
 size = int(size_text)
 batch_n = int(batch_files_text)
 batch_kb = int(batch_kb_text)
@@ -368,6 +374,7 @@ jobs = doc["jobs"]
 io = doc["io"]
 usage = doc["usage"]
 thumbs = doc["thumbs"]
+disk = thumbs.get("disk") or {}
 batches = doc.get("batches") or []
 
 partials = [e for e in usage.get("partial", []) if e.get("updated")]
@@ -424,6 +431,22 @@ if not startup or startup.get("first_frame_ms", -1) < 0:
     errors.append("startup.first_frame_ms 缺失")
 if not startup or startup.get("loaded_ms", -1) <= 0:
     errors.append("startup.loaded_ms 缺失或不为正")
+
+if mode == "thumb":
+    if cache_kind == "cold":
+        if (disk.get("lookups"), disk.get("hits"), disk.get("misses"),
+                disk.get("writes")) != (8, 0, 8, 8):
+            errors.append(f"cold thumb cache counts wrong: {disk}")
+        if thumbs.get("decode_reads") != 8 or thumbs.get("decode_ms", 0) <= 0:
+            errors.append("cold run did not decode 8 thumbnails")
+    else:
+        if (disk.get("lookups"), disk.get("hits"), disk.get("misses"),
+                disk.get("writes")) != (8, 8, 0, 0):
+            errors.append(f"warm thumb cache counts wrong: {disk}")
+        if thumbs.get("decode_reads") != 0:
+            errors.append("warm run decoded thumbnails")
+    if disk.get("entries") != 8 or disk.get("bytes", 0) <= 0:
+        errors.append(f"thumb cache fixture incomplete: {disk}")
 
 if mode == "browse":
     if partial is None:
@@ -542,6 +565,12 @@ print(
     f"decode_bytes={thumbs.get('decode_bytes', 0)} "
     f"decode_ms={thumbs.get('decode_ms', 0.0):.1f}"
 )
+if disk:
+    print(
+        f"  disk:   lookups={disk['lookups']} hits={disk['hits']} misses={disk['misses']} "
+        f"writes={disk['writes']} entries={disk['entries']} bytes={disk['bytes']} "
+        f"io_errors={disk.get('io_errors', 0)} corrupt={disk.get('corrupt', 0)}"
+    )
 print(f"  json:   {out_path}")
 print(
     f"  env:    os={environment['os']} arch={environment['arch']} "
@@ -610,6 +639,7 @@ keys = {
     "resources.cpu_baseline_user_ms", "resources.cpu_baseline_system_ms",
     "io.dir_ms", "io.dir_entries", "io.dir_stat_calls",
     "io.read_bytes", "io.write_bytes",
+    "thumbs.disk.bytes", "thumbs.disk.entries",
 }
 summary = {
     "version": 2,

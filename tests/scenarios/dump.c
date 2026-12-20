@@ -187,7 +187,22 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET col_widths=");
     for (int i = 0; i < p->col_count; i++) printf("%s%d", i ? "|" : "", (int)(p->cols[i].width + 0.5f));
     printf("\n");
-    printf("SET thumb=%d %d\n", a->images.count, a->images.queued);       /* 缓存里几张、还排着几张 */
+    printf("SET thumb=%d %d %d\n", a->images.count, a->images.queued, afe_thumb_active(a));   /* 缓存里几张、还排着几张、正在解几张 */
+    {
+        afe_thumb_cache_stats tc;
+        afe_thumb_cache_snapshot(&a->images.disk_cache, &tc);
+        printf("SET thumbcache=lookups:%llu hits:%llu misses:%llu corrupt:%llu io_errors:%llu "
+               "writes:%llu write_bytes:%llu write_errors:%llu evictions:%llu expired:%llu "
+               "bytes:%llu entries:%llu limit_bytes:%llu max_days:%d max_entries:%d disabled:%d\n",
+               (unsigned long long)tc.lookups, (unsigned long long)tc.hits,
+               (unsigned long long)tc.misses, (unsigned long long)tc.corrupt,
+               (unsigned long long)tc.io_errors, (unsigned long long)tc.writes,
+               (unsigned long long)tc.write_bytes, (unsigned long long)tc.write_errors,
+               (unsigned long long)tc.evictions, (unsigned long long)tc.expired,
+               (unsigned long long)tc.bytes, (unsigned long long)tc.entries,
+               (unsigned long long)tc.limit_bytes, tc.max_days, tc.max_entries,
+               tc.disabled ? 1 : 0);
+    }
     printf("SET thumbcell=%.0f %.0f\n", a->test.thumb.w, a->test.thumb.h);   /* 缩略图视图头一个格子的大小 */
     {
         int known = 0, images = 0;

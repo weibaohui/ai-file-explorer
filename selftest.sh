@@ -162,6 +162,7 @@ run() {
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
 setting() { echo "$1" | sed -n "s/^SET $2=//p"; }              # 转储里的某一项设置
+tcf() { echo "$1" | sed -n 's/^SET thumbcache=//p' | tr ' ' '\n' | sed -n "s/^${2}://p"; }   # 磁盘缩略图缓存的一项计数
 note_of() { echo "$1" | sed -n 's/^NOTE //p'; }               # 转储里的提示条
 tabs()    { echo "$1" | sed -n '/^TAB/p' | tr '\n' ' '; }    # 转储里的标签页：<序号> <开着的 0/1> <锁没锁 0/1> <颜色> <文件夹>
 ow()      { echo "$1" | sed -n "s/^OW $2 //p"; }              # 「打开方式」的列表里第几项是哪个应用（OW 行）
@@ -2976,6 +2977,175 @@ ready=$(setting "$out" dbg_imgready)
 out=$(run openphotoname "$SRC" 320)                # 照片视图里双击图片下面的文件名
 check "$(setting "$out" launches)" "1" "照片视图：双击文件名也能打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击文件名打开的是同一张图"
+
+echo "缩略图磁盘缓存：冷启动写盘、重启命中、键失效、损坏/权限/清理降级和格式失败"
+if any_on thumbcachecold thumbcachewarm thumbcacheprobe thumbcacheperm thumbcachecleanup \
+          thumbfail thumbcancel thumbworkers thumbqueue thumbvisible thumbcacheevict; then
+make_src
+TC=$SANDBOX/thumb-cache
+TC_CORRUPT=$SANDBOX/thumb-corrupt
+TC_RO=$SANDBOX/thumb-readonly
+TC_CLEAN=$SANDBOX/thumb-clean
+TC_FAIL=$SANDBOX/thumb-fail
+TC_CANCEL=$SANDBOX/thumb-cancel
+TC_EVICT=$SANDBOX/thumb-evict
+ALBUM=$SANDBOX/thumb-album
+rm -rf "$TC" "$TC_CORRUPT" "$TC_RO" "$TC_CLEAN" "$TC_FAIL" "$TC_CANCEL" "$TC_EVICT" "$ALBUM"
+mkdir -p "$TC_RO" "$TC_CLEAN" "$ALBUM"
+export AFE_THUMB_POWER=1
+
+export AFE_THUMB_CACHE_DIR="$TC"
+out=$(run thumbcachecold "$SRC" 400)
+check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/0/6/6" \
+      "冷启动：可见的 6 张图都解码并写进磁盘缓存"
+check "$(tcf "$out" entries)/$(tcf "$out" corrupt)/$(tcf "$out" io_errors)/$(tcf "$out" disabled)" "6/0/0/0" \
+      "磁盘缓存记了 6 项，没有损坏或 I/O 错误"
+check "$(tcf "$out" expired)/$(tcf "$out" evictions)" "0/0" "空缓存没有过期或淘汰"
+check "$(setting "$out" thumb)" "6 0 0" "内存缓存也是 6 张，队列和 worker 都停了"
+check "$(tcf "$out" limit_bytes)/$(tcf "$out" max_days)/$(tcf "$out" max_entries)" "268435456/30/10000" \
+      "默认上限：256 MiB、30 天、10000 项"
+cold_bytes=$(tcf "$out" bytes)
+[ "${cold_bytes:-0}" -gt 0 ] && ok "写盘字节数非零（${cold_bytes}）" || bad "写盘字节数不对（${cold_bytes:-无}）"
+[ "$(find "$TC" -name '*.tmb' 2>/dev/null | wc -l | tr -d ' ')" = "6" ] && ok "缓存目录里有 6 个条目文件" \
+    || bad "缓存目录里的条目数不对"
+
+out=$(run thumbcachewarm "$SRC" 400)
+check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/6/0/0" \
+      "重启后 6 张全部命中磁盘缓存，不再解码写盘"
+check "$(tcf "$out" entries)/$(tcf "$out" bytes)/$(tcf "$out" corrupt)" "6/${cold_bytes}/0" \
+      "命中不新增条目，占用字节数不变"
+check "$(setting "$out" thumb)" "6 0 0" "磁盘命中后内存缓存同样有 6 张"
+
+touch -t 202001010000 "$SRC/seq0.bmp"
+out=$(run thumbcacheprobe "$SRC" 400)
+check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/5/1/1" \
+      "改过 mtime 的一张按新键重解重写，其余 5 张命中"
+check "$(tcf "$out" entries)/$(tcf "$out" corrupt)" "7/0" "旧键的项留着，等过期或容量淘汰"
+
+make_src
+export AFE_THUMB_CACHE_DIR="$TC_CORRUPT"
+out=$(run thumbcachecold "$SRC" 400)
+bad_tmb=$(find "$TC_CORRUPT" -name '*.tmb' 2>/dev/null | head -n 1)
+printf '\001' | dd of="$bad_tmb" bs=1 seek=83 conv=notrunc 2>/dev/null
+out=$(run thumbcachewarm "$SRC" 400)
+check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/5/1/1" \
+      "一个缓存文件的像素被改坏：当损坏重解并写回"
+check "$(tcf "$out" corrupt)/$(tcf "$out" entries)/$(tcf "$out" disabled)" "1/6/0" \
+      "损坏项删掉后重写，缓存仍然 6 项"
+
+if [ "$(id -u)" -ne 0 ]; then
+    make_src
+    chmod 500 "$TC_RO"
+    export AFE_THUMB_CACHE_DIR="$TC_RO"
+    out=$(run thumbcacheperm "$SRC" 400)
+    chmod 700 "$TC_RO"
+    check "$(tcf "$out" disabled)/$(tcf "$out" writes)/$(tcf "$out" entries)" "1/0/0" \
+          "缓存目录只读：写入失败后停用磁盘缓存，不写半截文件"
+    check "$(setting "$out" thumb)" "6 0 0" "磁盘缓存停用后内存缩略图照常出来"
+    w=$(tcf "$out" write_errors)
+    e=$(tcf "$out" io_errors)
+    [ "${w:-0}" -ge 1 ] && [ "${e:-0}" -ge 1 ] && ok "写错误计入诊断（write_errors=${w} io_errors=${e}）" \
+        || bad "写错误没记账（${w:-无}/${e:-无}）"
+else
+    ok "root 下跳过只读目录降级（单元测试覆盖）"
+fi
+
+make_src
+printf 'old' > "$TC_CLEAN/.tmp-old"
+touch -t 202001010000 "$TC_CLEAN/.tmp-old"
+printf 'new' > "$TC_CLEAN/.tmp-new"
+dd if=/dev/zero of="$TC_CLEAN/0123456789abcdef0123456789abcdef.tmb" bs=1024 count=17000 2>/dev/null
+dd if=/dev/zero of="$TC_CLEAN/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmb" bs=96 count=1 2>/dev/null
+touch -t 202001010000 "$TC_CLEAN/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmb"
+printf 'thumb_cache_mb = 4\nthumb_cache_days = 7\nthumb_cache_entries = 123\n' >> "$SANDBOX/settings.conf"
+export AFE_THUMB_CACHE_DIR="$TC_CLEAN"
+out=$(run thumbcachecleanup "$SRC" 400)
+sed -i '' '/^thumb_cache_/d' "$SANDBOX/settings.conf"
+check "$(tcf "$out" expired)/$(tcf "$out" corrupt)/$(tcf "$out" entries)/$(tcf "$out" disabled)" "2/1/6/0" \
+      "首次使用清掉过期项、残留临时文件和超大坏文件，新样本写进去"
+check "$(tcf "$out" limit_bytes)/$(tcf "$out" max_days)/$(tcf "$out" max_entries)" "4194304/7/123" \
+      "设置里的容量、过期天数和条数生效"
+if [ ! -e "$TC_CLEAN/.tmp-old" ] && [ ! -e "$TC_CLEAN/aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.tmb" ] \
+   && [ ! -e "$TC_CLEAN/0123456789abcdef0123456789abcdef.tmb" ]; then
+    ok "过期项和坏文件从磁盘删掉了"
+else
+    bad "清理后旧文件还在"
+fi
+[ -e "$TC_CLEAN/.tmp-new" ] && ok "刚建的临时文件没被当成残留删掉" || bad "刚建的临时文件被误删"
+
+make_src
+export AFE_THUMB_CACHE_DIR="$TC_FAIL"
+out=$(run thumbfail "$SRC" 240)
+check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "1/0/1/0" \
+      "坏 PDF 解码失败：查了缓存但不写盘"
+check "$(tcf "$out" entries)/$(tcf "$out" bytes)" "0/0" "失败结果不进磁盘缓存"
+check "$(setting "$out" thumb)" "1 0 0" "内存里留失败记号，不会每帧重排"
+[ -z "$(find "$TC_FAIL" -name '*.tmb' 2>/dev/null)" ] && ok "缓存目录里没有坏文件的条目" \
+    || bad "坏文件留下了缓存条目"
+
+make_src
+export AFE_THUMB_CACHE_DIR="$TC_CANCEL" AFE_THUMB_POWER=1 AFE_THUMB_TEST_HOLD_MS=20000 AFE_DUMP_FRAME=60
+out=$(run thumbcancel "$SRC" 100)
+unset AFE_THUMB_TEST_HOLD_MS AFE_DUMP_FRAME
+check "$(setting "$out" thumb)" "0 0 0" "换目录后取消正在解的任务：结果丢弃，不留在缓存里"
+check "$(setting "$out" col_trail)" "$DST" "已经换到目标目录"
+check "$(tcf "$out" lookups)/$(tcf "$out" writes)/$(tcf "$out" entries)" "0/0/0" \
+      "取消时还没解码，不读不写磁盘缓存"
+
+rm -rf "$ALBUM"; mkdir -p "$ALBUM"
+export AFE_THUMB_CACHE_DIR="$SANDBOX/thumb-workers" AFE_THUMB_POWER=0 AFE_THUMB_TEST_HOLD_MS=20000
+export AFE_DUMP_FRAME=60
+out=$(run thumbworkers "$ALBUM" 80)
+w1=$(setting "$out" thumb | cut -d' ' -f3)
+q1=$(setting "$out" thumb | cut -d' ' -f2)
+[ "${w1:-0}" = 1 ] && [ "${q1:-0}" -gt 0 ] && ok "电池上默认 1 个缩略图 worker（排队 $q1 张）" \
+    || bad "电池上 worker 数不对（active=${w1:-?} queued=${q1:-?}）"
+export AFE_THUMB_POWER=1
+out=$(run thumbworkers "$ALBUM" 80)
+w2=$(setting "$out" thumb | cut -d' ' -f3)
+q2=$(setting "$out" thumb | cut -d' ' -f2)
+[ "${w2:-0}" = 2 ] && [ "${q2:-0}" -gt 0 ] && ok "接电源时 2 个 worker 并发（排队 $q2 张）" \
+    || bad "接电源时 worker 数不对（active=${w2:-?} queued=${q2:-?}）"
+[ $((q1 - q2)) = 1 ] && ok "两个 worker 各取走一张：排队数正好少 1" \
+    || bad "两个 worker 没有同时各解一张（${q1:-?} → ${q2:-?}）"
+
+rm -rf "$ALBUM"; mkdir -p "$ALBUM"
+export AFE_THUMB_CACHE_DIR="$SANDBOX/thumb-queue" AFE_THUMB_POWER=1 AFE_THUMB_TEST_HOLD_MS=20000 AFE_DUMP_FRAME=60
+out=$(run thumbqueue "$ALBUM" 80)
+unset AFE_THUMB_TEST_HOLD_MS AFE_DUMP_FRAME
+q=$(setting "$out" thumb | cut -d' ' -f2)
+w=$(setting "$out" thumb | cut -d' ' -f3)
+[ "${w:-0}" = 2 ] && [ "${q:-0}" = 24 ] && ok "可见格子很多时队列封顶 24，2 个 worker 在解" \
+    || bad "队列上限/worker 数不对（active=${w:-?} queued=${q:-?}）"
+
+rm -rf "$ALBUM"; mkdir -p "$ALBUM"
+export AFE_THUMB_CACHE_DIR="$SANDBOX/thumb-visible" AFE_THUMB_POWER=1
+out=$(run thumbvisible "$ALBUM" 600)
+vc=$(setting "$out" thumb | cut -d' ' -f1)
+[ "${vc:-0}" -ge 1 ] && [ "${vc:-0}" -lt 20 ] && ok "只解码可见的缩略图（60 张里解了 $vc 张）" \
+    || bad "可见项解码数不对（${vc:-?} / 60）"
+check "$(tcf "$out" lookups)/$(tcf "$out" writes)/$(tcf "$out" entries)" "$vc/$vc/$vc" \
+      "只查了可见项，一张只查一次、写一次"
+
+rm -rf "$ALBUM"; mkdir -p "$ALBUM"
+printf 'thumb_cache_mb = 1\n' >> "$SANDBOX/settings.conf"
+export AFE_THUMB_CACHE_DIR="$TC_EVICT" AFE_THUMB_POWER=1
+out=$(run thumbcacheevict "$ALBUM" 600)
+sed -i '' '/^thumb_cache_/d' "$SANDBOX/settings.conf"
+ent=$(tcf "$out" entries)
+bytes=$(tcf "$out" bytes)
+limit=$(tcf "$out" limit_bytes)
+ev=$(tcf "$out" evictions)
+writes=$(tcf "$out" writes)
+if [ "${writes:-0}" = 10 ] && [ "${ev:-0}" -ge 7 ] && [ "${ent:-0}" -ge 1 ] && [ "${ent:-0}" -le 3 ] \
+   && [ "${bytes:-0}" -le "${limit:-0}" ] && [ "${limit:-0}" = 1048576 ]; then
+    ok "1 MiB 容量上限：写入 $writes 项后淘汰 $ev 项，留 $ent 项 / $bytes 字节"
+else
+    bad "容量淘汰不对（writes=${writes:-?} evictions=${ev:-?} entries=${ent:-?} bytes=${bytes:-?} limit=${limit:-?}）"
+fi
+check "$(setting "$out" thumb | cut -d' ' -f1)" "10" "内存缓存仍保留全部 10 张（400 项/96 MiB 预算没动）"
+unset AFE_THUMB_CACHE_DIR AFE_THUMB_POWER AFE_THUMB_TEST_HOLD_MS AFE_DUMP_FRAME
+fi
 
 echo "侧栏的卷：行尾常显「推出」（访达同款 ⏏），本地磁盘没有这个按钮；点一下真的把卷卸了"
 # 挂一个自己的小盘镜像当测试卷（DMG 在沙盒里，挂载点出现在 /Volumes/afevol，-nobrowse 不进访达的侧栏）。

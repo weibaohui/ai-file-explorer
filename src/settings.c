@@ -52,6 +52,8 @@ static bool save(const afe_app *a) {
                 " pictures music movies），逗号分隔\n");
     fprintf(fp, "# open.<扩展名> 是这类文件双击打开时用的应用（应用的路径），比如 open.txt = /Applications/TextEdit.app；"
                 "没写的按系统默认的\n");
+    fprintf(fp, "# thumb_cache_mb / thumb_cache_days / thumb_cache_entries 是磁盘缩略图缓存的上限（MiB）、"
+                "过期天数（0 不过期）和条数；0 MiB 或 0 条关掉磁盘缓存\n");
     for (int i = 0; i < a->settings.count; i++) fprintf(fp, "%s = %s\n", a->settings.items[i].key, a->settings.items[i].value);
     return afe_user_data_end(fp, file, tmp);
 }

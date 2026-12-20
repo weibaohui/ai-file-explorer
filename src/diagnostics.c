@@ -182,6 +182,7 @@ static uint64_t g_full_total;
 
 static io_stats g_io;
 static thumb_stats g_thumbs;
+static afe_thumb_cache_stats g_thumb_cache;
 static watch_stats g_watch;
 static double g_startup_first_frame_ms = -1.0;
 static double g_startup_loaded_ms = -1.0;
@@ -435,6 +436,15 @@ void afe_diag_thumbs(uint64_t hits, uint64_t misses, size_t bytes, uint64_t evic
         g_thumbs.misses = misses;
         g_thumbs.bytes = bytes;
         g_thumbs.evictions = evictions;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_thumb_cache(const afe_thumb_cache_stats *stats) {
+    if (!afe_diagnostics() || !stats) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_thumb_cache = *stats;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -762,6 +772,25 @@ void afe_diag_finish(void) {
               (unsigned long long)g_stat_calls, clean_ms(g_io.dir_ms),
               (unsigned long long)g_thumbs.decode_reads,
               (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
+    jb_printf(&out,
+              "afe diag thumb_cache lookups=%llu hits=%llu misses=%llu corrupt=%llu io_errors=%llu "
+              "writes=%llu write_bytes=%llu write_errors=%llu evictions=%llu expired=%llu "
+              "bytes=%llu entries=%llu limit_bytes=%llu max_days=%d max_entries=%d disabled=%d\n",
+              (unsigned long long)g_thumb_cache.lookups,
+              (unsigned long long)g_thumb_cache.hits,
+              (unsigned long long)g_thumb_cache.misses,
+              (unsigned long long)g_thumb_cache.corrupt,
+              (unsigned long long)g_thumb_cache.io_errors,
+              (unsigned long long)g_thumb_cache.writes,
+              (unsigned long long)g_thumb_cache.write_bytes,
+              (unsigned long long)g_thumb_cache.write_errors,
+              (unsigned long long)g_thumb_cache.evictions,
+              (unsigned long long)g_thumb_cache.expired,
+              (unsigned long long)g_thumb_cache.bytes,
+              (unsigned long long)g_thumb_cache.entries,
+              (unsigned long long)g_thumb_cache.limit_bytes,
+              g_thumb_cache.max_days, g_thumb_cache.max_entries,
+              g_thumb_cache.disabled ? 1 : 0);
     for (size_t i = 0; i < DIAG_BATCH_KINDS && g_batches[i].samples; i++) {
         const batch_kind *s = &g_batches[i].summary;
         jb_printf(&out, "afe diag batch %s count=%llu items=%llu bytes=%llu "
@@ -950,11 +979,30 @@ void afe_diag_finish(void) {
         }
         jb_printf(&out, "]},\"thumbs\":{\"hits\":%llu,\"misses\":%llu,\"bytes\":%llu,"
                   "\"evictions\":%llu,\"decode_reads\":%llu,\"decode_bytes\":%llu,"
-                  "\"decode_ms\":%.3f}}",
+                  "\"decode_ms\":%.3f,\"disk\":{\"lookups\":%llu,\"hits\":%llu,"
+                  "\"misses\":%llu,\"corrupt\":%llu,\"io_errors\":%llu,\"writes\":%llu,"
+                  "\"write_bytes\":%llu,\"write_errors\":%llu,\"evictions\":%llu,"
+                  "\"expired\":%llu,\"bytes\":%llu,\"entries\":%llu,\"limit_bytes\":%llu,"
+                  "\"max_days\":%d,\"max_entries\":%d,\"disabled\":%s}}}",
                   (unsigned long long)g_thumbs.hits, (unsigned long long)g_thumbs.misses,
                   (unsigned long long)g_thumbs.bytes, (unsigned long long)g_thumbs.evictions,
                   (unsigned long long)g_thumbs.decode_reads,
-                  (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
+                  (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms),
+                  (unsigned long long)g_thumb_cache.lookups,
+                  (unsigned long long)g_thumb_cache.hits,
+                  (unsigned long long)g_thumb_cache.misses,
+                  (unsigned long long)g_thumb_cache.corrupt,
+                  (unsigned long long)g_thumb_cache.io_errors,
+                  (unsigned long long)g_thumb_cache.writes,
+                  (unsigned long long)g_thumb_cache.write_bytes,
+                  (unsigned long long)g_thumb_cache.write_errors,
+                  (unsigned long long)g_thumb_cache.evictions,
+                  (unsigned long long)g_thumb_cache.expired,
+                  (unsigned long long)g_thumb_cache.bytes,
+                  (unsigned long long)g_thumb_cache.entries,
+                  (unsigned long long)g_thumb_cache.limit_bytes,
+                  g_thumb_cache.max_days, g_thumb_cache.max_entries,
+                  g_thumb_cache.disabled ? "true" : "false");
     }
     if (out.len) jb_printf(&out, "\n");
     free(job_q);
