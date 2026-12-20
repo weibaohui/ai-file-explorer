@@ -202,6 +202,19 @@ static bool bench_churn_done(void) {
     return false;
 }
 
+static void bench_watch_after_churn(afe_app *a) {
+    if (!bench_watch_scenario || !afe_watch_using_benchmark_queue()) return;
+    double now = afe_now_ms();
+    afe_pane *p = afe_active(a);
+    if (!p->watch_dirty) {
+        p->watch_dirty = true;
+        p->watch_first = now;
+        p->watch_last = now;
+    } else {
+        p->watch_last = now;
+    }
+}
+
 bool afe_pane_bench_gate_match(const char *path) {
     return strcmp(path, bench_watch_dir) == 0;
 }
@@ -907,6 +920,8 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (afe_watch_pending_reloads(bench_watch_dir) == 1) break;
         if (bench_churn_stage != 'd') bench_spawn_churn('d', bench_delete_n);
         if (!bench_churn_done()) break;
+        afe_watch_expect_churn((uint64_t)bench_delete_n);
+        bench_watch_after_churn(a);
         afe_pane_bench_load_gate(p, false);
         bench_started = false;
         bench_stage = 4;
@@ -918,6 +933,7 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (bench_churn_stage != 'x' && p->dir.count != 0)
             bench_spawn_churn('x', bench_create_n);
         if (!bench_churn_done()) break;
+        bench_watch_after_churn(a);
         if (p->dir.count != 0) break;
         {
             char detail[192];
