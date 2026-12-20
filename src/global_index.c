@@ -414,9 +414,58 @@ static afe_index_status filter_child_excludes(const afe_index_db *db, const char
     return AFE_INDEX_OK;
 }
 
-static afe_index_status restore_subtree(afe_index_db *db, const afe_index_db *fallback,
-                                        const char *rel, const afe_index_opts *opts) {
+static int filtered_child_count(const afe_index_db *db, const char *rel,
+                                const char *children, uint32_t child_bytes,
+                                uint32_t child_count, const afe_index_opts *opts) {
+    if (!opts || opts->exclude_count <= 0) return (int)child_count;
+    size_t p = 0;
+    int kept = 0;
+    for (uint32_t i = 0; i < child_count; i++) {
+        if (p + 3 > child_bytes) return -1;
+        const char *entry = children + p;
+        uint16_t nl = rd16((const uint8_t *)entry + 1);
+        if (p + 3 + nl > child_bytes) return -1;
+        const char *name = entry + 3;
+        p += 3 + nl;
+        bool keep = true;
+        if (nl < AFE_PATH_MAX) {
+            char child_name[AFE_PATH_MAX], child_rel[AFE_PATH_MAX];
+            memcpy(child_name, name, nl);
+            child_name[nl] = 0;
+            if (join_rel(child_rel, sizeof child_rel, rel, child_name) &&
+                afe_index_excluded(db, child_rel, opts))
+                keep = false;
+        }
+        if (keep) kept++;
+    }
+    return kept;
+}
+
+static afe_index_status restore_subtree(walk_ctx *w, const char *rel) {
+    afe_index_db *db = w->db;
+    const afe_index_db *fallback = w->fallback;
+    const afe_index_opts *opts = w->opts;
     if (!fallback) return AFE_INDEX_OK;
+    uint64_t need = 0;
+    for (int i = 0; i < fallback->rec_count; i++) {
+        const idx_rec *r = &fallback->rec[i];
+        if (r->flags & IDX_REC_DEAD) continue;
+        if (!rel_matches_subtree(r, fallback->arena, rel)) continue;
+        char child_rel[AFE_PATH_MAX];
+        if (r->rel_len >= sizeof child_rel) continue;
+        memcpy(child_rel, fallback->arena + r->rel_off, r->rel_len);
+        child_rel[r->rel_len] = 0;
+        if (opts && afe_index_excluded(db, child_rel, opts)) continue;
+        int kept = filtered_child_count(db, child_rel, fallback->arena + r->child_off,
+                                        r->child_bytes, r->child_count, opts);
+        if (kept < 0) return AFE_INDEX_ERR_CORRUPT;
+        need += (uint64_t)kept;
+    }
+    if (w->max_entries && w->entries_base + w->entries_added + need > w->max_entries) {
+        /* 旧索引本身放不进当前硬上限：不恢复这一棵，保留不完整标记等下次重扫。 */
+        w->incomplete = true;
+        return AFE_INDEX_OK;
+    }
     for (int i = 0; i < fallback->rec_count; i++) {
         const idx_rec *r = &fallback->rec[i];
         if (r->flags & IDX_REC_DEAD) continue;
@@ -442,6 +491,7 @@ static afe_index_status restore_subtree(afe_index_db *db, const afe_index_db *fa
                              removed ? filtered.data : children,
                              removed ? (uint32_t)filtered.len : r->child_bytes,
                              removed ? filtered.count : r->child_count);
+        if (ok) w->entries_added += removed ? filtered.count : r->child_count;
         free(filtered.data);
         if (!ok) return AFE_INDEX_ERR_NOMEM;
     }
@@ -786,7 +836,7 @@ static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool r
     if (afe_index_excluded(db, rel, w->opts)) return AFE_INDEX_OK;
     if (budget_exhausted(w)) {
         w->incomplete = true;
-        return restore_subtree(db, w->fallback, rel, w->opts);
+        return restore_subtree(w, rel);
     }
     char abs[AFE_PATH_MAX];
     if (!join_abs(abs, sizeof abs, db->root, rel)) {
@@ -801,7 +851,7 @@ static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool r
             /* 权限被拒或路径被换成符号链接/另一个卷：保留上一次能读到的名字，
              * 只把索引标成不完整，绝不能读取授权根以外的目录。 */
             w->incomplete = true;
-            return restore_subtree(db, w->fallback, rel, w->opts);
+            return restore_subtree(w, rel);
         }
         if (e == ENOENT || e == ENOTDIR) {
             w->incomplete = true;
@@ -809,7 +859,7 @@ static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool r
                    AFE_INDEX_OK : AFE_INDEX_ERR_NOMEM;
         } else {
             w->incomplete = true;
-            if (w->fallback) return restore_subtree(db, w->fallback, rel, w->opts);
+            if (w->fallback) return restore_subtree(w, rel);
             return add_record(db, rel, 0, IDX_REC_PARTIAL, NULL, 0, 0) ?
                    AFE_INDEX_OK : AFE_INDEX_ERR_NOMEM;
         }
@@ -856,7 +906,7 @@ static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool r
                                              w->opts->max_depth : AFE_INDEX_MAX_DEPTH);
             if (!depth_ok) {
                 w->incomplete = true;
-                afe_index_status rs = restore_subtree(db, w->fallback, child_rel, w->opts);
+                afe_index_status rs = restore_subtree(w, child_rel);
                 if (rs != AFE_INDEX_OK) {
                     free(cb.data);
                     afe_dir_iter_close(it);
@@ -865,7 +915,7 @@ static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool r
             } else if (!meta.has_identity) {
                 /* 没有可靠身份就不能判断是否越卷：不要递归。 */
                 w->incomplete = true;
-                afe_index_status rs = restore_subtree(db, w->fallback, child_rel, w->opts);
+                afe_index_status rs = restore_subtree(w, child_rel);
                 if (rs != AFE_INDEX_OK) {
                     free(cb.data);
                     afe_dir_iter_close(it);
@@ -906,7 +956,7 @@ static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool r
         afe_index_status rs = AFE_INDEX_OK;
         if (w->fallback && !budget_exhausted(w)) {
             /* 这次没能完整读到目录：旧记录整体保留，别先删后扫丢掉名字。 */
-            rs = restore_subtree(db, w->fallback, rel, w->opts);
+            rs = restore_subtree(w, rel);
         } else if (iter_error) {
             if (!add_record(db, rel, dir_mtime_ns(abs), IDX_REC_PARTIAL, NULL, 0, 0))
                 rs = AFE_INDEX_ERR_NOMEM;
@@ -1475,12 +1525,6 @@ int afe_index_search(const afe_index_db *db, const char *query,
             char nbuf[AFE_NAME_MAX];
             memcpy(nbuf, name, nlen);
             nbuf[nlen] = 0;
-            if ((flags & IDX_CHILD_DIR) != 0) {
-                char child_rel[AFE_PATH_MAX];
-                if (!join_rel(child_rel, sizeof child_rel, relbuf, nbuf) ||
-                    find_live_slot(db, child_rel) < 0)
-                    continue;
-            }
             put_result(db, relbuf, nbuf, (flags & IDX_CHILD_DIR) != 0, &out);
             if (!out.path[0]) continue;
             out.match = score;

@@ -1150,9 +1150,13 @@ out=$(run indexquerypower "$SRC" 220)
 qflow=$(setting "$out" index_flow)
 qcancel=$(echo "$qflow" | cut -d'|' -f3)
 qrebuild=$(setting "$out" index_power | cut -d'|' -f5)
+qqueries=$(setting "$out" index_debug | cut -d'|' -f3)
 [ "${qcancel:-0}" -ge 1 ] && [ "${qrebuild:-1}" = 0 ] \
     && ok "查询等待期间切电池仍会取消自动 BUILD" \
     || bad "查询等待绕过了电源门限（cancel=${qcancel:-?} rebuilds=${qrebuild:-?}）"
+[ "${qqueries:-0}" -ge 1 ] \
+    && ok "切换电池后等待中的查询仍被实际处理（queries=${qqueries}）" \
+    || bad "等待查询没有被处理（queries=${qqueries:-?}）"
 
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
@@ -1172,6 +1176,22 @@ check "$lcancel|$lsaved|$lacted" "1|1|1" "保存后被取消的旧任务已到�
 [ "${ldone:-0}" -ge 1 ] && ok "保存后取消的旧任务完成回调已执行" || bad "旧任务完成回调没有执行（done=${ldone:-?}）"
 check "$(echo "$ldisk" | cut -d'|' -f1,2)|$(setting "$out" index | cut -d'|' -f6)" "1|1|1" \
     "任务中丢事件后取消，磁盘仍保留不完整标记以便重启重建"
+
+if any_on indexreleaseprep indexreleasecheck; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexreleaseprep "indexreleasecheck" "$SRC" 320)
+    rel=$(setting "$out" index_release)
+    require "$(echo "$rel" | cut -d'|' -f1)" "3" "held BUILD 丢事件后直接 release，两个根磁盘头都不完整"
+    require "$(echo "$rel" | cut -d'|' -f2)" "0" "release 已把 pending 不完整标记写盘并清掉"
+    if only_on indexreleasecheck; then
+        out=$(run indexreleasecheck "$SRC" 320)
+        rel=$(setting "$out" index_release)
+        check "$(echo "$rel" | cut -d'|' -f3)" "1" "重启时两个根都从磁盘头看到不完整"
+        check "$(echo "$rel" | cut -d'|' -f4)" "1" "重启后两个根自动重建完成、查询可搜"
+        check "$(setting "$out" index | cut -d'|' -f1,2,6)" "1|2|0" "重建完成后两个根都完整、没有残留重建请求"
+    fi
+fi
 
 if any_on indextruncate indextruncatecheck; then
     make_src

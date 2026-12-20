@@ -181,6 +181,21 @@ int main(void) {
     snprintf(np, sizeof np, "rm -rf '%s'", nest_root);
     CHECK(system(np) == 0);
 
+    /* max_depth=1 时只记录根的子项、不再递归；已知但没展开的目录名仍要能搜到。 */
+    char depth_root[] = "/tmp/afe-index-depth.XXXXXX";
+    CHECK(mkdtemp(depth_root) != NULL);
+    snprintf(np, sizeof np, "%s/empty", depth_root);
+    CHECK(mkdir(np, 0755) == 0);
+    afe_index_db *depthdb = afe_index_new(depth_root);
+    CHECK(depthdb != NULL);
+    afe_index_opts dopts = { .max_depth = 1 };
+    CHECK(afe_index_build(depthdb, &dopts) == AFE_INDEX_OK);
+    n = run_search(depthdb, "empty", out, 512);
+    CHECK(find_name(out, n, "empty") == 1);
+    afe_index_free(depthdb);
+    snprintf(np, sizeof np, "rm -rf '%s'", depth_root);
+    CHECK(system(np) == 0);
+
     afe_index_db *loaded = afe_index_new(root);
     CHECK(loaded != NULL);
     CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
@@ -404,6 +419,51 @@ int main(void) {
         CHECK(chmod(pp, 0755) == 0);
         snprintf(pp, sizeof pp, "rm -rf '%s' '%s' '%s'", pr_root, pr_old, pr_new);
         CHECK(system(pp) == 0);
+
+        /* 恢复旧子树也要计入 max_entries：放不下就不恢复整棵，不能先超限再记账。 */
+        char bg_root[] = "/tmp/afe-index-budget.XXXXXX";
+        CHECK(mkdtemp(bg_root) != NULL);
+        char bp[AFE_PATH_MAX], bfile[AFE_PATH_MAX];
+        snprintf(bp, sizeof bp, "%s/locked", bg_root);
+        CHECK(mkdir(bp, 0755) == 0);
+        snprintf(bp, sizeof bp, "%s/locked/a.txt", bg_root);
+        CHECK(touch(bp));
+        snprintf(bp, sizeof bp, "%s/locked/b.txt", bg_root);
+        CHECK(touch(bp));
+        snprintf(bp, sizeof bp, "%s/open.txt", bg_root);
+        CHECK(touch(bp));
+        snprintf(bfile, sizeof bfile, "%s/budget.idx", bg_root);
+        afe_index_db *bg_seed = afe_index_new(bg_root);
+        CHECK(bg_seed != NULL);
+        CHECK(afe_index_build(bg_seed, NULL) == AFE_INDEX_OK);
+        CHECK(afe_index_save(bg_seed, bfile, false) == AFE_INDEX_OK);
+        afe_index_free(bg_seed);
+        snprintf(bp, sizeof bp, "%s/locked", bg_root);
+        CHECK(chmod(bp, 0000) == 0);
+
+        afe_index_db *bg_low = afe_index_new(bg_root);
+        CHECK(bg_low != NULL);
+        CHECK(afe_index_load(bg_low, bfile, &meta) == AFE_INDEX_OK);
+        afe_index_opts bg3 = { .max_entries = 2 };
+        CHECK(afe_index_build(bg_low, &bg3) == AFE_INDEX_OK);
+        CHECK(afe_index_incomplete(bg_low));
+        CHECK(afe_index_entry_count(bg_low) <= 2);
+        n = run_search(bg_low, "a.txt", out, 512);
+        CHECK(find_name(out, n, "a.txt") == 0);
+        afe_index_free(bg_low);
+
+        afe_index_db *bg_fit = afe_index_new(bg_root);
+        CHECK(bg_fit != NULL);
+        CHECK(afe_index_load(bg_fit, bfile, &meta) == AFE_INDEX_OK);
+        afe_index_opts bg4 = { .max_entries = 3 };
+        CHECK(afe_index_build(bg_fit, &bg4) == AFE_INDEX_OK);
+        CHECK(afe_index_entry_count(bg_fit) <= 3);
+        n = run_search(bg_fit, "a.txt", out, 512);
+        CHECK(find_name(out, n, "a.txt") == 1);
+        afe_index_free(bg_fit);
+        CHECK(chmod(bp, 0755) == 0);
+        snprintf(bp, sizeof bp, "rm -rf '%s' '%s'", bg_root, bfile);
+        CHECK(system(bp) == 0);
 
         /* 恢复旧子树失败（NOMEM）必须把错误传给调用者，不能把半恢复结果当成功保存。 */
         char nr_root[] = "/tmp/afe-index-restorefail.XXXXXX";

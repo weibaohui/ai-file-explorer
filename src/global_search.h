@@ -114,6 +114,11 @@ typedef struct {
     int dbg_identity_ok;                                 /* 自测：身份变化根未阻塞健康根自动重建 */
     int dbg_restore_safe;                                /* 自测：恢复失败未覆盖旧内存/磁盘索引 */
     int dbg_disable_kept;                                /* 自测：关闭时保留下来的重建/丢事件标记位 */
+    int dbg_release_disk;                                /* 自测：退出前两个根的磁盘不完整位图 */
+    int dbg_release_pending;                             /* 自测：release 后 pending 已清 */
+    int dbg_release_start;                               /* 自测：重启时两个根都从磁盘看到不完整 */
+    int dbg_release_recovered;                           /* 自测：重启后两个根重建完成且可搜 */
+    int dbg_init_incomplete;                             /* 自测：启动时从磁盘头读到的不完整根数 */
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);
