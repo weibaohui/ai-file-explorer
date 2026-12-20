@@ -29,65 +29,102 @@ static void sample_print(const char *size_text, const char *name, double *values
            percentile(values, count, 0.95), values[count - 1], values[0]);
 }
 
+static void item_path(char *out, size_t cap, const char *root, int index) {
+    snprintf(out, cap, "%s/File D%07d.%s", root, index, index % 16 == 1 ? "jpg" : "txt");
+}
+
 static double measure(afe_dir *dir, afe_sort_key key, bool desc, const char *query,
-                      const afe_filter *filter) {
+                      const afe_filter *filter, int *result_count) {
     double started = afe_now_ms();
     afe_dir_rebuild_view(dir, key, desc, query, false, filter);
+    *result_count = dir->view_count;
     return afe_now_ms() - started;
+}
+
+static int expect(int count, int limit) {
+    return count < limit ? count : limit;
+}
+
+static int fail_result(const char *phase, int expected, int actual) {
+    fprintf(stderr, "filter bench %s: expected %d entries, got %d\n", phase,
+            expected, actual);
+    return 0;
 }
 
 int main(void) {
     static const int sizes[] = {1000, 2000, 4000, 8000, 16000};
     static const int repeats = 9;
+    int status = 1;
+    int root_created = 0;
+    int created_count = 0;
     char root[] = "/tmp/afe-filter-bench.XXXXXX";
-    if (!mkdtemp(root)) return 1;
+    char path[4096] = "";
+    char item[4096];
+    afe_dir dir = {0};
+    double sort_ms[9], filter_ms[9], query_ms[9], query2_ms[9], query3_ms[9];
+
+    if (!mkdtemp(root)) goto done;
+    root_created = 1;
     puts("entries,phase,median_ms,p95_ms,max_ms,min_ms");
 
     for (size_t size_index = 0; size_index < sizeof sizes / sizeof sizes[0]; size_index++) {
         int count = sizes[size_index];
-        char size_text[16], path[4096];
+        char size_text[16];
+        created_count = 0;
         snprintf(size_text, sizeof size_text, "%d", count);
         snprintf(path, sizeof path, "%s/%s", root, size_text);
-        if (mkdir(path, 0755) != 0) return 1;
+        if (mkdir(path, 0755) != 0) goto done;
 
         for (int i = 0; i < count; i++) {
-            char item[4096];
-            if (i % 8 == 0) snprintf(item, sizeof item, "%s/Dir D%d", path, i);
-            else snprintf(item, sizeof item, "%s/File D%d.%s", path, i,
-                          i % 16 == 1 ? "jpg" : "txt");
+            item_path(item, sizeof item, path, i);
             FILE *fp = fopen(item, "w");
-            if (!fp) return 1;
-            fclose(fp);
+            if (!fp || fputs("x\n", fp) == EOF || fclose(fp) != 0) goto done;
+            created_count++;
         }
 
-        afe_dir dir = {0};
-        if (afe_dir_load(&dir, path, -1) != AFE_LOAD_OK || dir.count != count) return 1;
-        double sort_ms[9], filter_ms[9], query_ms[9], query2_ms[9], query3_ms[9];
+        if (afe_dir_load(&dir, path, -1) != AFE_LOAD_OK || dir.count != count) goto done;
         for (int repeat = 0; repeat < repeats; repeat++) {
             afe_filter extension = {.type = AFE_TYPE_EXTENSION};
+            int result = 0;
             snprintf(extension.extension, sizeof extension.extension, "jpg");
-            sort_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, NULL, NULL);
-            query_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, "D00", NULL);
-            query2_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, "D000", NULL);
-            query3_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, "D0000", NULL);
-            filter_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, NULL, &extension);
+            sort_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, NULL, NULL, &result);
+            if (result != count && !fail_result("sort", count, result)) goto done;
+            query_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, "D00", NULL, &result);
+            if (result != count && !fail_result("D00", count, result)) goto done;
+            query2_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, "D000", NULL, &result);
+            if (result != expect(count, 10000) &&
+                !fail_result("D000", expect(count, 10000), result)) goto done;
+            query3_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, "D000000", NULL, &result);
+            if (result != expect(count, 10) &&
+                !fail_result("D000000", expect(count, 10), result)) goto done;
+            filter_ms[repeat] = measure(&dir, AFE_SORT_NAME, false, NULL, &extension, &result);
+            if (result <= 0 && !fail_result("jpg filter", 1, result)) goto done;
         }
+
         sample_print(size_text, "sort", sort_ms, repeats);
         sample_print(size_text, "query_d00", query_ms, repeats);
         sample_print(size_text, "query_d000_incremental", query2_ms, repeats);
-        sample_print(size_text, "query_d0000_incremental", query3_ms, repeats);
+        sample_print(size_text, "query_d000000_incremental", query3_ms, repeats);
         sample_print(size_text, "filter_jpg", filter_ms, repeats);
         afe_dir_free(&dir);
-        snprintf(path, sizeof path, "%s/%s", root, size_text);
         for (int i = 0; i < count; i++) {
-            char item[4096];
-            if (i % 8 == 0) snprintf(item, sizeof item, "%s/Dir D%d", path, i);
-            else snprintf(item, sizeof item, "%s/File D%d.%s", path, i,
-                          i % 16 == 1 ? "jpg" : "txt");
+            item_path(item, sizeof item, path, i);
             unlink(item);
         }
         rmdir(path);
     }
-    rmdir(root);
-    return 0;
+    path[0] = 0;
+    status = 0;
+
+done:
+    afe_dir_free(&dir);
+    if (root_created && path[0]) {
+        for (int i = 0; i < created_count; i++) {
+            item_path(item, sizeof item, path, i);
+            unlink(item);
+        }
+        rmdir(path);
+    }
+    if (root_created) rmdir(root);
+    return status;
 }

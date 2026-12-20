@@ -77,6 +77,7 @@ typedef struct afe_dir {
     bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
     char cache_query[128];                            /* 上次查询；新查询是它的延长时可增量过滤 */
     int cache_count;
+    int64_t cache_since, cache_before;
     afe_sort_key cache_sort; bool cache_desc, cache_hidden, cache_valid;
     afe_filter cache_filter;
     double load_ms;                                   /* 读盘耗时 */

@@ -9,6 +9,7 @@
 #   AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
 #   AFE_BENCH_MODE=watch AFE_BENCH_TIMEOUT=120 AFE_BENCH_PHASE_TIMEOUT_MS=12000 ./tests/bench.sh
 #   AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/bench.sh
+#   AFE_BENCH_MODE=filter AFE_BENCH_REPEATS=3 ./tests/bench.sh
 #
 # 结果写 AFE_BENCH_OUT 下的 <前缀>-bench-<规模>.r<次数>.json 和 repeats>1 时的
 # <前缀>-median.json；startup 模式按 cold/hot 分别使用 startup-cold/startup-hot 前缀。
@@ -37,7 +38,7 @@ die_usage() {
 }
 
 if [ -z "${AFE_BENCH_MODE:-}" ]; then
-    die_usage "必须指定 AFE_BENCH_MODE=startup|browse|batch|watch"
+    die_usage "必须指定 AFE_BENCH_MODE=startup|browse|batch|watch|filter"
 fi
 MODE=${AFE_BENCH_MODE}
 case "$MODE" in
@@ -46,10 +47,15 @@ case "$MODE" in
 esac
 case "$MODE" in
     startup) DEFAULT_SIZES="0 10000 100000 200000"; MIN_SIZE=0 ;;
-    filter) DEFAULT_SIZES="1000 2000 4000 8000 16000"; MIN_SIZE=1 ;;
+    filter) DEFAULT_SIZES="1000 2000 4000 8000 16000"; MIN_SIZE=1000 ;;
     browse) DEFAULT_SIZES="100000 200000"; MIN_SIZE=4096 ;;
     batch|watch) DEFAULT_SIZES="10000"; MIN_SIZE=1 ;;
 esac
+if [ "$MODE" = filter ]; then
+    for size in ${AFE_BENCH_SIZES:-$DEFAULT_SIZES}; do
+        [ "$size" -ge "$MIN_SIZE" ] || die_usage "filter sizes must be >= $MIN_SIZE"
+    done
+fi
 if [ -z "${AFE_BENCH_SIZES:-}" ]; then
     SIZES=$DEFAULT_SIZES
 else

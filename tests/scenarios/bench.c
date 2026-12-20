@@ -604,7 +604,8 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (p->loading || p->index_due || p->index_job || p->query[0] != 0) break;
         if (p->dir.view_count != bench_root_count()) break;
         bench_mark("query_off", "q=");
-        bench_next((bench_batch_scenario || bench_filter_scenario) ? BENCH_DONE : BENCH_MEDIA_LOAD);
+        bench_next(bench_filter_scenario ? BENCH_DONE :
+                   bench_batch_scenario ? BENCH_BATCH_PREPARE : BENCH_MEDIA_LOAD);
         break;
 
     case BENCH_MEDIA_LOAD:

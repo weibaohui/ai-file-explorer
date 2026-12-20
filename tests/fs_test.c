@@ -25,6 +25,12 @@ static bool touch(const char *path) {
     return ok;
 }
 
+static int entry_index(const afe_dir *d, const char *name) {
+    for (int i = 0; i < d->count; ++i)
+        if (!strcmp(afe_entry_name(d, i), name)) return i;
+    return -1;
+}
+
 int main(void) {
     char saved_cwd[AFE_PATH_MAX];
     CHECK(getcwd(saved_cwd, sizeof saved_cwd));
@@ -60,6 +66,7 @@ int main(void) {
     volatile int stop = 1;
     CHECK(!afe_dir_rebuild_cancelable(&reload, AFE_SORT_NAME, false, NULL, true, NULL, &stop));
     CHECK(!reload.view_count);
+    CHECK(!reload.cache_valid);
     CHECK(afe_dir_load_cancelable(&reload, ".", -1, &stop) == AFE_LOAD_CANCELLED);
     CHECK(!reload.loaded && !reload.items && !reload.count);
     stop = 0;
@@ -136,22 +143,32 @@ int main(void) {
     }
     afe_dir fold_dir = {0};
     CHECK(afe_dir_load(&fold_dir, fold_path, -1) == AFE_LOAD_OK);
+    int file1 = entry_index(&fold_dir, "file 1.txt");
+    int file10 = entry_index(&fold_dir, "FILE 10.txt");
+    int file2 = entry_index(&fold_dir, "File 2.txt");
+    CHECK(file1 >= 0 && file10 >= 0 && file2 >= 0 && file1 != file10 && file10 != file2);
     afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, NULL, false, NULL);
     CHECK(fold_dir.view_count == 3);
-    CHECK(fold_dir.view[0] == 1 && fold_dir.view[1] == 0 && fold_dir.view[2] == 2);
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[0]), "file 1.txt"));
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[1]), "File 2.txt"));
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[2]), "FILE 10.txt"));
     unsigned view_revision = fold_dir.view_revision;
     afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE", false, NULL);
     CHECK(fold_dir.view_count == 3 && fold_dir.view_revision == view_revision + 1);
     afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE 1", false, NULL);
-    CHECK(fold_dir.view_count == 2 && fold_dir.view[0] == 1 && fold_dir.view[1] == 2);
+    CHECK(fold_dir.view_count == 2);
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[0]), "file 1.txt"));
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[1]), "FILE 10.txt"));
     CHECK(fold_dir.view_revision == view_revision + 2);
     afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE 10", false, NULL);
-    CHECK(fold_dir.view_count == 1 && fold_dir.view[0] == 2);
+    CHECK(fold_dir.view_count == 1);
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[0]), "FILE 10.txt"));
     CHECK(fold_dir.view_revision == view_revision + 3);
     afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE 10.", false, NULL);
-    CHECK(fold_dir.view_count == 1 && fold_dir.view[0] == 2);
-    CHECK(afe_view_row_of_item(&fold_dir, 2) == 0);
-    CHECK(afe_view_row_of_item(&fold_dir, 0) == -1);
+    CHECK(fold_dir.view_count == 1);
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[0]), "FILE 10.txt"));
+    CHECK(afe_view_row_of_item(&fold_dir, file10) == 0);
+    CHECK(afe_view_row_of_item(&fold_dir, file1) == -1);
     CHECK(fold_dir.view_revision == view_revision + 4);
     stop = 1;
     CHECK(!afe_dir_rebuild_cancelable(&fold_dir, AFE_SORT_NAME, false, "FILE 10.t",
@@ -160,7 +177,8 @@ int main(void) {
     stop = 0;
     CHECK(afe_dir_rebuild_cancelable(&fold_dir, AFE_SORT_NAME, false, "FILE 10.t",
                                      false, NULL, &stop));
-    CHECK(fold_dir.view_count == 1 && fold_dir.view[0] == 2);
+    CHECK(fold_dir.view_count == 1);
+    CHECK(!strcmp(afe_entry_name(&fold_dir, fold_dir.view[0]), "FILE 10.txt"));
     CHECK(fold_dir.view_revision == view_revision + 5);
     afe_dir_free(&fold_dir);
     if (old_home) CHECK(setenv("HOME", saved_home, 1) == 0);
@@ -227,7 +245,15 @@ int main(void) {
                     .size = AFE_SIZE_CUSTOM, .min_bytes = 10, .max_bytes = 20};
     afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, NULL, false, &f);
     CHECK(dir.view_count == 2 && dir.view[0] == 0 && dir.view[1] == 1);
-    afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, "E.", true, &f);
+    CHECK(dir.cache_valid && dir.cache_since != INT64_MIN && dir.cache_before != INT64_MAX);
+    int64_t cached_since = dir.cache_since, cached_before = dir.cache_before;
+    afe_filter wider = f;
+    wider.end = (afe_date){2024, 3, 11};
+    dir.cache_filter = wider;
+    afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, "c.", false, &wider);
+    CHECK(dir.view_count == 1 && dir.view[0] == 2);
+    CHECK(dir.cache_before != cached_before);
+    afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, "E.", true, &wider);
     CHECK(dir.view_count == 1 && dir.view[0] == 4);
     afe_dir_rebuild_view(&dir, AFE_SORT_NAME, false, NULL, true, NULL);
     CHECK(dir.view_count == dir.count);
@@ -275,10 +301,14 @@ int main(void) {
     volatile int cancel = 0;
     CHECK(afe_dir_rebuild_cancelable(&big, AFE_SORT_SUBDIR, false, NULL, true, NULL, &cancel));
     CHECK(big.view_count == BIG);
+    CHECK(big.cache_valid);
     CHECK(big.view[0] == BIG - 1 && big.view[BIG - 1] == 0);
     cancel = 1;
-    CHECK(!afe_dir_rebuild_cancelable(&big, AFE_SORT_SUBDIR, false, NULL, true, NULL, &cancel));
-    CHECK(big.view_count == 0);
+    CHECK(!afe_dir_rebuild_cancelable(&big, AFE_SORT_SIZE, false, NULL, true, NULL, &cancel));
+    CHECK(!big.cache_valid);
+    cancel = 0;
+    CHECK(afe_dir_rebuild_cancelable(&big, AFE_SORT_SIZE, false, NULL, true, NULL, &cancel));
+    CHECK(big.cache_valid && big.view_count == BIG);
     free(big.items);
     free(big.names);
     return 0;

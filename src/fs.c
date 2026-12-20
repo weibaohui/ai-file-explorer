@@ -36,6 +36,10 @@ static void *xrealloc(void *p, size_t n) {
     return q;
 }
 
+static char ascii_fold(char c) {
+    return c >= 'A' && c <= 'Z' ? c + 32 : c;
+}
+
 void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
     if (!source->entry_refs) {
         source->entry_refs = xrealloc(NULL, sizeof *source->entry_refs);
@@ -72,6 +76,7 @@ void afe_dir_free(afe_dir *d) {
     d->loaded = false;
     d->cache_valid = false;
     d->cache_count = 0;
+    d->cache_since = d->cache_before = 0;
     d->have_space = false;
     d->truncated = false;
 }
@@ -489,8 +494,10 @@ static bool name_contains_fold(const afe_dir *d, int item, const char *needle, s
     const char *haystack = d->fold_names ? d->fold_names + e->name_off
                                          : d->names + e->name_off;
     const char *end = haystack + e->name_len;
+    unsigned char first = (unsigned char)needle[0];
     for (const char *p = haystack; p + nl <= end; p++) {
-        if (*p != needle[0]) {
+        if ((unsigned char)ascii_fold(*p) != first) {
+            if (!d->fold_names) continue;
             const char *next = memchr(p + 1, needle[0], (size_t)(end - p - 1));
             if (!next) return false;
             p = next - 1;
@@ -514,7 +521,7 @@ static bool name_contains(const afe_dir *d, int item, const char *query) {
     char *needle = stack;
     if (nl >= sizeof stack) needle = xrealloc(NULL, nl + 1);
     for (size_t i = 0; i < nl; i++)
-        needle[i] = (char)((query[i] >= 'A' && query[i] <= 'Z') ? query[i] + 32 : query[i]);
+        needle[i] = ascii_fold(query[i]);
     needle[nl] = 0;
     bool found = name_contains_fold(d, item, needle, nl);
     if (needle != stack) free(needle);
@@ -582,12 +589,14 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
 }
 
 static bool query_cache_matches(const afe_dir *d, afe_sort_key key, bool desc, const char *query,
-                                bool show_hidden, const afe_filter *filter) {
+                                bool show_hidden, const afe_filter *filter,
+                                int64_t since, int64_t before) {
     size_t prefix_len = strlen(d->cache_query);
     return d->cache_valid && prefix_len < sizeof d->cache_query &&
            strlen(query) >= prefix_len && strlen(query) < sizeof d->cache_query &&
            !memcmp(query, d->cache_query, prefix_len) &&
            d->cache_sort == key && d->cache_desc == desc && d->cache_hidden == show_hidden &&
+           d->cache_since == since && d->cache_before == before &&
            !memcmp(&d->cache_filter, filter, sizeof *filter);
 }
 
@@ -596,14 +605,6 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
     const afe_filter empty = {0};
     if (!filter) filter = &empty;
     const char *query_text = query ? query : "";
-    bool incremental = query_cache_matches(d, key, desc, query_text, show_hidden, filter);
-    d->view_count = 0;
-    if (cancelled(cancel)) return false;
-    if (d->view_cap < d->count + 1) {
-        d->view_cap = d->count + 1;
-        d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
-        d->view_tmp = xrealloc(d->view_tmp, (size_t)d->view_cap * sizeof *d->view_tmp);
-    }
     static const uint64_t size_edges[] = {0, 1000000, 10000000, 100000000, 1000000000};
     uint64_t min_size = 0, max_size = UINT64_MAX;
     if (filter->size == AFE_SIZE_CUSTOM) {
@@ -616,6 +617,16 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
     int64_t since = INT64_MIN, before = INT64_MAX;
     filter_dates(filter, &since, &before);
 
+    bool incremental = query_cache_matches(d, key, desc, query_text, show_hidden, filter,
+                                           since, before);
+    if (!incremental) d->cache_valid = false;
+    d->view_count = 0;
+    if (cancelled(cancel)) return false;
+    if (d->view_cap < d->count + 1) {
+        d->view_cap = d->count + 1;
+        d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
+        d->view_tmp = xrealloc(d->view_tmp, (size_t)d->view_cap * sizeof *d->view_tmp);
+    }
     int source_count = incremental ? d->cache_count : d->count;
     const int *source = incremental ? d->view : NULL;
     int n = 0;
@@ -651,6 +662,7 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
         d->cache_sort = key; d->cache_desc = desc; d->cache_hidden = show_hidden;
         d->cache_filter = *filter;
         d->cache_count = n;
+        d->cache_since = since; d->cache_before = before;
         d->cache_valid = true;
     } else d->cache_valid = false;
     return true;

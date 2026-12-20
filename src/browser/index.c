@@ -24,6 +24,18 @@ static void fix_cursor(afe_pane *p) {
     afe_selection_prune_to_view(p);
 }
 
+static void publish_query_cache(afe_dir *dst, const afe_dir *src) {
+    snprintf(dst->cache_query, sizeof dst->cache_query, "%s", src->cache_query);
+    dst->cache_count = src->cache_count;
+    dst->cache_since = src->cache_since;
+    dst->cache_before = src->cache_before;
+    dst->cache_sort = src->cache_sort;
+    dst->cache_desc = src->cache_desc;
+    dst->cache_hidden = src->cache_hidden;
+    dst->cache_filter = src->cache_filter;
+    dst->cache_valid = src->cache_valid;
+}
+
 static void share_cached_entries(afe_dir *dst, const afe_dir *source) {
     afe_dir_share_entries(dst, (afe_dir *)source);
     if (!source->cache_valid || !source->view || source->cache_count < 0 ||
@@ -33,8 +45,7 @@ static void share_cached_entries(afe_dir *dst, const afe_dir *source) {
     dst->view_tmp = xmalloc(((size_t)source->count + 1) * sizeof *dst->view_tmp);
     dst->view_count = source->cache_count;
     dst->view_cap = source->count + 1;
-    dst->cache_count = source->cache_count;
-    dst->cache_valid = true;
+    publish_query_cache(dst, source);
 }
 
 static void columns_rebuild_views(afe_pane *p, afe_sort_key sort, bool desc, const char *query,
@@ -85,13 +96,7 @@ static void index_done(afe_job *j) {
             p->dir.view_count = r->dir.view_count;
             p->dir.view_cap = r->dir.view_cap;
             p->dir.view_revision = r->dir.view_revision;
-            snprintf(p->dir.cache_query, sizeof p->dir.cache_query, "%s", r->dir.cache_query);
-            p->dir.cache_sort = r->dir.cache_sort;
-            p->dir.cache_desc = r->dir.cache_desc;
-            p->dir.cache_hidden = r->dir.cache_hidden;
-            p->dir.cache_filter = r->dir.cache_filter;
-            p->dir.cache_count = r->dir.cache_count;
-            p->dir.cache_valid = r->dir.cache_valid;
+            publish_query_cache(&p->dir, &r->dir);
             r->dir.view = r->dir.view_tmp = NULL;
             r->dir.row_of = NULL;
             p->ctx_row = -1;
@@ -113,6 +118,7 @@ static void index_done(afe_job *j) {
                     dst->view_count = src->view_count;
                     dst->view_cap = src->view_cap;
                     dst->view_revision = src->view_revision;
+                    publish_query_cache(dst, src);
                     src->view = src->view_tmp = NULL;
                     src->row_of = NULL;
                 }
