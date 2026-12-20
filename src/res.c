@@ -46,6 +46,8 @@ static afe_resource_sample resource_sample(void) {
 
 afe_resource_sample afe_res_baseline(void) { return resource_sample(); }
 
+afe_resource_sample afe_res_total(void) { return resource_sample(); }
+
 void afe_res_set_baseline(afe_resource_sample sample) {
     afe_diag_resource_baseline(sample);
 }

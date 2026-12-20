@@ -277,7 +277,6 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
     /* 不在同一块卷上，或者文件系统不支持克隆：走下面的普通拷贝 */
 #endif
 
-    double io_t0 = afe_diagnostics() ? afe_now_ms() : 0;
     int in = open(src, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
     if (in < 0) {
         if (!err[0]) snprintf(err, errcap, "无法读取 %s：%s", src, strerror(errno));
@@ -331,13 +330,7 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
     (void)chmod(dst, (mode_t)(st->st_mode & 0777));
 #endif
     afe_job_add(j, 0, 1);
-    if (io_t0) afe_diag_io_read((uint64_t)st->st_size, afe_now_ms() - io_t0);
     return true;
-}
-
-static void diag_copy_io(const struct stat *st, bool cloned, double ms) {
-    if (cloned) afe_diag_io_write((uint64_t)st->st_size, ms);
-    else afe_diag_io_read((uint64_t)st->st_size, ms);
 }
 
 /* 跨卷移动只清理实际复制过的条目，按子项先于父目录的顺序记录。 */
@@ -422,9 +415,7 @@ static bool copy_item(const char *src, const char *dst, afe_job *j, char *err, s
     } else if (S_ISDIR(st.st_mode)) {
         if (!copy_tree(src, dst, j, err, errcap, depth, log)) return false;
     } else if (S_ISREG(st.st_mode)) {
-        double t0 = afe_diagnostics() ? afe_now_ms() : 0;
         if (!copy_regular(src, dst, &st, j, err, errcap)) return false;
-        diag_copy_io(&st, st.st_nlink > 1, afe_now_ms() - t0);
     } else {
         snprintf(err, errcap, "不支持复制特殊文件：%s", src);
         return false;

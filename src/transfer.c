@@ -294,6 +294,13 @@ const afe_conflicts *afe_paste_conflicts(const afe_app *a) {
 
 void afe_paste_to(afe_app *a, const char *dst_dir) {
     if (!clip_can_paste(a) || (a->transfers.clip.cut && !strcmp(a->transfers.clip.dir, dst_dir))) return;
+    if (a->transfers.clip.cut) {
+        const afe_job *j = NULL;
+        while ((j = afe_jobs_next(a, AFE_JOB_PREFLIGHT, j)))
+            if (((afe_transfer *)j->user)->clip_revision == a->transfers.clip_revision) return;
+        for (afe_transfer *q = a->transfers.pending; q; q = q->next)
+            if (q->clip_revision == a->transfers.clip_revision) return;
+    }
     if (getenv("AFE_SELFTEST")) {
         snprintf(a->test.bench_transfer.src_dir, sizeof a->test.bench_transfer.src_dir, "%s", a->transfers.clip.dir);
         snprintf(a->test.bench_transfer.dst_dir, sizeof a->test.bench_transfer.dst_dir, "%s", dst_dir);
