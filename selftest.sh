@@ -1322,6 +1322,86 @@ if only_on usagewarn; then
           "1|0|0|1|1" "已有索引不完整时照常报告「不完整」，不误报过期"
 fi
 
+# 批量属性与并行遍历的边界：符号链接按自身计入、不跟进去；读不了的目录留部分完成标记，
+# 面板照常能打开并标出不完整。
+if only_on usageedges; then
+    rm -f "$SANDBOX/usage.txt"
+    rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+    mkdir -p "$USAGE_ROOT/ok" "$USAGE_ROOT/locked"
+    head -c 100000 /dev/zero > "$USAGE_ROOT/ok/data.bin"
+    printf '#!/bin/sh\n' > "$USAGE_ROOT/ok/run.sh"
+    chmod 755 "$USAGE_ROOT/ok/run.sh"
+    printf 'hidden' > "$USAGE_ROOT/.hidden.txt"
+    printf 'secret' > "$USAGE_ROOT/locked/secret.bin"
+    ln -s ok "$USAGE_ROOT/link-dir"
+    ln -s ok/data.bin "$USAGE_ROOT/link-file"
+    ln -s nowhere "$USAGE_ROOT/dangling"
+    chmod 000 "$USAGE_ROOT/locked"
+    want_files=$(find "$USAGE_ROOT" ! -type d -exec stat -f %z {} + 2>/dev/null | awk '{s+=$1} END{print s+0}')
+    want_disk=$(find "$USAGE_ROOT" ! -type d -exec stat -f %b {} + 2>/dev/null | awk '{s+=$1*512} END{print s+0}')
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(run usageedges "$USAGE_ROOT" 220)
+    chmod 700 "$USAGE_ROOT/locked"
+    check "$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "1|1" \
+          "有读不了的子目录时整趟仍走完"
+    check "$(usagef "$out" scan 1)|$(usagef "$out" scan 3)" "2|3" \
+          "符号链接不跟进去，读不了的目录不算打开；根、正常和读不了的子目录各一条记录"
+    check "$(usagef "$out" meta 1)|$(usagef "$out" meta 3)|$(usagef "$out" meta 4)|$(usagef "$out" meta 5)" \
+          "1|$want_files|$want_disk|1" "符号链接按自身计入，读不了的目录只标不完整"
+    check "$(usagef "$out" tree_incomplete)|$(usagef "$out" view_incomplete)" "1|1" \
+          "部分完成的扫描在面板里标出不完整"
+    edge_tree=$(usagef "$out" tree 1)
+    [ "${edge_tree:-0}" -gt 1 ] && ok "有读不了的子目录时面板仍列出其余项目" \
+        || bad "面板没有列出其余项目"
+fi
+
+# 遍历途中取消：已经打开的目录作废、不发布完成状态，也不留下完整的 meta。
+if only_on usagecancel; then
+    rm -f "$SANDBOX/usage.txt"
+    rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+    mkdir -p "$USAGE_ROOT"
+    i=0
+    while [ "$i" -lt 3000 ]; do
+        i=$((i + 1))
+        mkdir "$USAGE_ROOT/d$i"
+        : > "$USAGE_ROOT/d$i/a"
+    done
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(run usagecancel "$USAGE_ROOT" 260)
+    check "$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|0" \
+          "扫描中途取消：不发布完成状态、不写完成计数"
+    opens=$(usagef "$out" scan 1)
+    if [ "${opens:-0}" -gt 0 ] && [ "${opens:-0}" -lt 3001 ]; then
+        ok "取消发生在遍历途中（已打开 ${opens}/3001 个目录）"
+    else
+        bad "取消没有发生在遍历途中（打开了 ${opens:-0} 次）"
+    fi
+    check "$(usagef "$out" meta 1)" "0" "中途取消不留下完整的 meta"
+fi
+
+# 选中的卷根照常扫描（外置卷路径）：总量按卷内文件算，面板能列出卷里的目录。
+if only_on usagevolume; then
+    USAGE_SCANVOL=$SANDBOX/usage-scanvol
+    rm -rf "$USAGE_SCANVOL" "$SANDBOX/usage-idx"
+    rm -f "$SANDBOX/usage.txt"
+    mkdir -p "$USAGE_SCANVOL/volA" "$USAGE_SCANVOL/volB"
+    head -c 4096 /dev/zero > "$USAGE_SCANVOL/volA/only.bin"
+    head -c 2048 /dev/zero > "$USAGE_SCANVOL/volB/two.bin"
+    want_bytes=$(usage_bytes "$USAGE_SCANVOL")
+    want_disk=$(usage_disk "$USAGE_SCANVOL")
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(run usagevolume "$USAGE_SCANVOL" 240)
+    check "$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "1|1" \
+          "选中的卷根完整扫完"
+    check "$(usagef "$out" root)" "$USAGE_SCANVOL" "扫描和结果都以所选卷为根"
+    check "$(usagef "$out" scan 1)|$(usagef "$out" scan 3)" "3|3" \
+          "卷根和两个子目录各打开一次、各留一条记录"
+    check "$(usagef "$out" meta_view 1)|$(usagef "$out" meta_view 3)|$(usagef "$out" meta_view 4)" \
+          "1|$want_bytes|$want_disk" "卷内总量按文件实际大小和磁盘占用算"
+    check "$(usagef "$out" tree_incomplete)|$(usagef "$out" view_incomplete)" "0|0" \
+          "正常的卷扫描没有不完整标记"
+fi
+
 out=$(run settab7 "$USAGE_ROOT" 240)
 check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
 rm -f "$SANDBOX/usage.txt"

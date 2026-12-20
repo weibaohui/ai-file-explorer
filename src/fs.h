@@ -92,7 +92,7 @@ typedef struct afe_dir {
     afe_filter cache_filter;
     double load_ms;                                   /* 读盘耗时 */
     uint64_t read_bytes;                              /* 本快照读到的文件名字节数 */
-    uint64_t stat_calls;                              /* 目录快照逐项 lstat 次数 */
+    uint64_t stat_calls;                              /* 目录快照逐项 fstatat 次数（批量属性覆盖的条目不增加） */
     uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
     uint64_t root_dev, root_inode;
 } afe_dir;
@@ -106,6 +106,44 @@ typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1, AFE_LOAD
  * 返回 AFE_LOAD_SLOW，由调用方转给后台线程；budget_ms < 0 表示不限时。
  * 可以在任意线程上调用：排序不用全局状态，两个线程各排各的目录互不影响 */
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms);
+/* 目录遍历：macOS 上普通目录用 getattrlistbulk 批量取属性；文件系统不支持或目录特别大时
+ * 回退到 readdir + fstatat。调用方拿到的是条目自身的属性（符号链接不跟随；目录的 size 是 0）。 */
+typedef struct afe_dir_iter afe_dir_iter;
+/* objtype 取值与 macOS vnode 类型一致（VREG=1 … VFIFO=7），其他平台按同样编号填 */
+enum {
+    AFE_OBJ_NONE = 0,
+    AFE_OBJ_REG  = 1,
+    AFE_OBJ_DIR  = 2,
+    AFE_OBJ_BLK  = 3,
+    AFE_OBJ_CHR  = 4,
+    AFE_OBJ_LNK  = 5,
+    AFE_OBJ_SOCK = 6,
+    AFE_OBJ_FIFO = 7,
+};
+typedef struct {
+    const char *name;          /* 不归调用方所有，下次取下一项前有效；已跳过 . 和 .. */
+    uint32_t name_len;
+    uint16_t mode;             /* S_IF* | 权限位；元数据不全时可能是按 d_type 推的类型 */
+    uint32_t objtype;          /* macOS vnode 类型，0 未知 */
+    uint32_t flags;            /* st_flags */
+    uint32_t nlink;
+    uint64_t dev, ino;
+    uint64_t size;             /* 文件逻辑大小；目录为 0 */
+    uint64_t alloc;            /* 占用磁盘字节（同 st_blocks * 512） */
+    int64_t mtime_sec, mtime_nsec;
+    int err;                   /* 元数据不完整时的 errno，0 表示没有逐项错误 */
+    bool valid;                /* 类型、权限、修改时间齐全 */
+    bool has_size, has_alloc, has_nlink, has_flags, has_identity;
+    bool from_bulk;
+} afe_dirent_meta;
+typedef enum { AFE_ITER_END = 0, AFE_ITER_ENTRY = 1, AFE_ITER_ERROR = -1 } afe_iter_status;
+afe_dir_iter *afe_dir_iter_open(const char *path);
+afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out);
+int afe_dir_iter_dirfd(const afe_dir_iter *it);
+bool afe_dir_iter_error(const afe_dir_iter *it);
+int afe_dir_iter_errno(const afe_dir_iter *it);
+void afe_dir_iter_close(afe_dir_iter *it);
+
 void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden, const afe_filter *filter);
 /* 后台版本以原子方式读取取消标志。取消后不发布部分目录或视图。 */
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel);

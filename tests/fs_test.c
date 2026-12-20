@@ -531,6 +531,148 @@ int main(void) {
     CHECK(afe_dir_patch_child(&replace_dir, "new.txt", false, NULL, NULL) == AFE_PATCH_FALLBACK);
     afe_dir_free(&replace_dir);
 
+    /* 目录遍历的批量属性要同 lstat 一致（普通文件、隐藏、可执行、文件夹、替身和断链），
+     * 点目录和点点目录不出现；读不了的目录和已经删掉的目录给出正确的 errno。 */
+    {
+        char bulk_path[AFE_PATH_MAX], bulk_file[AFE_PATH_MAX], bulk_target[AFE_PATH_MAX];
+        char bulk_link[AFE_PATH_MAX], bulk_locked[AFE_PATH_MAX], bulk_gone[AFE_PATH_MAX];
+        snprintf(bulk_path, sizeof bulk_path, "%s/bulk", work_dir);
+        CHECK(mkdir(bulk_path, 0755) == 0);
+        snprintf(bulk_file, sizeof bulk_file, "%s/regular.bin", bulk_path);
+        CHECK(touch(bulk_file));
+        CHECK(truncate(bulk_file, 1234) == 0);
+        CHECK(chmod(bulk_file, 0644) == 0);
+        snprintf(bulk_file, sizeof bulk_file, "%s/.hidden", bulk_path);
+        CHECK(touch(bulk_file));
+        snprintf(bulk_file, sizeof bulk_file, "%s/run.sh", bulk_path);
+        CHECK(touch(bulk_file));
+        CHECK(chmod(bulk_file, 0755) == 0);
+        snprintf(bulk_file, sizeof bulk_file, "%s/file with space.txt", bulk_path);
+        CHECK(touch(bulk_file));
+        snprintf(bulk_file, sizeof bulk_file, "%s/dir", bulk_path);
+        CHECK(mkdir(bulk_file, 0755) == 0);
+        snprintf(bulk_target, sizeof bulk_target, "%s/target.bin", bulk_path);
+        CHECK(touch(bulk_target));
+        CHECK(truncate(bulk_target, 777) == 0);
+        CHECK(chmod(bulk_target, 0640) == 0);
+        snprintf(bulk_link, sizeof bulk_link, "%s/link-file", bulk_path);
+        CHECK(symlink("target.bin", bulk_link) == 0);
+        snprintf(bulk_link, sizeof bulk_link, "%s/link-dir", bulk_path);
+        CHECK(symlink("dir", bulk_link) == 0);
+        snprintf(bulk_link, sizeof bulk_link, "%s/dangling", bulk_path);
+        CHECK(symlink("missing-target", bulk_link) == 0);
+
+        afe_dir_iter *it = afe_dir_iter_open(bulk_path);
+        CHECK(it);
+        int iter_entries = 0, iter_bulk = 0;
+        for (;;) {
+            afe_dirent_meta meta;
+            afe_iter_status st = afe_dir_iter_next(it, &meta);
+            if (st == AFE_ITER_END) break;
+            CHECK(st == AFE_ITER_ENTRY);
+            CHECK(meta.name && meta.name_len == strlen(meta.name));
+            CHECK(!afe_is_dot_name(meta.name));
+            iter_entries++;
+            char full[AFE_PATH_MAX];
+            snprintf(full, sizeof full, "%s/%s", bulk_path, meta.name);
+            struct stat st_l;
+            CHECK(lstat(full, &st_l) == 0);
+            if (meta.from_bulk && meta.valid) {
+                iter_bulk++;
+                CHECK(meta.err == 0);
+                CHECK(meta.mode == (uint16_t)st_l.st_mode);
+                CHECK(meta.mtime_sec == (int64_t)st_l.st_mtime);
+                if (meta.has_size) CHECK(meta.size == (uint64_t)st_l.st_size);
+                if (meta.has_alloc) CHECK(meta.alloc == (uint64_t)st_l.st_blocks * 512);
+                if (meta.has_nlink && !S_ISDIR(st_l.st_mode))
+                    CHECK(meta.nlink == (uint32_t)st_l.st_nlink);
+                if (meta.has_identity) {
+                    CHECK(meta.dev == (uint64_t)st_l.st_dev);
+                    CHECK(meta.ino == (uint64_t)st_l.st_ino);
+                }
+            }
+        }
+        CHECK(iter_entries == 9);
+#if defined(__APPLE__)
+        CHECK(iter_bulk == iter_entries);
+#endif
+        CHECK(!afe_dir_iter_error(it));
+        afe_dir_iter_close(it);
+
+        afe_dir bulk = {0};
+        CHECK(afe_dir_load(&bulk, bulk_path, -1) == AFE_LOAD_OK);
+        CHECK(bulk.count == 9 && !bulk.truncated);
+        CHECK(bulk.n_dirs == 2 && bulk.n_files == 7 && bulk.n_links == 3);
+        int item_regular = entry_index(&bulk, "regular.bin");
+        int item_hidden = entry_index(&bulk, ".hidden");
+        int item_exec = entry_index(&bulk, "run.sh");
+        int item_space = entry_index(&bulk, "file with space.txt");
+        int item_dir = entry_index(&bulk, "dir");
+        int item_target = entry_index(&bulk, "target.bin");
+        int item_link_file = entry_index(&bulk, "link-file");
+        int item_link_dir = entry_index(&bulk, "link-dir");
+        int item_dangling = entry_index(&bulk, "dangling");
+        CHECK(item_regular >= 0 && item_hidden >= 0 && item_exec >= 0 && item_space >= 0);
+        CHECK(item_dir >= 0 && item_target >= 0 && item_link_file >= 0);
+        CHECK(item_link_dir >= 0 && item_dangling >= 0);
+        CHECK(!bulk.items[item_regular].is_dir && !bulk.items[item_regular].is_link);
+        CHECK(bulk.items[item_regular].size == 1234);
+        CHECK((bulk.items[item_regular].mode & 07777) == 0644);
+        CHECK(!bulk.items[item_regular].is_hidden && !bulk.items[item_regular].is_exec);
+        CHECK(bulk.items[item_hidden].is_hidden);
+        CHECK(bulk.items[item_exec].is_exec && (bulk.items[item_exec].mode & 07777) == 0755);
+        CHECK(bulk.items[item_space].size == 2);
+        CHECK(bulk.items[item_dir].is_dir && !bulk.items[item_dir].is_link);
+        CHECK(bulk.items[item_dir].size == 0 && bulk.items[item_dir].kind == AFE_KIND_FOLDER);
+        CHECK(bulk.items[item_target].size == 777);
+        CHECK((bulk.items[item_target].mode & 07777) == 0640);
+        CHECK(bulk.items[item_link_file].is_link && !bulk.items[item_link_file].is_dir);
+        CHECK(bulk.items[item_link_file].size == 777);
+        CHECK((bulk.items[item_link_file].mode & 07777) == 0640);
+        CHECK(bulk.items[item_link_file].kind == AFE_KIND_LINK);
+        CHECK(bulk.items[item_link_dir].is_link && bulk.items[item_link_dir].is_dir);
+        CHECK(bulk.items[item_link_dir].size == 0 && bulk.items[item_link_dir].kind == AFE_KIND_FOLDER);
+        CHECK(bulk.items[item_dangling].is_link && !bulk.items[item_dangling].is_dir);
+        CHECK(bulk.items[item_dangling].size == 0 && bulk.items[item_dangling].mode == 0);
+        CHECK(bulk.items[item_dangling].kind == AFE_KIND_LINK);
+#if defined(__APPLE__)
+        if (iter_bulk == iter_entries) CHECK(bulk.stat_calls == 3);
+#else
+        CHECK(bulk.stat_calls == 12);
+#endif
+        afe_dir_free(&bulk);
+
+        snprintf(bulk_file, sizeof bulk_file, "%s/regular.bin", bulk_path);
+        errno = 0;
+        CHECK(!afe_dir_iter_open(bulk_file));
+        CHECK(errno == ENOTDIR);
+
+        snprintf(bulk_locked, sizeof bulk_locked, "%s/locked", bulk_path);
+        CHECK(mkdir(bulk_locked, 0700) == 0);
+        snprintf(bulk_file, sizeof bulk_file, "%s/inside.txt", bulk_locked);
+        CHECK(touch(bulk_file));
+        CHECK(chmod(bulk_locked, 0000) == 0);
+        afe_dir locked = {0};
+        errno = 0;
+        CHECK(!afe_dir_iter_open(bulk_locked));
+        CHECK(errno == EACCES);
+        CHECK(afe_dir_load(&locked, bulk_locked, -1) == AFE_LOAD_ERROR);
+        CHECK(locked.loaded && locked.err == EACCES);
+        CHECK(chmod(bulk_locked, 0700) == 0);
+        afe_dir_free(&locked);
+
+        snprintf(bulk_gone, sizeof bulk_gone, "%s/gone", bulk_path);
+        CHECK(mkdir(bulk_gone, 0700) == 0);
+        CHECK(rmdir(bulk_gone) == 0);
+        afe_dir gone = {0};
+        errno = 0;
+        CHECK(!afe_dir_iter_open(bulk_gone));
+        CHECK(errno == ENOENT);
+        CHECK(afe_dir_load(&gone, bulk_gone, -1) == AFE_LOAD_ERROR);
+        CHECK(gone.loaded && gone.err == ENOENT);
+        afe_dir_free(&gone);
+    }
+
     /* 在实行夏令时的时区，这一天可能只有 23 小时。 */
     struct tm start = {.tm_year = 124, .tm_mon = 2, .tm_mday = 10, .tm_isdst = -1};
     struct tm next = {.tm_year = 124, .tm_mon = 2, .tm_mday = 11, .tm_isdst = -1};
