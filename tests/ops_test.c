@@ -11,6 +11,8 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <stdint.h>
+#include <pthread.h>
 
 #define CHECK(x) do { if (!(x)) { fprintf(stderr, "line %d: %s\n", __LINE__, #x); abort(); } } while (0)
 
@@ -43,6 +45,12 @@ static bool contains(const char *path, const char *text) {
     bool ok = fgets(value, sizeof value, fp) && !strcmp(value, text);
     fclose(fp);
     return ok;
+}
+
+static void *trash_one(void *arg) {
+    char path[128], err[256] = "";
+    snprintf(path, sizeof path, "trash-src/%ld/item.txt", (long)(intptr_t)arg);
+    return (void *)(intptr_t)afe_op_trash(path, err, sizeof err);
 }
 
 int main(void) {
@@ -118,6 +126,32 @@ int main(void) {
     struct dirent *de;
     while ((de = readdir(dp))) CHECK(strncmp(de->d_name, ".afe-", 5));
     closedir(dp);
+
+    /* 同一批废纸篓：先选后提交要作为一个整体，避免两个项抢到同一个序号。 */
+    CHECK(!mkdir("trash", 0700) && !mkdir("trash-src", 0700));
+    CHECK(!setenv("AFE_TRASH_DIR", "trash", 1));
+    write_text("trash/item.txt", "old");
+    pthread_t trash_threads[8];
+    for (long i = 0; i < 8; i++) {
+        char subdir[32];
+        snprintf(subdir, sizeof subdir, "trash-src/%ld", i);
+        CHECK(!mkdir(subdir, 0700));
+        char path[64];
+        snprintf(path, sizeof path, "%s/item.txt", subdir);
+        write_text(path, "new");
+        CHECK(!pthread_create(&trash_threads[i], NULL, trash_one, (void *)(intptr_t)i));
+    }
+    for (size_t i = 0; i < 8; i++) {
+        void *result = NULL;
+        CHECK(!pthread_join(trash_threads[i], &result) && result == (void *)(intptr_t)true);
+    }
+    CHECK(!access("trash/item.txt", F_OK));
+    for (int i = 2; i <= 9; i++) {
+        char path[32];
+        snprintf(path, sizeof path, "trash/item %d.txt", i);
+        CHECK(!access(path, F_OK));
+    }
+
     CHECK(!chdir("/") && afe_op_delete(dir, NULL, err, sizeof err));
     puts("ops: OK");
 }

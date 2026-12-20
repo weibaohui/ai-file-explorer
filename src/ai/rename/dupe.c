@@ -173,6 +173,8 @@ void afe_ai_dupe_dump(const afe_ai_dupe *d) {
            d->state >= 0 && d->state < (int)(sizeof names / sizeof names[0]) ? names[d->state] : "?",
            d->group_n, d->selected, d->ok, d->failed, d->skipped, d->partial_scan ? 1 : 0,
            d->unverified_scan ? 1 : 0, d->ai_advised ? 1 : 0, d->message[0] ? d->message : "-");
+    printf("SET ai.dupehash=walked=%d hashed=%d full=%d verified=%d\n",
+           d->dbg_walked, d->dbg_hashed, d->dbg_full, d->dbg_verified);
     printf("SET ai.dupeq=%s\n", d->journal[0] ? d->journal : "-");
     for (int i = 0; i < d->group_n; i++)
         for (int k = 0; k < d->group[i].n; k++) {

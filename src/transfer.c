@@ -11,13 +11,32 @@
 #include "monotonic.h"
 #include "alloc.h"
 #include <stdint.h>
+#include <ctype.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <pthread.h>
 
 typedef struct {
     afe_fp fp;
     bool present;
 } target_identity;
+
+#define TRANSFER_WORKERS 4
+
+enum { TRANSFER_PLAN_NONE = 0, TRANSFER_PLAN_DO, TRANSFER_PLAN_REPLACE, TRANSFER_PLAN_SKIP };
+
+typedef struct {
+    int action;
+    struct stat expected;         /* 替换：预检时看到的目标，提交前要再核一遍 */
+} transfer_plan;
+
+/* 本趟已经排好的目标名：批量「保留两者」时两个源名可能补出同一个序号，排名字时一起避开 */
+typedef struct {
+    char **slots;
+    size_t cap;
+    bool caseless;
+} name_set;
 
 /* 一次粘贴或制作副本：把 src_dir 里的 names 搬到 dst_dir。在后台任务里跑 */
 struct afe_transfer {
@@ -25,11 +44,13 @@ struct afe_transfer {
     bool move;
     uint64_t clip_revision;
     target_identity *targets;
+    transfer_plan *plan;
     afe_conflicts conflicts;
     afe_transfer *next;           /* 同时完成的冲突预检排队等待确认 */
     afe_conflict_policy policy;
     char src_dir[AFE_PATH_MAX], dst_dir[AFE_PATH_MAX];
     char **names;  int count;
+    char **planned_names;         /* 冲突处理后的目标名；数据阶段用它提交 */
     char **final_names;           /* 搬完后的实际名字（"保留两者"会改名），用来在目标里选中 */
     uint64_t dst_uid, src_uid;    /* 完成后要刷新的页签，0 表示不用 */
     int ok, skipped, failed;      /* 工作线程写 */
@@ -37,6 +58,7 @@ struct afe_transfer {
     int shown;                    /* 以下两个只有界面线程碰 */
     double last_refresh;
     char error[512];
+    pthread_mutex_t error_lock;
 };
 
 /* ------------------------------------------------------------------ */
@@ -88,19 +110,29 @@ static afe_transfer *transfer_alloc(afe_app *a, const char *src_dir, const afe_p
     t->count = count;
     t->names = xmalloc((size_t)count * sizeof *t->names);
     memset(t->names, 0, (size_t)count * sizeof *t->names);
+    t->planned_names = xmalloc((size_t)count * sizeof *t->planned_names);
+    memset(t->planned_names, 0, (size_t)count * sizeof *t->planned_names);
     t->final_names = xmalloc((size_t)count * sizeof *t->final_names);
     memset(t->final_names, 0, (size_t)count * sizeof *t->final_names);
     t->dst_uid = dst->uid;
     const afe_pane *src = !strcmp(dst->dir.path, src_dir) ? dst : afe_pane_by_path(a, src_dir);
     if (src) t->src_uid = src->uid;
+    pthread_mutex_init(&t->error_lock, NULL);
     return t;
 }
 
 static void transfer_free(afe_transfer *t) {
-    for (int i = 0; i < t->count; i++) { free(t->names[i]); free(t->final_names[i]); }
+    for (int i = 0; i < t->count; i++) {
+        free(t->names[i]);
+        free(t->planned_names[i]);
+        free(t->final_names[i]);
+    }
     free(t->names);
+    free(t->planned_names);
     free(t->final_names);
     free(t->targets);
+    free(t->plan);
+    pthread_mutex_destroy(&t->error_lock);
     free(t);
 }
 
@@ -145,77 +177,187 @@ static bool can_replace(const afe_transfer *t, int i, const char *src, const cha
     return afe_fp_same(&old->fp, &now) && (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
 }
 
-static void transfer_work(afe_job *j) {
-    afe_transfer *t = j->user;
-    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_NAME_MAX], err[512];
-    double task_t0 = afe_diagnostics() ? afe_now_ms() : 0;
+static int name_byte(const name_set *set, unsigned char value) {
+    return set->caseless ? tolower(value) : value;
+}
 
-    /* 先数一遍总量，进度条才有头有尾。同一块卷上的移动只是改名，没有字节可数 */
-    bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
-    uint64_t bytes = 0;
-    int items = 0;
-    char merr[256] = "";
-    for (int i = 0; i < t->count; i++) {
-        if (!afe_job_pause_point(j)) break;
-        if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i])) {
-            if (!t->error[0]) snprintf(t->error, sizeof t->error, "路径过长：%s", t->names[i]);
-            continue;
-        }
-        afe_op_measure(src, j, &bytes, &items, merr, sizeof merr);
+static size_t name_set_hash(const name_set *set, const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (; *s; s++) { h ^= (unsigned char)name_byte(set, *s); h *= 1099511628211ull; }
+    return (size_t)h & (set->cap - 1);
+}
+
+static bool name_set_equal(const name_set *set, const char *a, const char *b) {
+    return set->caseless ? strcasecmp(a, b) == 0 : strcmp(a, b) == 0;
+}
+
+static bool name_set_has(const name_set *set, const char *name) {
+    if (!set || !set->slots) return false;
+    for (size_t i = name_set_hash(set, name);; i = (i + 1) & (set->cap - 1)) {
+        if (!set->slots[i]) return false;
+        if (name_set_equal(set, set->slots[i], name)) return true;
     }
-    afe_job_set_total(j, t->move && !cross ? 0 : bytes, cross ? items * 2 : items);
+}
+
+static void name_set_add(name_set *set, const char *name) {
+    if (!set || !set->slots) return;
+    size_t i = name_set_hash(set, name);
+    while (set->slots[i] && !name_set_equal(set, set->slots[i], name)) i = (i + 1) & (set->cap - 1);
+    if (!set->slots[i]) set->slots[i] = xstrdup(name);
+}
+
+static void name_set_init(name_set *set, int count) {
+    size_t cap = 8;
+    size_t need = (size_t)count * 2 + 1;
+    while (cap < need) cap <<= 1;
+    set->cap = cap;
+    set->slots = xmalloc(cap * sizeof *set->slots);
+    memset(set->slots, 0, cap * sizeof *set->slots);
+}
+
+static void name_set_free(name_set *set) {
+    if (!set || !set->slots) return;
+    for (size_t i = 0; i < set->cap; i++) free(set->slots[i]);
+    free(set->slots);
+    set->slots = NULL;
+    set->cap = 0;
+}
+
+static bool name_is_reserved(void *ctx, const char *name) {
+    return name_set_has(ctx, name);
+}
+
+static void transfer_note_error(afe_transfer *t, const char *text) {
+    pthread_mutex_lock(&t->error_lock);
+    if (!t->error[0]) snprintf(t->error, sizeof t->error, "%s", text);
+    pthread_mutex_unlock(&t->error_lock);
+}
+
+/* 遍历和元数据阶段：统计总量、排好每一项的目标名和替换条件。数据阶段再按这份清单并行跑。 */
+static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *items) {
+    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_NAME_MAX];
+    bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
+    name_set reserved = {0};
+    if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
+#if defined(_PC_CASE_SENSITIVE)
+        reserved.caseless = pathconf(t->dst_dir, _PC_CASE_SENSITIVE) == 0;
+#endif
+        name_set_init(&reserved, t->count);
+    }
+    t->plan = xmalloc((size_t)t->count * sizeof *t->plan);
+    memset(t->plan, 0, (size_t)t->count * sizeof *t->plan);
 
     for (int i = 0; i < t->count; i++) {
         if (!afe_job_pause_point(j)) break;
-        snprintf(name, sizeof name, "%s", t->names[i]);
-        if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i]) ||
-            !afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
+        transfer_plan *p = &t->plan[i];
+        if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i])) {
+            p->action = TRANSFER_PLAN_SKIP;
             t->failed++;
-            if (!t->error[0]) snprintf(t->error, sizeof t->error, "路径过长：%s", t->names[i]);
+            transfer_note_error(t, "路径过长");
+            continue;
+        }
+        afe_op_measure(src, j, bytes, items, NULL, 0);
+        snprintf(name, sizeof name, "%s", t->names[i]);
+        if (!afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
+            p->action = TRANSFER_PLAN_SKIP;
+            t->failed++;
+            transfer_note_error(t, "路径过长");
             continue;
         }
 
-        struct stat expected;
-        bool replace = false;
         if (afe_op_exists(dst)) {
-            if (t->policy == AFE_CONFLICT_SKIP) { t->skipped++; continue; }
+            if (t->policy == AFE_CONFLICT_SKIP) {
+                p->action = TRANSFER_PLAN_SKIP;
+                t->skipped++;
+                continue;
+            }
             if (t->policy == AFE_CONFLICT_REPLACE) {
-                if (!can_replace(t, i, src, dst, &expected)) {
+                if (!can_replace(t, i, src, dst, &p->expected)) {
+                    p->action = TRANSFER_PLAN_SKIP;
                     t->failed++;
-                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "目标已变化或与源相同，未替换 %s", name);
+                    transfer_note_error(t, "目标已变化或与源相同，未替换");
                     continue;
                 }
-                replace = true;
-            } else {
-                if (!afe_op_unique_name(t->dst_dir, t->names[i], name, sizeof name)) {
-                    t->failed++;
-                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "找不到可用的新名字：%s", t->names[i]);
-                    continue;
-                }
-                if (!afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
-                    t->failed++;
-                    if (!t->error[0]) snprintf(t->error, sizeof t->error, "路径过长：%s", name);
-                    continue;
-                }
+                p->action = TRANSFER_PLAN_REPLACE;
             }
         }
-
-        err[0] = 0;
-        bool ok = replace ? afe_op_replace(src, dst, t->move, &expected, j, err, sizeof err) :
-                  t->move ? afe_op_move(src, dst, j, err, sizeof err) : afe_op_copy(src, dst, j, err, sizeof err);
-        if (!ok) {
-            if (afe_job_cancelled(j)) break;
-            t->failed++;
-            if (!t->error[0]) snprintf(t->error, sizeof t->error, "%s", err);
-            continue;
+        if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
+            /* 目标里没有同名也要避开本趟已经准备好的名字。 */
+            if (!afe_op_unique_name_ex(t->dst_dir, t->names[i], name_is_reserved, &reserved,
+                                       name, sizeof name)) {
+                p->action = TRANSFER_PLAN_SKIP;
+                t->failed++;
+                transfer_note_error(t, "找不到可用的新名字");
+                continue;
+            }
+            p->action = TRANSFER_PLAN_DO;
         }
-        free(t->final_names[i]);
-        t->final_names[i] = xstrdup(name);
-        t->ok++;
-        __atomic_add_fetch(&t->moved_items, 1, __ATOMIC_RELAXED);
+        if (p->action == TRANSFER_PLAN_NONE) p->action = TRANSFER_PLAN_DO;
+        if (reserved.slots) name_set_add(&reserved, name);
+        free(t->planned_names[i]);
+        t->planned_names[i] = xstrdup(name);
+    }
+    afe_job_set_total(j, t->move && !cross ? 0 : *bytes, cross ? *items * 2 : *items);
+    name_set_free(&reserved);
+}
+
+typedef struct {
+    afe_transfer *t;
+    afe_job *j;
+} transfer_worker_ctx;
+
+static void transfer_one(void *arg, int i) {
+    transfer_worker_ctx *w = arg;
+    afe_transfer *t = w->t;
+    if (!afe_job_pause_point(w->j)) return;
+    transfer_plan *p = &t->plan[i];
+    if (p->action == TRANSFER_PLAN_NONE || p->action == TRANSFER_PLAN_SKIP) return;
+
+    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], err[512] = "";
+    if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i]) ||
+        !afe_path_join_checked(dst, sizeof dst, t->dst_dir, t->planned_names[i])) {
+        __atomic_add_fetch(&t->failed, 1, __ATOMIC_RELAXED);
+        transfer_note_error(t, "路径过长");
+        return;
+    }
+    if (p->action == TRANSFER_PLAN_DO && t->policy == AFE_CONFLICT_SKIP && afe_op_exists(dst)) {
+        __atomic_add_fetch(&t->skipped, 1, __ATOMIC_RELAXED);
+        afe_job_add(w->j, 0, 1);
+        return;
+    }
+
+    bool ok = p->action == TRANSFER_PLAN_REPLACE
+              ? afe_op_replace(src, dst, t->move, &p->expected, w->j, err, sizeof err)
+              : t->move ? afe_op_move(src, dst, w->j, err, sizeof err)
+                        : afe_op_copy(src, dst, w->j, err, sizeof err);
+    if (!ok) {
+        if (afe_job_cancelled(w->j)) return;
+        __atomic_add_fetch(&t->failed, 1, __ATOMIC_RELAXED);
+        transfer_note_error(t, err[0] ? err : "操作没有完成");
+        return;
+    }
+    __atomic_add_fetch(&t->ok, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&t->moved_items, 1, __ATOMIC_RELAXED);
+    free(t->final_names[i]);
+    t->final_names[i] = xstrdup(t->planned_names[i]);
+}
+
+static void transfer_work(afe_job *j) {
+    afe_transfer *t = j->user;
+    double task_t0 = afe_diagnostics() ? afe_now_ms() : 0;
+
+    uint64_t bytes = 0;
+    int items = 0;
+    transfer_prepare(t, j, &bytes, &items);
+    if (afe_job_pause_point(j)) {
+        transfer_worker_ctx w = { t, j };
+        int workers = t->count < TRANSFER_WORKERS ? t->count : TRANSFER_WORKERS;
+        if (workers < 1) workers = 1;
+        afe_parallel_for(workers, t->count, transfer_one, &w);
     }
     if (task_t0)
-        afe_diag_batch(t->move ? (cross ? "move_cross_volume" : "move") : "copy",
+        afe_diag_batch(t->move ? (t->move && !afe_op_same_volume(t->src_dir, t->dst_dir)
+                                 ? "move_cross_volume" : "move") : "copy",
                        j->started_at - j->queued_at, afe_now_ms() - task_t0,
                        t->ok, bytes, afe_job_cancelled(j));
 }

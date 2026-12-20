@@ -25,6 +25,10 @@ bool afe_op_same_volume(const char *a, const char *b);   /* 之间 rename 能不
 /* 在 dir 里给 base 找一个不重名的名字：base 2、base 3 …（文件名把序号插在扩展名前）。
  * 找到了返回 true；试满了还没空名字、或者放不下时返回 false（out 里是原名，或截断/空）*/
 bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap);
+/* 同 afe_op_unique_name，另外把 reserved 认作已占用的名字（批量复制时本趟已经排好的目标名）。 */
+typedef bool (*afe_name_reserved_fn)(void *ctx, const char *name);
+bool afe_op_unique_name_ex(const char *dir, const char *base, afe_name_reserved_fn reserved, void *ctx,
+                           char *out, size_t cap);
 
 /* 下面这些可能很慢，只能放在后台任务（jobs.c）里跑；分块检查取消并汇报进度。
  * 目标已存在时一律失败，绝不悄悄覆盖——要不要替换由调用方决定 */

@@ -138,6 +138,27 @@ static void pool_task(void *ctx, void *task) {
     __atomic_add_fetch(&p->done, 1, __ATOMIC_RELAXED);
 }
 
+typedef struct {
+    volatile int active, peak, done;
+    volatile int seen[128];
+    int delay_ms;
+} parallel_probe;
+
+static void parallel_task(void *ctx, int index) {
+    parallel_probe *p = ctx;
+    CHECK(index >= 0 && index < 128);
+    int cur = __atomic_add_fetch(&p->active, 1, __ATOMIC_RELAXED);
+    int peak = __atomic_load_n(&p->peak, __ATOMIC_RELAXED);
+    while (cur > peak &&
+           !__atomic_compare_exchange_n(&p->peak, &peak, cur, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    if (p->delay_ms > 0)
+        nanosleep(&(struct timespec){0, (long)p->delay_ms * 1000000}, NULL);
+    __atomic_add_fetch(&p->seen[index], 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&p->active, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&p->done, 1, __ATOMIC_RELAXED);
+}
+
 int main(void) {
     main_thread = pthread_self();
     fail_start = true;
@@ -281,6 +302,23 @@ int main(void) {
     CHECK(__atomic_load_n(&pp.peak, __ATOMIC_RELAXED) >= 1);
     for (int i = 0; i < 16; i++) CHECK(pp.seen[i] == 1);
     afe_pool_free(pool);
+
+    /* 按号并行：每个号恰好跑一次，并发不超过上限；workers=1 时不另起线程。 */
+    parallel_probe mp = {0};
+    mp.delay_ms = 1;
+    int before_parallel = created;
+    afe_parallel_for(4, 64, parallel_task, &mp);
+    CHECK(created - before_parallel >= 1 && created - before_parallel <= 3);
+    CHECK(__atomic_load_n(&mp.done, __ATOMIC_RELAXED) == 64);
+    CHECK(__atomic_load_n(&mp.peak, __ATOMIC_RELAXED) <= 4);
+    for (int i = 0; i < 64; i++) CHECK(mp.seen[i] == 1);
+
+    memset(&mp, 0, sizeof mp);
+    before_parallel = created;
+    afe_parallel_for(1, 32, parallel_task, &mp);
+    CHECK(created == before_parallel);
+    CHECK(__atomic_load_n(&mp.done, __ATOMIC_RELAXED) == 32);
+    for (int i = 0; i < 32; i++) CHECK(mp.seen[i] == 1);
 
     puts("jobs: OK");
     return 0;
