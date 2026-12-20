@@ -103,6 +103,9 @@ typedef struct {
     int dbg_file_set;                                    /* 自测：关闭态启动时已算出索引文件路径 */
     int dbg_trunc_disk_ok;                               /* 自测：截断重启重建后磁盘头完整且有条目 */
     uint64_t dbg_trunc_disk_entries;
+    int dbg_trunc_prep;                                  /* 自测：截断夹具已成功截到固定头 */
+    int dbg_exclude_rebuild;                             /* 自测：关闭态移除排除项仍置重建请求 */
+    int dbg_settings_fail;                               /* 自测：设置不可写时拒绝提交内存的位图 */
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);

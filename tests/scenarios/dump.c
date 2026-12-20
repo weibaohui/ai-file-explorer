@@ -386,6 +386,11 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET index_file_set=%d\n", g->dbg_file_set);
         printf("SET index_trunc=%d|%llu\n", g->dbg_trunc_disk_ok,
                (unsigned long long)g->dbg_trunc_disk_entries);
+        printf("SET index_truncprep=%d\n", g->dbg_trunc_prep);
+        printf("SET index_excluderebuild=%d\n", g->dbg_exclude_rebuild);
+        printf("SET index_setfail=%d\n", g->dbg_settings_fail);
+        printf("SET index_settings=%d|%d|%d\n", g->auto_rebuild ? 1 : 0,
+               g->idle_sec, g->stale_days);
         if (g->result_count > 0) printf("SET index_first=%s|%s\n", g->results[0].name, g->results[0].path);
     }
     printf("SET rename_open=%d\n", a->dialogs.rename);

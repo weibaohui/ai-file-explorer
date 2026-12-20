@@ -9,6 +9,20 @@ static bool same_dir(const char *a, const char *b) {
     return !strcmp(pa, pb);
 }
 
+static bool touch_file(const char *path) {
+    FILE *fp = fopen(path, "wb");
+    if (!fp) return false;
+    return fclose(fp) == 0;
+}
+
+static bool seed_index_artifacts(const char *file) {
+    char path[AFE_PATH_MAX + 32];
+    if ((size_t)snprintf(path, sizeof path, "%s.corrupt", file) >= sizeof path) return false;
+    if (!touch_file(path)) return false;
+    if ((size_t)snprintf(path, sizeof path, "%s.tmp.LEAK", file) >= sizeof path) return false;
+    return touch_file(path);
+}
+
 bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     bool on = !strcmp(what, "globalsearch");
     bool off = !strcmp(what, "globalsearchoff");
@@ -31,10 +45,13 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool disabled_prep = !strcmp(what, "indexdisabledprep");
     bool disabled_clear = !strcmp(what, "indexdisabledclear");
     bool disabled_remove = !strcmp(what, "indexdisabledremove");
+    bool disabled_same = !strcmp(what, "indexdisabledsame");
+    bool exclude_reenable = !strcmp(what, "indexexcludereenable");
+    bool settings_fail = !strcmp(what, "indexsettingsfail");
     if (!on && !off && !cancel && !lost && !corrupt && !wake && !power && !root &&
         !perm && !events && !lostjob && !clearjob && !removejob && !canceljob && !exclude &&
         !uiquit && !truncate_prep && !truncate_check && !disabled_prep && !disabled_clear &&
-        !disabled_remove)
+        !disabled_remove && !disabled_same && !exclude_reenable && !settings_fail)
         return false;
     static int phase, f0;
     static bool acted;
@@ -65,8 +82,9 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     if (frame == 5) {
         a->test.dump_after = 1 << 30;
         if (truncate_prep || truncate_check || disabled_prep ||
-            disabled_clear || disabled_remove) {
-            setenv("AFE_INDEX_IDLE_SEC", "0", 1);
+            disabled_clear || disabled_remove || disabled_same ||
+            exclude_reenable || settings_fail) {
+            setenv("AFE_INDEX_IDLE_SEC", "3600", 1);
         }
         if (off) {
             afe_global_search_open(a);
@@ -112,6 +130,54 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             if (!afe_global_search_remove_root(a, 0)) a->globalsearch.dbg_file_set = -1;
             a->test.dump_after = (int)frame + 2;
             phase = 9;
+        } else if (disabled_same) {
+            afe_global_search *s = &a->globalsearch;
+            bool on_ok = afe_global_search_set_enabled(a, true);
+            bool off_ok = afe_global_search_set_enabled(a, false);
+            bool have = s->root_count > 0 && s->roots[0].file[0];
+            bool seeded = have && seed_index_artifacts(s->roots[0].file);
+            bool cleared = afe_global_search_clear(a);
+            bool recreated = have && touch_file(s->roots[0].file) &&
+                             seed_index_artifacts(s->roots[0].file);
+            bool removed = afe_global_search_remove_root(a, 0);
+            s->dbg_file_set = on_ok && off_ok && have && seeded && cleared && recreated &&
+                              removed && s->root_count == 0 ? 1 : -1;
+            a->test.dump_after = (int)frame + 2;
+            phase = 9;
+        } else if (settings_fail) {
+            afe_global_search *s = &a->globalsearch;
+            (void)afe_global_search_set_auto(a, false);
+            (void)afe_global_search_set_idle_sec(a, 60);
+            (void)afe_global_search_set_stale_days(a, 7);
+            (void)afe_global_search_set_enabled(a, false);
+            char blocker[AFE_PATH_MAX], file[AFE_PATH_MAX];
+            snprintf(blocker, sizeof blocker, "%s/settings-blocker", paths->in);
+            (void)touch_file(blocker);
+            snprintf(file, sizeof file, "%s/settings.conf", blocker);
+            setenv("AFE_SETTINGS_FILE", file, 1);
+            bool auto_ok = afe_global_search_set_auto(a, true);
+            bool idle_ok = afe_global_search_set_idle_sec(a, 17);
+            bool stale_ok = afe_global_search_set_stale_days(a, 30);
+            bool enabled_ok = afe_global_search_set_enabled(a, true);
+            int mask = 0;
+            if (!auto_ok && !afe_global_search_auto(a) &&
+                !strcmp(afe_settings_get(a, "index.auto"), "0")) mask |= 1;
+            if (!idle_ok && afe_global_search_idle_sec(a) == 60 &&
+                !strcmp(afe_settings_get(a, "index.idle_sec"), "60")) mask |= 2;
+            if (!stale_ok && afe_global_search_stale_days(a) == 7 &&
+                !strcmp(afe_settings_get(a, "index.stale_days"), "7")) mask |= 4;
+            if (!enabled_ok && !afe_global_search_enabled(a) &&
+                !afe_settings_get(a, "index.enabled")[0]) mask |= 8;
+            s->dbg_settings_fail = mask;
+            a->test.dump_after = (int)frame + 2;
+            phase = 9;
+        } else if (exclude_reenable) {
+            char sub[AFE_PATH_MAX];
+            snprintf(sub, sizeof sub, "%s/sub", paths->in);
+            afe_global_search_add_root(a, paths->in);
+            (void)afe_global_search_add_exclude(a, sub);
+            afe_global_search_set_enabled(a, true);
+            phase = 34;
         } else if (on || lost || corrupt || power || perm || events || lostjob || clearjob ||
                    removejob || canceljob || exclude) {
             afe_global_search_add_root(a, paths->in);
@@ -366,9 +432,13 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             uint32_t hs = ok ? (uint32_t)h[8] | ((uint32_t)h[9] << 8) |
                                ((uint32_t)h[10] << 16) | ((uint32_t)h[11] << 24) : 0;
             struct stat st;
-            if (!ok || stat(s->roots[0].file, &st) != 0 || st.st_size <= (off_t)hs ||
-                truncate(s->roots[0].file, (off_t)hs) != 0)
+            bool cut = ok && stat(s->roots[0].file, &st) == 0 && st.st_size > (off_t)hs &&
+                       truncate(s->roots[0].file, (off_t)hs) == 0 &&
+                       stat(s->roots[0].file, &st) == 0 && st.st_size == (off_t)hs;
+            if (!cut)
                 fprintf(stderr, "indextruncate failed (hs=%u)\n", hs);
+            else
+                s->dbg_trunc_prep = 1;
             a->test.dump_after = (int)frame + 2;
             phase = 9;
         }
@@ -376,7 +446,10 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     } else if (phase == 31) {
         afe_global_search *s = &a->globalsearch;
         if (!s->job && s->db[0] && s->stat_rebuilds > 0 && !s->need_rebuild) {
-            afe_global_search_set_enabled(a, false);
+            bool off_ok = afe_global_search_set_enabled(a, false);
+            bool have = s->root_count > 0 && s->roots[0].file[0];
+            bool seeded = have && seed_index_artifacts(s->roots[0].file);
+            s->dbg_file_set = off_ok && have && seeded ? 1 : -1;
             a->test.dump_after = (int)frame + 2;
             phase = 9;
         }
@@ -398,6 +471,36 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->test.dump_after = (int)frame + 2;
                 phase = 9;
             }
+        }
+        if (afe_now_ms() - t0 > 15000.0) { a->test.dump_after = (int)frame + 2; phase = 9; }
+    } else if (phase == 33) {
+        afe_global_search *s = &a->globalsearch;
+        if (!s->job && s->db[0] && s->roots[0].loaded && s->stat_rebuilds >= 2 &&
+            !s->need_rebuild && s->dirty_count == 0) {
+            if (!s->open) afe_global_search_open(a);
+            afe_global_search_set_scope(a, AFE_SEARCH_SCOPE_INDEX);
+            afe_global_search_set_query(a, "inner");
+            afe_global_search_run(a);
+            if (s->result_count > 0) {
+                a->test.dump_after = (int)frame + 2;
+                phase = 9;
+            }
+        }
+        if (afe_now_ms() - t0 > 15000.0) { a->test.dump_after = (int)frame + 2; phase = 9; }
+    } else if (phase == 34) {
+        afe_global_search *s = &a->globalsearch;
+        if (!s->job && s->db[0] && s->roots[0].loaded && s->stat_rebuilds == 1 &&
+            !s->need_rebuild && s->dirty_count == 0) {
+            afe_global_search_set_scope(a, AFE_SEARCH_SCOPE_INDEX);
+            afe_global_search_set_query(a, "inner");
+            afe_global_search_run(a);
+            bool initial_empty = s->result_count == 0;
+            bool off_ok = afe_global_search_set_enabled(a, false);
+            bool remove_ok = afe_global_search_remove_exclude(a, 0);
+            s->dbg_exclude_rebuild = off_ok && remove_ok && s->need_rebuild &&
+                                      initial_empty ? 1 : 0;
+            afe_global_search_set_enabled(a, true);
+            phase = 33;
         }
         if (afe_now_ms() - t0 > 15000.0) { a->test.dump_after = (int)frame + 2; phase = 9; }
     }

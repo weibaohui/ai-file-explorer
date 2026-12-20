@@ -24,6 +24,7 @@
 #include "platform/idle.h"
 #include "platform/native.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -87,6 +88,47 @@ static void root_index_file(const char *root, char *out, size_t cap) {
     char dir[AFE_PATH_MAX];
     index_dir(dir, sizeof dir);
     snprintf(out, cap, "%s/%016llx.idx", dir, (unsigned long long)path_hash(root));
+}
+
+static bool unlink_if_exists(const char *path) {
+    return unlink(path) == 0 || errno == ENOENT;
+}
+
+static bool remove_root_index_files(const char *root, const char *file) {
+    char computed[AFE_PATH_MAX];
+    if (!file || !*file) {
+        root_index_file(root, computed, sizeof computed);
+        file = computed;
+    }
+    bool ok = unlink_if_exists(file);
+    char path[AFE_PATH_MAX + 16];
+    if ((size_t)snprintf(path, sizeof path, "%s.corrupt", file) >= sizeof path) return false;
+    if (!unlink_if_exists(path)) ok = false;
+
+    char dir[AFE_PATH_MAX];
+    const char *base = strrchr(file, '/');
+    base = base ? base + 1 : file;
+    char prefix[AFE_PATH_MAX];
+    if (!afe_path_parent(file, dir, sizeof dir) ||
+        (size_t)snprintf(prefix, sizeof prefix, "%s.tmp.", base) >= sizeof prefix)
+        return false;
+    size_t plen = strlen(prefix);
+    DIR *d = opendir(dir);
+    if (!d) return ok && errno == ENOENT;
+    for (;;) {
+        errno = 0;
+        struct dirent *de = readdir(d);
+        if (!de) {
+            if (errno != 0) ok = false;
+            break;
+        }
+        if (strncmp(de->d_name, prefix, plen) != 0) continue;
+        if ((size_t)snprintf(path, sizeof path, "%s/%s", dir, de->d_name) >= sizeof path ||
+            !unlink_if_exists(path))
+            ok = false;
+    }
+    closedir(d);
+    return ok;
 }
 
 static void ensure_index_dir(void) {
@@ -154,7 +196,7 @@ bool afe_global_search_enabled(const afe_app *a) { return a && a->globalsearch.e
 bool afe_global_search_set_enabled(afe_app *a, bool on) {
     afe_global_search *s = &a->globalsearch;
     if (s->enabled == on) return true;
-    bool ok = afe_settings_set(a, "index.enabled", on ? "1" : "");
+    bool ok = afe_settings_set_persistent(a, "index.enabled", on ? "1" : "");
     if (!ok) return false;
     s->enabled = on;
     if (!on) {
@@ -162,6 +204,8 @@ bool afe_global_search_set_enabled(afe_app *a, bool on) {
         if (s->job) { afe_job_cancel(s->job); s->gen++; s->job = NULL; }
         pthread_mutex_unlock(&s->save_lock);
         for (int i = 0; i < s->root_count; i++) {
+            if (!s->roots[i].file[0])
+                root_index_file(s->roots[i].path, s->roots[i].file, sizeof s->roots[i].file);
             afe_index_free(s->db[i]);
             s->db[i] = NULL;
             s->roots[i].loaded = false;
@@ -226,7 +270,7 @@ bool afe_global_search_set_enabled(afe_app *a, bool on) {
 bool afe_global_search_auto(const afe_app *a) { return a->globalsearch.auto_rebuild; }
 
 bool afe_global_search_set_auto(afe_app *a, bool on) {
-    if (!afe_settings_set(a, "index.auto", on ? "1" : "0")) return false;
+    if (!afe_settings_set_persistent(a, "index.auto", on ? "1" : "0")) return false;
     a->globalsearch.auto_rebuild = on;
     return true;
 }
@@ -237,7 +281,7 @@ bool afe_global_search_set_idle_sec(afe_app *a, int sec) {
     if (sec < 5 || sec > 3600) return false;
     char buf[16];
     snprintf(buf, sizeof buf, "%d", sec);
-    if (!afe_settings_set(a, "index.idle_sec", buf)) return false;
+    if (!afe_settings_set_persistent(a, "index.idle_sec", buf)) return false;
     a->globalsearch.idle_sec = sec;
     return true;
 }
@@ -248,7 +292,7 @@ bool afe_global_search_set_stale_days(afe_app *a, int days) {
     if (days < 1 || days > 3650) return false;
     char buf[16];
     snprintf(buf, sizeof buf, "%d", days);
-    if (!afe_settings_set(a, "index.stale_days", buf)) return false;
+    if (!afe_settings_set_persistent(a, "index.stale_days", buf)) return false;
     a->globalsearch.stale_days = days;
     return true;
 }
@@ -332,13 +376,7 @@ bool afe_global_search_remove_root(afe_app *a, int index) {
         if (jr && jr->root_index > index) jr->root_index--;
         if (s->job_root > index) s->job_root--;
     }
-    char fallback[AFE_PATH_MAX];
-    const char *file = s->roots[index].file;
-    if (!file[0]) {
-        root_index_file(s->roots[index].path, fallback, sizeof fallback);
-        file = fallback;
-    }
-    bool unlink_ok = unlink(file) == 0 || errno == ENOENT;
+    bool unlink_ok = remove_root_index_files(s->roots[index].path, s->roots[index].file);
     afe_index_free(s->db[index]);
     pthread_mutex_unlock(&s->save_lock);
     for (int i = index; i < s->root_count - 1; i++) {
@@ -417,10 +455,9 @@ bool afe_global_search_remove_exclude(afe_app *a, int index) {
     if (!write_lines(ef, next, n)) return false;
     for (int i = 0; i < n; i++) snprintf(s->excludes[i], AFE_PATH_MAX, "%s", next[i]);
     s->exclude_count = n;
-    if (s->enabled) {
-        s->need_rebuild = true;
-        if (s->job) s->rebuild_requested = true;
-    }
+    /* 关闭时也要记下重建，否则下次启用会沿用带旧排除边界的索引。 */
+    s->need_rebuild = true;
+    if (s->job) s->rebuild_requested = true;
     return true;
 }
 
@@ -1195,13 +1232,7 @@ bool afe_global_search_clear(afe_app *a) {
     pthread_mutex_lock(&s->save_lock);
     if (s->job) { afe_job_cancel(s->job); s->gen++; s->job = NULL; s->job_kind = AFE_INDEX_JOB_NONE; }
     for (int i = 0; i < s->root_count; i++) {
-        char fallback[AFE_PATH_MAX];
-        const char *file = s->roots[i].file;
-        if (!file[0]) {
-            root_index_file(s->roots[i].path, fallback, sizeof fallback);
-            file = fallback;
-        }
-        if (unlink(file) != 0 && errno != ENOENT) unlink_ok = false;
+        if (!remove_root_index_files(s->roots[i].path, s->roots[i].file)) unlink_ok = false;
     }
     pthread_mutex_unlock(&s->save_lock);
     for (int i = 0; i < s->root_count; i++) {
