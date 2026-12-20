@@ -136,9 +136,10 @@ static void thumb_work(afe_job *j) {
         else
             ok = afe_decode_image(r->path, AFE_THUMB_PIXELS, AFE_MEDIA_THUMBNAIL, &r->bitmap);
         if (diag && ok) afe_diag_thumb_decode(r->size, afe_now_ms() - t0);
-        if (ok && r->bitmap.pixels && !afe_job_cancelled(j))
-            (void)afe_thumb_cache_store(&r->a->images.disk_cache, &key,
-                                        r->bitmap.w, r->bitmap.h, r->bitmap.pixels);
+        if (ok && r->bitmap.pixels)
+            (void)afe_thumb_cache_store_cancellable(&r->a->images.disk_cache, &key,
+                                                    r->bitmap.w, r->bitmap.h, r->bitmap.pixels,
+                                                    &j->cancel);
     }
     thumb_prio_end(&prio);
 }
@@ -437,15 +438,15 @@ static bool thumb_path_visible(afe_app *a, const char *path) {
 void afe_thumb_tick(afe_app *a) {
     afe_view_mode view = afe_active(a)->view;
     if (view != AFE_VIEW_THUMB && view != AFE_VIEW_PHOTOS) return;
-    while (a->images.queued > 0 && !thumb_path_visible(a, a->images.queue[0].path)) {
-        const afe_thumb_input *in = &a->images.queue[0];
-        memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
-    }
-    if (a->images.queued == 0) return;
     int limit = thumb_worker_limit();
-    for (int slot = 0; slot < AFE_THUMB_WORKERS && a->images.queued > 0; slot++) {
+    for (int slot = 0; slot < AFE_THUMB_WORKERS; slot++) {
         if (a->images.thumb_jobs[slot]) continue;
         if (afe_thumb_active(a) >= limit) break;
+        while (a->images.queued > 0 && !thumb_path_visible(a, a->images.queue[0].path)) {
+            const afe_thumb_input *in = &a->images.queue[0];
+            memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
+        }
+        if (a->images.queued == 0) break;
         afe_thumb_req *r = calloc(1, sizeof *r);
         if (!r) return;
         r->a = a;

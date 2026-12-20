@@ -51,6 +51,8 @@ target_compile_options(afe-media-guard-test PRIVATE -Wall -Wextra)
 if(APPLE)
   target_sources(afe-media-guard-test PRIVATE src/platform/media_mac.c)
   target_link_libraries(afe-media-guard-test PRIVATE "-framework CoreFoundation" "-framework ImageIO" "-framework CoreGraphics")
+else()
+  target_link_libraries(afe-media-guard-test PRIVATE m)
 endif()
 
 # 任务生命周期测试用假的唤醒函数，线程创建失败只在该目标注入。

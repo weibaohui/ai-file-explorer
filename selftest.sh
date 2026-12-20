@@ -144,7 +144,7 @@ real_same() {
 # （只有不指定才会恢复上次的标签页）。每次启动之前把上次的标签页清掉，场景都从一张标签页开始；
 # 要接着上次的跑，就在前面加 KEEP_SESSION=1
 run() {
-    if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+    if [ "${AFE_SEED_FORCE:-0}" != 1 ] && ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
     rm -f "$SKIPF"
     [ "${KEEP_SESSION:-0}" = 0 ] && rm -f "$SANDBOX/session.txt"
     AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
@@ -160,6 +160,13 @@ run() {
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
+# 前置场景：下游任一场景被选中时照常启动它；它自己没被选中时把 SKIPF 留着，跳过它的核对。
+seed_run() {
+    local scene="$1" deps="$2"; shift 2
+    if ! any_on "$scene" $deps; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
+    (export AFE_SEED_FORCE=1; run "$scene" "$@")
+    if ! only_on "$scene"; then : > "$SKIPF"; fi
+}
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
 setting() { echo "$1" | sed -n "s/^SET $2=//p"; }              # 转储里的某一项设置
 tcf() { echo "$1" | sed -n 's/^SET thumbcache=//p' | tr ' ' '\n' | sed -n "s/^${2}://p"; }   # 磁盘缩略图缓存的一项计数
@@ -2980,7 +2987,8 @@ check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：
 
 echo "缩略图磁盘缓存：冷启动写盘、重启命中、键失效、损坏/权限/清理降级和格式失败"
 if any_on thumbcachecold thumbcachewarm thumbcacheprobe thumbcacheperm thumbcachecleanup \
-          thumbfail thumbcancel thumbworkers thumbqueue thumbvisible thumbcacheevict; then
+          thumbfail thumbcancel thumbworkers thumbqueue thumbvisible thumbscanvisible \
+          thumbcacheevict thumbalbumbad; then
 make_src
 TC=$SANDBOX/thumb-cache
 TC_CORRUPT=$SANDBOX/thumb-corrupt
@@ -2995,7 +3003,7 @@ mkdir -p "$TC_RO" "$TC_CLEAN" "$ALBUM"
 export AFE_THUMB_POWER=1
 
 export AFE_THUMB_CACHE_DIR="$TC"
-out=$(run thumbcachecold "$SRC" 400)
+out=$(seed_run thumbcachecold "thumbcachewarm thumbcacheprobe" "$SRC" 400)
 check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/0/6/6" \
       "冷启动：可见的 6 张图都解码并写进磁盘缓存"
 check "$(tcf "$out" entries)/$(tcf "$out" corrupt)/$(tcf "$out" io_errors)/$(tcf "$out" disabled)" "6/0/0/0" \
@@ -3024,7 +3032,7 @@ check "$(tcf "$out" entries)/$(tcf "$out" corrupt)" "7/0" "旧键的项留着，
 
 make_src
 export AFE_THUMB_CACHE_DIR="$TC_CORRUPT"
-out=$(run thumbcachecold "$SRC" 400)
+out=$(seed_run thumbcachecold "thumbcachewarm" "$SRC" 400)
 bad_tmb=$(find "$TC_CORRUPT" -name '*.tmb' 2>/dev/null | head -n 1)
 printf '\001' | dd of="$bad_tmb" bs=1 seek=83 conv=notrunc 2>/dev/null
 out=$(run thumbcachewarm "$SRC" 400)
@@ -3126,6 +3134,19 @@ vc=$(setting "$out" thumb | cut -d' ' -f1)
     || bad "可见项解码数不对（${vc:-?} / 60）"
 check "$(tcf "$out" lookups)/$(tcf "$out" writes)/$(tcf "$out" entries)" "$vc/$vc/$vc" \
       "只查了可见项，一张只查一次、写一次"
+
+rm -rf "$ALBUM"; mkdir -p "$ALBUM"
+export AFE_THUMB_CACHE_DIR="$SANDBOX/thumb-scan-visible" AFE_THUMB_POWER=1
+export AFE_THUMB_TEST_HOLD_MS=20000 AFE_DUMP_FRAME=60
+out=$(run thumbscanvisible "$ALBUM" 100)
+unset AFE_THUMB_TEST_HOLD_MS AFE_DUMP_FRAME
+check "$(setting "$out" thumb)" "0 0 1" \
+      "两个空闲槽里，队首后已离屏的一项不会跟着派发"
+
+rm -rf "$ALBUM"; mkdir -p "$ALBUM"
+out=$(run thumbalbumbad "$ALBUM" 60)
+[ -z "$(find "$ALBUM" -type f 2>/dev/null)" ] && ok "超大的 BMP 夹具尺寸被拒绝，没有越界写文件" \
+    || bad "超大夹具尺寸仍写出了问题文件"
 
 rm -rf "$ALBUM"; mkdir -p "$ALBUM"
 printf 'thumb_cache_mb = 1\n' >> "$SANDBOX/settings.conf"

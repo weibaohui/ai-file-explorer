@@ -13,10 +13,12 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -282,6 +284,43 @@ static int test_corruption(const char *root) {
         CHECK(!st.disabled);
         afe_thumb_cache_destroy(&cache);
     }
+
+    /* 有效键的位置被换成没有写端的 FIFO：不能卡在 open 上；旧实现会一直等写入端。 */
+    char fifo_dir[AFE_PATH_MAX], fifo_file[AFE_PATH_MAX];
+    snprintf(fifo_dir, sizeof fifo_dir, "%s/corrupt-fifo", root);
+    afe_thumb_cache cache;
+    afe_thumb_cache_init(&cache, fifo_dir, 4u << 20, 30, 100);
+    uint8_t rgba[4 * 4 * 4];
+    fill_pixels(rgba, 4, 4, 77);
+    afe_thumb_cache_key key;
+    make_key(&key, "/u/fifo.jpg", 777, 888, AFE_KIND_IMAGE, 512);
+    CHECK(afe_thumb_cache_store(&cache, &key, 4, 4, rgba));
+    CHECK(find_tmb(fifo_dir, fifo_file, sizeof fifo_file));
+    CHECK(unlink(fifo_file) == 0);
+    CHECK(mkfifo(fifo_file, 0600) == 0);
+    pid_t pid = fork();
+    CHECK(pid >= 0);
+    if (pid == 0) {
+        afe_bitmap out = {0};
+        bool hit = afe_thumb_cache_load(&cache, &key, &out);
+        free(out.pixels);
+        _exit(hit ? 2 : 0);
+    }
+    int status = 0;
+    bool exited = false;
+    for (int i = 0; i < 200; i++) {
+        pid_t got = waitpid(pid, &status, WNOHANG);
+        if (got == pid) { exited = true; break; }
+        if (got < 0) break;
+        usleep(10000);
+    }
+    if (!exited) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+    }
+    CHECK(exited && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    CHECK(unlink(fifo_file) == 0);
+    afe_thumb_cache_destroy(&cache);
     return 0;
 }
 
@@ -516,6 +555,104 @@ static int test_concurrent(const char *root) {
     return 0;
 }
 
+static int test_cross_process_limit(const char *root) {
+    char dir[AFE_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/cross-process", root);
+    int ready[2][2], go[2][2];
+    pid_t pids[2];
+    for (int i = 0; i < 2; i++) {
+        CHECK(pipe(ready[i]) == 0 && pipe(go[i]) == 0);
+    }
+    for (int i = 0; i < 2; i++) {
+        pids[i] = fork();
+        CHECK(pids[i] >= 0);
+        if (pids[i] == 0) {
+            for (int j = 0; j < 2; j++) {
+                close(ready[j][0]);
+                close(go[j][1]);
+                if (j != i) { close(ready[j][1]); close(go[j][0]); }
+            }
+            afe_thumb_cache cache;
+            afe_thumb_cache_init(&cache, dir, 1u << 20, 30, 1);
+            afe_thumb_cache_key key;
+            char path[64];
+            snprintf(path, sizeof path, "/cross/%d.png", i);
+            make_key(&key, path, 10 + i, 100 + (uint64_t)i, AFE_KIND_IMAGE, 512);
+            afe_bitmap out = {0};
+            (void)afe_thumb_cache_load(&cache, &key, &out);
+            char byte = 'r';
+            if (write(ready[i][1], &byte, 1) != 1 || read(go[i][0], &byte, 1) != 1) _exit(3);
+            uint8_t rgba[2 * 2 * 4];
+            fill_pixels(rgba, 2, 2, (unsigned)i);
+            bool ok = afe_thumb_cache_store(&cache, &key, 2, 2, rgba);
+            afe_thumb_cache_destroy(&cache);
+            _exit(ok ? 0 : 4);
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        close(ready[i][1]);
+        close(go[i][0]);
+    }
+    char byte = 0;
+    CHECK(read(ready[0][0], &byte, 1) == 1 && read(ready[1][0], &byte, 1) == 1);
+    CHECK(write(go[0][1], "g", 1) == 1 && write(go[1][1], "g", 1) == 1);
+    for (int i = 0; i < 2; i++) {
+        close(ready[i][0]);
+        close(go[i][1]);
+        int status = 0;
+        CHECK(waitpid(pids[i], &status, 0) == pids[i]);
+        CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    }
+
+    afe_thumb_cache cache;
+    afe_thumb_cache_init(&cache, dir, 1u << 20, 30, 1);
+    afe_thumb_cache_key key;
+    make_key(&key, "/cross/missing.png", 99, 99, AFE_KIND_IMAGE, 512);
+    afe_bitmap out = {0};
+    CHECK(!afe_thumb_cache_load(&cache, &key, &out));
+    afe_thumb_cache_stats st;
+    afe_thumb_cache_snapshot(&cache, &st);
+    CHECK(st.entries == 1 && st.entries <= 1);
+    char names[8][64];
+    CHECK(list_tmb(dir, names, 8) == 1);
+    afe_thumb_cache_destroy(&cache);
+    return 0;
+}
+
+typedef struct {
+    afe_thumb_cache *cache;
+    afe_thumb_cache_key key;
+    volatile int cancel;
+    bool stored;
+} cancel_arg;
+
+static void *cancel_store_thread(void *user) {
+    cancel_arg *arg = user;
+    uint8_t rgba[2 * 2 * 4];
+    fill_pixels(rgba, 2, 2, 5);
+    arg->stored = afe_thumb_cache_store_cancellable(arg->cache, &arg->key, 2, 2, rgba, &arg->cancel);
+    return NULL;
+}
+
+static int test_cancel_before_publish(const char *root) {
+    char dir[AFE_PATH_MAX];
+    snprintf(dir, sizeof dir, "%s/cancel-publish", root);
+    afe_thumb_cache cache;
+    afe_thumb_cache_init(&cache, dir, 1u << 20, 30, 100);
+    cancel_arg arg = { .cache = &cache };
+    make_key(&arg.key, "/cancel/final.png", 55, 66, AFE_KIND_IMAGE, 512);
+    pthread_mutex_lock(&cache.mu);
+    pthread_t tid;
+    CHECK(pthread_create(&tid, NULL, cancel_store_thread, &arg) == 0);
+    usleep(20000);
+    __atomic_store_n(&arg.cancel, 1, __ATOMIC_RELEASE);
+    pthread_mutex_unlock(&cache.mu);
+    CHECK(pthread_join(tid, NULL) == 0);
+    CHECK(!arg.stored && !has_tmb(dir));
+    afe_thumb_cache_destroy(&cache);
+    return 0;
+}
+
 int main(void) {
     char root[AFE_PATH_MAX];
     make_temp_root(root, sizeof root);
@@ -526,6 +663,8 @@ int main(void) {
     failed |= test_cleanup_and_eviction(root);
     failed |= test_disabled_and_permissions(root);
     failed |= test_concurrent(root);
+    failed |= test_cross_process_limit(root);
+    failed |= test_cancel_before_publish(root);
     CHECK(remove_tree(root) == 0);
     if (failed) {
         fprintf(stderr, "thumb cache tests failed\n");

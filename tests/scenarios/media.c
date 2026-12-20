@@ -1,10 +1,13 @@
 #include "internal.h"
 
+#include <limits.h>
+
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>    /* 自测造一份样本 PDF 用 */
-#include <limits.h>
 #endif
+
+#define THUMB_ALBUM_MAX_SIDE 2048
 
 /* 自测用的样本文件，只造在沙盒里（快速预览要用真的图片和 PDF 才能验证解码）：
  *   sample.bmp   64×48 的小图。BMP 不压缩、好写：上半是从红到青的渐变（带绿），
@@ -119,9 +122,11 @@ static void selftest_make_media(const char *dir) {
 
 /* 专辑夹具：供缩略图并发/队列/容量场景使用，只造在沙盒里。 */
 static void selftest_make_album(const char *dir, int count, int side) {
-    if (count < 1 || side < 1) return;
-    int stride = (side * 3 + 3) / 4 * 4;
-    uint32_t total = 54 + (uint32_t)stride * (uint32_t)side;
+    if (count < 1 || side < 1 || side > THUMB_ALBUM_MAX_SIDE) return;
+    uint64_t stride = ((uint64_t)side * 3u + 3u) / 4u * 4u;
+    uint64_t total64 = 54u + stride * (uint64_t)side;
+    if (total64 > UINT32_MAX) return;
+    uint32_t total = (uint32_t)total64;
     uint8_t *b = calloc(1, total);
     if (!b) return;
     b[0] = 'B';
@@ -332,22 +337,57 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 14 && arg && *arg) afe_go(a, arg, true);
         if (frame == 5) a->test.dump_after = 120;
     } else if (!strcmp(what, "thumbworkers") || !strcmp(what, "thumbqueue") ||
-               !strcmp(what, "thumbvisible") || !strcmp(what, "thumbcacheevict")) {
+               !strcmp(what, "thumbvisible") || !strcmp(what, "thumbcacheevict") ||
+               !strcmp(what, "thumbscanvisible")) {
         /* 专辑目录只有图片：大格子验可见项和 worker 数，小格子验队列上限，256 方图验容量淘汰 */
         bool evict = !strcmp(what, "thumbcacheevict");
         int count = evict ? 10 : 60;
+        if (!strcmp(what, "thumbscanvisible")) count = 200;
         int side = evict ? 256 : 64;
         const char *c = getenv("AFE_THUMB_ALBUM_COUNT");
         const char *s = getenv("AFE_THUMB_ALBUM_SIDE");
         if (c && atoi(c) > 0) count = atoi(c);
-        if (s && atoi(s) > 0) side = atoi(s);
+        if (s) {
+            char *end = NULL;
+            long n = strtol(s, &end, 10);
+            if (end != s && (!end || !*end) && n > 0) side = n > INT_MAX ? INT_MAX : (int)n;
+        }
         if (in_src && frame == 5) selftest_make_album(in, count, side);
         if (frame == 6) afe_reload(a);
         if (frame == 8) {
             a->images.thumb_size = evict || !strcmp(what, "thumbqueue") ? 64.0f : 256.0f;
             afe_set_view(a, AFE_VIEW_THUMB);
         }
+        if (!strcmp(what, "thumbscanvisible") && frame == 10) {
+            afe_thumb_queue_clear(a);
+            afe_set_view(a, AFE_VIEW_LIST);
+        }
+        if (!strcmp(what, "thumbscanvisible") && frame >= 11 && afe_thumb_active(a) == 0) {
+            afe_thumb_queue_clear(a);
+            afe_pane *p = afe_active(a);
+            int cols = p->grid_cols > 0 ? p->grid_cols : 1;
+            int visible = p->vis_first >= 0 ? p->vis_first * cols : 0;
+            int offscreen = p->dir.view_count - 1;
+            if (visible >= 0 && visible < p->dir.view_count && offscreen > visible) {
+                int off = p->dir.view[offscreen];
+                int vis = p->dir.view[visible];
+                char vis_path[AFE_PATH_MAX], off_path[AFE_PATH_MAX];
+                snprintf(vis_path, sizeof vis_path, "%s/%s", p->dir.path,
+                         afe_entry_name(&p->dir, vis));
+                snprintf(off_path, sizeof off_path, "%s/%s", p->dir.path,
+                         afe_entry_name(&p->dir, off));
+                afe_set_view(a, AFE_VIEW_THUMB);
+                (void)afe_thumb_find(a, &p->dir.items[vis], vis_path, NULL, NULL);
+                (void)afe_thumb_find(a, &p->dir.items[off], off_path, NULL, NULL);
+                afe_thumb_tick(a);
+                afe_set_view(a, AFE_VIEW_LIST);
+            }
+        }
         if (frame == 5) a->test.dump_after = 160;
+    } else if (!strcmp(what, "thumbalbumbad")) {
+        if (in_src && frame == 5) selftest_make_album(in, 1, 65536);
+        if (frame == 6) afe_reload(a);
+        if (frame == 5) a->test.dump_after = 40;
     } else if (!strcmp(what, "photos") || !strcmp(what, "photosize")) {
         /* 照片视图：图片按原本的长宽比排成瀑布，尺寸后台扫头；photosize 把目标行高改到 300 */
         if (in_src && frame == 5) selftest_make_media(in);

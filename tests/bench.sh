@@ -664,8 +664,12 @@ for size in sizes:
         continue
     result = {"repeats": len(docs), "metrics": {}, "ranges": {}, "phases": {}}
     for key in sorted(keys):
-        section, field = key.split(".", 1)
-        values = [doc.get(section, {}).get(field) for doc in docs]
+        values = []
+        for doc in docs:
+            value = doc
+            for part in key.split("."):
+                value = value.get(part) if isinstance(value, dict) else None
+            values.append(value)
         values = [value for value in values if isinstance(value, (int, float))]
         if values:
             result["metrics"][key] = statistics.median(values)

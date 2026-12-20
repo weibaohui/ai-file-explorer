@@ -42,12 +42,14 @@ typedef struct {
 
 typedef struct {
     pthread_mutex_t mu;
+    int lock_fd;
     char dir[AFE_PATH_MAX];
     uint64_t max_bytes;
     int max_days;
     int max_entries;
     uint32_t format;
     bool prepared;
+    bool scanned;
     bool disabled;
     afe_thumb_cache_stats stats;
 } afe_thumb_cache;
@@ -66,6 +68,9 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
 /* 原子写入（同目录临时文件再改名）；写不了返回 false，不影响调用方继续使用内存贴图。 */
 bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *key,
                            int w, int h, const uint8_t *rgba);
+/* 同上；cancel 在最终 rename 前读取，取消先发生时不发布临时结果。 */
+bool afe_thumb_cache_store_cancellable(afe_thumb_cache *cache, const afe_thumb_cache_key *key,
+                                       int w, int h, const uint8_t *rgba, const volatile int *cancel);
 /* 清理过期项，并在超过容量或条数时从最久没用的开始淘汰。 */
 void afe_thumb_cache_prune(afe_thumb_cache *cache);
 void afe_thumb_cache_snapshot(afe_thumb_cache *cache, afe_thumb_cache_stats *out);

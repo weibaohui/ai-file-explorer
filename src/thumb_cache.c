@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/file.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -37,6 +38,9 @@
 #define TC_TMP_PREFIX     ".tmp-"
 #define TC_TMP_STALE_SEC  (24 * 3600)
 #define TC_MAX_FILE_BYTES ((uint64_t)AFE_THUMB_CACHE_MAX_DIM * AFE_THUMB_CACHE_MAX_DIM * 4 + TC_HEADER_SIZE)
+#define TC_STATE_NAME     ".state"
+#define TC_STATE_MAGIC    "AFETCST1"
+#define TC_STATE_SIZE     40
 
 bool afe_thumb_cache_dir(char *out, size_t cap) {
     if (!out || !cap) return false;
@@ -133,6 +137,7 @@ void afe_thumb_cache_init(afe_thumb_cache *cache, const char *dir, uint64_t max_
     if (!cache) return;
     memset(cache, 0, sizeof *cache);
     pthread_mutex_init(&cache->mu, NULL);
+    cache->lock_fd = -1;
     snprintf(cache->dir, sizeof cache->dir, "%s", dir ? dir : "");
     cache->max_bytes = max_bytes;
     cache->max_days = max_days < 0 ? 0 : max_days;
@@ -149,6 +154,7 @@ void afe_thumb_cache_init(afe_thumb_cache *cache, const char *dir, uint64_t max_
 
 void afe_thumb_cache_destroy(afe_thumb_cache *cache) {
     if (!cache) return;
+    if (cache->lock_fd >= 0) close(cache->lock_fd);
     pthread_mutex_destroy(&cache->mu);
     memset(cache, 0, sizeof *cache);
 }
@@ -264,6 +270,62 @@ static void cache_io_error(afe_thumb_cache *cache, int err, bool force_disable) 
     }
 }
 
+static void cache_state_path(const afe_thumb_cache *cache, char *path, size_t cap) {
+    snprintf(path, cap, "%s/" TC_STATE_NAME, cache->dir);
+}
+
+/* 共享目录里的容量状态：写入/清理都在跨进程目录锁里更新，避免各进程拿自己过时的计数
+ * 分别判断上限。状态文件丢了、截断或版本不对时退回扫目录。 */
+static bool cache_state_load_locked(afe_thumb_cache *cache) {
+    char path[AFE_PATH_MAX];
+    cache_state_path(cache, path, sizeof path);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    if (fd < 0) return false;
+    struct stat st;
+    uint8_t buf[TC_STATE_SIZE];
+    bool ok = fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size == TC_STATE_SIZE &&
+              read_full(fd, buf, sizeof buf);
+    close(fd);
+    if (!ok || memcmp(buf, TC_STATE_MAGIC, 8) || get32(buf + 8) != 1) return false;
+    uint64_t bytes = get64(buf + 16);
+    uint64_t entries = get64(buf + 24);
+    if (entries > AFE_THUMB_CACHE_MAX_ENTRIES || bytes > (uint64_t)AFE_THUMB_CACHE_MAX_MB * 1024 * 1024 * 2)
+        return false;
+    cache->stats.bytes = bytes;
+    cache->stats.entries = entries;
+    return true;
+}
+
+static void cache_state_save_locked(afe_thumb_cache *cache) {
+    char path[AFE_PATH_MAX], tmp[AFE_PATH_MAX];
+    cache_state_path(cache, path, sizeof path);
+    if (snprintf(tmp, sizeof tmp, "%s/" TC_TMP_PREFIX "state-XXXXXX", cache->dir) >= (int)sizeof tmp) return;
+    int fd = mkstemp(tmp);
+    if (fd < 0) {
+        cache->stats.io_errors++;
+        return;
+    }
+    (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+    uint8_t buf[TC_STATE_SIZE];
+    memset(buf, 0, sizeof buf);
+    memcpy(buf, TC_STATE_MAGIC, 8);
+    put32(buf + 8, 1);
+    put64(buf + 16, cache->stats.bytes);
+    put64(buf + 24, cache->stats.entries);
+    bool ok = write_full(fd, buf, sizeof buf);
+    int err = ok ? 0 : (errno ? errno : EIO);
+    if (close(fd) != 0 && ok) {
+        err = errno ? errno : EIO;
+        ok = false;
+    }
+    if (!ok || rename(tmp, path) != 0) {
+        if (ok) err = errno;
+        (void)unlink(tmp);
+        cache->stats.io_errors++;
+        (void)err;
+    }
+}
+
 /* 必须持锁调用：扫描缓存目录，清掉过期项、坏掉的大文件和超过上限的最旧项。
  * make_room 为 true 时留出一成余量，避免之后每次写入都重新扫目录。
  * protect 是刚写进去的那一项（可以为 NULL）：时间戳精度不够时也不能把它当场淘汰。 */
@@ -361,6 +423,7 @@ static void cache_prune_locked(afe_thumb_cache *cache, bool make_room, const cha
     cache->stats.bytes = bytes;
     cache->stats.entries = keep;
     free(files);
+    cache_state_save_locked(cache);
 }
 
 static bool cache_prepare_locked(afe_thumb_cache *cache) {
@@ -371,16 +434,50 @@ static bool cache_prepare_locked(afe_thumb_cache *cache) {
         cache_io_error(cache, errno ? errno : EIO, true);
         return false;
     }
-    cache_prune_locked(cache, false, NULL);
+    int flags = O_RDONLY | O_CLOEXEC;
+#ifdef O_DIRECTORY
+    flags |= O_DIRECTORY;
+#endif
+    cache->lock_fd = open(cache->dir, flags);
+    struct stat st;
+    if (cache->lock_fd < 0 || fstat(cache->lock_fd, &st) != 0 || !S_ISDIR(st.st_mode)) {
+        if (cache->lock_fd >= 0) close(cache->lock_fd);
+        cache->lock_fd = -1;
+        cache_io_error(cache, errno ? errno : ENOTDIR, true);
+        return false;
+    }
+    return true;
+}
+
+/* 进程内 mutex 之外再加共享目录锁。容量状态和清理都在这把锁里读写，多个进程共用同一目录时
+ * 也按目录的实际状态排队。目录锁不创建额外文件，只读缓存目录也仍可命中旧项。 */
+static bool cache_fs_lock_locked(afe_thumb_cache *cache) {
+    if (!cache_prepare_locked(cache)) return false;
+    while (flock(cache->lock_fd, LOCK_EX) != 0) {
+        if (errno == EINTR) continue;
+        cache_io_error(cache, errno, true);
+        return false;
+    }
+    if (!cache->scanned) {
+        cache->scanned = true;
+        if (!cache_state_load_locked(cache)) cache_prune_locked(cache, false, NULL);
+    }
     return !cache->disabled;
+}
+
+static void cache_fs_unlock_locked(afe_thumb_cache *cache) {
+    if (cache->lock_fd >= 0) (void)flock(cache->lock_fd, LOCK_UN);
 }
 
 void afe_thumb_cache_prune(afe_thumb_cache *cache) {
     if (!cache) return;
     pthread_mutex_lock(&cache->mu);
     if (!cache->disabled) {
-        if (!cache->prepared) cache_prepare_locked(cache);
-        else cache_prune_locked(cache, false, NULL);
+        if (cache_fs_lock_locked(cache)) {
+            cache->scanned = true;
+            cache_prune_locked(cache, false, NULL);
+            cache_fs_unlock_locked(cache);
+        }
     }
     pthread_mutex_unlock(&cache->mu);
 }
@@ -413,9 +510,10 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         return false;
     }
     cache->stats.lookups++;
-    if (!cache_prepare_locked(cache) || !key->path[0] || key->limit <= 0 ||
+    if (!cache_fs_lock_locked(cache) || !key->path[0] || key->limit <= 0 ||
         key->limit > AFE_THUMB_CACHE_MAX_DIM || key->format != cache->format) {
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -424,13 +522,15 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
     cache_names(key, name, sizeof name, &h1, &h2);
     if (snprintf(path, sizeof path, "%s/%s", cache->dir, name) >= (int)sizeof path) {
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
-    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) {
         if (errno != ENOENT) cache_io_error(cache, errno, false);
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -440,6 +540,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         close(fd);
         cache_io_error(cache, err, false);
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -447,6 +548,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         close(fd);
         cache->stats.corrupt++;
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -455,6 +557,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         close(fd);
         cache_remove_invalid(cache, path, (uint64_t)st.st_size);
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -476,6 +579,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         close(fd);
         cache_remove_invalid(cache, path, (uint64_t)st.st_size);
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -484,6 +588,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         close(fd);
         cache->stats.io_errors++;
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -492,6 +597,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         close(fd);
         cache_remove_invalid(cache, path, (uint64_t)st.st_size);
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -500,6 +606,7 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
         free(pixels);
         cache_remove_invalid(cache, path, (uint64_t)st.st_size);
         cache->stats.misses++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -509,20 +616,31 @@ bool afe_thumb_cache_load(afe_thumb_cache *cache, const afe_thumb_cache_key *key
     out->pixels = pixels;
     out->w = (int)w;
     out->h = (int)h;
+    cache_fs_unlock_locked(cache);
     pthread_mutex_unlock(&cache->mu);
     return true;
 }
 
+static bool cache_cancelled(const volatile int *cancel) {
+    return cancel && __atomic_load_n(cancel, __ATOMIC_ACQUIRE) != 0;
+}
+
 bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *key,
                            int w, int h, const uint8_t *rgba) {
+    return afe_thumb_cache_store_cancellable(cache, key, w, h, rgba, NULL);
+}
+
+bool afe_thumb_cache_store_cancellable(afe_thumb_cache *cache, const afe_thumb_cache_key *key,
+                                       int w, int h, const uint8_t *rgba, const volatile int *cancel) {
     if (!cache || !key || !rgba || w <= 0 || h <= 0) return false;
+    if (cache_cancelled(cancel)) return false;
     pthread_mutex_lock(&cache->mu);
     if (cache->disabled) {
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
-    if (!cache_prepare_locked(cache) || !key->path[0] || key->limit <= 0 ||
-        key->limit > AFE_THUMB_CACHE_MAX_DIM || key->format != cache->format ||
+    if (!key->path[0] || key->limit <= 0 || key->limit > AFE_THUMB_CACHE_MAX_DIM ||
+        key->format != cache->format ||
         w > key->limit || h > key->limit || w > AFE_THUMB_CACHE_MAX_DIM ||
         h > AFE_THUMB_CACHE_MAX_DIM || (uint64_t)w > TC_MAX_FILE_BYTES / 4 / (uint64_t)h) {
         pthread_mutex_unlock(&cache->mu);
@@ -534,12 +652,19 @@ bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *ke
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
+    if (!cache_fs_lock_locked(cache) || cache_cancelled(cancel)) {
+        cache_fs_unlock_locked(cache);
+        pthread_mutex_unlock(&cache->mu);
+        return false;
+    }
+    if (!cache_state_load_locked(cache)) cache_prune_locked(cache, false, NULL);
     char name[64], path[AFE_PATH_MAX], tmp[AFE_PATH_MAX];
     uint64_t h1 = 0, h2 = 0;
     cache_names(key, name, sizeof name, &h1, &h2);
     if (snprintf(path, sizeof path, "%s/%s", cache->dir, name) >= (int)sizeof path ||
         snprintf(tmp, sizeof tmp, "%s/" TC_TMP_PREFIX "XXXXXX", cache->dir) >= (int)sizeof tmp) {
         cache->stats.write_errors++;
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -564,6 +689,7 @@ bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *ke
         int err = errno;
         cache->stats.write_errors++;
         cache_io_error(cache, err, false);
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -579,6 +705,13 @@ bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *ke
         (void)unlink(tmp);
         cache->stats.write_errors++;
         cache_io_error(cache, err, false);
+        cache_fs_unlock_locked(cache);
+        pthread_mutex_unlock(&cache->mu);
+        return false;
+    }
+    if (cache_cancelled(cancel)) {
+        (void)unlink(tmp);
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -589,6 +722,7 @@ bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *ke
         (void)unlink(tmp);
         cache->stats.write_errors++;
         cache_io_error(cache, err, false);
+        cache_fs_unlock_locked(cache);
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
@@ -603,6 +737,9 @@ bool afe_thumb_cache_store(afe_thumb_cache *cache, const afe_thumb_cache_key *ke
     cache->stats.write_bytes += total_bytes;
     if (cache->stats.bytes > cache->max_bytes || cache->stats.entries > (uint64_t)cache->max_entries)
         cache_prune_locked(cache, true, name);
+    else
+        cache_state_save_locked(cache);
+    cache_fs_unlock_locked(cache);
     pthread_mutex_unlock(&cache->mu);
     return true;
 }
