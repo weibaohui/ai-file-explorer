@@ -87,6 +87,7 @@ static int bench_churn_pid;
 static double bench_watch_ready_at;
 static bool bench_batch_scenario;
 static bool bench_startup_scenario;
+static bool bench_filter_scenario;
 static bool bench_watch_scenario;
 static bool bench_cross_volume;
 static char **bench_bench_names;
@@ -255,6 +256,12 @@ static bool bench_churn_done(void) {
     return false;
 }
 
+static void bench_query_direct(afe_app *a, afe_pane *p, const char *query) {
+    snprintf(p->query, sizeof p->query, "%s", query);
+    p->index_due = 0;
+    afe_pane_rebuild_uid(a, p->uid);
+}
+
 bool afe_pane_bench_gate_match(const char *path) {
     return strcmp(path, bench_watch_dir) == 0;
 }
@@ -355,6 +362,7 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         const char *mode = getenv("AFE_BENCH_MODE");
         bench_batch_scenario = mode && (strcmp(mode, "batch") == 0 || strcmp(mode, "watch") == 0);
         bench_startup_scenario = mode && strcmp(mode, "startup") == 0;
+        bench_filter_scenario = mode && strcmp(mode, "filter") == 0;
         bench_watch_scenario = mode && strcmp(mode, "watch") == 0;
         bench_stage_reloads = afe_watch_reload_count();
         bench_cross_volume = false;
@@ -499,11 +507,21 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     case BENCH_QUERY_1:
         if (!bench_started) {
             bench_started = true;
-            afe_set_query(a, "d000");
+            if (bench_filter_scenario) bench_query_direct(a, p, "d000");
+            else afe_set_query(a, "d000");
             break;
         }
         if (p->loading || p->index_due || p->index_job || strcmp(p->query, "d000") != 0) break;
-        if (p->dir.view_count != bench_query_count(1000)) break;
+        if (p->dir.view_count != bench_query_count(1000)) {
+            if (++bench_stage > 5) {
+                char msg[160];
+                snprintf(msg, sizeof msg, "query count %d != %d query=%s due=%.1f job=%d",
+                         p->dir.view_count, bench_query_count(1000), p->query, p->index_due,
+                         p->index_job != NULL);
+                bench_fail(msg);
+            }
+            break;
+        }
         {
             char detail[64];
             snprintf(detail, sizeof detail, "q=d000 entries=%d", p->dir.view_count);
@@ -515,11 +533,20 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     case BENCH_QUERY_2:
         if (!bench_started) {
             bench_started = true;
-            afe_set_query(a, "d00000");
+            if (bench_filter_scenario) bench_query_direct(a, p, "d00000");
+            else afe_set_query(a, "d00000");
             break;
         }
         if (p->loading || p->index_due || p->index_job || strcmp(p->query, "d00000") != 0) break;
-        if (p->dir.view_count != bench_query_count(10)) break;
+        if (p->dir.view_count != bench_query_count(10)) {
+            if (++bench_stage > 5) {
+                char msg[160];
+                snprintf(msg, sizeof msg, "query2 count %d != %d", p->dir.view_count,
+                         bench_query_count(10));
+                bench_fail(msg);
+            }
+            break;
+        }
         {
             char detail[64];
             snprintf(detail, sizeof detail, "q=d00000 entries=%d", p->dir.view_count);
@@ -570,13 +597,15 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (!bench_started) {
             bench_started = true;
             p->index_due = 0;
-            afe_set_query(a, "");
+            if (bench_filter_scenario) bench_query_direct(a, p, "");
+            else afe_set_query(a, "");
             break;
         }
         if (p->loading || p->index_due || p->index_job || p->query[0] != 0) break;
         if (p->dir.view_count != bench_root_count()) break;
         bench_mark("query_off", "q=");
-        bench_next(bench_batch_scenario ? BENCH_BATCH_PREPARE : BENCH_MEDIA_LOAD);
+        bench_next(bench_filter_scenario ? BENCH_DONE :
+                   bench_batch_scenario ? BENCH_BATCH_PREPARE : BENCH_MEDIA_LOAD);
         break;
 
     case BENCH_MEDIA_LOAD:

@@ -39,6 +39,9 @@ target_compile_options(afe_fs PRIVATE -Wall -Wextra)
 add_executable(afe-fs-test EXCLUDE_FROM_ALL tests/fs_test.c)
 target_link_libraries(afe-fs-test PRIVATE afe_fs)
 
+add_executable(afe-filter-bench EXCLUDE_FROM_ALL tests/filter_bench.c)
+target_link_libraries(afe-filter-bench PRIVATE afe_fs)
+
 # 任务生命周期测试用假的唤醒函数，线程创建失败只在该目标注入。
 add_executable(afe-jobs-test EXCLUDE_FROM_ALL tests/jobs_test.c src/jobs.c src/diagnostics.c)
 target_compile_definitions(afe-jobs-test PRIVATE pthread_create=afe_test_create)
