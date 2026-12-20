@@ -507,6 +507,7 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
         while (s < sn && d->group_n < AFE_DUPE_MAX_GROUPS) {
             int e = s + 1;                                /* 同一采样哈希的一段 [s, e) */
             while (e < sn && !memcmp(seg[s].md, seg[e].md, sizeof seg[s].md)) e++;
+            int sample_end = e;
             if (e - s >= 2) {
                 if (!seg[s].whole) {
                     /* 采样只筛候选：同一采样段的文件再并行算全量 SHA-256 */
@@ -533,7 +534,7 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
                 }
             }
             if (x->stopped) break;
-            s = e;
+            s = sample_end;
         }
         if (x->stopped) break;
         if (d->group_n >= AFE_DUPE_MAX_GROUPS) __atomic_store_n(&x->partial, true, __ATOMIC_RELAXED);

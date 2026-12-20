@@ -11,6 +11,8 @@
 #include "monotonic.h"
 #include "alloc.h"
 #include <stdint.h>
+#include <ctype.h>
+#include <strings.h>
 #include <sys/stat.h>
 #include <errno.h>
 #include <pthread.h>
@@ -33,6 +35,7 @@ typedef struct {
 typedef struct {
     char **slots;
     size_t cap;
+    bool caseless;
 } name_set;
 
 /* 一次粘贴或制作副本：把 src_dir 里的 names 搬到 dst_dir。在后台任务里跑 */
@@ -47,6 +50,7 @@ struct afe_transfer {
     afe_conflict_policy policy;
     char src_dir[AFE_PATH_MAX], dst_dir[AFE_PATH_MAX];
     char **names;  int count;
+    char **planned_names;         /* 冲突处理后的目标名；数据阶段用它提交 */
     char **final_names;           /* 搬完后的实际名字（"保留两者"会改名），用来在目标里选中 */
     uint64_t dst_uid, src_uid;    /* 完成后要刷新的页签，0 表示不用 */
     int ok, skipped, failed;      /* 工作线程写 */
@@ -106,6 +110,8 @@ static afe_transfer *transfer_alloc(afe_app *a, const char *src_dir, const afe_p
     t->count = count;
     t->names = xmalloc((size_t)count * sizeof *t->names);
     memset(t->names, 0, (size_t)count * sizeof *t->names);
+    t->planned_names = xmalloc((size_t)count * sizeof *t->planned_names);
+    memset(t->planned_names, 0, (size_t)count * sizeof *t->planned_names);
     t->final_names = xmalloc((size_t)count * sizeof *t->final_names);
     memset(t->final_names, 0, (size_t)count * sizeof *t->final_names);
     t->dst_uid = dst->uid;
@@ -116,8 +122,13 @@ static afe_transfer *transfer_alloc(afe_app *a, const char *src_dir, const afe_p
 }
 
 static void transfer_free(afe_transfer *t) {
-    for (int i = 0; i < t->count; i++) { free(t->names[i]); free(t->final_names[i]); }
+    for (int i = 0; i < t->count; i++) {
+        free(t->names[i]);
+        free(t->planned_names[i]);
+        free(t->final_names[i]);
+    }
     free(t->names);
+    free(t->planned_names);
     free(t->final_names);
     free(t->targets);
     free(t->plan);
@@ -166,24 +177,32 @@ static bool can_replace(const afe_transfer *t, int i, const char *src, const cha
     return afe_fp_same(&old->fp, &now) && (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
 }
 
-static size_t name_set_hash(const char *s, size_t cap) {
+static int name_byte(const name_set *set, unsigned char value) {
+    return set->caseless ? tolower(value) : value;
+}
+
+static size_t name_set_hash(const name_set *set, const char *s) {
     uint64_t h = 1469598103934665603ull;
-    for (; *s; s++) { h ^= (unsigned char)*s; h *= 1099511628211ull; }
-    return (size_t)h & (cap - 1);
+    for (; *s; s++) { h ^= (unsigned char)name_byte(set, *s); h *= 1099511628211ull; }
+    return (size_t)h & (set->cap - 1);
+}
+
+static bool name_set_equal(const name_set *set, const char *a, const char *b) {
+    return set->caseless ? strcasecmp(a, b) == 0 : strcmp(a, b) == 0;
 }
 
 static bool name_set_has(const name_set *set, const char *name) {
     if (!set || !set->slots) return false;
-    for (size_t i = name_set_hash(name, set->cap);; i = (i + 1) & (set->cap - 1)) {
+    for (size_t i = name_set_hash(set, name);; i = (i + 1) & (set->cap - 1)) {
         if (!set->slots[i]) return false;
-        if (!strcmp(set->slots[i], name)) return true;
+        if (name_set_equal(set, set->slots[i], name)) return true;
     }
 }
 
 static void name_set_add(name_set *set, const char *name) {
     if (!set || !set->slots) return;
-    size_t i = name_set_hash(name, set->cap);
-    while (set->slots[i] && strcmp(set->slots[i], name)) i = (i + 1) & (set->cap - 1);
+    size_t i = name_set_hash(set, name);
+    while (set->slots[i] && !name_set_equal(set, set->slots[i], name)) i = (i + 1) & (set->cap - 1);
     if (!set->slots[i]) set->slots[i] = xstrdup(name);
 }
 
@@ -219,8 +238,12 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
     char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_NAME_MAX];
     bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
     name_set reserved = {0};
-    if (t->policy != AFE_CONFLICT_SKIP && t->policy != AFE_CONFLICT_REPLACE)
+    if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
+#if defined(_PC_CASE_SENSITIVE)
+        reserved.caseless = pathconf(t->dst_dir, _PC_CASE_SENSITIVE) == 0;
+#endif
         name_set_init(&reserved, t->count);
+    }
     t->plan = xmalloc((size_t)t->count * sizeof *t->plan);
     memset(t->plan, 0, (size_t)t->count * sizeof *t->plan);
 
@@ -256,7 +279,8 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
                     continue;
                 }
                 p->action = TRANSFER_PLAN_REPLACE;
-            } else {
+            } else if (reserved.slots) {
+                /* 目标里没有同名也要避开本趟已经准备好的名字。 */
                 if (!afe_op_unique_name_ex(t->dst_dir, t->names[i], name_is_reserved, &reserved,
                                            name, sizeof name)) {
                     p->action = TRANSFER_PLAN_SKIP;
@@ -264,14 +288,12 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
                     transfer_note_error(t, "找不到可用的新名字");
                     continue;
                 }
-                p->action = TRANSFER_PLAN_DO;
             }
-        } else {
-            p->action = TRANSFER_PLAN_DO;
         }
+        if (p->action == TRANSFER_PLAN_NONE) p->action = TRANSFER_PLAN_DO;
         if (reserved.slots) name_set_add(&reserved, name);
-        free(t->final_names[i]);
-        t->final_names[i] = xstrdup(name);
+        free(t->planned_names[i]);
+        t->planned_names[i] = xstrdup(name);
     }
     afe_job_set_total(j, t->move && !cross ? 0 : *bytes, cross ? *items * 2 : *items);
     name_set_free(&reserved);
@@ -291,7 +313,7 @@ static void transfer_one(void *arg, int i) {
 
     char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], err[512] = "";
     if (!afe_path_join_checked(src, sizeof src, t->src_dir, t->names[i]) ||
-        !afe_path_join_checked(dst, sizeof dst, t->dst_dir, t->final_names[i])) {
+        !afe_path_join_checked(dst, sizeof dst, t->dst_dir, t->planned_names[i])) {
         __atomic_add_fetch(&t->failed, 1, __ATOMIC_RELAXED);
         transfer_note_error(t, "路径过长");
         return;
@@ -314,6 +336,8 @@ static void transfer_one(void *arg, int i) {
     }
     __atomic_add_fetch(&t->ok, 1, __ATOMIC_RELAXED);
     __atomic_add_fetch(&t->moved_items, 1, __ATOMIC_RELAXED);
+    free(t->final_names[i]);
+    t->final_names[i] = xstrdup(t->planned_names[i]);
 }
 
 static void transfer_work(afe_job *j) {

@@ -28,6 +28,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -178,7 +179,7 @@ static int move_exclusive(const char *src, const char *dst) {
 #endif
 }
 
-bool afe_op_trash(const char *path, char *err, size_t errcap) {
+static bool trash_locked(const char *path, char *err, size_t errcap) {
     const char *override = getenv("AFE_TRASH_DIR");
     if (override && *override) {
         if (mkdir(override, 0700) != 0 && errno != EEXIST) {
@@ -249,6 +250,14 @@ bool afe_op_trash(const char *path, char *err, size_t errcap) {
         return false;
     }
     return true;
+}
+
+bool afe_op_trash(const char *path, char *err, size_t errcap) {
+    static pthread_mutex_t trash_lock = PTHREAD_MUTEX_INITIALIZER;
+    pthread_mutex_lock(&trash_lock);
+    bool ok = trash_locked(path, err, errcap);
+    pthread_mutex_unlock(&trash_lock);
+    return ok;
 }
 
 /* 启动外部程序（打开文件、在访达中显示、在终端中打开）不在这里：它们走 terminal.c 的后台任务，

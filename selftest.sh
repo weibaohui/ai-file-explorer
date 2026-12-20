@@ -540,6 +540,10 @@ out=$(run batchcopy "$SRC" 500)
 chmod 644 "$SRC/denied.txt"
 check "$(ls -A "$DST" | wc -l | tr -d ' ')" "40" "读不了的那一项没挡住别的 40 项"
 [ ! -e "$DST/denied.txt" ] && ok "失败的一项没有留下半截文件" || bad "失败的一项留下了文件"
+case "$(selected "$out")" in
+    *denied.txt*) bad "失败的一项被当成成功结果选中了" ;;
+    *) ok "目标只选中真正拷贝成功的项" ;;
+esac
 case "$(note_of "$out")" in
     *"1 项没能拷贝"*) ok "提示条写明有一项没能拷贝" ;;
     *) bad "提示条没有写明逐项失败（实际「$(note_of "$out")」）" ;;
@@ -581,6 +585,18 @@ run keepboth "$SRC" >/dev/null
 check "$(sorted "$SRC")" \
       "a 2.txt a.txt b 2.txt b.txt link link 2 script 2.sh script.sh sub sub 2 报告 2.pdf 报告.pdf 文件 10 2.txt 文件 10.txt 文件 2 2.txt 文件 2.txt 照片 2.jpg 照片.jpg " \
       "每个副本都带上了序号（文件名把序号插在扩展名前）"
+
+echo "批量保留两者：排好的名字不能被第二个源项重复占用"
+rm -rf "$SRC"
+mkdir -p "$SRC"
+printf original > "$SRC/a.txt"
+printf second > "$SRC/a 2.txt"
+out=$(run keepboth "$SRC" 500)
+check "$(sorted "$SRC")" "a 2 2.txt a 2.txt a 3.txt a.txt " "本趟准备的名字被记住了，第二个源项继续补号"
+case "$(note_of "$out")" in
+    *"没能拷贝"*) bad "保留两者批量补名有一项排他提交失败（实际「$(note_of "$out")」）" ;;
+    *) ok "批量保留两者没有排他提交冲突" ;;
+esac
 
 echo "手工重命名预检：同名先弹冲突，四种处理各走一条"
 make_src

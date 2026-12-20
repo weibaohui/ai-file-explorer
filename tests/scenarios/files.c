@@ -102,7 +102,6 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     } else if (!strcmp(what, "batchcopy")) {
         /* 同一批几百项：走批量的规划 + 并行数据阶段 */
         static bool picked, went, pasted;
-        if (frame == 5) picked = went = pasted = false;
         if (in_src && !picked && !afe_active(a)->loading) {
             afe_select_all(a);
             afe_clip_copy(a, false);
@@ -115,7 +114,6 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
     } else if (!strcmp(what, "batchdelete")) {
         static bool selected;
-        if (frame == 5) selected = false;
         if (in_src && !selected && !afe_active(a)->loading) {
             afe_select_all(a);
             afe_delete(a);
