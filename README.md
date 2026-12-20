@@ -138,6 +138,8 @@ build/FileExplorer [要打开的文件夹]
 
 **AI 的 API 密钥默认存在 macOS 钥匙串里**（服务 `com.weibaohui.FileExplorer.ai`，账号 `ai.key`）；旧版本留在 `settings.conf` 里的明文会在启动时搬进钥匙串并从文件里删掉。`settings.conf` 的权限仍是 600；钥匙串不可用时会明确标成降级并退回 `settings.conf` 保存（设置框里有提示），功能照常。
 
+macOS 的缩略图磁盘缓存放在 `~/Library/Caches/com.weibaohui.FileExplorer/thumbnails/`，Linux 按 `XDG_CACHE_HOME` 放在系统缓存目录。`AFE_THUMB_CACHE_DIR` 可换成其他目录。
+
 旧版本放在 `~/Library/Application Support/ai-file-explorer/`、后来放在 `~/.ai-file-explorer/`，换成这个版本以后第一次启动会自动整个搬过来，不用自己搬。
 
 文件格式、AI 的全部设置项、占用索引的存储，见下面折叠的「数据存储细节」。
@@ -454,17 +456,18 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 
 - `jobs.c` 按需创建工作线程，普通任务最多 4 个，目录导航和 AI 请求各 2 个。每组最多等候 64 项，按入队顺序取任务，空闲线程休眠。队列已满或首次创建失败时 `afe_job_run` 返回 `NULL`，调用方仍负责释放参数。长时间运行的外部命令在 3 秒后交给系统事件回收。
 - 目录达到 4096 项后，搜索输入停顿 120 毫秒再提交，排序和筛选直接提交后台任务。任务共享只读目录条目，各自生成视图索引，仅发布仍匹配当前页签和目录版本的结果。
-- 照片尺寸优先读取可见区域，每批最多 128 项，共用目录路径。损坏图片在当前目录快照中只尝试一次。缩略图入队时保存路径、类型、修改时间和大小。
+- 照片尺寸优先读取可见区域，每批最多 128 项，共用目录路径。损坏图片在当前目录快照中只尝试一次。缩略图入队时保存路径、类型、修改时间和大小；只对可见项排队，队列上限 24 项。接电源最多 2 个解码 worker，电池上退到 1 个，低 QoS 和限流磁盘 I/O 运行；换目录或取消后丢弃未完成结果。
 - 会话、收藏夹和普通设置保存失败时会提示，并分别在 1、5、15 秒后重试最新状态。退出前再尝试一次。要求立即持久化的设置仍在失败时恢复原值。
 - 文件监听使用后台解析的真实路径。同一页签最后一次变动后等待 150 毫秒再刷新，连续变化时最多合并 1 秒，加载中收到的变动留待完成后处理。
 - 缩略图按宽 × 高 × 4 字节计算 RGBA 数据量，最多 96 MiB 或 400 项，先淘汰最久未使用的项。预算不含图形驱动开销和解码中的临时缓冲。
+- 磁盘缩略图缓存的键包含路径、修改时间、大小、文件种类、目标最长边和 RGBA 格式。默认 256 MiB、10000 项、30 天未使用过期；`thumb_cache_mb`、`thumb_cache_entries` 和 `thumb_cache_days` 可调整，容量或条数为 0 时停用。文件名是键的哈希，读取时核对头部和像素校验和；损坏项删除后重新解码，缓存目录打不开或不可写时只停用磁盘缓存，内存缓存和显示继续工作。图片和 PDF 渲染另有输出尺寸与像素内存上限，失败结果不写入缓存。
 - 启动时在后台读取本地技能。距上次成功扫描满 5 秒后，再打开菜单或设置会触发异步刷新，期间仍可使用上一份结果。「设置 → AI 菜单 → 重新扫描」可立即刷新。
 - 扩展扫描先按名字排序再截断：主题最多 32 个、文件图标套餐最多 16 个、技能包最多 16 个、技能最多 32 个；图标扫描最多逐份检查 512 个有效套餐、只保留排序后的有效候选，达到上限时重新扫描的提示会注明「达到上限」，不会让无效目录挤掉后面有效的扩展。
 - 扩展更新下载最多 32 MiB；解压后单个文件最多 32 MiB、总量最多 96 MiB、最多 4096 个文件或 256 个文件夹。资产名必须和 Release 标签一致，SHA-256 对不上、没有 SHA-256 或压缩包不安全时不替换目录。
 - 打开方式的应用列表按名字排序后截断：单种文件最多 128 个应用，常见位置最多扫 256 个；图标缓存按路径最多记 512 个，满了先换掉最久没用的。
 - 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。局部刷新按路径定位子树、内存里就地改，增量留在 `<hash>.delta`，压缩与重载只在空闲（默认 60 秒没操作，可用 `AFE_USAGE_COMPACT_IDLE_MS` 调整）、退出和全量扫描结束时做。
 - 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`；退出时另外显示帧和任务的 P50/P95、最近 32 条慢帧/慢任务、磁盘 I/O 摘要（文件读写条数、字节、耗时和目录加载），以及缩略图查找命中率、当前像素字节数和淘汰次数。
-- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial`、`usage.full` 和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描与合并（`scan_ms`、`merge_ms`）、增量写盘（`write_ms`、`write_bytes`）、需要时重放旧增量的读盘（`read_ms`、`read_bytes`）和延迟到空闲的 `compact_ms`/`load_ms`，不会把大索引局部刷新的真实成本隐掉；全量扫描与退出时的整理另记一条 `usage.full`（`scan_ms`、`load_ms`、`write_ms`、`compact_ms` 和对应字节数）。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
+- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial`、`usage.full` 和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算；嵌套的 `disk` 记录 `lookups`/`hits`/`misses`/`corrupt`/`io_errors`/`writes`/`write_bytes`/`write_errors`/`evictions`/`expired`/`bytes`/`entries`/`limit_bytes`/`max_days`/`max_entries`/`disabled`）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描与合并（`scan_ms`、`merge_ms`）、增量写盘（`write_ms`、`write_bytes`）、需要时重放旧增量的读盘（`read_ms`、`read_bytes`）和延迟到空闲的 `compact_ms`/`load_ms`，不会把大索引局部刷新的真实成本隐掉；全量扫描与退出时的整理另记一条 `usage.full`（`scan_ms`、`load_ms`、`write_ms`、`compact_ms` 和对应字节数）。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
 
 </details>
 
@@ -510,6 +513,7 @@ hot 复用同一份夹具；这是同机夹具 fresh/reuse 口径，不会清空
 ```sh
 AFE_BENCH_MODE=startup ./tests/bench.sh      # cold/hot：0、10k、100k、200k
 AFE_BENCH_MODE=browse ./tests/bench.sh       # 100k/200k 读目录、排序、筛选、搜索、框选和占用索引
+AFE_BENCH_MODE=thumb AFE_BENCH_REPEATS=2 ./tests/bench.sh  # 第 1 次写盘，第 2 次重启命中
 AFE_BENCH_MODE=batch ./tests/bench.sh        # 10k 打开后的批量拷贝、删除、重复扫描
 AFE_BENCH_MODE=watch ./tests/bench.sh        # FSEvents 高频变更；先做小批量 I/O
 AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
@@ -521,6 +525,10 @@ AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/
 重复扫描固定在 `a_batch/dupe` 里运行，并输出遍历、哈希和逐字节核对三个阶段。监听模式在本次运行
 专属目录里做 create/rename/delete，输出事件数、合并后重扫数和去抖耗时。JSON 里的 CPU 字段是
 进程基线扣减后的值，同时保留基线、总量和 `cpu_valid`；环境元数据包含 `startup_kind`。
+
+`thumb` 模式复用 8 张图片夹具；第一次进程填充磁盘缓存，后续进程在同一个缓存目录里重启命中。
+它会核对冷写/热读计数，输出缩略图阶段耗时、磁盘缓存计数、帧 P95/max 和 RSS/footprint。这组基准至少
+要跑两次才能覆盖重启路径。
 
 `AFE_BENCH_CROSS_DIR` 必须已经存在且可写；脚本只在它下面创建本次运行专属的
 `afe-bench.*` 子目录，结束时也只清理这个子目录，不删除基目录里的已有内容，也不跟随符号链接。

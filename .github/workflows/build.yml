@@ -76,10 +76,13 @@ jobs:
             -DCMAKE_OSX_DEPLOYMENT_TARGET=11.0
           cmake --build build --parallel
 
-      - name: Test directory sorting, filters and background jobs
+      - name: Test directory sorting, thumb cache, media guards and background jobs
         if: matrix.name == 'macos-universal'
         run: |
-          cmake --build build --target afe-fs-test afe-jobs-test afe-theme-test
+          cmake --build build --target afe-fs-test afe-jobs-test afe-theme-test \
+            afe-thumb-cache-test afe-media-guard-test
+          ./build/afe-thumb-cache-test
+          ./build/afe-media-guard-test
           ./build/afe-jobs-test
           TZ=Asia/Shanghai ./build/afe-fs-test
           TZ=America/New_York ./build/afe-fs-test

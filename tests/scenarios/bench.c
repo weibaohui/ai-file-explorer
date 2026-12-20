@@ -88,6 +88,7 @@ static double bench_watch_ready_at;
 static bool bench_batch_scenario;
 static bool bench_startup_scenario;
 static bool bench_filter_scenario;
+static bool bench_thumb_scenario;
 static bool bench_watch_scenario;
 static bool bench_cross_volume;
 static char **bench_bench_names;
@@ -363,6 +364,7 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         bench_batch_scenario = mode && (strcmp(mode, "batch") == 0 || strcmp(mode, "watch") == 0);
         bench_startup_scenario = mode && strcmp(mode, "startup") == 0;
         bench_filter_scenario = mode && strcmp(mode, "filter") == 0;
+        bench_thumb_scenario = mode && strcmp(mode, "thumb") == 0;
         bench_watch_scenario = mode && strcmp(mode, "watch") == 0;
         bench_stage_reloads = afe_watch_reload_count();
         bench_cross_volume = false;
@@ -436,9 +438,9 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             snprintf(detail, sizeof detail, "entries=%d load_ms=%.1f", p->dir.count, p->dir.load_ms);
             bench_mark("load", detail);
         }
-        if (bench_startup_scenario) {
+        if (bench_startup_scenario || bench_thumb_scenario) {
             bench_mark("startup", "");
-            bench_next(BENCH_DONE);
+            bench_next(bench_thumb_scenario ? BENCH_MEDIA_LOAD : BENCH_DONE);
             break;
         }
         bench_next(BENCH_SORT);
@@ -623,7 +625,8 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (p->dir.count < 8) break;
         {
             char detail[128];
-            snprintf(detail, sizeof detail, "entries=%d", p->dir.count);
+            snprintf(detail, sizeof detail, "entries=%d ms=%.1f", p->dir.count,
+                     afe_now_ms() - bench_phase_start);
             bench_mark("media_load", detail);
         }
         bench_next(BENCH_THUMBS);
@@ -636,15 +639,21 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             break;
         }
         if (p->view != AFE_VIEW_THUMB || p->loading) break;
-        if (a->images.queued > 0 || a->images.thumb_job || a->images.count < 8) break;
+        if (afe_thumb_busy(a) || a->images.count < 8) break;
         {
-            char detail[160];
-            snprintf(detail, sizeof detail, "cached=%d hits=%llu misses=%llu bytes=%zu",
-                     a->images.count, (unsigned long long)a->images.hits,
-                     (unsigned long long)a->images.misses, a->images.bytes);
+            afe_thumb_cache_stats disk;
+            afe_thumb_cache_snapshot(&a->images.disk_cache, &disk);
+            char detail[256];
+            snprintf(detail, sizeof detail,
+                     "cached=%d ms=%.1f disk_hits=%llu disk_misses=%llu disk_writes=%llu "
+                     "disk_entries=%llu disk_bytes=%llu",
+                     a->images.count, afe_now_ms() - bench_phase_start,
+                     (unsigned long long)disk.hits, (unsigned long long)disk.misses,
+                     (unsigned long long)disk.writes, (unsigned long long)disk.entries,
+                     (unsigned long long)disk.bytes);
             bench_mark("thumbs", detail);
         }
-        bench_next(BENCH_ROOT_RETURN);
+        bench_next(bench_thumb_scenario ? BENCH_DONE : BENCH_ROOT_RETURN);
         break;
 
     case BENCH_ROOT_RETURN:

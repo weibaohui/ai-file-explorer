@@ -1,10 +1,13 @@
 #include "internal.h"
 
+#include <limits.h>
+
 #if defined(__APPLE__)
 #include <CoreFoundation/CoreFoundation.h>
 #include <CoreGraphics/CoreGraphics.h>    /* 自测造一份样本 PDF 用 */
-#include <limits.h>
 #endif
+
+#define THUMB_ALBUM_MAX_SIDE 2048
 
 /* 自测用的样本文件，只造在沙盒里（快速预览要用真的图片和 PDF 才能验证解码）：
  *   sample.bmp   64×48 的小图。BMP 不压缩、好写：上半是从红到青的渐变（带绿），
@@ -115,6 +118,44 @@ static void selftest_make_media(const char *dir) {
     snprintf(path, sizeof path, "%s/broken.pdf", dir);
     fp = fopen(path, "wb");
     if (fp) { for (int i = 0; i < 400; i++) fputc((i * 37) & 0xFF, fp); fclose(fp); }
+}
+
+/* 专辑夹具：供缩略图并发/队列/容量场景使用，只造在沙盒里。 */
+static void selftest_make_album(const char *dir, int count, int side) {
+    if (count < 1 || side < 1 || side > THUMB_ALBUM_MAX_SIDE) return;
+    uint64_t stride = ((uint64_t)side * 3u + 3u) / 4u * 4u;
+    uint64_t total64 = 54u + stride * (uint64_t)side;
+    if (total64 > UINT32_MAX) return;
+    uint32_t total = (uint32_t)total64;
+    uint8_t *b = calloc(1, total);
+    if (!b) return;
+    b[0] = 'B';
+    b[1] = 'M';
+    memcpy(b + 2, &total, 4);
+    b[10] = 54;
+    uint32_t header = 40;
+    memcpy(b + 14, &header, 4);
+    int32_t w = side, h = side;
+    memcpy(b + 18, &w, 4);
+    memcpy(b + 22, &h, 4);
+    uint16_t planes = 1, bits = 24;
+    memcpy(b + 26, &planes, 2);
+    memcpy(b + 28, &bits, 2);
+    for (int n = 0; n < count; n++) {
+        for (int row = 0; row < side; row++) {
+            for (int x = 0; x < side; x++) {
+                uint8_t *px = b + 54 + (size_t)row * stride + (size_t)x * 3;
+                px[0] = (uint8_t)((x + n * 7) & 0xFF);
+                px[1] = (uint8_t)((row + n * 11) & 0xFF);
+                px[2] = (uint8_t)((x ^ row) & 0xFF);
+            }
+        }
+        char path[AFE_PATH_MAX];
+        snprintf(path, sizeof path, "%s/img%03d.bmp", dir, n);
+        FILE *fp = fopen(path, "wb");
+        if (fp) { fwrite(b, 1, total, fp); fclose(fp); }
+    }
+    free(b);
 }
 
 bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
@@ -258,6 +299,95 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 8) afe_set_view(a, AFE_VIEW_THUMB);
         if (frame == 5) a->test.dump_after = 280;            /* 解码一次一张，等队列排完再打转储 */
         if (!strcmp(what, "thumbzoom") && frame == 10) a->images.thumb_size = 200.0f;
+    } else if (!strcmp(what, "thumbcachecold") || !strcmp(what, "thumbcacheperm") ||
+               !strcmp(what, "thumbcachecleanup")) {
+        /* 磁盘缓存的冷启动 / 权限降级 / 容量清理：自带样本，场景结束等解码和写盘都停下 */
+        if (in_src && frame == 5) selftest_make_media(in);
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            afe_set_query(a, "seq");
+            afe_set_view(a, AFE_VIEW_THUMB);
+        }
+        if (frame == 5) a->test.dump_after = 320;
+    } else if (!strcmp(what, "thumbcachewarm") || !strcmp(what, "thumbcacheprobe")) {
+        /* 热启动 / 损坏和 mtime 变化的探针：不重造样本，文件和 mtime 必须保持原样 */
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            afe_set_query(a, "seq");
+            afe_set_view(a, AFE_VIEW_THUMB);
+        }
+        if (frame == 5) a->test.dump_after = 320;
+    } else if (!strcmp(what, "thumbfail")) {
+        /* 只有坏图片和坏 PDF：解码失败不写磁盘缓存，内存里记失败记号避免每帧重排 */
+        if (in_src && frame == 5) selftest_make_media(in);
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            afe_set_query(a, "broken");
+            afe_set_view(a, AFE_VIEW_THUMB);
+        }
+        if (frame == 5) a->test.dump_after = 120;
+    } else if (!strcmp(what, "thumbcancel")) {
+        /* 换目录时取消：先起解码（AFE_THUMB_TEST_HOLD_MS 按住），第 14 帧换到 arg */
+        if (in_src && frame == 5) selftest_make_media(in);
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            afe_set_query(a, "seq");
+            afe_set_view(a, AFE_VIEW_THUMB);
+        }
+        if (frame == 14 && arg && *arg) afe_go(a, arg, true);
+        if (frame == 5) a->test.dump_after = 120;
+    } else if (!strcmp(what, "thumbworkers") || !strcmp(what, "thumbqueue") ||
+               !strcmp(what, "thumbvisible") || !strcmp(what, "thumbcacheevict") ||
+               !strcmp(what, "thumbscanvisible")) {
+        /* 专辑目录只有图片：大格子验可见项和 worker 数，小格子验队列上限，256 方图验容量淘汰 */
+        bool evict = !strcmp(what, "thumbcacheevict");
+        int count = evict ? 10 : 60;
+        if (!strcmp(what, "thumbscanvisible")) count = 200;
+        int side = evict ? 256 : 64;
+        const char *c = getenv("AFE_THUMB_ALBUM_COUNT");
+        const char *s = getenv("AFE_THUMB_ALBUM_SIDE");
+        if (c && atoi(c) > 0) count = atoi(c);
+        if (s) {
+            char *end = NULL;
+            long n = strtol(s, &end, 10);
+            if (end != s && (!end || !*end) && n > 0) side = n > INT_MAX ? INT_MAX : (int)n;
+        }
+        if (in_src && frame == 5) selftest_make_album(in, count, side);
+        if (frame == 6) afe_reload(a);
+        if (frame == 8) {
+            a->images.thumb_size = evict || !strcmp(what, "thumbqueue") ? 64.0f : 256.0f;
+            afe_set_view(a, AFE_VIEW_THUMB);
+        }
+        if (!strcmp(what, "thumbscanvisible") && frame == 10) {
+            afe_thumb_queue_clear(a);
+            afe_set_view(a, AFE_VIEW_LIST);
+        }
+        if (!strcmp(what, "thumbscanvisible") && frame >= 11 && afe_thumb_active(a) == 0) {
+            afe_thumb_queue_clear(a);
+            afe_pane *p = afe_active(a);
+            int cols = p->grid_cols > 0 ? p->grid_cols : 1;
+            int visible = p->vis_first >= 0 ? p->vis_first * cols : 0;
+            int offscreen = p->dir.view_count - 1;
+            if (visible >= 0 && visible < p->dir.view_count && offscreen > visible) {
+                int off = p->dir.view[offscreen];
+                int vis = p->dir.view[visible];
+                char vis_path[AFE_PATH_MAX], off_path[AFE_PATH_MAX];
+                snprintf(vis_path, sizeof vis_path, "%s/%s", p->dir.path,
+                         afe_entry_name(&p->dir, vis));
+                snprintf(off_path, sizeof off_path, "%s/%s", p->dir.path,
+                         afe_entry_name(&p->dir, off));
+                afe_set_view(a, AFE_VIEW_THUMB);
+                (void)afe_thumb_find(a, &p->dir.items[vis], vis_path, NULL, NULL);
+                (void)afe_thumb_find(a, &p->dir.items[off], off_path, NULL, NULL);
+                afe_thumb_tick(a);
+                afe_set_view(a, AFE_VIEW_LIST);
+            }
+        }
+        if (frame == 5) a->test.dump_after = 160;
+    } else if (!strcmp(what, "thumbalbumbad")) {
+        if (in_src && frame == 5) selftest_make_album(in, 1, 65536);
+        if (frame == 6) afe_reload(a);
+        if (frame == 5) a->test.dump_after = 40;
     } else if (!strcmp(what, "photos") || !strcmp(what, "photosize")) {
         /* 照片视图：图片按原本的长宽比排成瀑布，尺寸后台扫头；photosize 把目标行高改到 300 */
         if (in_src && frame == 5) selftest_make_media(in);

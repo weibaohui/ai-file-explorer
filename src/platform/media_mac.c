@@ -11,12 +11,15 @@
 #include <fcntl.h>
 
 /* 把一张 CGImage 画进一块 RGBA 内存（不预乘 alpha）。成功时 *out 是 malloc 出来的，
- * 用完要 free */
-static bool bitmap_from_image(CGImageRef img, int bound, afe_media_use use, uint8_t **out, int *w, int *h) {
+ * 用完要 free。最长边和像素总量都不得超过目标尺寸/预算。 */
+static bool bitmap_from_image(CGImageRef img, int limit, afe_media_use use, uint8_t **out, int *w, int *h) {
+    if (!img || !out || !w || !h || limit <= 0) return false;
     size_t iw = CGImageGetWidth(img), ih = CGImageGetHeight(img);
-    if (!iw || !ih || iw > (size_t)bound || ih > (size_t)bound) return false;
+    size_t bytes = 0;
+    if (!iw || !ih || iw > (size_t)limit || ih > (size_t)limit ||
+        !afe_media_bitmap_size(iw, ih, &bytes)) return false;
     size_t stride = iw * 4;
-    uint8_t *buf = calloc(1, stride * ih);
+    uint8_t *buf = calloc(1, bytes);
     if (!buf) return false;
     CGColorSpaceRef cs = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     if (!cs) { free(buf); return false; }
@@ -51,12 +54,41 @@ static CFURLRef url_of(const char *path) {
     return url;
 }
 
+/* 先看文件头里的像素尺寸：畸形图片在拿给 ImageIO 解码前就拒绝，免得它按声明尺寸
+ * 分配巨大缓冲区。只拦明显超出真实照片范围的尺寸，正常高分辨率照片仍交给缩略图解码。 */
+static bool image_source_within_limits(CGImageSourceRef src) {
+    CFDictionaryRef props = CGImageSourceCopyPropertiesAtIndex(src, 0, NULL);
+    if (!props) return true;
+    long long w = 0, h = 0;
+    CFNumberRef nw = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
+    CFNumberRef nh = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
+    bool have_w = nw && CFNumberGetValue(nw, kCFNumberLongLongType, &w);
+    bool have_h = nh && CFNumberGetValue(nh, kCFNumberLongLongType, &h);
+    bool ok = true;
+    if ((have_w && (w <= 0 || (uint64_t)w > AFE_MEDIA_MAX_SOURCE_SIDE)) ||
+        (have_h && (h <= 0 || (uint64_t)h > AFE_MEDIA_MAX_SOURCE_SIDE))) {
+        ok = false;
+    } else if (have_w && have_h) {
+        uint64_t uw = (uint64_t)w, uh = (uint64_t)h;
+        if (uw > AFE_MEDIA_MAX_SOURCE_PIXELS / uh) ok = false;
+    }
+    CFRelease(props);
+    return ok;
+}
+
 bool afe_decode_image(const char *path, int limit, afe_media_use use, afe_bitmap *r) {
+    if (!r) return false;
+    memset(r, 0, sizeof *r);
+    if (!path || !*path || limit <= 0 || limit > (int)AFE_MEDIA_MAX_SIDE) return false;
     CFURLRef url = url_of(path);
     if (!url) return false;
     CGImageSourceRef src = CGImageSourceCreateWithURL(url, NULL);
     CFRelease(url);
     if (!src) return false;
+    if (!image_source_within_limits(src)) {
+        CFRelease(src);
+        return false;
+    }
 
     /* 解码的时候就把最长边缩到 limit，顺带把手机照片的旋转方向摆正 */
     int32_t max_px = limit;
@@ -71,13 +103,16 @@ bool afe_decode_image(const char *path, int limit, afe_media_use use, afe_bitmap
     CFRelease(max_n);
     CFRelease(src);
     if (!img) return false;
-    bool ok = bitmap_from_image(img, use == AFE_MEDIA_PREVIEW ? 16384 : limit * 4, use, &r->pixels, &r->w, &r->h);
+    bool ok = bitmap_from_image(img, limit, use, &r->pixels, &r->w, &r->h);
     CGImageRelease(img);
     return ok;
 }
 
 /* 渲染 PDF 的第 page_no 页（1 起）。总页数写进 r->pages */
 bool afe_render_pdf(const char *path, int page_no, int limit, afe_media_use use, afe_bitmap *r) {
+    if (!r) return false;
+    memset(r, 0, sizeof *r);
+    if (!path || !*path || limit <= 0 || limit > (int)AFE_MEDIA_MAX_SIDE) return false;
     CFURLRef url = url_of(path);
     if (!url) return false;
     CGPDFDocumentRef doc = CGPDFDocumentCreateWithURL(url);
@@ -91,40 +126,51 @@ bool afe_render_pdf(const char *path, int page_no, int limit, afe_media_use use,
     bool ok = false;
     if (page) {
         CGRect box = CGPDFPageGetBoxRect(page, kCGPDFCropBox);
-        if (CGRectIsEmpty(box)) box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
+        if (CGRectIsEmpty(box) || !isfinite(box.origin.x) || !isfinite(box.origin.y) ||
+            !isfinite(box.size.width) || !isfinite(box.size.height))
+            box = CGPDFPageGetBoxRect(page, kCGPDFMediaBox);
         CGFloat wpt = box.size.width, hpt = box.size.height;
-        if (wpt > 0 && hpt > 0) {
+        if (isfinite(box.origin.x) && isfinite(box.origin.y) && isfinite(wpt) && isfinite(hpt) &&
+            wpt > 0 && hpt > 0) {
             int rot = CGPDFPageGetRotationAngle(page);     /* 0 / 90 / 180 / 270：这一页的内容转了几度 */
             bool sideways = rot == 90 || rot == 270;
-            CGFloat out_w = sideways ? hpt : wpt, out_h = sideways ? wpt : hpt;
-            CGFloat scale = limit / AFE_MAX(out_w, out_h);
-            if (use == AFE_MEDIA_PREVIEW && scale > 6.0f) scale = 6.0f;                /* 很小的页面也不用放得太大 */
-            size_t pw = (size_t)ceilf((float)out_w * scale), ph = (size_t)ceilf((float)out_h * scale);
-            uint8_t *buf = calloc(1, pw * ph * 4);
-            CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
-            CGContextRef ctx = buf && rgb ? CGBitmapContextCreate(buf, pw, ph, 8, pw * 4, rgb, kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big) : NULL;
-            if (rgb) CGColorSpaceRelease(rgb);
-            if (ctx) {
-                CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);         /* 纸是白的 */
-                CGContextFillRect(ctx, CGRectMake(0, 0, pw, ph));
-                CGContextSaveGState(ctx);
-                CGContextScaleCTM(ctx, scale, scale);
-                /* 位图上下文和 PDF 都是 y 朝上，不用翻转，只要把这一页的左下角挪到原点。
-                 * 转了 90 度、270 度的页面：输出的宽高已经对调，内容再绕着转回来 */
-                if (rot == 90)       { CGContextTranslateCTM(ctx, wpt, 0);      CGContextRotateCTM(ctx, M_PI_2);  }
-                else if (rot == 180) { CGContextTranslateCTM(ctx, wpt, hpt);    CGContextRotateCTM(ctx, M_PI);    }
-                else if (rot == 270) { CGContextTranslateCTM(ctx, 0, hpt);      CGContextRotateCTM(ctx, -M_PI_2); }
-                CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
-                CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
-                CGContextDrawPDFPage(ctx, page);
-                CGContextRestoreGState(ctx);
-                CGContextRelease(ctx);
-                r->pixels = buf;
-                r->w = (int)pw;
-                r->h = (int)ph;
-                ok = true;
-            } else {
-                free(buf);
+            int pw = 0, ph = 0;
+            double scale = 0.0;
+            if (afe_media_pdf_output_size(limit, (double)wpt, (double)hpt, sideways,
+                                          use == AFE_MEDIA_PREVIEW, &pw, &ph, &scale)) {
+                size_t bytes = 0;
+                if (afe_media_bitmap_size((size_t)pw, (size_t)ph, &bytes)) {
+                    uint8_t *buf = calloc(1, bytes);
+                    CGColorSpaceRef rgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+                    CGContextRef ctx = buf && rgb ? CGBitmapContextCreate(buf, (size_t)pw, (size_t)ph, 8,
+                                                                          (size_t)pw * 4, rgb,
+                                                                          kCGImageAlphaPremultipliedLast |
+                                                                          kCGBitmapByteOrder32Big)
+                                                  : NULL;
+                    if (rgb) CGColorSpaceRelease(rgb);
+                    if (ctx) {
+                        CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);         /* 纸是白的 */
+                        CGContextFillRect(ctx, CGRectMake(0, 0, pw, ph));
+                        CGContextSaveGState(ctx);
+                        CGContextScaleCTM(ctx, scale, scale);
+                        /* 位图上下文和 PDF 都是 y 朝上，不用翻转，只要把这一页的左下角挪到原点。
+                         * 转了 90 度、270 度的页面：输出的宽高已经对调，内容再绕着转回来 */
+                        if (rot == 90)       { CGContextTranslateCTM(ctx, wpt, 0);      CGContextRotateCTM(ctx, M_PI_2);  }
+                        else if (rot == 180) { CGContextTranslateCTM(ctx, wpt, hpt);    CGContextRotateCTM(ctx, M_PI);    }
+                        else if (rot == 270) { CGContextTranslateCTM(ctx, 0, hpt);      CGContextRotateCTM(ctx, -M_PI_2); }
+                        CGContextTranslateCTM(ctx, -box.origin.x, -box.origin.y);
+                        CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+                        CGContextDrawPDFPage(ctx, page);
+                        CGContextRestoreGState(ctx);
+                        CGContextRelease(ctx);
+                        r->pixels = buf;
+                        r->w = pw;
+                        r->h = ph;
+                        ok = true;
+                    } else {
+                        free(buf);
+                    }
+                }
             }
         }
     }
@@ -160,15 +206,21 @@ void afe_image_dimensions(const char *path, uint32_t *width, uint32_t *height) {
     if (props) {
         CFNumberRef nw = CFDictionaryGetValue(props, kCGImagePropertyPixelWidth);
         CFNumberRef nh = CFDictionaryGetValue(props, kCGImagePropertyPixelHeight);
-        int w = 0, h = 0;
-        if (nw) CFNumberGetValue(nw, kCFNumberIntType, &w);
-        if (nh) CFNumberGetValue(nh, kCFNumberIntType, &h);
+        double w = 0, h = 0;
+        if (nw) CFNumberGetValue(nw, kCFNumberDoubleType, &w);
+        if (nh) CFNumberGetValue(nh, kCFNumberDoubleType, &h);
         /* 手机照片带方向标记：横竖拍出来的宽高要对调，排出来才是看到的那个方向 */
         CFNumberRef orient = CFDictionaryGetValue(props, kCGImagePropertyOrientation);
         int o = 0;
         if (orient) CFNumberGetValue(orient, kCFNumberIntType, &o);
-        if (o >= 5 && o <= 8) { int t = w; w = h; h = t; }
-        if (w > 0 && h > 0) { *width = (uint32_t)w; *height = (uint32_t)h; }
+        if (o >= 5 && o <= 8) { double t = w; w = h; h = t; }
+        if (isfinite(w) && isfinite(h) && w > 0.0 && h > 0.0 &&
+            w <= (double)AFE_MEDIA_MAX_SOURCE_SIDE && h <= (double)AFE_MEDIA_MAX_SOURCE_SIDE &&
+            w <= (double)AFE_MEDIA_MAX_SOURCE_PIXELS / h &&
+            w <= (double)UINT32_MAX && h <= (double)UINT32_MAX) {
+            *width = (uint32_t)w;
+            *height = (uint32_t)h;
+        }
         CFRelease(props);
     }
     CFRelease(src);

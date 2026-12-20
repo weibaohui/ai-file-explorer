@@ -1,6 +1,8 @@
 #ifndef AFE_DIAGNOSTICS_H
 #define AFE_DIAGNOSTICS_H
 
+#include "thumb_cache.h"
+
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
@@ -40,6 +42,7 @@ void afe_diag_usage_full(double scan_ms, double load_ms, double write_ms, double
                          uint64_t compact_bytes, bool updated);
 void afe_diag_thumb_decode(uint64_t bytes, double ms);
 void afe_diag_thumbs(uint64_t hits, uint64_t misses, size_t bytes, uint64_t evictions);
+void afe_diag_thumb_cache(const afe_thumb_cache_stats *stats);
 void afe_diag_finish(void);
 
 #endif /* AFE_DIAGNOSTICS_H */

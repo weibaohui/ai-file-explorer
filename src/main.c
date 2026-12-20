@@ -106,6 +106,8 @@ static void usage(const char *argv0) {
            "  AFE_SESSION_FILE   上次开着的标签页的存盘位置（同一个文件夹里，叫 session.txt）\n"
            "  AFE_USAGE_DIR      闲时占用索引的目录（默认在 ~/.FileExplorer/usage/）\n"
            "  AFE_USAGE_LIST     重点监控对象列表的存盘位置（默认 usage.txt）\n"
+           "  AFE_THUMB_CACHE_DIR  缩略图磁盘缓存目录（默认在系统缓存目录下）\n"
+           "  AFE_THUMB_WORKERS    缩略图解码并发数（1 或 2；默认接电 2、电池 1）\n"
            "  CUI_SCREENSHOT_FRAMES  截图前渲染多少帧（默认 90）\n"
            "  AFE_THEME=light|dark 截图时固定成深色或浅色主题（平时按设置里「外观」选的，没设置过就跟着系统）\n",
            argv0);
@@ -136,14 +138,16 @@ int main(int argc, char **argv) {
     bool migration_selftest = getenv("AFE_SELFTEST") && getenv("AFE_MIGRATION_SELFTEST") != NULL;
     if ((shot || (screenshot && *screenshot) || getenv("AFE_SELFTEST")) && !migration_selftest) {
         static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE",
-                                            "AFE_USAGE_LIST", "AFE_USAGE_DIR", "AFE_USAGE_ROOT"};
+                                            "AFE_USAGE_LIST", "AFE_USAGE_DIR", "AFE_USAGE_ROOT",
+                                            "AFE_THUMB_CACHE_DIR"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
             if (!getenv(files[i]) || !*getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
         const char *palette_file = getenv("AFE_PALETTE_FILE");
         if (!palette_file || !*palette_file) setenv("AFE_PALETTE_FILE", "/dev/null/afe-selftest", 1);
     }
     if (getenv("AFE_SELFTEST") && !migration_selftest) {
-        static const char *const files[] = {"AFE_PALETTE_FILE", "AFE_USAGE_LIST", "AFE_USAGE_DIR", "AFE_USAGE_ROOT"};
+        static const char *const files[] = {"AFE_PALETTE_FILE", "AFE_USAGE_LIST", "AFE_USAGE_DIR",
+                                            "AFE_USAGE_ROOT", "AFE_THUMB_CACHE_DIR"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
             if (!getenv(files[i]) || !*getenv(files[i])) setenv(files[i], "/dev/null/afe-selftest", 1);
         const char *palette_file = getenv("AFE_PALETTE_FILE");

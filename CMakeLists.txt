@@ -42,6 +42,19 @@ target_link_libraries(afe-fs-test PRIVATE afe_fs)
 add_executable(afe-filter-bench EXCLUDE_FROM_ALL tests/filter_bench.c)
 target_link_libraries(afe-filter-bench PRIVATE afe_fs)
 
+add_executable(afe-thumb-cache-test EXCLUDE_FROM_ALL tests/thumb_cache_test.c src/thumb_cache.c)
+target_compile_options(afe-thumb-cache-test PRIVATE -Wall -Wextra)
+target_link_libraries(afe-thumb-cache-test PRIVATE Threads::Threads)
+
+add_executable(afe-media-guard-test EXCLUDE_FROM_ALL tests/media_guard_test.c src/platform/media_guard.c)
+target_compile_options(afe-media-guard-test PRIVATE -Wall -Wextra)
+if(APPLE)
+  target_sources(afe-media-guard-test PRIVATE src/platform/media_mac.c)
+  target_link_libraries(afe-media-guard-test PRIVATE "-framework CoreFoundation" "-framework ImageIO" "-framework CoreGraphics")
+else()
+  target_link_libraries(afe-media-guard-test PRIVATE m)
+endif()
+
 # 任务生命周期测试用假的唤醒函数，线程创建失败只在该目标注入。
 add_executable(afe-jobs-test EXCLUDE_FROM_ALL tests/jobs_test.c src/jobs.c src/diagnostics.c)
 target_compile_definitions(afe-jobs-test PRIVATE pthread_create=afe_test_create)
@@ -125,6 +138,7 @@ set(AFE_SOURCES
   src/drag.c
   src/quicklook.c
   src/ui_quicklook.c
+  src/thumb_cache.c
   src/thumbnails.c
   src/ui_shell.c
   src/ui_filter.c
@@ -198,7 +212,7 @@ else()
 endif()
 
 if(APPLE)
-  list(APPEND AFE_SOURCES src/platform/native_mac.m src/platform/media_mac.c)
+  list(APPEND AFE_SOURCES src/platform/native_mac.m src/platform/media_mac.c src/platform/media_guard.c)
   set_source_files_properties(src/platform/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   if(AFE_ENABLE_AI)
     list(APPEND AFE_SOURCES src/platform/keychain_mac.m)
@@ -206,7 +220,7 @@ if(APPLE)
   endif()
 else()
   # 剪贴板这类原生助手在别的平台上还没有实现：接口照常编进去，一调就返回失败（同 ai_http_none.c）
-  list(APPEND AFE_SOURCES src/platform/native_none.c src/platform/media_none.c)
+  list(APPEND AFE_SOURCES src/platform/native_none.c src/platform/media_none.c src/platform/media_guard.c)
   if(AFE_ENABLE_AI)
     list(APPEND AFE_SOURCES src/platform/keychain_none.c)
   endif()

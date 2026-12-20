@@ -44,7 +44,8 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     bool dump_now = false;
     if (getenv("AFE_DUMP_VIEW")) {
         if (getenv("AFE_DUMP_FRAME")) dump_now = (long)frame == atol(getenv("AFE_DUMP_FRAME"));
-        else if (frame >= 40 && (long)frame >= a->test.dump_after && !a->test.dumped && !afe_jobs_waiting(a)) { dump_now = true; a->test.dumped = true; }
+        else if (frame >= 40 && (long)frame >= a->test.dump_after && !a->test.dumped &&
+                 !afe_jobs_waiting(a) && !afe_thumb_busy(a)) { dump_now = true; a->test.dumped = true; }
     }
     if (dump_now) selftest_dump(a, frame);
 
