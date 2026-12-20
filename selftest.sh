@@ -598,6 +598,21 @@ case "$(note_of "$out")" in
     *) ok "批量保留两者没有排他提交冲突" ;;
 esac
 
+echo "批量保留两者：目标目录没有同名项时也要避开本批预留名"
+rm -rf "$SRC" "$DST"
+mkdir -p "$SRC" "$DST"
+printf original > "$SRC/a"
+printf second > "$SRC/a 2"
+printf existing > "$DST/a"
+out=$(run keepbothreserve "$SRC" 500)
+check "$(sorted "$DST")" "a a 2 a 2 2 " "目标目录只缺一项时，第二项仍避开了本批预留的 a 2"
+check "$(cat "$DST/a" 2>/dev/null)|$(cat "$DST/a 2" 2>/dev/null)|$(cat "$DST/a 2 2" 2>/dev/null)" \
+      "existing|original|second" "目标里三个文件内容和来源都正确"
+case "$(note_of "$out")" in
+    *"没能拷贝"*) bad "目标缺项时批量补名仍有排他提交失败（实际「$(note_of "$out")」）" ;;
+    *) ok "目标缺项时批量保留两者没有排他提交冲突" ;;
+esac
+
 echo "手工重命名预检：同名先弹冲突，四种处理各走一条"
 make_src
 out=$(run renpreflight "$SRC")

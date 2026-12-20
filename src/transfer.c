@@ -279,16 +279,18 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
                     continue;
                 }
                 p->action = TRANSFER_PLAN_REPLACE;
-            } else if (reserved.slots) {
-                /* 目标里没有同名也要避开本趟已经准备好的名字。 */
-                if (!afe_op_unique_name_ex(t->dst_dir, t->names[i], name_is_reserved, &reserved,
-                                           name, sizeof name)) {
-                    p->action = TRANSFER_PLAN_SKIP;
-                    t->failed++;
-                    transfer_note_error(t, "找不到可用的新名字");
-                    continue;
-                }
             }
+        }
+        if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
+            /* 目标里没有同名也要避开本趟已经准备好的名字。 */
+            if (!afe_op_unique_name_ex(t->dst_dir, t->names[i], name_is_reserved, &reserved,
+                                       name, sizeof name)) {
+                p->action = TRANSFER_PLAN_SKIP;
+                t->failed++;
+                transfer_note_error(t, "找不到可用的新名字");
+                continue;
+            }
+            p->action = TRANSFER_PLAN_DO;
         }
         if (p->action == TRANSFER_PLAN_NONE) p->action = TRANSFER_PLAN_DO;
         if (reserved.slots) name_set_add(&reserved, name);

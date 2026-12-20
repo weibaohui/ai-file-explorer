@@ -136,6 +136,11 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
         if (in_src && frame == 10) afe_paste(a);
         if (frame >= 14 && a->dialogs.conflict) afe_paste_resolve(a, AFE_CONFLICT_KEEP_BOTH);
+    } else if (!strcmp(what, "keepbothreserve")) {
+        if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
+        if (in_src && frame == 8) afe_go(a, arg, true);
+        if (in_dst && frame == 12) afe_paste(a);
+        if (frame >= 14 && a->dialogs.conflict) afe_paste_resolve(a, AFE_CONFLICT_KEEP_BOTH);
     } else if (!strcmp(what, "xferreplace")) {
         if (in_src && frame == 5) {
             afe_select_by_name(a, "a.txt");
