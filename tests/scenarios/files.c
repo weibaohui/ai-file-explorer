@@ -99,6 +99,29 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); }
         if (in_src && frame == 8) afe_go(a, arg, true);
         if (in_dst && frame == 12) afe_paste(a);
+    } else if (!strcmp(what, "batchcopy")) {
+        /* 同一批几百项：走批量的规划 + 并行数据阶段 */
+        static bool picked, went, pasted;
+        if (frame == 5) picked = went = pasted = false;
+        if (in_src && !picked && !afe_active(a)->loading) {
+            afe_select_all(a);
+            afe_clip_copy(a, false);
+            picked = true;
+        }
+        if (in_src && picked && !went) { afe_go(a, arg, true); went = true; }
+        if (in_dst && went && !pasted && !afe_active(a)->loading) {
+            afe_paste(a);
+            pasted = true;
+        }
+    } else if (!strcmp(what, "batchdelete")) {
+        static bool selected;
+        if (frame == 5) selected = false;
+        if (in_src && !selected && !afe_active(a)->loading) {
+            afe_select_all(a);
+            afe_delete(a);
+            selected = true;
+        }
+        if (selected && a->dialogs.delete) afe_delete_confirm(a);
     } else if (!strcmp(what, "move")) {
         if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, true); }
         if (in_src && frame == 8) afe_go(a, arg, true);

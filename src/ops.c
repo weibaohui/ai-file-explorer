@@ -136,7 +136,8 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
 #endif
 }
 
-bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap) {
+bool afe_op_unique_name_ex(const char *dir, const char *base, afe_name_reserved_fn reserved, void *ctx,
+                           char *out, size_t cap) {
     char path[AFE_PATH_MAX], head[AFE_NAME_MAX], ext[AFE_NAME_MAX];
     /* base 和 out 经常是同一块缓冲（就地改名）：先把两半拆下来，再往 out 里写 */
     const char *dot = afe_name_ext(base);
@@ -149,17 +150,21 @@ bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap
     int w0 = snprintf(out, cap, "%s", base);
     if (w0 < 0 || (size_t)w0 >= cap) { if (cap) out[0] = 0; return false; }
     if (!afe_path_join_checked(path, sizeof path, dir, out)) return false;
-    if (!afe_op_exists(path)) return true;
+    if (!afe_op_exists(path) && (!reserved || !reserved(ctx, out))) return true;
 
     /* 文件名把序号插在扩展名前面：报告 2.pdf（同访达）*/
     for (int n = 2; n < 100000; n++) {
         int w = dot ? snprintf(out, cap, "%s %d%s", head, n, ext) : snprintf(out, cap, "%s %d", head, n);
         if (w < 0 || (size_t)w >= cap) break;                /* 放不下就别改名了 */
         if (!afe_path_join_checked(path, sizeof path, dir, out)) break;
-        if (!afe_op_exists(path)) return true;
+        if (!afe_op_exists(path) && (!reserved || !reserved(ctx, out))) return true;
     }
     snprintf(out, cap, "%s", base);
     return false;
+}
+
+bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap) {
+    return afe_op_unique_name_ex(dir, base, NULL, NULL, out, cap);
 }
 
 /* 同名预检和实际移动之间目标仍可能出现，不能让 rename 静默覆盖。 */

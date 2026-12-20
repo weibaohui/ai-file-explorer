@@ -72,7 +72,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -510,6 +510,51 @@ if xattr -p com.example.tag "$SRC/a.txt" >/dev/null 2>&1; then
     xattr -p com.example.tag "$DST/a.txt" 2>/dev/null | grep -q demo && ok "扩展属性带过去了" || bad "扩展属性丢了"
 fi
 check "$(selected "$out")" "$sel" "粘贴后，搬过去的项目在目标里被选中"
+
+echo "批量拷贝：几百项走规划 + 受控并行的数据阶段"
+rm -rf "$SRC" "$DST"
+mkdir -p "$SRC/batchdir/sub" "$DST"
+i=1
+while [ "$i" -le 160 ]; do
+    printf 'batch-%03d\n' "$i" > "$SRC/$(printf 'batch-%03d.txt' "$i")"
+    i=$((i + 1))
+done
+printf 'nested\n' > "$SRC/batchdir/sub/nested.txt"
+ln -s batch-001.txt "$SRC/batchlink"
+out=$(run batchcopy "$SRC" 500)
+check "$(sorted "$DST")" "$(sorted "$SRC")" "160 多个文件和子文件夹都到了目标"
+[ -L "$DST/batchlink" ] && [ "$(readlink "$DST/batchlink")" = "batch-001.txt" ] && ok "替身按原样复制，没有跟进去" || bad "替身没有按原样复制"
+cmp -s "$SRC/batchdir/sub/nested.txt" "$DST/batchdir/sub/nested.txt" && ok "子文件夹里的内容一致" || bad "子文件夹里的内容不一致"
+
+echo "批量拷贝：一项读不了，别的照拷，失败逐项报出来"
+rm -rf "$SRC" "$DST"
+mkdir -p "$SRC" "$DST"
+i=1
+while [ "$i" -le 40 ]; do
+    printf 'ok-%03d\n' "$i" > "$SRC/$(printf 'ok-%03d.txt' "$i")"
+    i=$((i + 1))
+done
+printf 'denied\n' > "$SRC/denied.txt"
+chmod 000 "$SRC/denied.txt"
+out=$(run batchcopy "$SRC" 500)
+chmod 644 "$SRC/denied.txt"
+check "$(ls -A "$DST" | wc -l | tr -d ' ')" "40" "读不了的那一项没挡住别的 40 项"
+[ ! -e "$DST/denied.txt" ] && ok "失败的一项没有留下半截文件" || bad "失败的一项留下了文件"
+case "$(note_of "$out")" in
+    *"1 项没能拷贝"*) ok "提示条写明有一项没能拷贝" ;;
+    *) bad "提示条没有写明逐项失败（实际「$(note_of "$out")」）" ;;
+esac
+
+echo "批量删除：几百项走受控并行的数据阶段"
+rm -rf "$DST"
+mkdir -p "$DST"
+i=1
+while [ "$i" -le 160 ]; do
+    printf 'gone-%03d\n' "$i" > "$DST/$(printf 'gone-%03d.txt' "$i")"
+    i=$((i + 1))
+done
+out=$(run batchdelete "$DST" 500)
+check "$(ls -A "$DST" | wc -l | tr -d ' ')" "0" "160 项都删掉了"
 
 echo "剪切（⌘X → 去别的文件夹 → ⌘V）"
 make_src
@@ -3157,6 +3202,8 @@ else
     dupef() { echo "$1" | tr ' ' '\n' | sed -n "s/^$2=//p"; }
     dupest() { dupef "$(dupes "$1")" "$2"; }
     dupeline() { echo "$1" | sed -n "s/^DUPE g=$2 i=$3 //p"; }      # 重复清理里第几组第几份的转储行
+    dupehash() { echo "$1" | sed -n 's/^SET ai.dupehash=//p'; }
+    dupehv() { echo "$2" | tr ' ' '\n' | sed -n "s/^$1=//p"; }
     # 操作记录同磁盘对不对得上：done 的那几项新名字在、原名不在，别的状态原名在。打出「几项 done、几项对不上」。
     # mkdir 那种没有「原名」的行（from 是空的）只数 done，不做存在性核对。
     # system() 起的 sh 把标准输入关掉（</dev/null），别和 awk 抢同一根管道；整份 JSON 也不拍成一行
@@ -3411,6 +3458,20 @@ else
     }
     mkdir -p "$SANDBOX/home"; AFE_TEST_HOME=$SANDBOX/home; export AFE_TEST_HOME
     rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"   # 前面的场景也用这个假家目录：从空的对起
+
+    # 大文件：同体积的三份先采样（头、中、尾），只有采样相同的两份才补算全量 SHA-256，
+    # 最后照旧逐字节核对。c.bin 和它们一样大但内容不同，不该进全量哈希。
+    rm -rf "$AISRC" "$SANDBOX/ai-tasks"; mkdir -p "$AISRC/sub"
+    head -c 200000 /dev/urandom > "$AISRC/a.bin"
+    cp "$AISRC/a.bin" "$AISRC/sub/a-copy.bin"
+    dd if=/dev/zero of="$AISRC/c.bin" bs=1000 count=200 2>/dev/null
+    ai_settings mock-dupe-keep; mockclear
+    printf 'ai.enabled = 0\n' >> "$SANDBOX/settings.conf"
+    out=$(airun 'aidupe-large')
+    check "$(dupest "$out" state)|$(dupest "$out" groups)" "reviewing|1" "大文件扫出一组重复"
+    check "$(dupehv hashed "$(dupehash "$out")")|$(dupehv full "$(dupehash "$out")")|$(dupehv verified "$(dupehash "$out")")" \
+          "3|2|2" "三份都采样，只有采到同一段的两份补算全量哈希并核对"
+
     make_dupe; ai_settings mock-dupe-keep; mockclear
     out=$(seed_airun 'aidupe-confirm-aijhist' 'aijhist-open+pick+force')   # 后面的 aijhist 历史检查也靠这份清理记录
     check "$(dupest "$out" state)|$(dupest "$out" groups)|$(dupest "$out" ok)" "done|2|2" "扫到 2 组重复，AI 建议以后清走了 2 份"

@@ -524,3 +524,39 @@ void afe_pool_free(afe_pool *p) {
     free(p->queue);
     free(p);
 }
+
+typedef struct {
+    afe_parallel_fn fn;
+    void *ctx;
+    int count;
+    int next;
+} parallel_map;
+
+static void parallel_map_run(void *arg, void *task) {
+    parallel_map *m = arg;
+    (void)task;
+    for (;;) {
+        int i = __atomic_fetch_add(&m->next, 1, __ATOMIC_RELAXED);
+        if (i >= m->count) return;
+        m->fn(m->ctx, i);
+    }
+}
+
+void afe_parallel_for(int workers, int count, afe_parallel_fn fn, void *ctx) {
+    if (!fn || count <= 0) return;
+    if (workers < 1) workers = 1;
+    if (workers > AFE_POOL_MAX_THREADS) workers = AFE_POOL_MAX_THREADS;
+    if (workers == 1 || count == 1) {
+        for (int i = 0; i < count; i++) fn(ctx, i);
+        return;
+    }
+    parallel_map m = { .fn = fn, .ctx = ctx, .count = count, .next = 0 };
+    afe_pool *p = afe_pool_new(&m, parallel_map_run, workers, workers);
+    if (!p) {
+        for (int i = 0; i < count; i++) fn(ctx, i);
+        return;
+    }
+    for (int i = 1; i < workers; i++) (void)afe_pool_submit(p, &m);
+    afe_pool_run(p, &m);
+    afe_pool_free(p);
+}

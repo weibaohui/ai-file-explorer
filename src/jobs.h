@@ -103,6 +103,7 @@ bool afe_jobs_waiting(const afe_app *a);
 /* ------------------------------------------------------------------ */
 typedef struct afe_pool afe_pool;
 typedef void (*afe_pool_task)(void *ctx, void *task);
+typedef void (*afe_parallel_fn)(void *ctx, int index);
 
 /* 最多 max_threads 个线程同时跑（含调用线程），待处理队列最多 queue_cap 项。
  * 辅助线程用低优先级和磁盘限流；不做无上限线程或队列。 */
@@ -113,5 +114,9 @@ bool afe_pool_submit(afe_pool *p, void *task);
  * join 掉全部辅助线程。 */
 void afe_pool_run(afe_pool *p, void *first_task);
 void afe_pool_free(afe_pool *p);
+
+/* 把 [0, count) 逐个交给 fn：最多 workers 个线程（含调用线程）并行取号，每号恰好跑一次。
+ * 工作函数自己检查 afe_job_pause_point；取消/暂停时没跑到的号仍会被取走，但函数应当立刻返回。 */
+void afe_parallel_for(int workers, int count, afe_parallel_fn fn, void *ctx);
 
 #endif /* AFE_JOBS_H */

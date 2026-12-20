@@ -7,6 +7,9 @@
 #include "monotonic.h"
 #include "ops.h"
 #include "alloc.h"
+#include <pthread.h>
+
+#define DELETE_WORKERS 4
 
 /* 一次彻底删除：paths 是完整路径。在后台任务里跑 */
 typedef struct afe_delete_req {
@@ -20,11 +23,36 @@ typedef struct afe_delete_req {
     bool ql;                      /* 快速预览里发起的：删完让面板接着预览挨着的那一项，提示条里写上名字 */
     int ok, failed;
     char error[512];
+    pthread_mutex_t error_lock;
 } afe_delete_req;
 
 /* ------------------------------------------------------------------ */
 /* 彻底删除：确认之后放到后台去删                                      */
 /* ------------------------------------------------------------------ */
+
+typedef struct {
+    afe_delete_req *r;
+    afe_job *j;
+} delete_worker_ctx;
+
+static void delete_one(void *arg, int i) {
+    delete_worker_ctx *w = arg;
+    afe_delete_req *r = w->r;
+    if (!afe_job_pause_point(w->j)) return;
+    char err[512] = "";
+    bool ok = r->trash ? afe_op_trash(r->paths[i], err, sizeof err)
+                       : afe_op_delete(r->paths[i], w->j, err, sizeof err);
+    if (r->trash) afe_job_add(w->j, 0, 1);
+    if (ok) {
+        __atomic_add_fetch(&r->ok, 1, __ATOMIC_RELAXED);
+        return;
+    }
+    if (afe_job_cancelled(w->j)) return;
+    __atomic_add_fetch(&r->failed, 1, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&r->error_lock);
+    if (!r->error[0]) snprintf(r->error, sizeof r->error, "%s", err[0] ? err : "删除没有完成");
+    pthread_mutex_unlock(&r->error_lock);
+}
 
 static void delete_work(afe_job *j) {
     afe_delete_req *r = j->user;
@@ -37,19 +65,11 @@ static void delete_work(afe_job *j) {
         (void)afe_op_measure(r->paths[i], j, &bytes, &items, NULL, 0);
     }
     afe_job_set_total(j, bytes, items);
-    char err[512];
-    for (int i = 0; i < r->count; i++) {
-        if (!afe_job_pause_point(j)) break;
-        err[0] = 0;
-        bool ok = r->trash ? afe_op_trash(r->paths[i], err, sizeof err)
-                           : afe_op_delete(r->paths[i], j, err, sizeof err);
-        if (r->trash) afe_job_add(j, 0, 1);
-        if (ok) r->ok++;
-        else {
-            if (afe_job_cancelled(j)) break;
-            r->failed++;
-            if (!r->error[0]) snprintf(r->error, sizeof r->error, "%s", err);
-        }
+    if (afe_job_pause_point(j)) {
+        delete_worker_ctx w = { r, j };
+        int workers = r->count < DELETE_WORKERS ? r->count : DELETE_WORKERS;
+        if (workers < 1) workers = 1;
+        afe_parallel_for(workers, r->count, delete_one, &w);
     }
     if (task_t0)
         afe_diag_batch(r->trash ? "trash" : "delete", j->started_at - j->queued_at,
@@ -81,6 +101,7 @@ static void delete_done(afe_job *j) {
 
     for (int i = 0; i < r->count; i++) free(r->paths[i]);
     free(r->paths);
+    pthread_mutex_destroy(&r->error_lock);
     free(r);
 }
 
@@ -117,6 +138,7 @@ static void remove_selection(afe_app *a, bool trash) {
     if (trash && p->trash_busy) return;
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
+    pthread_mutex_init(&r->error_lock, NULL);
     r->a = a;
     r->trash = trash;
     r->pane_uid = p->uid;
@@ -160,6 +182,7 @@ static void remove_preview(afe_app *a, bool trash) {
 
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
+    pthread_mutex_init(&r->error_lock, NULL);
     r->a = a;
     r->trash = trash;
     r->pane_uid = p->uid;
