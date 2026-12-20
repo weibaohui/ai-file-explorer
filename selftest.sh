@@ -977,11 +977,20 @@ if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
         check "$(usagef "$out" refresh_open 1)" "1" "刷新目录只 opendir 选中的目录本身"
         check "$(usagef "$out" refresh_state 1)|$(usagef "$out" refresh_state 2)" "0|0" \
               "刷新结束后不残留刷新状态"
-        check "$(usagef "$out" partial 1)" "1" "局部刷新把 compact + reload 的更新记了下来"
+        check "$(usagef "$out" partial 1)" "1" "局部刷新把增量写盘记了下来"
+        check "$(usagef "$out" delta_pending)" "1" "增量先留在 .delta 里，等空闲或退出再并回"
         partial_bytes=$(usagef "$out" partial 8)
         partial_load_bytes=$(usagef "$out" partial 9)
-        [ "${partial_bytes:-0}" -gt 0 ] && [ "${partial_load_bytes:-0}" -gt 0 ] \
-            && ok "局部刷新记录了写盘和重载的字节数" || bad "局部刷新没有记录 compact/reload 字节数"
+        [ "${partial_bytes:-0}" -gt 0 ] && [ "${partial_load_bytes:-0}" -eq 0 ] \
+            && ok "局部刷新只写增量，不再整份重载" || bad "局部刷新还在整份重写/重载索引"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx 2>/dev/null | head -n 1)
+        [ -e "$SANDBOX/usage-idx"/*.delta ] 2>/dev/null && bad "退出时增量没有并回索引" \
+            || ok "退出时增量已并回索引"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT/dirA" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "20000" "退出合并后的索引里 dirA 是新总量"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "30000" "退出合并后的索引里根总量也同步了"
+        check "$(grep -c "$USAGE_ROOT/dirA/sub" "$idx_file")" "0" "删除的子目录不再留在索引里"
     fi
     if only_on usagerefreshfile; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -992,11 +1001,15 @@ if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
         check "$(usagef "$out" refresh_checks 1)" "8192" \
               "刷新文件：大小变化反映到节点、祖先和根，索引同步更新"
         check "$(usagef "$out" refresh_open 1)" "0" "刷新文件只 lstat，不扫目录"
-        check "$(usagef "$out" partial 1)" "1" "刷新文件后同样留下了 compact + reload 的完整成本"
+        check "$(usagef "$out" partial 1)" "1" "刷新文件后同样留下了增量写盘的成本"
+        check "$(usagef "$out" delta_pending)" "1" "文件刷新的增量也先留在 .delta 里"
         partial_bytes=$(usagef "$out" partial 8)
         partial_load_bytes=$(usagef "$out" partial 9)
-        [ "${partial_bytes:-0}" -gt 0 ] && [ "${partial_load_bytes:-0}" -gt 0 ] \
-            && ok "刷新文件记录了写盘和重载的字节数" || bad "刷新文件没有记录 compact/reload 字节数"
+        [ "${partial_bytes:-0}" -gt 0 ] && [ "${partial_load_bytes:-0}" -eq 0 ] \
+            && ok "刷新文件只写增量，不再整份重载" || bad "刷新文件还在整份重写/重载索引"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx 2>/dev/null | head -n 1)
+        check "$(awk -F'\t' -v p="$USAGE_ROOT/dirA" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "5" "退出合并后的索引里 dirA 是新总量"
     fi
     if only_on usagerefreshremoved; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -1007,6 +1020,115 @@ if any_on usagerefresh usagerefreshfile usagerefreshremoved; then
         check "$(usagef "$out" refresh_checks 1)" "16384" \
               "刷新已删除的目录：提示路径不存在，节点移除且根汇总归零"
         check "$(note_of "$out")" "路径已不存在" "删除目录后刷新给出明确提示"
+    fi
+fi
+
+# 局部刷新的增量落盘、断电恢复和坏记录拒收：夹具沿用 refresh 的目录树，
+# .delta/.idx 直接用文本行核对，看并回前后的记录有没有按预期增删。
+if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagecheck usagecheckcorrupt; then
+    rm -f "$SANDBOX/usage.txt"
+    if only_on usagereanalyze; then
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA/sub" "$USAGE_ROOT/dirB"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_refresh_seed
+        head -c 15000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"   # 子目录里的文件变了大小和 mtime
+        out=$(run usagereanalyze "$USAGE_ROOT" 260)
+        check "$(setting "$out" usage_scans)" "1" "手动重扫把改过的子目录重新走了一遍"
+        check "$(usagef "$out" meta 3)" "45000" "全量重扫的根总量跟着新文件大小走"
+        check "$(usagef "$out" full 1)" "4" "全量重扫把 4 条目录记录都写回索引"
+        full_compact=$(usagef "$out" full 8)
+        [ "${full_compact:-0}" -gt 0 ] \
+            && ok "全量重扫记录了 compact 的字节数" || bad "全量重扫没有记录 compact 成本"
+    fi
+    if only_on usagerefreshmany; then
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA" "$USAGE_ROOT/dirB"
+        for i in $(seq 1 200); do mkdir "$USAGE_ROOT/dirA/d$i"; done
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_refresh_seed
+        out=$(run usagerefreshmany "$USAGE_ROOT" 260)
+        check "$(usagef "$out" refresh_checks 1)" "262144" \
+              "200 个子目录的刷新只重扫这一支，根总量和目录数都对"
+        check "$(usagef "$out" refresh_open 1)" "201" "刷新的 opendir 只发生在 dirA 这一支"
+        check "$(usagef "$out" partial 2)" "201" "局部合并只碰这一支的记录"
+        check "$(usagef "$out" partial 3)" "203" "整份索引还是 203 条活记录"
+        check "$(usagef "$out" partial 9)" "0" "局部刷新不再整份重载索引"
+        check "$(usagef "$out" delta_pending)" "1" "增量先留在 .delta 里"
+    fi
+    if only_on usagerefreshcompact; then
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA/sub" "$USAGE_ROOT/dirB"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_refresh_seed
+        out=$(run usagerefreshcompact "$USAGE_ROOT" 400)
+        check "$(usagef "$out" refresh_checks 1)" "2101248" \
+              "刷新走增量，空闲一到增量自动并回索引"
+        compacts=$(usagef "$out" compacts)
+        [ "${compacts:-0}" -ge 1 ] && ok "空闲整理完成了一次" || bad "空闲整理没有执行"
+        check "$(usagef "$out" delta_pending)" "0" "整理完没有残留增量"
+        [ -e "$SANDBOX/usage-idx"/*.delta ] 2>/dev/null && bad "空闲整理后 .delta 还在" \
+            || ok "空闲整理删掉了 .delta"
+    fi
+    usage_check_fixture() {
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA/sub" "$USAGE_ROOT/dirB"
+        head -c 5 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_refresh_seed
+        # 窗口放在两分钟以后：这两条只看索引本身，别让启动时的闲时扫描把增量并回去
+        hour=$(date +%H | sed 's/^0//')
+        minute_of_day=$(date +%M | sed 's/^0//')
+        min=$(( hour * 60 + minute_of_day ))
+        wstart=$(( (min + 2) % 1440 ))
+        wend=$(( (wstart + 1) % 1440 ))
+        printf 'usage.enabled=1\nusage.window=%02d:%02d-%02d:%02d\nusage.stale_days=7\n' \
+               $((wstart / 60)) $((wstart % 60)) $((wend / 60)) $((wend % 60)) \
+               > "$SANDBOX/settings.conf"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx 2>/dev/null | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+    }
+    if only_on usagecheck; then
+        usage_check_fixture
+        rm -f "$delta_file"
+        rm -rf "$USAGE_ROOT/dirA/sub"   # 删除已经发生：断电前局部刷新只写下了增量
+        awk -F'\t' -v pa="$USAGE_ROOT/dirA" -v pr="$USAGE_ROOT" '
+            $1=="D" && $2==pa { printf "D\t%s\t%s\t5\t%s\t1\t0\t%s\n", $2, $3, $5, $8 }
+            $1=="D" && $2==pr { printf "D\t%s\t%s\t10005\t%s\t2\t2\t%s\n", $2, $3, $5, $8 }
+        ' "$idx_file" > "$delta_file"
+        printf 'I\t%s\n' "$USAGE_ROOT/dirA/sub" >> "$delta_file"
+        printf 'I\t%s' "$USAGE_ROOT/dirB" >> "$delta_file"   # 断电残行：没有换行，不能生效
+        out=$(run usagecheck "$USAGE_ROOT" 220)
+        check "$(usagef "$out" refresh_checks 1)" "524288" \
+              "断电留下的增量按记录重放：目录删了、父级总量跟着改"
+        check "$(usagef "$out" delta_pending)" "1" "增量加载完还留着，等空闲或退出再并回"
+        [ -e "$delta_file" ] && bad "退出时增量没有并回索引" || ok "退出时增量已并回索引"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT/dirA" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "5" "并回后的 dirA 总量是增量后的"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "10005" "并回后的根总量是增量后的"
+        check "$(grep -c "$USAGE_ROOT/dirA/sub" "$idx_file")" "0" "被作废的目录记录不再留在索引里"
+    fi
+    if only_on usagecheckcorrupt; then
+        usage_check_fixture
+        rm -f "$delta_file"
+        printf 'D\t%s\tx\t999\t0\t1\t0\tc\n' "$USAGE_ROOT/dirB" >> "$idx_file"
+        printf 'D\t%s\t0\t999\t0\t1\t0\tc\textra\n' "$USAGE_ROOT/dirB" >> "$idx_file"
+        printf 'D\t%s\t0\t999\t0\t1\t0\tx\n' "$USAGE_ROOT/dirB" >> "$idx_file"
+        printf 'I\t%s\tfoo\n' "$USAGE_ROOT/dirB" >> "$idx_file"
+        printf 'I\t%s' "$USAGE_ROOT/dirB" >> "$idx_file"     # 断电残行：不能把 dirB 作废掉
+        out=$(run usagecheckcorrupt "$USAGE_ROOT" 220)
+        check "$(usagef "$out" refresh_checks 1)" "1048576" \
+              "坏记录整行拒收，好记录照常用"
+        [ -e "$delta_file" ] && bad "损坏索引场景不该有增量" || ok "损坏索引场景没有增量"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT/dirB" '$1=="D" && $2==p && $4=="10000" {n++} END {print n+0}' "$idx_file")" \
+              "1" "坏掉的新值没有盖掉原来的记录"
     fi
 fi
 

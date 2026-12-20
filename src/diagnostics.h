@@ -29,9 +29,13 @@ void afe_diag_job(int kind, double queue_ms, double work_ms, bool cancelled);
 void afe_diag_io_read(uint64_t bytes, double ms);
 void afe_diag_io_write(uint64_t bytes, double ms);
 void afe_diag_io_dir(int entries, uint64_t name_bytes, uint64_t stat_calls, double ms);
-void afe_diag_usage_partial(double scan_ms, double compact_ms, double load_ms, double total_ms,
+void afe_diag_usage_partial(double scan_ms, double merge_ms, double write_ms, double read_ms,
+                            double compact_ms, double load_ms, double total_ms,
                             int scanned, int records, uint64_t write_bytes, uint64_t read_bytes,
                             bool updated);
+void afe_diag_usage_full(double scan_ms, double load_ms, double write_ms, double compact_ms,
+                         double total_ms, int records, uint64_t load_bytes, uint64_t write_bytes,
+                         uint64_t compact_bytes, bool updated);
 void afe_diag_thumb_decode(uint64_t bytes, double ms);
 void afe_diag_thumbs(uint64_t hits, uint64_t misses, size_t bytes, uint64_t evictions);
 void afe_diag_finish(void);

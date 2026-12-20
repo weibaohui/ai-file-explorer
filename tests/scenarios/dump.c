@@ -285,12 +285,21 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET usage_refresh_checks=%d\n", a->usage.dbg_workspace_checks);
     printf("SET usage_refresh_state=%d|%d|%d\n", a->usage.job_kind, a->usage.refreshing ? 1 : 0,
            a->usage.refresh_node);
-    printf("SET usage_partial=%d|%d|%d|%.3f|%.3f|%.3f|%.3f|%llu|%llu\n",
+    printf("SET usage_partial=%d|%d|%d|%.3f|%.3f|%.3f|%.3f|%llu|%llu|%.3f|%.3f|%.3f|%.3f\n",
            a->usage.dbg_partial_updated, a->usage.dbg_partial_scanned,
            a->usage.dbg_partial_records, a->usage.dbg_partial_scan_ms,
            a->usage.dbg_partial_compact_ms, a->usage.dbg_partial_load_ms,
            a->usage.dbg_partial_total_ms, (unsigned long long)a->usage.dbg_partial_bytes,
-           (unsigned long long)a->usage.dbg_partial_load_bytes);
+           (unsigned long long)a->usage.dbg_partial_load_bytes,
+           a->usage.dbg_partial_write_ms, a->usage.dbg_partial_read_ms,
+           a->usage.dbg_partial_merge_ms, a->usage.dbg_delta_pending ? 1.0 : 0.0);
+    printf("SET usage_full=%d|%.3f|%.3f|%llu|%.3f|%llu|%.3f|%llu\n",
+           a->usage.dbg_full_records, a->usage.dbg_full_scan_ms,
+           a->usage.dbg_full_load_ms, (unsigned long long)a->usage.dbg_full_load_bytes,
+           a->usage.dbg_full_write_ms, (unsigned long long)a->usage.dbg_full_write_bytes,
+           a->usage.dbg_full_compact_ms, (unsigned long long)a->usage.dbg_full_compact_bytes);
+    printf("SET usage_delta_pending=%d\n", a->usage.dbg_delta_pending);
+    printf("SET usage_compacts=%d\n", a->usage.dbg_compacts);
     printf("SET usage_scan=%d|%d|%d|%d\n", a->usage.dbg_open_calls, a->usage.dbg_skip_calls,
            a->usage.dbg_records, a->usage.dbg_finished);
     printf("SET usage_meta=%d|%lld|%llu|%llu|%d|%d\n", a->usage.meta.present ? 1 : 0,

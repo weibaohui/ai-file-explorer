@@ -364,6 +364,8 @@ batches = doc.get("batches") or []
 
 partials = [e for e in usage.get("partial", []) if e.get("updated")]
 partial = partials[-1] if partials else None
+fulls = usage.get("full", [])
+full = fulls[-1] if fulls else None
 
 errors = []
 if frames["count"] <= 0:
@@ -423,8 +425,14 @@ if mode == "browse":
             errors.append(f"局部刷新重载记录数不足（{partial['records']} < {size}）")
         if partial["scanned"] < 2:
             errors.append(f"局部刷新没有扫到 a_small 子树（scanned={partial['scanned']}）")
-        if partial["write_bytes"] <= 0 or partial["read_bytes"] <= 0:
-            errors.append("局部刷新没有记录 compact/reload 的字节数")
+        if partial["write_bytes"] <= 0:
+            errors.append("局部刷新没有记录增量写盘的字节数")
+        if partial["read_bytes"] != 0:
+            errors.append("局部刷新还在整份重载索引")
+        if full and partial["write_bytes"] >= full["write_bytes"]:
+            errors.append(
+                f"局部刷新写盘没有比全量小（{partial['write_bytes']} >= {full['write_bytes']}）"
+            )
 elif mode in ("batch", "watch"):
     by_name = {batch["name"]: batch for batch in batches}
     missing = {"copy", "delete", "dupe"} - set(by_name)
@@ -505,10 +513,20 @@ if mode == "browse":
     print(
         f"  partial: count={usage['partial_count']} records={partial['records']} "
         f"scanned={partial['scanned']} scan_ms={partial['scan_ms']:.1f} "
+        f"merge_ms={partial.get('merge_ms', 0.0):.1f} "
         f"compact_ms={partial['compact_ms']:.1f} load_ms={partial['load_ms']:.1f} "
+        f"write_ms={partial.get('write_ms', 0.0):.1f} "
+        f"read_ms={partial.get('read_ms', 0.0):.1f} "
         f"total_ms={partial['total_ms']:.1f} write_bytes={partial['write_bytes']} "
         f"read_bytes={partial['read_bytes']}"
     )
+    if full:
+        print(
+            f"  full:    records={full['records']} scan_ms={full['scan_ms']:.1f} "
+            f"load_ms={full['load_ms']:.1f} load_bytes={full['load_bytes']} "
+            f"write_ms={full['write_ms']:.1f} write_bytes={full['write_bytes']} "
+            f"compact_ms={full['compact_ms']:.1f} compact_bytes={full['compact_bytes']}"
+        )
 print(
     f"  thumbs: hits={thumbs['hits']} misses={thumbs['misses']} "
     f"bytes={thumbs['bytes']} evictions={thumbs['evictions']} "

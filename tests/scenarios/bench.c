@@ -770,20 +770,25 @@ bool selftest_bench(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             bench_fail("usage partial reload lost records");
             break;
         }
-        if (a->usage.dbg_partial_bytes == 0 || a->usage.dbg_partial_load_bytes == 0) {
-            bench_fail("usage partial compact/reload bytes missing");
+        if (a->usage.dbg_partial_bytes == 0 || a->usage.dbg_partial_load_bytes != 0 ||
+            !a->usage.dbg_delta_pending) {
+            bench_fail("usage partial delta bytes missing");
             break;
         }
         {
             char detail[320];
             snprintf(detail, sizeof detail,
-                     "scanned=%d records=%d scan_ms=%.1f compact_ms=%.1f load_ms=%.1f "
-                     "total_ms=%.1f write_bytes=%llu read_bytes=%llu",
+                     "scanned=%d records=%d scan_ms=%.1f merge_ms=%.1f compact_ms=%.1f "
+                     "load_ms=%.1f write_ms=%.1f read_ms=%.1f total_ms=%.1f "
+                     "write_bytes=%llu read_bytes=%llu delta_pending=%d",
                      a->usage.dbg_partial_scanned, a->usage.dbg_partial_records,
-                     a->usage.dbg_partial_scan_ms, a->usage.dbg_partial_compact_ms,
-                     a->usage.dbg_partial_load_ms, a->usage.dbg_partial_total_ms,
+                     a->usage.dbg_partial_scan_ms, a->usage.dbg_partial_merge_ms,
+                     a->usage.dbg_partial_compact_ms, a->usage.dbg_partial_load_ms,
+                     a->usage.dbg_partial_write_ms, a->usage.dbg_partial_read_ms,
+                     a->usage.dbg_partial_total_ms,
                      (unsigned long long)a->usage.dbg_partial_bytes,
-                     (unsigned long long)a->usage.dbg_partial_load_bytes);
+                     (unsigned long long)a->usage.dbg_partial_load_bytes,
+                     a->usage.dbg_delta_pending);
             bench_mark("usage_refresh", detail);
         }
         afe_usage_close(a);
