@@ -358,8 +358,7 @@ typedef struct {
     bool qos_changed;
     int io_policy;
 #else
-    int nice_value;
-    bool nice_changed;
+    int unused;
 #endif
 } pool_prio_save;
 
@@ -377,13 +376,6 @@ static void pool_prio_begin(pool_prio_save *s) {
     s->io_policy = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
     if (s->io_policy >= 0 && s->io_policy != IOPOL_THROTTLE)
         (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
-#else
-    errno = 0;
-    int cur = getpriority(PRIO_PROCESS, 0);
-    if (errno == 0 && cur < 10) {
-        s->nice_value = cur;
-        if (setpriority(PRIO_PROCESS, 0, 10) == 0) s->nice_changed = true;
-    }
 #endif
 }
 
@@ -395,7 +387,7 @@ static void pool_prio_end(pool_prio_save *s) {
         (void)pthread_set_qos_class_self_np(q, s->rel);
     }
 #else
-    if (s->nice_changed) (void)setpriority(PRIO_PROCESS, 0, s->nice_value);
+    (void)s;
 #endif
 }
 

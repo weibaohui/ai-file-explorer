@@ -141,6 +141,7 @@ afe_dir_iter *afe_dir_iter_open(const char *path);
 afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out);
 int afe_dir_iter_dirfd(const afe_dir_iter *it);
 bool afe_dir_iter_error(const afe_dir_iter *it);
+int afe_dir_iter_errno(const afe_dir_iter *it);
 void afe_dir_iter_close(afe_dir_iter *it);
 
 void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *query, bool show_hidden, const afe_filter *filter);

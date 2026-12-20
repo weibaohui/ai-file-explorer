@@ -218,6 +218,7 @@ struct afe_dir_iter {
     bool bulk;
     bool eof;
     bool io_error;
+    int iter_errno;
     int count, index;
     char *next;
     char buf[];
@@ -246,6 +247,7 @@ static void bulk_attrlist(struct attrlist *al) {
     al->commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME |
                      ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME |
                      ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
+    al->dirattr = ATTR_DIR_MOUNTSTATUS;
     al->fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
 }
 
@@ -331,6 +333,14 @@ static bool bulk_parse_entry(char *entry, size_t avail, afe_dirent_meta *out) {
         p += sizeof ino;
         have_ino = true;
     }
+    uint32_t mount_status = 0;
+    bool have_mount_status = false;
+    if (returned.dirattr & ATTR_DIR_MOUNTSTATUS) {
+        if ((size_t)(end - p) < sizeof mount_status) return false;
+        memcpy(&mount_status, p, sizeof mount_status);
+        p += sizeof mount_status;
+        have_mount_status = true;
+    }
     uint32_t nlink = 0;
     bool have_nlink = false;
     if (returned.fileattr & ATTR_FILE_LINKCOUNT) {
@@ -377,7 +387,12 @@ static bool bulk_parse_entry(char *entry, size_t avail, afe_dirent_meta *out) {
     out->from_bulk = true;
     bool mode_ok = false;
     if (have_type && have_access) out->mode = bulk_mode(objtype, access, &mode_ok);
-    out->valid = err == 0 && have_type && have_access && have_mtime && mode_ok;
+    /* 挂载点和 firmlink 在 bulk 结果里给的是底层挂载目录 / 链接自身的属性，
+     * 与按路径 fstatat 的结果不同；这两类条目交给调用方逐项查询。 */
+    bool special_dir = have_mount_status &&
+                       (mount_status & (DIR_MNTSTATUS_MNTPOINT | DIR_MNTSTATUS_TRIGGER));
+    if (have_flags && (flags & SF_FIRMLINK)) special_dir = true;
+    out->valid = err == 0 && have_type && have_access && have_mtime && mode_ok && !special_dir;
     return true;
 }
 
@@ -387,6 +402,7 @@ static int bulk_fetch(afe_dir_iter *it) {
     int n = getattrlistbulk(it->fd, &al, it->buf, AFE_BULK_BUF, 0);
     if (n < 0) {
         it->io_error = true;
+        it->iter_errno = errno;
         it->eof = true;
         return -1;
     }
@@ -480,6 +496,7 @@ afe_dir_iter *afe_dir_iter_open(const char *path) {
 
 int afe_dir_iter_dirfd(const afe_dir_iter *it) { return it ? it->fd : -1; }
 bool afe_dir_iter_error(const afe_dir_iter *it) { return it && it->io_error; }
+int afe_dir_iter_errno(const afe_dir_iter *it) { return it ? it->iter_errno : 0; }
 
 afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out) {
     if (!it || it->eof) return AFE_ITER_END;
@@ -498,6 +515,7 @@ afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out) {
             if (avail >= sizeof len) memcpy(&len, entry, sizeof len);
             if (len < 4 + sizeof(attribute_set_t) || len > avail) {
                 it->io_error = true;
+                it->iter_errno = EIO;
                 it->eof = true;
                 return AFE_ITER_ERROR;
             }
@@ -506,6 +524,7 @@ afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out) {
             afe_dirent_meta meta;
             if (!bulk_parse_entry(entry, avail, &meta)) {
                 it->io_error = true;
+                it->iter_errno = EIO;
                 it->eof = true;
                 return AFE_ITER_ERROR;
             }
@@ -539,6 +558,7 @@ afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out) {
     }
     if (errno != 0) {
         it->io_error = true;
+        it->iter_errno = errno;
         return AFE_ITER_ERROR;
     }
     it->eof = true;
@@ -663,7 +683,10 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     long checked = 0;
     uint64_t read_bytes = 0, stat_calls = 0;
     afe_dirent_meta meta;
-    while (!cancelled(cancel) && afe_dir_iter_next(it, &meta) == AFE_ITER_ENTRY) {
+    afe_iter_status st = AFE_ITER_END;
+    while (!cancelled(cancel)) {
+        st = afe_dir_iter_next(it, &meta);
+        if (st != AFE_ITER_ENTRY) break;
         const char *nm = meta.name;
         if (d->count >= AFE_MAX_ENTRIES) { d->truncated = true; break; }
 
@@ -737,10 +760,19 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
             return AFE_LOAD_SLOW;
         }
     }
+    int iter_err = st == AFE_ITER_ERROR ? afe_dir_iter_errno(it) : 0;
     afe_dir_iter_close(it);
     if (cancelled(cancel)) {
         afe_dir_free(d);
         return AFE_LOAD_CANCELLED;
+    }
+    if (st == AFE_ITER_ERROR) {
+        d->err = iter_err ? iter_err : EIO;
+        d->loaded = true;
+        d->load_ms = afe_now_ms() - t0;
+        d->read_bytes = read_bytes;
+        d->stat_calls = stat_calls;
+        return AFE_LOAD_ERROR;
     }
 
     /* 快照阶段就把“所在子目录”和层数算好：同一目录里的条目共用一份字符串，

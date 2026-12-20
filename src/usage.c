@@ -1140,6 +1140,15 @@ static void scan_report(usage_scan *c, uint64_t *bytes, int *items) {
         afe_job_add(c->j, *bytes, *items);
         *bytes = 0;
         *items = 0;
+        afe_usage *u = &c->r->a->usage;
+        if (__atomic_load_n(&u->dbg_hold_progress, __ATOMIC_RELAXED)) {
+            int held = 0;
+            if (__atomic_compare_exchange_n(&u->dbg_held, &held, 1, false,
+                                            __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {
+                /* 自测：停在检查点上等驱动发出取消；有上限，驱动异常时不把进程挂住。 */
+                for (int i = 0; i < 2000 && !afe_job_cancelled(c->j); i++) usleep(1000);
+            }
+        }
     }
 }
 

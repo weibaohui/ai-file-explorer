@@ -141,6 +141,8 @@ typedef struct {
     int dbg_records;              /* 索引里有多少条目录记录 */
     int dbg_finished;             /* 最近一次扫描是不是走完了 */
     int dbg_manual_cancel;        /* 自测：手动扫描刚启动时有没有被 tick 取消 */
+    volatile int dbg_hold_progress; /* 自测：首次发布进度后停住，等驱动发出取消 */
+    volatile int dbg_held;          /* 自测：扫描确实停在检查点上 */
     int dbg_refresh_open_calls;   /* 自测：局部刷新实际 opendir 的次数 */
     /* 最近一次局部刷新的真实成本（含 partial_save_index 的整份 compact + reload）*/
     int dbg_partial_updated, dbg_partial_scanned, dbg_partial_records;

@@ -104,7 +104,11 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->usage.dbg_manual_cancel =
                     a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
             }
-            if (cancel) afe_usage_reanalyze(a);
+            if (cancel) {
+                __atomic_store_n(&a->usage.dbg_hold_progress, 1, __ATOMIC_RELAXED);
+                __atomic_store_n(&a->usage.dbg_held, 0, __ATOMIC_RELAXED);
+                afe_usage_reanalyze(a);
+            }
         }
     }
     if (!a->test.dumped) {
@@ -136,15 +140,15 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 phase = 2;
             }
         }
-        if (cancel) {
+        if (cancel && frame > 5) {
             if (phase == 0) {
-                int items = 0;
-                if (a->usage.job) {
-                    afe_job_read(a->usage.job, NULL, NULL, &items, NULL, NULL);
-                    if (items > 0) {
-                        afe_usage_stop(a);
-                        phase = 1;
-                    }
+                if (__atomic_load_n(&a->usage.dbg_held, __ATOMIC_RELAXED)) {
+                    __atomic_store_n(&a->usage.dbg_hold_progress, 0, __ATOMIC_RELAXED);
+                    afe_usage_stop(a);
+                    phase = 1;
+                } else if (!a->usage.job) {
+                    a->test.dump_after = frame + 2;
+                    phase = 2;
                 }
             } else if (phase == 1 && !a->usage.job) {
                 a->test.dump_after = frame + 2;
