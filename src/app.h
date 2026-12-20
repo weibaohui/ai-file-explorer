@@ -94,6 +94,7 @@ void afe_trash(afe_app *a);           /* 移到废纸篓：直接执行，不弹
 void afe_trash_confirm(afe_app *a);   /* 提交移到废纸篓的后台任务 */
 void afe_delete(afe_app *a);          /* 彻底删除选中项：先弹确认框 */
 void afe_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
+void afe_delete_start(afe_app *a);    /* 自测基准：跳过对话框，直接提交已选中的删除任务 */
 void afe_quicklook_delete(afe_app *a);          /* 快速预览里 ⌥⌘⌫：彻底删除正在预览的这一项，先弹确认框 */
 void afe_quicklook_delete_confirm(afe_app *a);  /* 确认框里点了"删除"：放到后台去删 */
 void afe_copy_path(afe_app *a);       /* 把路径当文本拷进系统剪贴板（⌥⌘C）*/

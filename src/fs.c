@@ -47,6 +47,8 @@ void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
     out->view = out->view_tmp = NULL;
     out->view_count = out->view_cap = 0;
     out->row_of = NULL;
+    out->read_bytes = source->read_bytes;
+    out->stat_calls = source->stat_calls;
 }
 
 void afe_dir_free(afe_dir *d) {
@@ -62,6 +64,8 @@ void afe_dir_free(afe_dir *d) {
     free(d->view_tmp); d->view_tmp = NULL;
     free(d->row_of);   d->row_of = NULL;
     d->n_dirs = d->n_files = 0;
+    d->read_bytes = 0;
+    d->stat_calls = 0;
     d->loaded = false;
     d->have_space = false;
     d->truncated = false;
@@ -274,6 +278,7 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
 
     struct dirent *de;
     long checked = 0;
+    uint64_t read_bytes = 0, stat_calls = 0;
     while (!cancelled(cancel) && (de = readdir(dp)) != NULL) {
         const char *nm = de->d_name;
         if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) continue;
@@ -281,6 +286,8 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
 
         struct stat st;
         if (fstatat(dfd, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+        stat_calls++;
+        read_bytes += (uint64_t)(strlen(nm) + 1);
 
         afe_entry *e = dir_push(d);
         memset(e, 0, sizeof *e);
@@ -372,6 +379,8 @@ metadata_error:;
     d->loaded = true;
     d->err = 0;
     d->load_ms = afe_now_ms() - t0;
+    d->read_bytes = read_bytes;
+    d->stat_calls = stat_calls;
     return AFE_LOAD_OK;
 }
 

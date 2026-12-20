@@ -53,7 +53,7 @@ if(APPLE)
 endif()
 
 if(APPLE)
-  add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c)
+  add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c src/diagnostics.c)
   target_compile_definitions(afe-ops-test PRIVATE renamex_np=afe_test_renamex unlink=afe_test_unlink)
 endif()
 

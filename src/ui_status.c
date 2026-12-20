@@ -48,11 +48,18 @@ static int64_t memory_footprint(void) {
 #endif
 }
 
+int64_t afe_memory_footprint(void) {
+    int64_t bytes = memory_footprint();
+    afe_diag_memory(bytes);
+    return bytes;
+}
+
 /* 该问了才问（force：不管上一次是什么时候问的）。mem_bytes 是 0 说明还一次都没问过 */
 static void sample_memory(cui_ctx *ui, afe_app *a, bool force) {
     double now = cui_time(ui);
     if (!force && a->status.mem_bytes != 0 && now - a->status.mem_sampled_at < MEM_SAMPLE_EVERY) return;
     a->status.mem_bytes = memory_footprint();
+    afe_diag_memory(a->status.mem_bytes);
     a->status.mem_sampled_at = now;
 }
 

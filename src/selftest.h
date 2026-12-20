@@ -122,6 +122,11 @@ typedef struct {
     cui_rect eject;               /* 自测用：那个卷行上「推出」按钮上一帧的矩形（本地磁盘不给按钮） */
     int eject_before_click;       /* 推出完成后侧栏会重建，转储时保留点击前的按钮数 */
     int eject_n;                  /* 自测用：这一帧侧栏上有几个「推出」按钮 */
+    void *delete_req;             /* 自测基准用：最近一次彻底删除的请求，完成标志由 delete.c 写 */
+    struct {
+        char src_dir[AFE_PATH_MAX], dst_dir[AFE_PATH_MAX];
+        int done;
+    } bench_transfer;
 } afe_test_state;
 
 void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *scenario, uint64_t frame);

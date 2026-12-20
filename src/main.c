@@ -123,7 +123,8 @@ int main(int argc, char **argv) {
         else if (argv[i][0] == '-') { fprintf(stderr, "未知选项: %s\n", argv[i]); usage(argv[0]); return 2; }
         else start = argv[i];
     }
-    if (shot) setenv("CUI_SCREENSHOT", shot, 1);
+    if (shot)
+        setenv("CUI_SCREENSHOT", shot, 1);
     if (getenv("AFE_HIDDEN")) hidden = true;
 
     /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页和配色指到写不了的地方，
@@ -186,6 +187,12 @@ int main(int argc, char **argv) {
     bool fonts_done = false;
     char title[512] = "";
 
+    const double startup_t0 = afe_now_ms();
+    const afe_resource_sample startup_cpu = afe_res_baseline();
+    afe_diag_memory(afe_memory_footprint());
+    afe_res_set_baseline(startup_cpu);
+    bool first_frame_done = false;
+    bool startup_loaded_done = false;
     while (cui_app_frame(ca)) {
         cui_ctx *ui = cui_app_ui(ca);
         app.ui = ui;
@@ -201,6 +208,14 @@ int main(int argc, char **argv) {
         double t0 = afe_now_ms();
         afe_ui_frame(ui, &app);
         perf_push(&app, afe_now_ms() - t0);
+        if (!first_frame_done) {
+            afe_diag_startup(afe_now_ms() - startup_t0, -1.0);
+            first_frame_done = true;
+        }
+        if (!startup_loaded_done && !app.browser.tabs[0].loading && !app.browser.tabs[0].index_job) {
+            afe_diag_startup(-1.0, afe_now_ms() - startup_t0);
+            startup_loaded_done = true;
+        }
 
         /* 窗口标题跟着当前目录走，只在变了的时候写 */
         afe_pane *p = afe_active(&app);
@@ -224,6 +239,7 @@ int main(int argc, char **argv) {
     afe_icons_release(&app);        /* 套餐贴图一样要在 CUI 上下文销毁前放掉 */
     cui_app_destroy(ca);
     afe_app_free(&app);
+    if (!first_frame_done) afe_diag_startup(afe_now_ms() - startup_t0, -1.0);
     afe_diag_finish();
     return 0;
 }

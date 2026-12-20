@@ -16,6 +16,12 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/utsname.h>
+
+#if defined(__APPLE__)
+#include <mach/mach.h>
+#endif
 
 #define DIAG_OFF             0
 #define DIAG_TEXT            1
@@ -63,6 +69,76 @@ typedef struct {
     double decode_ms;
 } thumb_stats;
 
+typedef struct {
+    uint64_t events, reloads;
+    double debounce_ms;
+} watch_stats;
+
+typedef struct {
+    uint64_t count, items, bytes, cancelled;
+    uint64_t hashed, verified, unverified;
+    bool partial;
+    double queue_p50, queue_p95, queue_max;
+    double work_p50, work_p95, work_max;
+} batch_kind;
+
+#define DIAG_BATCH_KINDS 8
+
+typedef struct {
+    char name[24];
+    size_t samples;
+    double *queue_ms;
+    double *work_ms;
+    batch_kind summary;
+} batch_entry;
+
+static char g_os_name[96];
+static char g_arch_name[32];
+static char g_error[192];
+
+static void diag_error(const char *message) {
+    if (!message || !*message || (g_error[0] && strstr(g_error, message))) return;
+    size_t used = strlen(g_error);
+    snprintf(g_error + used, sizeof g_error - used, "%s%s", used ? "; " : "", message);
+}
+
+static void read_system_identity(void) {
+    struct utsname uts;
+    if (uname(&uts) != 0) return;
+    snprintf(g_os_name, sizeof g_os_name, "%s %s", uts.sysname, uts.release);
+    snprintf(g_arch_name, sizeof g_arch_name, "%s", uts.machine);
+}
+
+static void json_string(char *out, size_t cap, const char *text) {
+    size_t used = 0;
+    if (!cap) return;
+    for (const unsigned char *p = (const unsigned char *)(text ? text : ""); *p; p++) {
+        char escape = 0;
+        switch (*p) {
+        case '"': escape = '"'; break;
+        case '\\': escape = '\\'; break;
+        case '\b': escape = 'b'; break;
+        case '\f': escape = 'f'; break;
+        case '\n': escape = 'n'; break;
+        case '\r': escape = 'r'; break;
+        case '\t': escape = 't'; break;
+        default: break;
+        }
+        if (escape) {
+            if (used + 2 >= cap) break;
+            out[used++] = '\\';
+            out[used++] = escape;
+        } else if (*p < 0x20) {
+            if (used + 6 >= cap) break;
+            used += (size_t)snprintf(out + used, cap - used, "\\u%04x", *p);
+        } else {
+            if (used + 1 >= cap) break;
+            out[used++] = (char)*p;
+        }
+    }
+    out[used] = 0;
+}
+
 static pthread_once_t g_once = PTHREAD_ONCE_INIT;
 static int g_mode = DIAG_OFF;
 static double g_started_ms;
@@ -94,17 +170,38 @@ static uint64_t g_partial_total;
 
 static io_stats g_io;
 static thumb_stats g_thumbs;
+static watch_stats g_watch;
+static double g_startup_first_frame_ms = -1.0;
+static double g_startup_loaded_ms = -1.0;
+static int64_t g_memory_bytes = -1;
+static batch_entry g_batches[DIAG_BATCH_KINDS];
+static uint64_t g_stat_calls;
+static afe_resource_sample g_cpu;
+
+void afe_diag_resource_baseline(afe_resource_sample sample) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) g_cpu = sample;
+    pthread_mutex_unlock(&g_lock);
+}
 
 static void init_diagnostics(void) {
     const char *v = getenv("AFE_DIAGNOSTICS");
     if (v && !strcmp(v, "1")) g_mode = DIAG_TEXT;
     else if (v && !strcmp(v, "json")) g_mode = DIAG_JSON;
+    else if (v && *v) diag_error("AFE_DIAGNOSTICS=1|json");
+    if (g_mode != DIAG_OFF) read_system_identity();
     if (g_mode != DIAG_OFF) g_started_ms = afe_now_ms();
 }
 
 bool afe_diagnostics(void) {
     pthread_once(&g_once, init_diagnostics);
     return g_mode != DIAG_OFF;
+}
+
+bool afe_diagnostics_json(void) {
+    pthread_once(&g_once, init_diagnostics);
+    return g_mode == DIAG_JSON;
 }
 
 static double diag_at_ms(void) {
@@ -219,7 +316,7 @@ void afe_diag_io_write(uint64_t bytes, double ms) {
     pthread_mutex_unlock(&g_lock);
 }
 
-void afe_diag_io_dir(int entries, uint64_t name_bytes, double ms) {
+void afe_diag_io_dir(int entries, uint64_t name_bytes, uint64_t stat_calls, double ms) {
     if (!afe_diagnostics()) return;
     pthread_mutex_lock(&g_lock);
     if (!g_finished) {
@@ -227,6 +324,7 @@ void afe_diag_io_dir(int entries, uint64_t name_bytes, double ms) {
         g_io.dir_entries += entries > 0 ? (uint64_t)entries : 0;
         g_io.dir_name_bytes += name_bytes;
         g_io.dir_ms += clean_ms(ms);
+        g_stat_calls += stat_calls;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -276,6 +374,116 @@ void afe_diag_thumbs(uint64_t hits, uint64_t misses, size_t bytes, uint64_t evic
         g_thumbs.misses = misses;
         g_thumbs.bytes = bytes;
         g_thumbs.evictions = evictions;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_memory(int64_t bytes) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) g_memory_bytes = bytes;
+    pthread_mutex_unlock(&g_lock);
+}
+
+int64_t afe_diag_memory_bytes(void) {
+    pthread_once(&g_once, init_diagnostics);
+    pthread_mutex_lock(&g_lock);
+    int64_t bytes = g_memory_bytes;
+    pthread_mutex_unlock(&g_lock);
+    return bytes;
+}
+
+void afe_diag_startup(double first_frame_ms, double loaded_ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        if (first_frame_ms >= 0.0) g_startup_first_frame_ms = clean_ms(first_frame_ms);
+        if (loaded_ms >= 0.0) g_startup_loaded_ms = clean_ms(loaded_ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_watch(uint64_t events, uint64_t reloads, double debounce_ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_watch.events = events;
+        g_watch.reloads = reloads;
+        g_watch.debounce_ms = clean_ms(debounce_ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+static batch_entry *batch_entry_for(const char *name) {
+    for (size_t i = 0; i < DIAG_BATCH_KINDS; i++)
+        if (g_batches[i].samples && !strcmp(g_batches[i].name, name)) return &g_batches[i];
+    for (size_t i = 0; i < DIAG_BATCH_KINDS; i++)
+        if (!g_batches[i].samples) return &g_batches[i];
+    return NULL;
+}
+
+void afe_diag_batch(const char *name, double queue_ms, double work_ms,
+                    int items, uint64_t bytes, bool cancelled) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        batch_entry *e = batch_entry_for(name);
+        if (e) {
+            if (e->samples == 0) snprintf(e->name, sizeof e->name, "%s", name);
+            double *q = realloc(e->queue_ms, (e->samples + 1) * sizeof *q);
+            double *w = realloc(e->work_ms, (e->samples + 1) * sizeof *w);
+            if (!q || !w) {
+                free(q);
+                free(w);
+                diag_error("batch sample allocation failed");
+            } else {
+                e->queue_ms = q;
+                e->work_ms = w;
+                e->queue_ms[e->samples] = clean_ms(queue_ms);
+                e->work_ms[e->samples] = clean_ms(work_ms);
+                e->samples++;
+                e->summary.count++;
+                e->summary.items += items > 0 ? (uint64_t)items : 0;
+                e->summary.bytes += bytes;
+                if (cancelled) e->summary.cancelled++;
+            }
+        }
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_dupe(int walked, int hashed, int verified, int unverified, bool partial,
+                   double scan_ms, double hash_ms, double compare_ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        batch_entry *e = batch_entry_for("dupe");
+        if (e) {
+            snprintf(e->name, sizeof e->name, "%s", "dupe");
+            if (e->samples == 0) {
+                double *q = calloc(3, sizeof *q);
+                double *w = calloc(3, sizeof *w);
+                if (q) e->queue_ms = q;
+                if (w) e->work_ms = w;
+            }
+            if (e->queue_ms && e->work_ms) {
+                double values[3] = {clean_ms(scan_ms), clean_ms(hash_ms), clean_ms(compare_ms)};
+                for (size_t i = 0; i < 3; i++) {
+                    e->queue_ms[i] = 0.0;
+                    e->work_ms[i] = values[i];
+                }
+                e->samples = 3;
+                e->summary.count = 1;
+                e->summary.items = (uint64_t)walked;
+                e->summary.hashed = (uint64_t)hashed;
+                e->summary.verified = (uint64_t)verified;
+                e->summary.unverified = (uint64_t)unverified;
+                e->summary.partial = partial;
+                e->summary.bytes = 0;
+                e->summary.cancelled = 0;
+            }
+            else diag_error("duplicate phase allocation failed");
+        }
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -350,6 +558,24 @@ static void job_json(jbuf *b, const job_sample *s) {
               (unsigned long long)s->seq, clean_ms(s->at_ms), s->kind, job_kind_name(s->kind),
               clean_ms(s->queue_ms), clean_ms(s->work_ms), clean_ms(total),
               s->cancelled ? "true" : "false", total >= DIAG_SLOW_JOB_MS ? "true" : "false");
+}
+
+static int cmp_batch(const void *a, const void *b) {
+    const batch_entry *x = a, *y = b;
+    if (!x->samples != !y->samples) return x->samples ? -1 : 1;
+    return strcmp(x->name, y->name);
+}
+
+static void batch_percentiles(batch_entry *e) {
+    if (!e->samples) return;
+    qsort(e->queue_ms, e->samples, sizeof *e->queue_ms, cmp_double);
+    qsort(e->work_ms, e->samples, sizeof *e->work_ms, cmp_double);
+    e->summary.queue_p50 = percentile(e->queue_ms, e->samples, 0.50);
+    e->summary.queue_p95 = percentile(e->queue_ms, e->samples, 0.95);
+    e->summary.queue_max = e->queue_ms[e->samples - 1];
+    e->summary.work_p50 = percentile(e->work_ms, e->samples, 0.50);
+    e->summary.work_p95 = percentile(e->work_ms, e->samples, 0.95);
+    e->summary.work_max = e->work_ms[e->samples - 1];
 }
 
 void afe_diag_finish(void) {
@@ -432,12 +658,17 @@ void afe_diag_finish(void) {
         }
     }
 
+    for (size_t i = 0; i < DIAG_BATCH_KINDS; i++) batch_percentiles(&g_batches[i]);
+    qsort(g_batches, DIAG_BATCH_KINDS, sizeof g_batches[0], cmp_batch);
+    uint64_t footprint_bytes = g_memory_bytes < 0 ? 0 : (uint64_t)g_memory_bytes;
+    int64_t final_memory = g_memory_bytes;
+
     jbuf out = {0};
     jb_printf(&out,
               "afe diag frames count=%llu avg_ms=%.1f p50_ms=%.1f p95_ms=%.1f max_ms=%.1f slow=%llu\n"
               "afe diag jobs count=%llu queue_p50_ms=%.1f queue_p95_ms=%.1f work_p50_ms=%.1f work_p95_ms=%.1f slow=%llu\n"
               "afe diag io reads=%llu read_bytes=%llu read_ms=%.1f writes=%llu write_bytes=%llu write_ms=%.1f "
-              "dir_loads=%llu dir_entries=%llu dir_ms=%.1f\n"
+              "dir_loads=%llu dir_entries=%llu dir_stat_calls=%llu dir_ms=%.1f\n"
               "afe diag thumbs decode_reads=%llu decode_bytes=%llu decode_ms=%.1f\n",
               (unsigned long long)g_frame_total, clean_ms(frame_avg), clean_ms(frame_p50),
               clean_ms(frame_p95), clean_ms(frame_max), (unsigned long long)g_slow_frame_total,
@@ -447,8 +678,21 @@ void afe_diag_finish(void) {
               clean_ms(g_io.read_ms), (unsigned long long)g_io.writes,
               (unsigned long long)g_io.write_bytes, clean_ms(g_io.write_ms),
               (unsigned long long)g_io.dir_loads, (unsigned long long)g_io.dir_entries,
-              clean_ms(g_io.dir_ms), (unsigned long long)g_thumbs.decode_reads,
+              (unsigned long long)g_stat_calls, clean_ms(g_io.dir_ms),
+              (unsigned long long)g_thumbs.decode_reads,
               (unsigned long long)g_thumbs.decode_bytes, clean_ms(g_thumbs.decode_ms));
+    for (size_t i = 0; i < DIAG_BATCH_KINDS && g_batches[i].samples; i++) {
+        const batch_kind *s = &g_batches[i].summary;
+        jb_printf(&out, "afe diag batch %s count=%llu items=%llu bytes=%llu "
+                  "queue_p50_ms=%.1f queue_p95_ms=%.1f work_p50_ms=%.1f work_p95_ms=%.1f cancelled=%llu\n",
+                  g_batches[i].name, (unsigned long long)s->count, (unsigned long long)s->items,
+                  (unsigned long long)s->bytes, clean_ms(s->queue_p50), clean_ms(s->queue_p95),
+                  clean_ms(s->work_p50), clean_ms(s->work_p95), (unsigned long long)s->cancelled);
+    }
+    if (g_watch.reloads || g_watch.events)
+        jb_printf(&out, "afe diag watch events=%llu reloads=%llu debounce_ms=%.1f\n",
+                  (unsigned long long)g_watch.events, (unsigned long long)g_watch.reloads,
+                  clean_ms(g_watch.debounce_ms));
     for (size_t i = 0; i < g_slow_job_count; i++) {
         const job_sample *s = &g_slow_jobs[ring_index(g_slow_job_head, g_slow_job_count,
                                                       DIAG_HISTORY, i)];
@@ -464,7 +708,9 @@ void afe_diag_finish(void) {
                   (unsigned long long)s->seq, clean_ms(s->at_ms), clean_ms(s->ui_ms));
     }
     if (g_mode == DIAG_JSON) {
-        jb_printf(&out, "AFE_DIAG_JSON {\"version\":1,\"elapsed_ms\":%.3f,"
+        char error_json[192];
+        json_string(error_json, sizeof error_json, g_error);
+        jb_printf(&out, "AFE_DIAG_JSON {\"version\":2,\"elapsed_ms\":%.3f,"
                   "\"recent_limit\":%d,\"thresholds\":{\"slow_job_ms\":%.1f,\"slow_frame_ms\":%.1f},"
                   "\"frames\":{\"count\":%llu,\"sampled\":%zu,\"avg_ms\":%.3f,\"p50_ms\":%.3f,"
                   "\"p95_ms\":%.3f,\"p99_ms\":%.3f,\"max_ms\":%.3f,\"slow\":%llu},",
@@ -472,7 +718,53 @@ void afe_diag_finish(void) {
                   (unsigned long long)g_frame_total, nf, clean_ms(frame_avg), clean_ms(frame_p50),
                   clean_ms(frame_p95), clean_ms(frame_p99), clean_ms(frame_max),
                   (unsigned long long)g_slow_frame_total);
-        jb_printf(&out, "\"slow_frames\":[");
+        jb_printf(&out, "\"environment\":{\"os\":\"%s\",\"arch\":\"%s\",\"fixture\":\"%s\",\"scenario\":\"%s\"},"
+                  "\"resources\":{\"footprint_bytes\":%llu,\"user_cpu_ms\":%.3f,\"system_cpu_ms\":%.3f},"
+                  "\"startup\":{\"first_frame_ms\":%.3f,\"loaded_ms\":%.3f},"
+                  "\"memory\":{\"rss_or_footprint_bytes\":%lld},"
+                  "\"watch\":{\"events\":%llu,\"reloads\":%llu,\"debounce_ms\":%.3f},"
+                  "\"errors\":\"%s\",\"batches\":[",
+                  g_os_name, g_arch_name,
+                  getenv("AFE_BENCH_FIXTURE") ? getenv("AFE_BENCH_FIXTURE") : "",
+                  getenv("AFE_BENCH_SCENARIO") ? getenv("AFE_BENCH_SCENARIO") : "",
+                  (unsigned long long)footprint_bytes,
+                  g_cpu.user_cpu_ns / 1000000.0, g_cpu.system_cpu_ns / 1000000.0,
+                  clean_ms(g_startup_first_frame_ms), clean_ms(g_startup_loaded_ms),
+                  (long long)final_memory,
+                  (unsigned long long)g_watch.events,
+                  (unsigned long long)g_watch.reloads, clean_ms(g_watch.debounce_ms),
+                  error_json);
+        bool first_batch = true;
+        for (size_t i = 0; i < DIAG_BATCH_KINDS && g_batches[i].samples; i++) {
+            const batch_entry *e = &g_batches[i];
+            const batch_kind *s = &e->summary;
+            if (!first_batch) jb_printf(&out, ",");
+            first_batch = false;
+            jb_printf(&out, "{\"name\":\"%s\",\"count\":%llu,\"items\":%llu,\"bytes\":%llu,"
+                      "\"queue_p50_ms\":%.3f,\"queue_p95_ms\":%.3f,\"queue_max_ms\":%.3f,"
+                      "\"work_p50_ms\":%.3f,\"work_p95_ms\":%.3f,\"work_max_ms\":%.3f,"
+                      "\"cancelled\":%llu,\"hashed\":%llu,\"verified\":%llu,"
+                      "\"unverified\":%llu,\"partial\":%s,\"phases\":[",
+                      e->name, (unsigned long long)s->count, (unsigned long long)s->items,
+                      (unsigned long long)s->bytes, clean_ms(s->queue_p50),
+                      clean_ms(s->queue_p95), clean_ms(s->queue_max), clean_ms(s->work_p50),
+                      clean_ms(s->work_p95), clean_ms(s->work_max),
+                      (unsigned long long)s->cancelled,
+                      (unsigned long long)e->summary.hashed,
+                      (unsigned long long)e->summary.verified,
+                      (unsigned long long)e->summary.unverified,
+                      e->summary.partial ? "true" : "false");
+            static const char *const phase_names[] = {"walk", "hash", "compare"};
+            bool dupe = !strcmp(e->name, "dupe");
+            size_t phase_n = dupe ? 3 : e->samples;
+            for (size_t p = 0; p < phase_n; p++) {
+                if (p) jb_printf(&out, ",");
+                jb_printf(&out, "{\"name\":\"%s\",\"work_ms\":%.3f}",
+                          dupe ? phase_names[p] : "op", clean_ms(e->work_ms[p]));
+            }
+            jb_printf(&out, "]}");
+        }
+        jb_printf(&out, "],\"slow_frames\":[");
         for (size_t i = 0; i < g_slow_frame_count; i++) {
             const frame_sample *s = &g_slow_frames[ring_index(g_slow_frame_head, g_slow_frame_count,
                                                                 DIAG_HISTORY, i)];
@@ -515,12 +807,14 @@ void afe_diag_finish(void) {
         }
         jb_printf(&out, "],\"io\":{\"reads\":%llu,\"read_bytes\":%llu,\"read_ms\":%.3f,"
                   "\"writes\":%llu,\"write_bytes\":%llu,\"write_ms\":%.3f,"
-                  "\"dir_loads\":%llu,\"dir_entries\":%llu,\"dir_name_bytes\":%llu,\"dir_ms\":%.3f},",
+                  "\"dir_loads\":%llu,\"dir_entries\":%llu,\"dir_name_bytes\":%llu,"
+                  "\"dir_stat_calls\":%llu,\"dir_ms\":%.3f},",
                   (unsigned long long)g_io.reads, (unsigned long long)g_io.read_bytes,
                   clean_ms(g_io.read_ms), (unsigned long long)g_io.writes,
                   (unsigned long long)g_io.write_bytes, clean_ms(g_io.write_ms),
                   (unsigned long long)g_io.dir_loads, (unsigned long long)g_io.dir_entries,
-                  (unsigned long long)g_io.dir_name_bytes, clean_ms(g_io.dir_ms));
+                  (unsigned long long)g_io.dir_name_bytes, (unsigned long long)g_stat_calls,
+                  clean_ms(g_io.dir_ms));
         jb_printf(&out, "\"usage\":{\"partial_count\":%llu,\"partial\":[",
                   (unsigned long long)g_partial_total);
         for (size_t i = 0; i < g_partial_count; i++) {

@@ -500,12 +500,20 @@ AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只�
 
 全量 `./selftest.sh` 只在收尾（准备合并 PR 前）和改了测试基础设施的时候跑。
 
-100k/200k 目录基准不进 CI 的确定性全集，需要时单独跑：
+手动性能基准不进 CI 的确定性全集，按需单独跑。同一台机器一次只跑一份基准或 selftest，
+避免 CPU、夹具和 FSEvents 互相干扰：
 
 ```sh
-./tests/bench.sh                              # 依次跑 100000 和 200000
-./tests/bench.sh 100000                       # 只跑指定规模
-AFE_BENCH_FIXTURE_DIR=/tmp/afe-bench-fixtures AFE_BENCH_REUSE=1 ./tests/bench.sh
+AFE_BENCH_MODE=startup ./tests/bench.sh      # 冷/热启动：0、10k、100k、200k
+AFE_BENCH_MODE=browse ./tests/bench.sh       # 100k/200k 读目录、排序、筛选、搜索、框选和占用索引
+AFE_BENCH_MODE=batch ./tests/bench.sh        # 10k 打开后的批量拷贝、删除、重复扫描
+AFE_BENCH_MODE=watch ./tests/bench.sh        # FSEvents 高频变更；先做小批量 I/O
+AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
+AFE_BENCH_MODE=watch AFE_BENCH_TIMEOUT=120 AFE_BENCH_PHASE_TIMEOUT_MS=12000 ./tests/bench.sh
+AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/bench.sh
 ```
 
-`tests/bench_fixture.py` 造一份可复现夹具：索引根下有 `a_small/`、8 张 BMP 的 `b_media/` 和浏览器打开的 `big/`；`big/` 正好有 N 项（`a_target/`、3 个小文件和 N-4 个空目录，不放隐藏标记文件）。`AFE_SELFTEST=bench` 依次走首次读目录、后台排序、筛选、搜索防抖、鼠标框选、缩略图解码、多栏后台重排、空间分析全量扫描和 `a_small` 的局部刷新；`AFE_DIAGNOSTICS=json` 汇总帧 P50/P95、任务排队/执行 P50/P95、I/O 摘要和 compact+reload 成本。结果存到 `build/bench/bench-<规模>.json`，规模、总超时和单阶段超时可用 `AFE_BENCH_SIZES`、`AFE_BENCH_TIMEOUT`、`AFE_BENCH_PHASE_TIMEOUT_MS` 调整。该基准不在 `CI_ONLY` 里，`AFE_CI=1 ./selftest.sh` 不会运行它。
+启动模式记录首帧、加载完成、进程内存和 CPU；批量模式按队列/执行记录拷贝和删除，重复扫描单独记录
+子树遍历、SHA-256 和逐字节核对；监听模式记录事件数、合并后重扫数和去抖耗时。结果包含系统和夹具
+元数据、错误字段与逐次原始 JSON；多次运行取中位数。跨卷目录必须先在另一块卷上准备好，脚本会在
+目标路径下重建本次夹具副本。

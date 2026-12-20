@@ -33,12 +33,15 @@
 #include <string.h>
 
 static FSEventStreamRef g_stream;                     /* 现在的监听流，NULL 没有 */
+static afe_app *g_app;                                /* 回调找回页签用的应用指针 */
 static char g_paths[AFE_MAX_TABS][AFE_PATH_MAX];      /* 监听着的真实路径（realpath 规范化过，去重后）*/
 static int g_count;                                   /* g_paths 里有几个 */
 static uint64_t g_uid[AFE_MAX_TABS];                  /* 按页签顺序记的身份，g_real 与页签一一对应 */
 static char g_real[AFE_MAX_TABS][AFE_PATH_MAX];       /* 每个页签目录的真实路径（事件路径是规范化的，得对得上）*/
 static int g_tab_n;
 static long g_reloads;                                /* 监听触发过几次重扫（自测的转储用）*/
+static uint64_t g_events;
+static double g_debounce_ms;
 static int g_disabled = -1;                           /* AFE_WATCH=0：整个功能关掉（调试用）*/
 
 /* 系统报上来的路径是规范化过的（/tmp 是 /private/tmp 的替身，替身目录也指到本尊），
@@ -87,6 +90,7 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
     const char **paths = event_paths;    /* 没开 UseCFTypes：paths 是 C 字符串数组 */
     double now = afe_now_ms();
     bool dirty = false;
+    uint64_t hits = 0;
     for (size_t k = 0; k < n; k++) {
         uint32_t f = flags[k];
         if (f & kFSEventStreamEventFlagHistoryDone) continue;   /* 开场报告，不是变化 */
@@ -103,9 +107,10 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
              * 又出现（RootChanged）报的也是监听目录自己，少了这一路就漏刷 */
             if (!event_hits(paths[k], g_real[j]) && strcmp(paths[k], g_real[j]) != 0) continue;
             afe_pane *p = afe_pane_by_uid(a, g_uid[j]);
-            if (p && !strcmp(p->watch_path, g_real[j])) { mark_dirty(p, now); dirty = true; }
+            if (p && !strcmp(p->watch_path, g_real[j])) { mark_dirty(p, now); dirty = true; hits++; }
         }
     }
+    if (hits) g_events += hits;
     if (dirty) afe_native_wake();    /* 投个合成事件把「取下一个事件」的等待打断：下一帧马上就来 */
 }
 
@@ -125,6 +130,13 @@ void afe_watch_update(afe_app *a) {
         g_disabled = env && !strcmp(env, "0") ? 1 : 0;
     }
     if (g_disabled) return;
+    if (getenv("AFE_BENCH_MODE") && strcmp(getenv("AFE_BENCH_MODE"), "watch") != 0) {
+        g_disabled = 1;
+        return;
+    }
+    if (getenv("AFE_BENCH_MODE")) {
+        g_disabled = 0;
+    }
 
     /* 这一帧该盯哪些：所有页签的目录，规范化、去重。空路径和非绝对路径（不该有）跳过 */
     char paths[AFE_MAX_TABS][AFE_PATH_MAX];
@@ -140,7 +152,6 @@ void afe_watch_update(afe_app *a) {
         for (int k = 0; k < n; k++) if (!strcmp(paths[k], g_real[g_tab_n - 1])) { seen = true; break; }
         if (!seen) snprintf(paths[n++], sizeof paths[0], "%s", g_real[g_tab_n - 1]);
     }
-
     /* 集合没变：流不用动 */
     if (n == g_count) {
         bool same = true;
@@ -158,6 +169,7 @@ void afe_watch_update(afe_app *a) {
     for (int k = 0; k < n; k++) cf[k] = CFStringCreateWithCString(NULL, g_paths[k], kCFStringEncodingUTF8);
     CFArrayRef list = CFArrayCreate(NULL, (const void **)cf, n, &kCFTypeArrayCallBacks);
     FSEventStreamContext ctx = {0, a, NULL, NULL, NULL};
+    g_app = a;
     FSEventStreamRef s = FSEventStreamCreate(NULL, watch_cb, &ctx, list, kFSEventStreamEventIdSinceNow,
                                              0.3, kFSEventStreamCreateFlagFileEvents | kFSEventStreamCreateFlagWatchRoot);
     for (int k = 0; k < n; k++) CFRelease(cf[k]);
@@ -166,7 +178,9 @@ void afe_watch_update(afe_app *a) {
     /* 挂到主队列上：回调到主线程，而主队列跟着主 runloop 走——主循环空闲时阻塞在
      * 「取下一个事件」里，等待期间 runloop 照样泵，回调就是在那个时候送到的 */
     FSEventStreamSetDispatchQueue(s, dispatch_get_main_queue());
-    if (!FSEventStreamStart(s)) { FSEventStreamSetDispatchQueue(s, NULL); FSEventStreamInvalidate(s); FSEventStreamRelease(s); return; }
+    if (!FSEventStreamStart(s)) {
+        FSEventStreamSetDispatchQueue(s, NULL); FSEventStreamInvalidate(s); FSEventStreamRelease(s); return;
+    }
     g_stream = s;
 }
 
@@ -182,6 +196,10 @@ void afe_watch_tick(afe_app *a) {
         if (wait > 0) { cui_request_wakeup(a->ui, (float)(wait / 1000)); continue; }
         p->watch_dirty = false;
         g_reloads++;
+        if (afe_diagnostics() && p->watch_first > 0) {
+            g_debounce_ms = afe_now_ms() - p->watch_first;
+            afe_diag_watch(g_events, (uint64_t)g_reloads, g_debounce_ms);
+        }
         afe_pane_reload(a, p, NULL);
     }
 }
@@ -193,6 +211,37 @@ void afe_watch_release(afe_app *a) {
     g_tab_n = 0;
 }
 
+bool afe_watch_tracking(const char *path) {
+    char real[AFE_PATH_MAX];
+    afe_watch_resolve(path, real, sizeof real);
+    for (int i = 0; i < g_tab_n; i++)
+        if (!strcmp(g_real[i], real) && g_stream) return true;
+    return false;
+}
+
+void afe_watch_reset(const char *path) {
+    char real[AFE_PATH_MAX];
+    afe_watch_resolve(path, real, sizeof real);
+    for (int i = 0; i < g_tab_n; i++) {
+        if (!strcmp(g_real[i], real)) {
+            afe_pane *p = g_app ? afe_pane_by_uid(g_app, g_uid[i]) : NULL;
+            if (p) { p->watch_dirty = false; p->watch_first = p->watch_last = 0; }
+        }
+    }
+}
+
+int afe_watch_pending_reloads(const char *path) {
+    if (!g_app) return -1;
+    char real[AFE_PATH_MAX];
+    afe_watch_resolve(path, real, sizeof real);
+    for (int i = 0; i < g_tab_n; i++) {
+        if (strcmp(g_real[i], real)) continue;
+        afe_pane *p = afe_pane_by_uid(g_app, g_uid[i]);
+        if (p) return p->watch_dirty ? 1 : 0;
+    }
+    return -1;
+}
+
 long afe_watch_reload_count(void) { return g_reloads; }
 
 #else   /* 非 macOS：没有 FSEvents，整块功能空着 */
@@ -201,6 +250,9 @@ void afe_watch_resolve(const char *path, char *out, size_t cap) { (void)path; (v
 void afe_watch_update(afe_app *a) { (void)a; }
 void afe_watch_tick(afe_app *a)   { (void)a; }
 void afe_watch_release(afe_app *a) { (void)a; }
+bool afe_watch_tracking(const char *path) { (void)path; return false; }
+void afe_watch_reset(const char *path) { (void)path; }
+int afe_watch_pending_reloads(const char *path) { (void)path; return -1; }
 long afe_watch_reload_count(void) { return 0; }
 
 #endif

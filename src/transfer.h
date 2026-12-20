@@ -28,6 +28,8 @@ void afe_clip_copy(afe_app *a, bool cut);
 void afe_clip_clear(afe_app *a);
 bool afe_clip_cut_item(const afe_app *a, const afe_pane *p, const char *name);  /* 这一项在等着被剪切走 */
 void afe_paste(afe_app *a);
+void afe_paste_to(afe_app *a, const char *dst_dir);
+void afe_bench_transfer_clear(afe_app *a);
 void afe_duplicate(afe_app *a);
 /* 预检结果只读，示例名在调用 afe_paste_resolve 前有效。 */
 typedef struct {

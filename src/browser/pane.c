@@ -55,10 +55,12 @@ typedef struct afe_load_req {
 static void load_work(afe_job *j) {
     afe_load_req *r = j->user;
     if (!afe_job_cancelled(j)) afe_watch_resolve(r->dir.path, r->watch_path, sizeof r->watch_path);
-    double t0 = afe_diagnostics() ? afe_now_ms() : 0;
+    bool diag = afe_diagnostics();
+    double t0 = diag ? afe_now_ms() : 0;
     afe_load_status loaded = afe_dir_load_cancelable(&r->dir, r->dir.path, -1.0, &j->cancel);
-    if (t0 && loaded == AFE_LOAD_OK)
-        afe_diag_io_dir(r->dir.count, r->dir.names_len, afe_now_ms() - t0);
+    if (diag && loaded == AFE_LOAD_OK)
+        afe_diag_io_dir(r->dir.count, r->dir.read_bytes, r->dir.stat_calls,
+                        afe_now_ms() - t0);
     if (loaded == AFE_LOAD_OK)
         afe_dir_rebuild_cancelable(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter, &j->cancel);
 }
@@ -258,6 +260,10 @@ static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_li
     }
 }
 
+void afe_pane_bench_load_gate(afe_pane *p, bool enabled) {
+    p->dbg_no_reload = enabled ? 1 : 0;
+}
+
 static void afe_pane_init(afe_pane *p, const char *path, int index) {
     memset(p, 0, sizeof *p);
     p->hist_pos = -1;
@@ -375,8 +381,16 @@ void afe_pane_reload(afe_app *a, afe_pane *p, afe_name_list *select) {
     }
     afe_name_list keep;
     if (!select) { afe_selection_capture(&keep, p); select = &keep; }
+    if (p->dbg_no_reload && afe_pane_bench_gate_match(p->dir.path)) {
+        afe_names_free(select);
+        p->watch_dirty = true;
+        p->watch_first = p->watch_last = 0;
+        return;
+    }
     load_async(a, p, p->dir.path, select, LOAD_CURRENT);
 }
+
+bool afe_pane_bench_load_gate_on(const afe_pane *p) { return p->dbg_no_reload != 0; }
 
 void afe_reload(afe_app *a) { afe_pane_reload(a, afe_active(a), NULL); }
 
