@@ -132,9 +132,8 @@ void afe_pane_rebuild(afe_app *a, afe_pane *p) {
 
 void afe_set_query(afe_app *a, const char *q) {
     afe_pane *p = afe_active(a);
-    bool clear = q && !*q;
     if (q != p->query) snprintf(p->query, sizeof p->query, "%s", q ? q : "");
-    if (clear || (p->dir.count < BACKGROUND_THRESHOLD && !columns_need_background(p))) { afe_pane_rebuild(a, p); return; }
+    if (p->dir.count < BACKGROUND_THRESHOLD && !columns_need_background(p)) { afe_pane_rebuild(a, p); return; }
     afe_job_detach(&p->index_job);
     p->index_due = afe_now_ms() + SEARCH_DELAY_MS;
     if (a->ui) cui_request_wakeup(a->ui, SEARCH_DELAY_MS / 1000.0f);

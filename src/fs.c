@@ -285,8 +285,8 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
         if (d->count >= AFE_MAX_ENTRIES) { d->truncated = true; break; }
 
         struct stat st;
-        if (fstatat(dfd, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
         stat_calls++;
+        if (fstatat(dfd, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
         read_bytes += (uint64_t)(strlen(nm) + 1);
 
         afe_entry *e = dir_push(d);

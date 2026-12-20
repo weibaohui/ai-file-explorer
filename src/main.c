@@ -112,6 +112,9 @@ static void usage(const char *argv0) {
 }
 
 int main(int argc, char **argv) {
+    const double startup_t0 = afe_now_ms();
+    const afe_resource_sample startup_cpu = afe_res_total();
+    afe_res_set_baseline(startup_cpu);
     const char *start = NULL;
     const char *shot = NULL;
     bool hidden = false;
@@ -187,10 +190,7 @@ int main(int argc, char **argv) {
     bool fonts_done = false;
     char title[512] = "";
 
-    const double startup_t0 = afe_now_ms();
-    const afe_resource_sample startup_cpu = afe_res_total();
     afe_diag_memory(afe_memory_footprint());
-    afe_res_set_baseline(startup_cpu);
     bool first_frame_done = false;
     bool startup_loaded_done = false;
     while (cui_app_frame(ca)) {
@@ -239,7 +239,7 @@ int main(int argc, char **argv) {
     afe_icons_release(&app);        /* 套餐贴图一样要在 CUI 上下文销毁前放掉 */
     cui_app_destroy(ca);
     afe_app_free(&app);
-    afe_res_set_baseline(afe_res_total());
+    afe_res_set_total(afe_res_total());
     if (!first_frame_done) afe_diag_startup(afe_now_ms() - startup_t0, -1.0);
     afe_diag_finish();
     return 0;

@@ -31,9 +31,9 @@ int64_t afe_memory_footprint(void);
 void afe_res_restart(afe_app *a, double now, bool after_fade);   /* CPU 占用重新量一个整秒，读数先清掉。after_fade：小窗刚打开，
                                                                  * 等它淡入完了再起算（res.c）*/
 void afe_res_sample(afe_app *a, double now);     /* now 是此刻（秒，cui_time）。窗口还没开始就记下起点，满了一个整秒才真问系统 */
-afe_resource_sample afe_res_baseline(void);
 afe_resource_sample afe_res_total(void);
 void afe_res_set_baseline(afe_resource_sample sample);
+void afe_res_set_total(afe_resource_sample sample);
 float afe_res_wait(const afe_app *a, double now);   /* 离 CPU 的读数出来还要等几秒；已经有了（或者没在量）是 0 */
 
 void afe_ui_status_bar(cui_ctx *ui, afe_app *a);
