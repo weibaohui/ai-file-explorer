@@ -62,6 +62,7 @@ typedef struct afe_pane {
     char column_target[AFE_PATH_MAX];/* 多栏读取的目标路径 */
     uint64_t uid;                    /* 页签的稳定身份：后台任务靠它找回目标（下标会变）*/
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
+    int dbg_no_reload;               /* 自测基准用：后台任务收尾时不再触发这一页的自动刷新 */
     afe_job *index_job;
     double index_due;
     int photo_scan;

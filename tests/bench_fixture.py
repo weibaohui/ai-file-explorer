@@ -57,6 +57,8 @@ def write_bmp(path, seed):
 def make_empty_dirs(root, count):
     flags = os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
     root_fd = None
+    if count <= 0:
+        return
     try:
         if os.mkdir in os.supports_dir_fd:
             root_fd = os.open(root, flags)
@@ -81,6 +83,14 @@ def ready_path(root):
 def fixture_ok(root, size):
     if not os.path.isdir(root):
         return False
+    if size == 0:
+        return os.path.isdir(os.path.join(root, "a_small", "nested"))
+    try:
+        batch_n = int(os.environ.get("AFE_BENCH_BATCH_FILES", "2"))
+    except ValueError:
+        return False
+    if batch_n <= 0:
+        return False
     marker = ready_path(root)
     try:
         with open(marker, "r", encoding="utf-8") as fp:
@@ -94,22 +104,33 @@ def fixture_ok(root, size):
         media = os.path.join(root, "b_media")
         with os.scandir(media) as it:
             media_entries = sum(1 for _ in it)
+        batch = os.path.join(root, "a_batch")
+        with open(os.path.join(batch, ".fixture"), "r", encoding="utf-8") as fp:
+            batch_marker = fp.read().strip()
+        if not os.path.isdir(os.path.join(root, "a_watch")):
+            return False
     except OSError:
         return False
+    expected_entries = 5
+    expected_big = size
+    if size < BIG_SPECIAL:
+        expected_big = BIG_SPECIAL
     return (
-        entries == 3
-        and big_entries == size
+        entries == expected_entries
+        and big_entries == expected_big
         and media_entries == MEDIA_COUNT
         and os.path.isdir(os.path.join(root, "a_small", "nested"))
+        and os.path.isdir(os.path.join(root, "a_watch"))
         and os.path.isdir(os.path.join(big, "a_target"))
         and os.path.isfile(os.path.join(big, "a_target", "inside.txt"))
         and os.path.isfile(os.path.join(big, "c_alpha.txt"))
+        and batch_marker == str(batch_n)
     )
 
 
 def build(root, size):
-    if size < 4096:
-        raise ValueError("基准规模至少 4096 项（多栏/后台重排阈值）")
+    if size < 0:
+        raise ValueError("基准规模不能是负数")
     shutil.rmtree(root, ignore_errors=True)
     try:
         os.unlink(ready_path(root))
@@ -137,7 +158,19 @@ def build(root, size):
     write_text(os.path.join(big, "c_beta.log"), b"log line\n" * 16)
     write_text(os.path.join(big, "c_gamma.jpg"), b"\xff\xd8\xff\xe0" + b"\x00" * 32)
 
-    make_empty_dirs(big, size - BIG_SPECIAL)
+    make_empty_dirs(big, size - BIG_SPECIAL if size >= BIG_SPECIAL else 0)
+    batch = os.path.join(root, "a_batch")
+    os.mkdir(batch)
+    payload = b"x" * 1024
+    batch_n = int(os.environ.get("AFE_BENCH_BATCH_FILES", "2"))
+    for i in range(batch_n):
+        write_text(os.path.join(batch, f"f{i:04d}.bin"), payload)
+    write_text(os.path.join(batch, ".fixture"), f"{batch_n}\n".encode())
+    dupe = os.path.join(batch, "dupe")
+    os.mkdir(dupe)
+    write_text(os.path.join(dupe, "a.bin"), b"a.bin test payload\n")
+    write_text(os.path.join(dupe, "b.bin"), b"different b.bin payload\n")
+    os.mkdir(os.path.join(root, "a_watch"))
     with open(ready_path(root), "w", encoding="utf-8") as fp:
         fp.write(f"{size}\n")
 

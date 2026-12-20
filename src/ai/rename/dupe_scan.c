@@ -7,6 +7,8 @@
  * 扫描有条目和哈希的上限，超出的明说（结果不完整），不悄悄漏报。
  */
 #include "internal.h"
+#include "../../monotonic.h"
+#include "../../diagnostics.h"
 #include <CommonCrypto/CommonDigest.h>
 
 #include <dirent.h>
@@ -44,9 +46,11 @@ typedef struct {
     scan_item *items;  int n, cap;
     int walked, hashed;
     int unverified;                /* 有几份没能核对（扫描后被换掉、读不出来）：结果不算完整，明说 */
+    int verified;
     bool partial, stopped, failed;
     char error[256];
     afe_ai_dupe *res;              /* 分组结果在这里攒（后台线程写它自己的这份），收尾并回任务 */
+    double scan_ms, hash_ms, compare_ms;
 } scan_ctx;
 
 static void scan_free(scan_ctx *x) {
@@ -157,7 +161,7 @@ static bool fd_is_item(int fd, const scan_item *it) {
 
 /* 流式算一个文件的 SHA-256。打不开、打开的不是记下的那一份、读不了、读到的比记下的多或少，都返回 false */
 static bool file_sha256(const char *path, unsigned char md[CC_SHA256_DIGEST_LENGTH], afe_job *job,
-                        const scan_item *it) {
+                        const scan_item *it, scan_ctx *x) {
     /* O_NONBLOCK：路径要是被换成了管道，开着普通方式 open 会一直等对面写过来，取消检查就到不了；
      * 普通文件不受 O_NONBLOCK 影响。开出来的对指纹核不上就跳过（fd_is_item 里的类型检查）*/
     int fd = open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
@@ -165,6 +169,7 @@ static bool file_sha256(const char *path, unsigned char md[CC_SHA256_DIGEST_LENG
     if (!fd_is_item(fd, it)) { close(fd); return false; }
     CC_SHA256_CTX ctx;
     CC_SHA256_Init(&ctx);
+    double t0 = afe_diagnostics() ? afe_now_ms() : 0;
     unsigned char *buf = malloc(DUPE_HASH_BLOCK);
     if (!buf) { close(fd); return false; }
     bool ok = true;
@@ -182,6 +187,11 @@ static bool file_sha256(const char *path, unsigned char md[CC_SHA256_DIGEST_LENG
     close(fd);
     if (ok && total != it->size) ok = false;
     if (ok) CC_SHA256_Final(md, &ctx);
+    if (ok && t0) {
+        double hash_ms = afe_now_ms() - t0;
+        x->hash_ms += hash_ms;
+        afe_diag_io_read(total, hash_ms);
+    }
     return ok;
 }
 
@@ -200,7 +210,8 @@ static ssize_t pread_full(int fd, unsigned char *buf, size_t len, uint64_t off) 
 /* 逐字节核对两个同体积的文件（哈希撞车的最后防线）：1 相同，0 内容不同，-1 没法核对
  * （打不开、不是记下的那两份、读不了、内存不够）。没法核对的不进组，但要记进 unverified */
 static int same_bytes(const char *a, const char *b, uint64_t size, afe_job *job,
-                      const scan_item *ia, const scan_item *ib) {
+                      const scan_item *ia, const scan_item *ib, scan_ctx *x) {
+    double t0 = afe_diagnostics() ? afe_now_ms() : 0;
     int fa = open(a, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     int fb = open(b, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fa < 0 || fb < 0) { if (fa >= 0) close(fa); if (fb >= 0) close(fb); return -1; }
@@ -223,6 +234,7 @@ static int same_bytes(const char *a, const char *b, uint64_t size, afe_job *job,
     free(bb);
     close(fa);
     close(fb);
+    if (result > 0 && t0) x->compare_ms += afe_now_ms() - t0;
     return result;
 }
 
@@ -267,7 +279,8 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
             if (!afe_job_pause_point(job)) break;
             if (x->hashed >= DUPE_SCAN_MAX_HASH) { x->partial = true; capped = true; break; }
             x->hashed++;
-            if (!file_sha256(scan_full_path(x, x->items[k].path, full, sizeof full), seg[sn].md, job, &x->items[k])) {
+            if (!file_sha256(scan_full_path(x, x->items[k].path, full, sizeof full), seg[sn].md, job,
+                             &x->items[k], x)) {
                 x->unverified++;           /* 这一份没法核对（被换掉、读不出）：有没有重复它都不知道，结果不算完整 */
                 continue;                  /* 读不了、不是记下的那一份：不进候选 */
             }
@@ -295,7 +308,7 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
                     if (k > s) {
                         int cmp = same_bytes(scan_full_path(x, seg[s].it->path, full, sizeof full),
                                              scan_full_path(x, it->path, other, sizeof other), it->size, job,
-                                             seg[s].it, it);
+                                             seg[s].it, it, x);
                         if (cmp < 0) { x->unverified++; continue; }   /* 没法核对：记一笔，说结果不完整 */
                         if (cmp == 0) continue;                        /* 哈希撞车内容不同：不进组 */
                     }
@@ -329,6 +342,7 @@ static void scan_build_groups(scan_ctx *x, afe_ai_dupe *d, afe_job *job) {
                     }
                     g->n = mn;
                     g->save_bytes = members[0].size * ((uint64_t)mn - 1);
+                    x->verified += mn;
                 }
             }
             s = e;
@@ -349,12 +363,16 @@ void dupe_scan_caveat(const afe_ai_dupe *d, char *out, size_t cap) {
 
 static void scan_work(afe_job *j) {
     scan_ctx *x = j->user;
+    double t0 = afe_diagnostics() ? afe_now_ms() : 0;
     scan_walk(x, j);
+    if (t0) x->scan_ms = afe_now_ms() - t0;
     if (x->stopped || x->failed) return;
     /* 分组结果攒在后台自己的快照里（任务只在界面线程上碰），收尾并回去 */
     x->res = calloc(1, sizeof *x->res);
     if (!x->res) { x->failed = true; snprintf(x->error, sizeof x->error, "内存不够"); return; }
     scan_build_groups(x, x->res, j);
+    if (t0) afe_diag_dupe(x->walked, x->hashed, x->res ? x->res->group_n : 0, x->unverified,
+                          x->partial, x->scan_ms, x->hash_ms, x->compare_ms);
 }
 
 static void scan_done(afe_job *j) {

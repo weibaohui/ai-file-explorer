@@ -4,6 +4,7 @@
 #endif
 
 #include "app.h"
+#include "monotonic.h"
 #include "ops.h"
 #include "alloc.h"
 
@@ -29,6 +30,7 @@ static void delete_work(afe_job *j) {
     afe_delete_req *r = j->user;
     uint64_t bytes = 0;
     int items = r->trash ? r->count : 0;
+    double task_t0 = afe_diagnostics() ? afe_now_ms() : 0;
     for (int i = 0; !r->trash && i < r->count; i++) {
         if (!afe_job_pause_point(j)) break;
         /* 统计只为进度条：测不出来的项由后面删除阶段自己报错，不占用删除失败的错误槽位 */
@@ -49,15 +51,19 @@ static void delete_work(afe_job *j) {
             if (!r->error[0]) snprintf(r->error, sizeof r->error, "%s", err);
         }
     }
+    if (task_t0)
+        afe_diag_batch(r->trash ? "trash" : "delete", j->started_at - j->queued_at,
+                       afe_now_ms() - task_t0, r->ok, bytes, afe_job_cancelled(j));
 }
 
 static void delete_done(afe_job *j) {
     afe_delete_req *r = j->user;
     afe_app *a = r->a;
     afe_pane *p = afe_pane_by_uid(a, r->pane_uid);
+    if (a->test.delete_req == r) a->test.delete_req = NULL;
     if (r->trash && p) p->trash_busy = false;
     bool current = p && !strcmp(p->dir.path, r->dir);
-    if (current && (!r->trash || r->ok)) afe_pane_reload(a, p, &r->select);
+    if (current && (!r->trash || r->ok) && !p->dbg_no_reload) afe_pane_reload(a, p, &r->select);
     else afe_names_free(&r->select);
     if (r->ql) a->ql.removing = false;
     if (r->ql && current && a->ql.open && a->ql.gen == r->ql_gen && r->ok) a->ql.resync = true;   /* 快速预览还开着：面板接着预览挨着的那一项（下一帧 ql_resync 去换）*/
@@ -81,6 +87,7 @@ static void delete_done(afe_job *j) {
 static void submit_delete(afe_app *a, afe_delete_req *r, const char *title) {
     snprintf(r->dir, sizeof r->dir, "%s", afe_active(a)->dir.path);
     r->ql_gen = a->ql.gen;
+    if (getenv("AFE_SELFTEST") && !r->trash) a->test.delete_req = r;
     afe_job *job = afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title);
     if (job) {
         char detail[192];
@@ -182,7 +189,11 @@ static void remove_preview(afe_app *a, bool trash) {
     submit_delete(a, r, trash ? "正在移到废纸篓" : "正在删除 1 项");
 }
 
-void afe_delete_confirm(afe_app *a) { remove_selection(a, false); }
+void afe_delete_confirm(afe_app *a) {
+    if (a->dialogs.delete) a->dialogs.delete = false;
+    remove_selection(a, false);
+}
+void afe_delete_start(afe_app *a) { remove_selection(a, false); }
 void afe_trash_confirm(afe_app *a) { remove_selection(a, true); }
 void afe_quicklook_delete_confirm(afe_app *a) { remove_preview(a, false); }
 void afe_quicklook_trash(afe_app *a) { remove_preview(a, true); }

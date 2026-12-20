@@ -75,6 +75,8 @@ typedef struct afe_dir {
     bool loaded;
     bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
     double load_ms;                                   /* 读盘耗时 */
+    uint64_t read_bytes;                              /* 本快照读到的文件名字节数 */
+    uint64_t stat_calls;                              /* 目录快照逐项 lstat 次数 */
     uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
 } afe_dir;
 

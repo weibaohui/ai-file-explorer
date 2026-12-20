@@ -16,6 +16,8 @@
 
 #include "ops.h"
 #include "jobs.h"
+#include "diagnostics.h"
+#include "monotonic.h"
 #include "nav.h"
 
 #if defined(__APPLE__)
@@ -269,6 +271,7 @@ static bool copy_regular(const char *src, const char *dst, const struct stat *st
 #if defined(__APPLE__)
     if (clonefile(src, dst, 0) == 0) {
         afe_job_add(j, (uint64_t)st->st_size, 1);
+        if (afe_diagnostics()) afe_diag_io_write((uint64_t)st->st_size, 0.0);
         return true;
     }
     /* 不在同一块卷上，或者文件系统不支持克隆：走下面的普通拷贝 */

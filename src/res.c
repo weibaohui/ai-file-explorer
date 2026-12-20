@@ -18,18 +18,38 @@
 #endif
 
 #include "app.h"
+#include "monotonic.h"
 
 #include <sys/resource.h>
 
 #define RES_WINDOW_S 1.0             /* 量一个整秒 */
 #define RES_FADE_S    0.5            /* 小窗刚打开这么久以内是在淡入，不算进取样窗口 */
 
-/* 到此刻为止，所有线程一共用掉的处理器时间（纳秒）*/
+/* 到此刻为止，所有线程一共用掉的处理器时间（纳秒）。基准诊断用它扣除启动前开销。 */
 static uint64_t cpu_time_ns(void) {
     struct rusage ru;
     if (getrusage(RUSAGE_SELF, &ru) != 0) return 0;
     return ((uint64_t)ru.ru_utime.tv_sec + (uint64_t)ru.ru_stime.tv_sec) * 1000000000ull +
            ((uint64_t)ru.ru_utime.tv_usec + (uint64_t)ru.ru_stime.tv_usec) * 1000ull;
+}
+
+static afe_resource_sample resource_sample(void) {
+    struct rusage ru;
+    afe_resource_sample sample = {0};
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return sample;
+    sample.user_cpu_ns = (uint64_t)ru.ru_utime.tv_sec * 1000000000ull +
+                         (uint64_t)ru.ru_utime.tv_usec * 1000ull;
+    sample.system_cpu_ns = (uint64_t)ru.ru_stime.tv_sec * 1000000000ull +
+                           (uint64_t)ru.ru_stime.tv_usec * 1000ull;
+    return sample;
+}
+
+afe_resource_sample afe_res_baseline(void) { return resource_sample(); }
+
+afe_resource_sample afe_res_total(void) { return resource_sample(); }
+
+void afe_res_set_baseline(afe_resource_sample sample) {
+    afe_diag_resource_baseline(sample);
 }
 
 void afe_res_restart(afe_app *a, double now, bool after_fade) {
