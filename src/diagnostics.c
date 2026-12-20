@@ -84,6 +84,11 @@ typedef struct {
 } watch_stats;
 
 typedef struct {
+    uint64_t roots, entries, build_ms, update_ms, query_ms, events, dropped, bytes;
+    bool incomplete, enabled;
+} index_stats;
+
+typedef struct {
     uint64_t count, items, bytes, cancelled;
     uint64_t hashed, verified, unverified;
     bool partial;
@@ -184,6 +189,7 @@ static io_stats g_io;
 static thumb_stats g_thumbs;
 static afe_thumb_cache_stats g_thumb_cache;
 static watch_stats g_watch;
+static index_stats g_index;
 static double g_startup_first_frame_ms = -1.0;
 static double g_startup_loaded_ms = -1.0;
 static int64_t g_memory_bytes = -1;
@@ -485,6 +491,26 @@ void afe_diag_watch(uint64_t events, uint64_t reloads, uint64_t patches,
         g_watch.fallbacks = fallbacks;
         g_watch.throttled = throttled;
         g_watch.debounce_ms = clean_ms(debounce_ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_index(uint64_t roots, uint64_t entries, uint64_t build_ms, uint64_t update_ms,
+                    uint64_t query_ms, uint64_t events, uint64_t dropped, uint64_t bytes,
+                    bool incomplete, bool enabled) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_index.roots = roots;
+        g_index.entries = entries;
+        g_index.build_ms = (uint64_t)clean_ms((double)build_ms);
+        g_index.update_ms = (uint64_t)clean_ms((double)update_ms);
+        g_index.query_ms = (uint64_t)clean_ms((double)query_ms);
+        g_index.events = events;
+        g_index.dropped = dropped;
+        g_index.bytes = bytes;
+        g_index.incomplete = incomplete;
+        g_index.enabled = enabled;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -806,6 +832,14 @@ void afe_diag_finish(void) {
                   (unsigned long long)g_watch.patches, (unsigned long long)g_watch.fallbacks,
                   (unsigned long long)g_watch.throttled,
                   clean_ms(g_watch.debounce_ms));
+    if (g_index.enabled || g_index.events)
+        jb_printf(&out, "afe diag index enabled=%d roots=%llu entries=%llu build_ms=%llu "
+                  "update_ms=%llu query_ms=%llu events=%llu dropped=%llu bytes=%llu incomplete=%d\n",
+                  g_index.enabled ? 1 : 0, (unsigned long long)g_index.roots,
+                  (unsigned long long)g_index.entries, (unsigned long long)g_index.build_ms,
+                  (unsigned long long)g_index.update_ms, (unsigned long long)g_index.query_ms,
+                  (unsigned long long)g_index.events, (unsigned long long)g_index.dropped,
+                  (unsigned long long)g_index.bytes, g_index.incomplete ? 1 : 0);
     for (size_t i = 0; i < g_slow_job_count; i++) {
         const job_sample *s = &g_slow_jobs[ring_index(g_slow_job_head, g_slow_job_count,
                                                       DIAG_HISTORY, i)];
@@ -844,6 +878,9 @@ void afe_diag_finish(void) {
                   "\"memory\":{\"rss_or_footprint_bytes\":%lld},"
                   "\"watch\":{\"events\":%llu,\"reloads\":%llu,\"patches\":%llu,"
                   "\"fallbacks\":%llu,\"throttled\":%llu,\"debounce_ms\":%.3f},"
+                  "\"index\":{\"enabled\":%s,\"roots\":%llu,\"entries\":%llu,\"build_ms\":%llu,"
+                  "\"update_ms\":%llu,\"query_ms\":%llu,\"events\":%llu,\"dropped\":%llu,"
+                  "\"bytes\":%llu,\"incomplete\":%s},"
                   "\"errors\":\"%s\",\"batches\":[",
                   g_os_name, g_arch_name,
                   fixture_json, scenario_json, startup_kind_json,
@@ -862,6 +899,12 @@ void afe_diag_finish(void) {
                   (unsigned long long)g_watch.fallbacks,
                   (unsigned long long)g_watch.throttled,
                   clean_ms(g_watch.debounce_ms),
+                  g_index.enabled ? "true" : "false",
+                  (unsigned long long)g_index.roots, (unsigned long long)g_index.entries,
+                  (unsigned long long)g_index.build_ms, (unsigned long long)g_index.update_ms,
+                  (unsigned long long)g_index.query_ms, (unsigned long long)g_index.events,
+                  (unsigned long long)g_index.dropped, (unsigned long long)g_index.bytes,
+                  g_index.incomplete ? "true" : "false",
                   error_json);
         bool first_batch = true;
         for (size_t i = 0; i < DIAG_BATCH_KINDS && g_batches[i].samples; i++) {

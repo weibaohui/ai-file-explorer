@@ -1,0 +1,125 @@
+#ifndef AFE_GLOBAL_SEARCH_H
+#define AFE_GLOBAL_SEARCH_H
+
+#include "base.h"
+#include "global_index.h"
+#include <cui/cui.h>
+
+/* 全局文件名索引的界面/调度状态（global_search.c / ui_global_search.c）。
+ * 索引核心在 global_index.c；这里只做授权根目录、电源/空闲门限、watcher、后台任务和搜索。 */
+
+#define AFE_INDEX_ROOTS_MAX     16
+#define AFE_INDEX_EXCLUDES_MAX  32
+#define AFE_INDEX_RESULTS_MAX   200
+#define AFE_INDEX_DIRTY_MAX     2048
+
+enum { AFE_SEARCH_SCOPE_CURRENT = 0, AFE_SEARCH_SCOPE_INDEX = 1 };
+enum {
+    AFE_INDEX_JOB_NONE = 0,
+    AFE_INDEX_JOB_BUILD,
+    AFE_INDEX_JOB_LOAD,
+    AFE_INDEX_JOB_INCREMENTAL
+};
+
+typedef struct {
+    char path[AFE_PATH_MAX];
+    char file[AFE_PATH_MAX];
+    bool available;
+    bool identity_changed;
+    bool incomplete;
+    bool loaded;
+    uint64_t bytes;
+    afe_index_meta meta;
+} afe_index_root;
+
+typedef struct {
+    char path[AFE_PATH_MAX];
+    int root;
+    bool subtree;
+} afe_index_dirty;
+
+typedef struct {
+    bool open;
+    int scope;
+    char query[AFE_NAME_MAX];
+    bool query_pending;
+    double query_due;
+    int result_count;
+    int selected;
+    afe_index_result results[AFE_INDEX_RESULTS_MAX];
+
+    bool enabled;
+    bool auto_rebuild;
+    int idle_sec;
+    int stale_days;
+
+    afe_index_root roots[AFE_INDEX_ROOTS_MAX];
+    int root_count;
+    char excludes[AFE_INDEX_EXCLUDES_MAX][AFE_PATH_MAX];
+    int exclude_count;
+    afe_index_db *db[AFE_INDEX_ROOTS_MAX];
+
+    afe_job *job;
+    int job_kind;
+    int job_root;
+    int job_next_root;
+    uint32_t gen;
+    bool manual;
+    bool job_manual;
+    bool cancelled;
+
+    afe_index_dirty dirty[AFE_INDEX_DIRTY_MAX];
+    int dirty_count;
+    bool dirty_lost;
+    bool need_rebuild;
+    bool incomplete_pending;
+
+    int64_t last_input_ms;
+    double next_auto_ms;
+    double auto_hold_ms;
+    int64_t last_progress_ms;
+
+    uint64_t stat_events, stat_dropped, stat_updates, stat_rebuilds;
+    uint64_t stat_build_ms, stat_incremental_ms, stat_query_ms, stat_load_ms;
+
+    /* 自测观测 */
+    int dbg_jobs, dbg_cancelled, dbg_queries, dbg_results;
+    int dbg_power_blocked, dbg_idle_blocked, dbg_corrupt;
+} afe_global_search;
+
+void afe_global_search_init(afe_app *a);
+void afe_global_search_release(afe_app *a);
+void afe_global_search_tick(cui_ctx *ui, afe_app *a);
+void afe_global_search_input(cui_ctx *ui, afe_app *a);
+
+bool afe_global_search_enabled(const afe_app *a);
+bool afe_global_search_set_enabled(afe_app *a, bool on);
+bool afe_global_search_auto(const afe_app *a);
+bool afe_global_search_set_auto(afe_app *a, bool on);
+int  afe_global_search_idle_sec(const afe_app *a);
+bool afe_global_search_set_idle_sec(afe_app *a, int sec);
+int  afe_global_search_stale_days(const afe_app *a);
+bool afe_global_search_set_stale_days(afe_app *a, int days);
+
+bool afe_global_search_add_root(afe_app *a, const char *path);
+void afe_global_search_remove_root(afe_app *a, int index);
+bool afe_global_search_add_exclude(afe_app *a, const char *path);
+void afe_global_search_remove_exclude(afe_app *a, int index);
+bool afe_global_search_root_indexed(const afe_app *a, const char *path);
+
+void afe_global_search_open(afe_app *a);
+void afe_global_search_close(afe_app *a);
+void afe_global_search_set_scope(afe_app *a, int scope);
+void afe_global_search_set_query(afe_app *a, const char *q);
+void afe_global_search_run(afe_app *a);
+void afe_global_search_rebuild(afe_app *a);
+void afe_global_search_cancel(afe_app *a);
+void afe_global_search_clear(afe_app *a);
+void afe_global_search_open_result(afe_app *a, int index);
+
+void afe_global_search_mark_lost(afe_app *a);
+void afe_global_search_note_event(afe_app *a, const char *path, bool is_dir_event);
+
+void afe_ui_global_search_dialog(cui_ctx *ui, afe_app *a);
+
+#endif /* AFE_GLOBAL_SEARCH_H */

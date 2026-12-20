@@ -35,8 +35,8 @@ bool afe_title_blank(const afe_app *a, float x, float y) {
     if (r.w <= 0 || r.h <= 0) return false;
     if (x < r.x || x >= r.x + r.w || y < r.y || y >= r.y + r.h) return false;
     if (a->filter.open || afe_ai_filter_open(a) || afe_any_dialog(a) || (a->ui && afe_menu_open(a->ui, a))) return false;
-    cui_rect in[] = { a->title.tools, a->title.search, a->title.filter, a->title.gear, afe_ai_button_rect(a),
-                      afe_ai_filter_button_rect(a) };
+    cui_rect in[] = { a->title.tools, a->title.search, a->title.filter, a->title.gear, a->title.global,
+                      afe_ai_button_rect(a), afe_ai_filter_button_rect(a) };
     for (size_t i = 0; i < sizeof in / sizeof in[0]; i++)
         if (in[i].w > 0 && in[i].h > 0 && x >= in[i].x && x < in[i].x + in[i].w && y >= in[i].y && y < in[i].y + in[i].h)
             return false;
@@ -108,6 +108,9 @@ void afe_ui_toolbar(cui_ctx *ui, afe_app *a) {
                                .clearable = true, .autofocus = a->focus_search);
         if (flags & CUI_CHANGED) afe_set_query(a, p->query);
         if (flags & CUI_FOCUSED) a->focus_search = false;
+        if (cui_icon_button(ui, CUI_ICON_SEARCH, .tooltip = "全局搜索", .shortcut = K_OPT K_CMD "F"))
+            afe_global_search_open(a);
+        a->title.global = cui_get_rect(ui, cui_last_id(ui));
         afe_ai_filter_toolbar(ui, a, p);         /* ✦ 一句话筛选（不带 AI 的构建里什么都不画）*/
         afe_ui_filter(ui, a, p);
         cui_box(ui, .id = "gear", .dir = CUI_STACK) {      /* 套一层：拖窗口的判断和自测都要知道它占哪儿 */

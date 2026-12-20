@@ -22,6 +22,7 @@
 #include "jobs.h"
 #include "tasks.h"
 #include "usage.h"
+#include "global_search.h"
 #include <cui/cui_app.h>
 
 typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
@@ -47,7 +48,7 @@ struct afe_app {
     bool blank_hover;                /* 这一帧鼠标底下是文件区域的空白处（views/file_area.c 的 afe_ui_file_area_begin 写）*/
     /* 标题栏那一行（就是工具栏那一行）上一帧的矩形：整行，和里面三个控件的。
      * 鼠标在空白处按下时窗口被拖走，不交给界面（afe_title_blank，由 native_mac.m 来问）*/
-    struct { cui_rect row, tools, search, filter, gear; } title;
+    struct { cui_rect row, tools, search, filter, gear, global; } title;
     cui_rect filearea;                /* 文件区域上一帧的矩形。native_mac.m 只把这一片里的 ⌃ 点接成加选（afe_in_file_area）*/
 
     afe_browser_state browser;
@@ -69,6 +70,7 @@ struct afe_app {
     afe_notice_state notice;
     afe_task_state tasks;             /* 任务管理器：历史、面板开没开 */
     afe_usage usage;                  /* 闲时磁盘占用索引（usage.c） */
+    afe_global_search globalsearch;   /* 可选的全局文件名索引（global_search.c） */
     struct afe_ext_update *ext_update; /* 扩展 Release 更新的后台状态 */
 };
 

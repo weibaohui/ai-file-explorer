@@ -237,6 +237,7 @@ static void afe_handle_shortcuts(cui_ctx *ui, afe_app *a) {
 
 void afe_input_frame(cui_ctx *ui, afe_app *a) {
     afe_usage_input(ui, a);
+    afe_global_search_input(ui, a);
     drain_pending(a);
     afe_drag_frame(ui, a);
     afe_handle_shortcuts(ui, a);

@@ -158,6 +158,8 @@ run() {
     AFE_ICONS_DIR=$SANDBOX/icons \
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
+    AFE_INDEX_DIR=$SANDBOX/index-idx AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt \
+    AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt AFE_INDEX_POWER=1 AFE_INDEX_IDLE_SEC=0 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 # 前置场景：下游任一场景被选中时照常启动它；它自己没被选中时把 SKIPF 留着，跳过它的核对。
@@ -1050,6 +1052,87 @@ check "$(setting "$out" tasks_caps | grep -o 'USAGE:[^;]*')" "USAGE:list,pause,s
 hist_n=$(echo "$out" | grep -c '^HIST ')
 [ "$hist_n" -ge 4 ] && ok "历史里留了 $hist_n 条：三个探针任务 + 重跑的目录读取" || bad "历史里只有 $hist_n 条，至少该有 4 条"
 echo "    $SHOTS/tasks.png"
+
+echo "全局文件名索引：默认关闭、按根授权、建/查/取消、事件丢失和损坏恢复"
+rm -rf "$SANDBOX/index-idx"; rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt"
+make_src
+out=$(run globalsearch "$SRC" 260)
+idx=$(setting "$out" index)
+idx_on=${idx%%|*}; idx_rest=${idx#*|}
+idx_roots=${idx_rest%%|*}; idx_rest=${idx_rest#*|}
+idx_entries=${idx_rest%%|*}; idx_rest=${idx_rest#*|}
+idx_results=${idx_rest%%|*}; idx_rest=${idx_rest#*|}
+idx_job=${idx_rest%%|*}
+check "$idx_on|$idx_roots" "1|1" "显式启用并授权一个根目录"
+[ "${idx_entries:-0}" -ge 8 ] && ok "建索引后条目数 ${idx_entries}" || bad "条目数太少（${idx_entries:-?}）"
+[ "${idx_results:-0}" -ge 1 ] && ok "全盘搜索返回 ${idx_results} 项" || bad "全盘搜索没有结果"
+check "$(setting "$out" index_scope)" "1|inner" "搜索范围是全盘，查询词原样保留"
+first=$(setting "$out" index_first)
+case "$first" in
+    inner.txt|*/sub/inner.txt) ok "命中路径是当前授权根下的 sub/inner.txt" ;;
+    *) bad "命中路径不对（${first:-无}）" ;;
+esac
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "索引文件有头、完整、已载入"
+idbg=$(setting "$out" index_debug)
+[ "${idbg%%|*}" -ge 1 ] 2>/dev/null && ok "后台建索引任务跑过" || bad "没有建索引任务（index_debug=${idbg:-无}）"
+[ -n "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] && ok "索引文件落盘" || bad "索引文件没有落盘"
+
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run globalsearchoff "$SRC" 160)
+check "$(setting "$out" index | cut -d'|' -f1,2,5)" "0|0|0" "默认关闭：没有授权根、没有后台任务"
+check "$(setting "$out" index_debug | cut -d'|' -f1)" "0" "默认关闭不建索引"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt"; rm -rf "$SANDBOX/index-idx"
+export AFE_INDEX_TEST_HOLD_MS=1200
+out=$(run globalsearchcancel "$SRC" 220)
+unset AFE_INDEX_TEST_HOLD_MS
+cdbg=$(setting "$out" index_debug)
+ccancel=$(echo "$cdbg" | cut -d'|' -f2)
+[ "${ccancel:-0}" -ge 1 ] && ok "取消建索引任务后结果被丢弃" || bad "取消没有生效（index_debug=${cdbg:-无}）"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "取消后没有残留任务"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run globalsearchlost "$SRC" 220)
+lost_meta=$(setting "$out" index_meta)
+lost_incomplete=$(echo "$lost_meta" | cut -d'|' -f2)
+lost_dropped=$(setting "$out" index | cut -d'|' -f7)
+check "$lost_incomplete|$lost_dropped" "1|1" "事件丢失把索引标记成不完整并等待重建"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run globalsearchcorrupt "$SRC" 260)
+corrupt_n=$(setting "$out" index_debug | cut -d'|' -f5)
+[ "${corrupt_n:-0}" -ge 1 ] && ok "损坏的索引被识别并转入重建" || bad "损坏索引没有被识别（index_debug=${corrupt_n:-无}）"
+
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexpower "$SRC" 300)
+ipower=$(setting "$out" index_power)
+ip_blocked=$(echo "$ipower" | cut -d'|' -f1)
+ip_updates=$(echo "$ipower" | cut -d'|' -f3)
+ip_dirty=$(echo "$ipower" | cut -d'|' -f4)
+[ "${ip_blocked:-0}" -ge 1 ] && ok "电池上不跑自动增量（拦了 ${ip_blocked} 帧）" || bad "电源门限没有拦住自动维护（index_power=${ipower:-无}）"
+check "$ip_updates|$ip_dirty" "1|0" "接电源后增量维护把事件目录刷完，没有残留脏目录"
+
+echo "全局索引默认关闭时的空闲唤醒"
+if only_on indexwake; then
+rm -f "$SKIPF"
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+AFE_SELFTEST=indexwake AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 \
+    AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt \
+    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_INDEX_DIR=$SANDBOX/index-idx \
+    AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt \
+    "$APP" --hidden "$SRC" >"$SANDBOX/indexwake.out" 2>/dev/null &
+iwpid=$!
+wait "$iwpid"
+set -- $(sed -n 's/^INDEX_WAKE //p' "$SANDBOX/indexwake.out")
+frames=${1:-99}; enabled=${2:-?}; roots=${3:-?}
+[ "$enabled" = 0 ] && [ "$roots" = 0 ] && [ "$frames" -le 2 ] \
+    && ok "索引关闭时空闲 0.9 秒只醒了 $frames 次（没有后台唤醒）" \
+    || bad "索引关闭时仍在后台唤醒（frames=$frames enabled=$enabled roots=$roots）"
+fi   # indexwake
+
 echo "闲时磁盘占用：后台按目录记索引，没变过的目录靠 mtime 整棵跳过；面板按大小排前排"
 # 夹具：整盘范围指到这个沙盒根（AFE_USAGE_ROOT），窗口设成「现在」，电源和用户活动门限由
 # AFE_USAGE_POWER=1、AFE_USAGE_IDLE_SEC=0 定住。第一遍建立索引，第二遍应当一次 opendir 都不做。

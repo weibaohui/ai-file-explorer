@@ -22,6 +22,9 @@ int64_t afe_diag_memory_bytes(void);
 void afe_diag_startup(double first_frame_ms, double loaded_ms);
 void afe_diag_watch(uint64_t events, uint64_t reloads, uint64_t patches,
                     uint64_t fallbacks, uint64_t throttled, double debounce_ms);
+void afe_diag_index(uint64_t roots, uint64_t entries, uint64_t build_ms, uint64_t update_ms,
+                    uint64_t query_ms, uint64_t events, uint64_t dropped, uint64_t bytes,
+                    bool incomplete, bool enabled);
 void afe_diag_batch(const char *name, double queue_ms, double work_ms,
                     int items, uint64_t bytes, bool cancelled);
 void afe_diag_dupe(int walked, int hashed, int verified, int unverified, bool partial,

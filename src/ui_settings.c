@@ -400,10 +400,27 @@ static void usage_section(cui_ctx *ui, afe_app *a) {
         afe_usage_set_stale_days(a, (int)(days + 0.5));
 }
 
+static void index_section(cui_ctx *ui, afe_app *a) {
+    bool enabled = afe_global_search_enabled(a);
+    if (cui_checkbox(ui, "全局索引", &enabled)) afe_global_search_set_enabled(a, enabled);
+    bool auto_rebuild = afe_global_search_auto(a);
+    if (cui_checkbox(ui, "空闲时维护", &auto_rebuild)) afe_global_search_set_auto(a, auto_rebuild);
+    cui_box(ui, .height = CUI_PX(6));
+    double idle = afe_global_search_idle_sec(a);
+    if (cui_number(ui, "index-idle", &idle, 5, 3600,
+                   .label = "空闲秒数", .step = 5, .decimals = 0, .width = CUI_PX(160)))
+        afe_global_search_set_idle_sec(a, (int)(idle + 0.5));
+    double stale = afe_global_search_stale_days(a);
+    if (cui_number(ui, "index-stale", &stale, 1, 3650,
+                   .label = "过期天数", .step = 1, .decimals = 0, .width = CUI_PX(160)))
+        afe_global_search_set_stale_days(a, (int)(stale + 0.5));
+    if (cui_button(ui, "全局搜索…", .size = CUI_SIZE_SM)) afe_global_search_open(a);
+}
+
 static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
     if (cui_list_item(ui, label, .icon = icon, .selected = a->settings.tab == tab))
         *next_tab = tab;
-    if (a->test.enabled && tab >= 0 && tab < 8)
+    if (a->test.enabled && tab >= 0 && tab < (int)(sizeof a->test.set_tab / sizeof a->test.set_tab[0]))
         a->test.set_tab[tab] = cui_get_rect(ui, cui_last_id(ui));
 }
 
@@ -426,6 +443,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_TERMINAL,   "终端",     CUI_ICON_TERMINAL);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_OPENWITH,   "打开方式", CUI_ICON_EXTERNAL_LINK);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_SIDEBAR,    "侧栏",     CUI_ICON_PANEL_LEFT);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_INDEX,      "全局搜索", CUI_ICON_SEARCH);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_USAGE,      "空间分析", CUI_ICON_CHART_BAR);
                 if (a->ai) {
                     cui_box(ui, .height = CUI_PX(4));
@@ -452,6 +470,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                     case AFE_SET_TAB_TERMINAL:   terminal_section(ui, a, p); break;
                     case AFE_SET_TAB_OPENWITH:   afe_ui_openwith_settings(ui, a); break;
                     case AFE_SET_TAB_SIDEBAR:    sidebar_section(ui, a); break;
+                    case AFE_SET_TAB_INDEX:      index_section(ui, a); break;
                     case AFE_SET_TAB_USAGE:      usage_section(ui, a); break;
                     case AFE_SET_TAB_AI:         afe_ai_settings(ui, a); break;
                     case AFE_SET_TAB_AI_MENUS:   afe_ai_menus_settings(ui, a); break;

@@ -71,6 +71,10 @@
 
 「文件 → 空间分析…」（默认关闭；在面板里点「现在开始」会启用并立即分析一次，也可以到设置 →「空间分析」里打开「闲时统计磁盘占用」）：接电源、夜间窗口、用户闲着的时候，后台按目录维护一份占用索引。面板左边是按大小排序的目录树，右边在树图和分栏下钻之间切换，可以按分类筛（视频、压缩包、缓存……）、搜索、⌘K 聚焦，树表和树图双向联动；待删列表先收集、确认后才移进废纸篓。数字是近似值（APFS 克隆、硬链接、稀疏文件有影响）。细节见下面折叠的「空间分析」。
 
+### 全局文件名索引
+
+「文件 → 全局搜索…」（⌥⌘F，或工具栏放大镜）：默认关闭；在面板里显式添加要索引的卷或根目录后才建索引。搜索范围分当前目录和全盘，全盘只搜已授权根目录里的文件名。建索引和增量维护都在后台、可取消；面板显示进度，也能管理根目录、排除目录、重建和清理。接电源且空闲达到门限时才自动维护，事件丢失或权限变化会把索引标成不完整。只存路径和文件名，不读文件内容。细节见下面折叠的「全局文件名索引」。
+
 ### AI 功能
 
 设置（⌘,）→「AI」打开「启用 AI 功能」，填 OpenAI 兼容接口（`/chat/completions`）的地址、模型和密钥，默认预填 MiniMax。默认关着，关着时一个请求都不发；技能只在本地读目录。
@@ -106,7 +110,7 @@
 | 空格 / ⌘Y | 快速预览 | ⌘B / ⌥⌘B | 收藏 / 收藏夹管理 |
 | ⇧⌘G | 前往文件夹 | ⌘I | 状态栏内存显示开关 |
 | ⌘, | 设置 | ⌥⌘T | 任务管理器 |
-| ⌘Q | 退出 | | |
+| ⌘Q | 退出 | ⌥⌘F | 全局搜索 |
 
 ## 下载
 
@@ -135,6 +139,8 @@ build/FileExplorer [要打开的文件夹]
 ## 数据存在哪
 
 收藏夹、设置、上次开着的标签页和文件夹视图，都存在个人文件夹下的 `~/.FileExplorer/` 里（Finder 里按 ⇧⌘. 才看得见）：`bookmarks.txt`、`settings.conf`、`session.txt` 和 `folder-views`。`settings.conf` 是一行一项「键 = 值」的纯文本，可以手动改，重启后生效。
+
+全局文件名索引在 `~/.FileExplorer/index/` 下，一个授权根目录一份 `<hash>.idx`，授权根列表和排除目录分别在 `index-roots.txt`、`index-excludes.txt`。索引文件权限 600，只含路径、文件名和目录修改时间/类型；删掉这些文件或面板里的「清理」都会回到未建索引状态。
 
 **AI 的 API 密钥默认存在 macOS 钥匙串里**（服务 `com.weibaohui.FileExplorer.ai`，账号 `ai.key`）；旧版本留在 `settings.conf` 里的明文会在启动时搬进钥匙串并从文件里删掉。`settings.conf` 的权限仍是 600；钥匙串不可用时会明确标成降级并退回 `settings.conf` 保存（设置框里有提示），功能照常。
 
@@ -371,6 +377,51 @@ macOS 的缩略图磁盘缓存放在 `~/Library/Caches/com.weibaohui.FileExplore
 </details>
 
 <details>
+<summary><b>全局文件名索引</b></summary>
+
+入口是「文件 → 全局搜索…」（⌥⌘F）或工具栏放大镜。索引默认关闭，也不会自己挑目录：必须在面板里显式添加卷或根目录
+（设置 →「全局搜索」只能开关和调门限）。没有启用、没有授权根目录时，不读盘、不建 FSEvents 监听、不申请后台唤醒。
+
+搜索面板顶部切换「当前目录 / 全盘」。当前目录直接搜已经打开的目录快照，不依赖索引；全盘只搜已授权根目录，
+结果按精确命中、前缀命中、普通子串命中排序，最多列 200 项。打开结果会切到所在目录并选中文件；结果只来自文件名，
+不读正文、不读 Spotlight 元数据。面板能添加/移除根目录、排除当前目录、重建、清理，建索引/增量/读取索引时显示进度并可取消；
+「清理」会删掉索引文件并暂停自动维护一小时；仍开着自动维护的话之后空闲时会重建，想长期不建就关掉索引。
+
+资源与权限边界：
+
+- 自动维护只在「已启用、已授权、接电源、用户空闲达到 `index.idle_sec` 秒」时开始；手动「重建」是显式动作，不受电源/空闲门限限制。自动维护运行中切到电池或用户回来会取消，等条件再次满足后续跑。
+- 每个根目录跨卷边界就停：一个根只索引它所在卷里的内容，别的卷要单独授权。符号链接不跟随，避免环和越界。
+- 权限被拒（TCC、`EACCES`/`EPERM`）不中断整个索引：保留上一次能读到的名字，把该根标成不完整。根目录被卸载、换挂载点或被重建时标成不可用/不完整，下一次维护重建。
+- 文件写在 `~/.FileExplorer/index/`，权限 600；只保存相对路径、文件名、目录修改时间、文件和目录标记，不保存内容、大小、权限位、所有者或扩展属性。索引目录和设置目录自身从遍历中排除，避免保存索引又触发自己的 watcher。
+- 内置跳过 `.Trash`、`.Trashes`、`.Spotlight-V100`、`.fseventsd`、`.TemporaryItems`、`.DocumentRevisions-V100` 等；根是 `/` 时还跳过 `System/Volumes`、`Volumes`、`dev`、VM 和临时目录。用户排除目录按绝对路径前缀生效。
+
+维护和一致性：
+
+- watcher 用 FSEvents 接收文件级事件，把同一目录的连续事件折叠成脏目录；文件事件刷新父目录，目录事件重走整棵子树，增量任务只重读这些目录。事件丢失、队列溢出、`RootChanged` 或事件 ID 回绕时立即把索引头标成不完整并安排重建，不会假装完整。
+- 索引按目录一条记录；同目录的新记录覆盖旧记录，删除写墓碑。增量保存先追加记录再把头里的记录数/条目数改回去；墓碑过多或尾部残缺时下一次保存整份压缩重写。`index.stale_days`（默认 7 天）到期的根在空闲时整根重扫，补上 watcher 看不见的变化；手动「重建」也走同一套后台任务。
+
+文件格式、版本和损坏恢复（实现见 `src/global_index.h`）：
+
+- 文件头固定 72 字节：magic `FIDX`、版本、头长度、根设备/inode、上次完整/更新时间、记录数、活条目数、根路径和不完整标记，末尾是头 CRC。每条记录带 magic `FIDR`、body 长度和 body CRC，body 里是相对目录、目录 mtime、子项数量，以及每个子项的类型和名字。
+- magic/版本/头 CRC 对不上时返回「版本不兼容」或「损坏」；调用方把文件改名为 `.corrupt` 后重建，不猜测旧格式。
+- 文件尾部被截断（写盘掉电）时丢掉残缺的尾记录、保留前面能读的记录，把头标成不完整并在下次保存时整份重写；中间记录校验失败按损坏处理。
+- 保存先写同目录临时文件、`fsync`、再 `rename` 原子替换。增量追加失败时旧记录仍然可读，下一次保存退回整份重写。
+
+合成基准（本机 Apple Silicon，APFS，`./build/afe-index-bench <条目数>`；数字是单次运行，仅用于量级参考）：
+
+| 条目数 | 目录数 | 建索引 | 保存 | 加载 | 索引磁盘 | 查询 p50 / p95 | 增量刷新 100 项 | 增量保存 | 峰值 RSS |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 100k | 101 | 116.9 ms | 5.2 ms | 2.8 ms | 1.90 MB | 1.39 / 1.39 ms | 6.1 ms | 0.3 ms | 3.9 MB |
+| 1M | 1001 | 6.08 s | 41.2 ms | 31.0 ms | 19.05 MB | 13.84 / 14.20 ms | 12.8 ms | 0.4 ms | 42.2 MB |
+
+已知限制：只做文件名子串匹配，ASCII 不区分大小写，非 ASCII 按 UTF-8 字节比较（不做 Unicode 归一化/大小写折叠）；
+不搜内容、标签、注释或 Spotlight 元数据；最多 16 个根、32 个排除目录、200 条结果，单个根最多 200 万条目、单条目录记录 32 MB、深度 128；
+不跨卷、不跟随符号链接；授权根很多或 1M 级条目时，自动维护会按根串行跑，进度和取消在面板里；
+事件丢失后到下一次空闲重建之间，结果可能短暂不完整，面板和诊断会明确标成「不完整」。
+
+</details>
+
+<details>
 <summary><b>数据存储细节</b></summary>
 
 `bookmarks.txt` 是一行一个文件夹的路径，行就是侧栏、菜单里的顺序；在管理窗口里给它起过名字的，路径后面跟一个制表符和名字
@@ -398,6 +449,11 @@ AI 的设置也是 `settings.conf` 里的一行一项：`ai.enabled = 1` 是开�
 和默认值一样的项不存。`settings.conf` 的权限是 600，只有本人读得到；钥匙串不可用时 `ai.key` 会退回这里保存并在设置框里标明降级，
 同时在 `ai.key_pending` 里记下待迁移或待删除的状态：钥匙串恢复可用后下次启动会先迁移降级期间保存的新密钥（不会让钥匙串里的旧值盖回去），
 或者按删除意图删掉旧项目，处理完以后清掉这个标记。
+
+全局文件名索引的设置也在 `settings.conf`：`index.enabled = 1` 是启用（不写就是关）；`index.auto` 是接电源且空闲时自动维护（不写就是开，`0` 关）；
+`index.idle_sec` 是空闲门限（5–3600，默认 60）；`index.stale_days` 是到期重建天数（1–3650，默认 7）。
+索引文件是 `~/.FileExplorer/index/<hash>.idx`，授权根列表是 `index-roots.txt`，排除目录是 `index-excludes.txt`；
+索引格式见 `src/global_index.h`。删掉 `index/` 或点面板里的「清理」只会清索引，不会动被索引的文件。
 
 AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai-tasks/` 里，一次任务一份 JSON（只有本人读得到），最多留 50 份；
 里面只有名字、模型的理由和文件的身份，没有密钥、没有正文。空面板的「任务记录」只读地列出这些记录和逐项结果；
@@ -430,6 +486,7 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 | 目录读取、分类、排序、筛选 | `src/fs.h`、`src/fs.c` | 独立的 `afe_fs` 库，只依赖 C 和 POSIX。日期控件的值在 `ui_filter.c` 转换 |
 | 文件图标和颜色 | `src/ui_entry.c` | 文件视图、属性和预览共用 |
 | 闲时磁盘占用索引与空间分析 | `src/usage.c`、`src/ui_usage.c` | 独立的 usage 队列（limit 1）上做可中断的增量扫描；索引按目录一条记录，工作区读树、做过滤、分栏和待删列表 |
+| 可选全局文件名索引 | `src/global_index.c`、`src/global_search.c`、`src/ui_global_search.c` | 索引核心只依赖 POSIX，按根目录存紧凑记录；调度层管授权根、电源/空闲门限、FSEvents 增量、后台任务和查询；界面只读写调度层状态 |
 | 点击、多选手势、拖动起点、右键菜单、空目录提示 | `src/views/file_area.c` | 外部调用 `afe_ui_file_area`，内部接口放在 `views/internal.h` |
 | 列表、图标、缩略图、照片、多栏的布局 | `src/views/view_*.c` | 处理可见范围和布局。行按钮或卡片之后立即调用 `afe_ui_item_input`，以便菜单挂在正确的控件上 |
 | 侧栏位置和个人收藏显示偏好 | `src/places.c` | 挂载卷和系统目录在这里列出。用户自己添加的收藏夹由 `bookmarks.c` 管理 |
@@ -466,8 +523,9 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 - 扩展更新下载最多 32 MiB；解压后单个文件最多 32 MiB、总量最多 96 MiB、最多 4096 个文件或 256 个文件夹。资产名必须和 Release 标签一致，SHA-256 对不上、没有 SHA-256 或压缩包不安全时不替换目录。
 - 打开方式的应用列表按名字排序后截断：单种文件最多 128 个应用，常见位置最多扫 256 个；图标缓存按路径最多记 512 个，满了先换掉最久没用的。
 - 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。局部刷新按路径定位子树、内存里就地改，增量留在 `<hash>.delta`，压缩与重载只在空闲（默认 60 秒没操作，可用 `AFE_USAGE_COMPACT_IDLE_MS` 调整）、退出和全量扫描结束时做。
+- 全局文件名索引和目录读取共用导航队列（`AFE_JOB_INDEX`，limit 2），一次只跑一个根；建索引/增量在后台可取消，事件按目录折叠后最多留 2048 个脏目录，超了直接标不完整并等空闲重建。自动维护只在接电源且空闲达到 `index.idle_sec` 时开始，自动任务运行中条件消失会取消；手动重建不受门限限制。单个根最多按 `AFE_INDEX_MAX_DEPTH`（128 层）遍历、最多 200 万条目，索引结果最多 200 条，不跟随符号链接、不跨卷。
 - 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`；退出时另外显示帧和任务的 P50/P95、最近 32 条慢帧/慢任务、磁盘 I/O 摘要（文件读写条数、字节、耗时和目录加载），以及缩略图查找命中率、当前像素字节数和淘汰次数。
-- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial`、`usage.full` 和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算；嵌套的 `disk` 记录 `lookups`/`hits`/`misses`/`corrupt`/`io_errors`/`writes`/`write_bytes`/`write_errors`/`evictions`/`expired`/`bytes`/`entries`/`limit_bytes`/`max_days`/`max_entries`/`disabled`）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描与合并（`scan_ms`、`merge_ms`）、增量写盘（`write_ms`、`write_bytes`）、需要时重放旧增量的读盘（`read_ms`、`read_bytes`）和延迟到空闲的 `compact_ms`/`load_ms`，不会把大索引局部刷新的真实成本隐掉；全量扫描与退出时的整理另记一条 `usage.full`（`scan_ms`、`load_ms`、`write_ms`、`compact_ms` 和对应字节数）。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
+- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial`、`usage.full`、`index`（`enabled`/`roots`/`entries`/`build_ms`/`update_ms`/`query_ms`/`events`/`dropped`/`bytes`/`incomplete`）和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算；嵌套的 `disk` 记录 `lookups`/`hits`/`misses`/`corrupt`/`io_errors`/`writes`/`write_bytes`/`write_errors`/`evictions`/`expired`/`bytes`/`entries`/`limit_bytes`/`max_days`/`max_entries`/`disabled`）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描与合并（`scan_ms`、`merge_ms`）、增量写盘（`write_ms`、`write_bytes`）、需要时重放旧增量的读盘（`read_ms`、`read_bytes`）和延迟到空闲的 `compact_ms`/`load_ms`，不会把大索引局部刷新的真实成本隐掉；全量扫描与退出时的整理另记一条 `usage.full`（`scan_ms`、`load_ms`、`write_ms`、`compact_ms` 和对应字节数）。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
 
 </details>
 
@@ -516,6 +574,8 @@ AFE_BENCH_MODE=browse ./tests/bench.sh       # 100k/200k 读目录、排序、�
 AFE_BENCH_MODE=thumb AFE_BENCH_REPEATS=2 ./tests/bench.sh  # 第 1 次写盘，第 2 次重启命中
 AFE_BENCH_MODE=batch ./tests/bench.sh        # 10k 打开后的批量拷贝、删除、重复扫描
 AFE_BENCH_MODE=watch ./tests/bench.sh        # FSEvents 高频变更；先做小批量 I/O
+cmake --build build --target afe-index-bench && ./build/afe-index-bench 100000   # 建/存/读/查询/增量/RSS/磁盘
+./build/afe-index-bench 1000000              # 1M 条目；会临时创建并清理合成夹具
 AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
 AFE_BENCH_MODE=watch AFE_BENCH_TIMEOUT=120 AFE_BENCH_PHASE_TIMEOUT_MS=12000 ./tests/bench.sh
 AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/bench.sh

@@ -356,6 +356,28 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET usage_cols=%d|%d|%d\n", a->usage.col_count, a->usage.col_stack[0],
            a->usage.col_stack[1]);
     printf("SET usage_checks=%d\n", a->usage.dbg_workspace_checks);
+    {
+        afe_global_search *g = &a->globalsearch;
+        int entries = 0;
+        for (int i = 0; i < g->root_count; i++)
+            if (g->db[i]) entries += (int)afe_index_entry_count(g->db[i]);
+        printf("SET index=%d|%d|%d|%d|%d|%d|%d\n", g->enabled ? 1 : 0, g->root_count,
+               entries, g->result_count, g->job_kind, g->need_rebuild ? 1 : 0,
+               g->stat_dropped > 0 ? 1 : 0);
+        printf("SET index_scope=%d|%s\n", g->scope, g->query);
+        printf("SET index_debug=%d|%d|%d|%d|%d\n", g->dbg_jobs, g->dbg_cancelled,
+               g->dbg_queries, g->dbg_results, g->dbg_corrupt);
+        printf("SET index_power=%d|%d|%llu|%d\n", g->dbg_power_blocked, g->dbg_idle_blocked,
+               (unsigned long long)g->stat_updates, g->dirty_count);
+        printf("SET index_meta=%d|%d|%d|%lld|%llu\n",
+               g->root_count ? g->roots[0].meta.present : 0,
+               g->root_count ? g->roots[0].meta.incomplete : 0,
+               g->root_count ? g->roots[0].loaded : 0,
+               (long long)(g->root_count ? g->roots[0].meta.last_full_sec : 0),
+               (unsigned long long)(g->root_count ? g->roots[0].meta.entries : 0));
+        if (g->root_count) printf("SET index_root=%s\n", g->roots[0].path);
+        if (g->result_count > 0) printf("SET index_first=%s|%s\n", g->results[0].name, g->results[0].path);
+    }
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET rename_target=%s\n", a->dialogs.target);
     printf("SET rename_text=%s\n", a->dialogs.text);
