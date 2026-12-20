@@ -4314,10 +4314,13 @@ else
     if mockbody 1 | grep -Fq '正文：'; then bad "图片技能还在发「正文」那套默认消息"; else ok "图片技能没有正文那套字样（图片本体就是附件）"; fi
 
     if only_on skillimgfifo; then
-        make_ai; mockclear
+        make_ai; ai_settings mock-echo; mockclear
+        rm -rf "$SKILLS"; mkdir -p "$SKILLS/see-img"
+        printf '{"name":"识别图片内容","accept":["png"],"input":"image"}\n' > "$SKILLS/see-img/manifest.json"
+        printf '请描述这张图片。\n' > "$SKILLS/see-img/SKILL.md"
         mkfifo "$AISRC/logo.png"
         out=$(airun skillimgfifo 400)
-        check "$(note_of "$out")|$(mockreq)" "它不是常规文件|0" "图片扩展名的管道立即报错，没有请求模型"
+        check "$(note_of "$out")|$(mockreq)|$(setting "$out" ai.keylen)" "它不是常规文件|0|27" "图片扩展名的管道立即报错，没有请求模型（mock AI 设置仍有效）"
     fi
 
     # 新字段四：manifest 的 "input":"dirlisting"（文件夹技能）。选中子文件夹 sub，
