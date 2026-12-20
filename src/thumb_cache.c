@@ -275,7 +275,8 @@ static void cache_state_path(const afe_thumb_cache *cache, char *path, size_t ca
 }
 
 /* 共享目录里的容量状态：写入/清理都在跨进程目录锁里更新，避免各进程拿自己过时的计数
- * 分别判断上限。状态文件丢了、截断或版本不对时退回扫目录。 */
+ * 分别判断上限。状态只用于避免每次操作都扫目录；每个进程第一次使用仍会按当前 limits
+ * 扫一遍实际目录，写入前还会先让状态失效，rename 成功后再原子发布新状态。 */
 static bool cache_state_load_locked(afe_thumb_cache *cache) {
     char path[AFE_PATH_MAX];
     cache_state_path(cache, path, sizeof path);
@@ -294,6 +295,11 @@ static bool cache_state_load_locked(afe_thumb_cache *cache) {
     cache->stats.bytes = bytes;
     cache->stats.entries = entries;
     return true;
+}
+
+static bool cache_state_over_limits(const afe_thumb_cache *cache) {
+    return cache->stats.bytes > cache->max_bytes ||
+           cache->stats.entries > (uint64_t)cache->max_entries;
 }
 
 static void cache_state_save_locked(afe_thumb_cache *cache) {
@@ -326,6 +332,14 @@ static void cache_state_save_locked(afe_thumb_cache *cache) {
     }
 }
 
+static bool cache_state_invalidate_locked(afe_thumb_cache *cache) {
+    char path[AFE_PATH_MAX];
+    cache_state_path(cache, path, sizeof path);
+    if (unlink(path) == 0 || errno == ENOENT) return true;
+    cache_io_error(cache, errno, false);
+    return false;
+}
+
 /* 必须持锁调用：扫描缓存目录，清掉过期项、坏掉的大文件和超过上限的最旧项。
  * make_room 为 true 时留出一成余量，避免之后每次写入都重新扫目录。
  * protect 是刚写进去的那一项（可以为 NULL）：时间戳精度不够时也不能把它当场淘汰。 */
@@ -342,6 +356,7 @@ static void cache_prune_locked(afe_thumb_cache *cache, bool make_room, const cha
     int64_t cutoff = cache->max_days > 0 && now_ns > 0
                          ? now_ns - (int64_t)cache->max_days * 86400LL * 1000000000LL
                          : 0;
+    bool changed = false;
     tc_file *files = NULL;
     size_t count = 0, cap = 0;
     struct dirent *de;
@@ -361,19 +376,31 @@ static void cache_prune_locked(afe_thumb_cache *cache, bool make_room, const cha
         int64_t file_ns = stat_mtime_ns(&st);
         if (temp) {
             if (now_ns > 0 && file_ns + (int64_t)TC_TMP_STALE_SEC * 1000000000LL < now_ns) {
-                if (unlink(path) == 0) cache->stats.expired++;
-                else if (errno != ENOENT) cache_io_error(cache, errno, false);
+                if (unlink(path) == 0) {
+                    cache->stats.expired++;
+                    changed = true;
+                } else if (errno != ENOENT) {
+                    cache_io_error(cache, errno, false);
+                }
             }
             continue;
         }
         if (st.st_size < TC_HEADER_SIZE || (uint64_t)st.st_size > TC_MAX_FILE_BYTES) {
-            if (unlink(path) == 0) cache->stats.corrupt++;
-            else if (errno != ENOENT) cache_io_error(cache, errno, false);
+            if (unlink(path) == 0) {
+                cache->stats.corrupt++;
+                changed = true;
+            } else if (errno != ENOENT) {
+                cache_io_error(cache, errno, false);
+            }
             continue;
         }
         if (cutoff && file_ns < cutoff) {
-            if (unlink(path) == 0) cache->stats.expired++;
-            else if (errno != ENOENT) cache_io_error(cache, errno, false);
+            if (unlink(path) == 0) {
+                cache->stats.expired++;
+                changed = true;
+            } else if (errno != ENOENT) {
+                cache_io_error(cache, errno, false);
+            }
             continue;
         }
         if (count == cap) {
@@ -415,15 +442,18 @@ static void cache_prune_locked(afe_thumb_cache *cache, bool make_room, const cha
             bytes -= files[i].size;
             keep--;
             cache->stats.evictions++;
+            changed = true;
         } else if (errno != ENOENT) {
             cache_io_error(cache, errno, false);
             if (cache->disabled) break;
         }
     }
+    uint64_t old_bytes = cache->stats.bytes;
+    uint64_t old_entries = cache->stats.entries;
     cache->stats.bytes = bytes;
     cache->stats.entries = keep;
     free(files);
-    cache_state_save_locked(cache);
+    if (changed || old_bytes != bytes || old_entries != keep) cache_state_save_locked(cache);
 }
 
 static bool cache_prepare_locked(afe_thumb_cache *cache) {
@@ -460,7 +490,8 @@ static bool cache_fs_lock_locked(afe_thumb_cache *cache) {
     }
     if (!cache->scanned) {
         cache->scanned = true;
-        if (!cache_state_load_locked(cache)) cache_prune_locked(cache, false, NULL);
+        (void)cache_state_load_locked(cache);
+        cache_prune_locked(cache, false, NULL);
     }
     return !cache->disabled;
 }
@@ -473,11 +504,9 @@ void afe_thumb_cache_prune(afe_thumb_cache *cache) {
     if (!cache) return;
     pthread_mutex_lock(&cache->mu);
     if (!cache->disabled) {
-        if (cache_fs_lock_locked(cache)) {
-            cache->scanned = true;
-            cache_prune_locked(cache, false, NULL);
-            cache_fs_unlock_locked(cache);
-        }
+        (void)cache_fs_lock_locked(cache);
+        if (!cache->disabled) cache_prune_locked(cache, false, NULL);
+        cache_fs_unlock_locked(cache);
     }
     pthread_mutex_unlock(&cache->mu);
 }
@@ -657,7 +686,8 @@ bool afe_thumb_cache_store_cancellable(afe_thumb_cache *cache, const afe_thumb_c
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
-    if (!cache_state_load_locked(cache)) cache_prune_locked(cache, false, NULL);
+    if (!cache_state_load_locked(cache) || cache_state_over_limits(cache))
+        cache_prune_locked(cache, false, NULL);
     char name[64], path[AFE_PATH_MAX], tmp[AFE_PATH_MAX];
     uint64_t h1 = 0, h2 = 0;
     cache_names(key, name, sizeof name, &h1, &h2);
@@ -715,6 +745,12 @@ bool afe_thumb_cache_store_cancellable(afe_thumb_cache *cache, const afe_thumb_c
         pthread_mutex_unlock(&cache->mu);
         return false;
     }
+    if (!cache_state_invalidate_locked(cache)) {
+        (void)unlink(tmp);
+        cache_fs_unlock_locked(cache);
+        pthread_mutex_unlock(&cache->mu);
+        return false;
+    }
     struct stat old;
     bool existed = lstat(path, &old) == 0 && S_ISREG(old.st_mode);
     if (rename(tmp, path) != 0) {
@@ -737,8 +773,7 @@ bool afe_thumb_cache_store_cancellable(afe_thumb_cache *cache, const afe_thumb_c
     cache->stats.write_bytes += total_bytes;
     if (cache->stats.bytes > cache->max_bytes || cache->stats.entries > (uint64_t)cache->max_entries)
         cache_prune_locked(cache, true, name);
-    else
-        cache_state_save_locked(cache);
+    if (!cache->disabled) cache_state_save_locked(cache);
     cache_fs_unlock_locked(cache);
     pthread_mutex_unlock(&cache->mu);
     return true;

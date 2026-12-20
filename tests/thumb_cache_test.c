@@ -138,6 +138,34 @@ static int64_t now_ns(void) {
     return (int64_t)ts.tv_sec * 1000000000LL + ts.tv_nsec;
 }
 
+static void put32_test(uint8_t *p, uint32_t v) {
+    p[0] = (uint8_t)v;
+    p[1] = (uint8_t)(v >> 8);
+    p[2] = (uint8_t)(v >> 16);
+    p[3] = (uint8_t)(v >> 24);
+}
+
+static void put64_test(uint8_t *p, uint64_t v) {
+    put32_test(p, (uint32_t)v);
+    put32_test(p + 4, (uint32_t)(v >> 32));
+}
+
+static int write_state_counts(const char *dir, uint64_t bytes, uint64_t entries) {
+    char path[AFE_PATH_MAX];
+    snprintf(path, sizeof path, "%s/.state", dir);
+    uint8_t buf[40];
+    memset(buf, 0, sizeof buf);
+    memcpy(buf, "AFETCST1", 8);
+    put32_test(buf + 8, 1);
+    put64_test(buf + 16, bytes);
+    put64_test(buf + 24, entries);
+    int fd = open(path, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (fd < 0) return -1;
+    bool ok = write(fd, buf, sizeof buf) == (ssize_t)sizeof buf;
+    if (close(fd) != 0) ok = false;
+    return ok ? 0 : -1;
+}
+
 static int write_header_field(const char *path, off_t off, const uint8_t *data, size_t n) {
     int fd = open(path, O_RDWR);
     if (fd < 0) return -1;
@@ -442,6 +470,89 @@ static int test_cleanup_and_eviction(const char *root) {
     return 0;
 }
 
+static int test_state_cleanup_and_recovery(const char *root) {
+    uint8_t rgba[4] = {1, 2, 3, 4};
+    afe_thumb_cache cache;
+    afe_bitmap out = {0};
+
+    /* 有效 .state 不能让热启动跳过过期清理。 */
+    char expdir[AFE_PATH_MAX];
+    snprintf(expdir, sizeof expdir, "%s/state-expire", root);
+    afe_thumb_cache_init(&cache, expdir, 4u << 20, 30, 100);
+    afe_thumb_cache_key old_key;
+    make_key(&old_key, "/state/old.png", 11, 11, AFE_KIND_IMAGE, 512);
+    CHECK(afe_thumb_cache_store(&cache, &old_key, 1, 1, rgba));
+    char old_file[AFE_PATH_MAX];
+    CHECK(find_tmb(expdir, old_file, sizeof old_file));
+    CHECK(set_mtime_ns(old_file, now_ns() - 40LL * 86400 * 1000000000LL) == 0);
+    afe_thumb_cache_destroy(&cache);
+
+    afe_thumb_cache_init(&cache, expdir, 4u << 20, 30, 100);
+    CHECK(!afe_thumb_cache_load(&cache, &old_key, &out));
+    afe_thumb_cache_stats st;
+    afe_thumb_cache_snapshot(&cache, &st);
+    CHECK(st.expired == 1 && st.entries == 0 && st.bytes == 0);
+    CHECK(!has_tmb(expdir));
+    afe_thumb_cache_destroy(&cache);
+
+    /* 有效 .state 记录的旧上限不能压过当前更小的 thumb_cache_entries。 */
+    char limdir[AFE_PATH_MAX];
+    snprintf(limdir, sizeof limdir, "%s/state-lower-entries", root);
+    afe_thumb_cache_init(&cache, limdir, 4u << 20, 30, 100);
+    afe_thumb_cache_key key1, key2;
+    make_key(&key1, "/state/one.png", 21, 21, AFE_KIND_IMAGE, 512);
+    make_key(&key2, "/state/two.png", 22, 22, AFE_KIND_IMAGE, 512);
+    CHECK(afe_thumb_cache_store(&cache, &key1, 1, 1, rgba));
+    CHECK(afe_thumb_cache_store(&cache, &key2, 1, 1, rgba));
+    char names[8][64];
+    CHECK(list_tmb(limdir, names, 8) == 2);
+    afe_thumb_cache_destroy(&cache);
+
+    afe_thumb_cache_init(&cache, limdir, 4u << 20, 30, 1);
+    CHECK(!afe_thumb_cache_load(&cache, &(afe_thumb_cache_key){0}, &out));
+    afe_thumb_cache_snapshot(&cache, &st);
+    CHECK(st.max_entries == 1 && st.entries == 1 && st.evictions >= 1);
+    CHECK(list_tmb(limdir, names, 8) == 1);
+    afe_thumb_cache_destroy(&cache);
+
+    /* 字节上限降低后同样不能信任旧的 .state。 */
+    char bytedir[AFE_PATH_MAX];
+    snprintf(bytedir, sizeof bytedir, "%s/state-lower-bytes", root);
+    afe_thumb_cache_init(&cache, bytedir, 4u << 20, 30, 100);
+    CHECK(afe_thumb_cache_store(&cache, &key1, 1, 1, rgba));
+    CHECK(afe_thumb_cache_store(&cache, &key2, 1, 1, rgba));
+    afe_thumb_cache_destroy(&cache);
+
+    afe_thumb_cache_init(&cache, bytedir, 100, 30, 100);
+    CHECK(!afe_thumb_cache_load(&cache, &(afe_thumb_cache_key){0}, &out));
+    afe_thumb_cache_snapshot(&cache, &st);
+    CHECK(st.limit_bytes == 100 && st.entries == 1 && st.bytes == 84 && st.evictions >= 1);
+    CHECK(list_tmb(bytedir, names, 8) == 1);
+    afe_thumb_cache_destroy(&cache);
+
+    /* 模拟 rename 后、.state 发布前崩溃：偏低的有效状态必须由目录实际内容纠正。 */
+    char recdir[AFE_PATH_MAX];
+    snprintf(recdir, sizeof recdir, "%s/state-recover", root);
+    afe_thumb_cache_init(&cache, recdir, 4u << 20, 30, 100);
+    afe_thumb_cache_key rec_key;
+    make_key(&rec_key, "/state/recover.png", 31, 31, AFE_KIND_IMAGE, 512);
+    CHECK(afe_thumb_cache_store(&cache, &rec_key, 1, 1, rgba));
+    afe_thumb_cache_destroy(&cache);
+    CHECK(write_state_counts(recdir, 0, 0) == 0);
+
+    afe_thumb_cache_init(&cache, recdir, 4u << 20, 30, 100);
+    CHECK(!afe_thumb_cache_load(&cache, &(afe_thumb_cache_key){0}, &out));
+    afe_thumb_cache_snapshot(&cache, &st);
+    CHECK(st.entries == 1 && st.bytes == 84);
+    afe_thumb_cache_destroy(&cache);
+
+    CHECK(remove_tree(expdir) == 0);
+    CHECK(remove_tree(limdir) == 0);
+    CHECK(remove_tree(bytedir) == 0);
+    CHECK(remove_tree(recdir) == 0);
+    return 0;
+}
+
 static int test_disabled_and_permissions(const char *root) {
     uint8_t rgba[16] = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16};
     afe_thumb_cache_key key;
@@ -478,6 +589,21 @@ static int test_disabled_and_permissions(const char *root) {
     afe_thumb_cache_destroy(&cache);
 
     if (geteuid() != 0) {
+        /* 只读目录里的有效项仍能命中；首次校验没有改动时不应尝试写 .state。 */
+        char ro_hit_dir[AFE_PATH_MAX];
+        snprintf(ro_hit_dir, sizeof ro_hit_dir, "%s/readonly-hit", root);
+        afe_thumb_cache_init(&cache, ro_hit_dir, 1u << 20, 30, 100);
+        CHECK(afe_thumb_cache_store(&cache, &key, 2, 2, rgba));
+        afe_thumb_cache_destroy(&cache);
+        CHECK(chmod(ro_hit_dir, 0500) == 0);
+        afe_thumb_cache_init(&cache, ro_hit_dir, 1u << 20, 30, 100);
+        CHECK(afe_thumb_cache_load(&cache, &key, &out));
+        free(out.pixels);
+        afe_thumb_cache_snapshot(&cache, &st);
+        CHECK(!st.disabled && st.hits == 1 && st.io_errors == 0);
+        afe_thumb_cache_destroy(&cache);
+        CHECK(chmod(ro_hit_dir, 0700) == 0);
+
         /* 只读目录：写失败后关闭磁盘缓存，不抛错。 */
         char ro_dir[AFE_PATH_MAX];
         snprintf(ro_dir, sizeof ro_dir, "%s/readonly", root);
@@ -661,6 +787,7 @@ int main(void) {
     failed |= test_roundtrip_and_invalidation(root);
     failed |= test_corruption(root);
     failed |= test_cleanup_and_eviction(root);
+    failed |= test_state_cleanup_and_recovery(root);
     failed |= test_disabled_and_permissions(root);
     failed |= test_concurrent(root);
     failed |= test_cross_process_limit(root);

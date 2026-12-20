@@ -43,7 +43,7 @@ fi
 MODE=${AFE_BENCH_MODE}
 case "$MODE" in
     startup|browse|batch|watch|filter|thumb) ;;
-    *) die_usage "AFE_BENCH_MODE 只支持 startup|browse|batch|watch|filter: $MODE" ;;
+    *) die_usage "AFE_BENCH_MODE 只支持 startup|browse|batch|watch|filter|thumb: $MODE" ;;
 esac
 case "$MODE" in
     startup) DEFAULT_SIZES="0 10000 100000 200000"; MIN_SIZE=0 ;;
@@ -76,6 +76,9 @@ if [ "$REPEATS" -lt 1 ] || [ "$REPEATS" -gt 9 ]; then die_usage "AFE_BENCH_REPEA
 REPEAT_START=${AFE_BENCH_REPEAT_START:-1}
 is_uint "$REPEAT_START" || die_usage "AFE_BENCH_REPEAT_START 不是数字: $REPEAT_START"
 if [ "$REPEAT_START" -lt 1 ] || [ "$REPEAT_START" -gt 99 ]; then die_usage "AFE_BENCH_REPEAT_START 需要 1-99"; fi
+if [ "$MODE" = thumb ] && [ "$REPEAT_START" -ne 1 ]; then
+    die_usage "thumb 模式从空缓存开始，AFE_BENCH_REPEAT_START 只能为 1"
+fi
 
 TOTAL_TIMEOUT=${AFE_BENCH_TIMEOUT:-1200}
 is_uint "$TOTAL_TIMEOUT" || die_usage "AFE_BENCH_TIMEOUT 不是数字: $TOTAL_TIMEOUT"
