@@ -47,6 +47,10 @@ enum {
     AFE_USAGE_CHECK_FIRST_RUN_EMPTY = 1 << 15,
     AFE_USAGE_CHECK_FIRST_RUN_START = 1 << 16,
     AFE_USAGE_CHECK_FIRST_RUN_BUTTON = 1 << 17,
+    AFE_USAGE_CHECK_INCREMENTAL = 1 << 18,
+    AFE_USAGE_CHECK_DELTA = 1 << 19,
+    AFE_USAGE_CHECK_CORRUPT = 1 << 20,
+    AFE_USAGE_CHECK_IDLE_COMPACT = 1 << 21,
 };
 
 typedef struct {
@@ -140,8 +144,15 @@ typedef struct {
     int dbg_refresh_open_calls;   /* 自测：局部刷新实际 opendir 的次数 */
     /* 最近一次局部刷新的真实成本（含 partial_save_index 的整份 compact + reload）*/
     int dbg_partial_updated, dbg_partial_scanned, dbg_partial_records;
-    double dbg_partial_scan_ms, dbg_partial_compact_ms, dbg_partial_load_ms, dbg_partial_total_ms;
+    double dbg_partial_scan_ms, dbg_partial_merge_ms, dbg_partial_compact_ms, dbg_partial_load_ms;
+    double dbg_partial_write_ms, dbg_partial_read_ms, dbg_partial_total_ms;
     uint64_t dbg_partial_bytes, dbg_partial_load_bytes;
+    int dbg_delta_pending;
+    int dbg_full_records;
+    double dbg_full_scan_ms, dbg_full_load_ms, dbg_full_write_ms, dbg_full_compact_ms;
+    uint64_t dbg_full_load_bytes, dbg_full_write_bytes, dbg_full_compact_bytes;
+    int dbg_compacts;
+    double compact_retry_at;
 
     /* 空间分析工作区：当前目录的树、选择、过滤、视图和待删列表 */
     afe_usage_node *tree;

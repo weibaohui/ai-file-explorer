@@ -51,11 +51,20 @@ typedef struct {
 typedef struct {
     uint64_t seq;
     double at_ms;
-    double scan_ms, compact_ms, load_ms, total_ms;
+    double scan_ms, merge_ms, compact_ms, load_ms, write_ms, read_ms, total_ms;
     int scanned, records;
     uint64_t write_bytes, read_bytes;
     bool updated;
 } partial_event;
+
+typedef struct {
+    uint64_t seq;
+    double at_ms;
+    double scan_ms, load_ms, write_ms, compact_ms, total_ms;
+    int records;
+    uint64_t load_bytes, write_bytes, compact_bytes;
+    bool updated;
+} full_event;
 
 typedef struct {
     uint64_t reads, read_bytes, writes, write_bytes;
@@ -167,6 +176,9 @@ static uint64_t g_slow_job_total;
 static partial_event g_partials[DIAG_HISTORY];
 static size_t g_partial_head, g_partial_count;
 static uint64_t g_partial_total;
+static full_event g_fulls[DIAG_HISTORY];
+static size_t g_full_head, g_full_count;
+static uint64_t g_full_total;
 
 static io_stats g_io;
 static thumb_stats g_thumbs;
@@ -337,7 +349,8 @@ void afe_diag_io_dir(int entries, uint64_t name_bytes, uint64_t stat_calls, doub
     pthread_mutex_unlock(&g_lock);
 }
 
-void afe_diag_usage_partial(double scan_ms, double compact_ms, double load_ms, double total_ms,
+void afe_diag_usage_partial(double scan_ms, double merge_ms, double write_ms, double read_ms,
+                            double compact_ms, double load_ms, double total_ms,
                             int scanned, int records, uint64_t write_bytes, uint64_t read_bytes,
                             bool updated) {
     if (!afe_diagnostics()) return;
@@ -347,8 +360,11 @@ void afe_diag_usage_partial(double scan_ms, double compact_ms, double load_ms, d
             .seq = ++g_partial_total,
             .at_ms = diag_at_ms(),
             .scan_ms = clean_ms(scan_ms),
+            .merge_ms = clean_ms(merge_ms),
             .compact_ms = clean_ms(compact_ms),
             .load_ms = clean_ms(load_ms),
+            .write_ms = clean_ms(write_ms),
+            .read_ms = clean_ms(read_ms),
             .total_ms = clean_ms(total_ms),
             .scanned = scanned > 0 ? scanned : 0,
             .records = records > 0 ? records : 0,
@@ -359,6 +375,33 @@ void afe_diag_usage_partial(double scan_ms, double compact_ms, double load_ms, d
         g_partials[g_partial_head] = e;
         g_partial_head = (g_partial_head + 1) % DIAG_HISTORY;
         if (g_partial_count < DIAG_HISTORY) g_partial_count++;
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_usage_full(double scan_ms, double load_ms, double write_ms, double compact_ms,
+                         double total_ms, int records, uint64_t load_bytes, uint64_t write_bytes,
+                         uint64_t compact_bytes, bool updated) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        full_event e = {
+            .seq = ++g_full_total,
+            .at_ms = diag_at_ms(),
+            .scan_ms = clean_ms(scan_ms),
+            .load_ms = clean_ms(load_ms),
+            .write_ms = clean_ms(write_ms),
+            .compact_ms = clean_ms(compact_ms),
+            .total_ms = clean_ms(total_ms),
+            .records = records > 0 ? records : 0,
+            .load_bytes = load_bytes,
+            .write_bytes = write_bytes,
+            .compact_bytes = compact_bytes,
+            .updated = updated,
+        };
+        g_fulls[g_full_head] = e;
+        g_full_head = (g_full_head + 1) % DIAG_HISTORY;
+        if (g_full_count < DIAG_HISTORY) g_full_count++;
     }
     pthread_mutex_unlock(&g_lock);
 }
@@ -857,12 +900,31 @@ void afe_diag_finish(void) {
                                                             DIAG_HISTORY, i)];
             if (i) jb_printf(&out, ",");
             jb_printf(&out, "{\"seq\":%llu,\"at_ms\":%.3f,\"scanned\":%d,\"records\":%d,"
-                      "\"scan_ms\":%.3f,\"compact_ms\":%.3f,\"load_ms\":%.3f,\"total_ms\":%.3f,"
+                      "\"scan_ms\":%.3f,\"merge_ms\":%.3f,\"compact_ms\":%.3f,\"load_ms\":%.3f,"
+                      "\"write_ms\":%.3f,\"read_ms\":%.3f,\"total_ms\":%.3f,"
                       "\"write_bytes\":%llu,\"read_bytes\":%llu,\"updated\":%s}",
                       (unsigned long long)e->seq, clean_ms(e->at_ms), e->scanned, e->records,
-                      clean_ms(e->scan_ms), clean_ms(e->compact_ms), clean_ms(e->load_ms),
+                      clean_ms(e->scan_ms), clean_ms(e->merge_ms), clean_ms(e->compact_ms),
+                      clean_ms(e->load_ms), clean_ms(e->write_ms), clean_ms(e->read_ms),
                       clean_ms(e->total_ms), (unsigned long long)e->write_bytes,
                       (unsigned long long)e->read_bytes, e->updated ? "true" : "false");
+        }
+        jb_printf(&out, "],\"full_count\":%llu,\"full\":[", (unsigned long long)g_full_total);
+        for (size_t i = 0; i < g_full_count; i++) {
+            const full_event *e = &g_fulls[ring_index(g_full_head, g_full_count,
+                                                      DIAG_HISTORY, i)];
+            if (i) jb_printf(&out, ",");
+            jb_printf(&out, "{\"seq\":%llu,\"at_ms\":%.3f,\"records\":%d,\"scan_ms\":%.3f,"
+                      "\"load_ms\":%.3f,\"write_ms\":%.3f,\"compact_ms\":%.3f,\"total_ms\":%.3f,"
+                      "\"load_bytes\":%llu,\"write_bytes\":%llu,\"compact_bytes\":%llu,"
+                      "\"updated\":%s}",
+                      (unsigned long long)e->seq, clean_ms(e->at_ms), e->records,
+                      clean_ms(e->scan_ms), clean_ms(e->load_ms), clean_ms(e->write_ms),
+                      clean_ms(e->compact_ms), clean_ms(e->total_ms),
+                      (unsigned long long)e->load_bytes,
+                      (unsigned long long)e->write_bytes,
+                      (unsigned long long)e->compact_bytes,
+                      e->updated ? "true" : "false");
         }
         jb_printf(&out, "]},\"thumbs\":{\"hits\":%llu,\"misses\":%llu,\"bytes\":%llu,"
                   "\"evictions\":%llu,\"decode_reads\":%llu,\"decode_bytes\":%llu,"
