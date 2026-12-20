@@ -31,6 +31,16 @@ static int cmp_double(const void *a, const void *b) {
     return (x > y) - (x < y);
 }
 
+static void cleanup_incremental_fixture(const char *dir, int made) {
+    if (!dir || !*dir) return;
+    char file[AFE_PATH_MAX];
+    for (int i = 0; i < made; i++) {
+        if ((size_t)snprintf(file, sizeof file, "%s/inc-%07d.dat", dir, i) < sizeof file)
+            (void)unlink(file);
+    }
+    (void)rmdir(dir);
+}
+
 static int make_tree(const char *root, int entries) {
     if (mkdir(root, 0755) != 0 && errno != EEXIST) return -1;
     int dirs = (entries + 999) / 1000;
@@ -124,38 +134,43 @@ int main(int argc, char **argv) {
     double query_total = now_ms() - t0;
     qsort(lat, Q, sizeof *lat, cmp_double);
 
-    /* 增量：在第一个目录里新建 100 个文件并刷新该目录。已有根也先建好 d00000。 */
-    char d0[AFE_PATH_MAX], f[AFE_PATH_MAX];
-    snprintf(d0, sizeof d0, "%s/d00000", root);
-    struct stat dst;
-    if (stat(d0, &dst) != 0) {
-        if (mkdir(d0, 0755) != 0 && errno != EEXIST) {
-            fprintf(stderr, "incremental fixture: %s: %s\n", d0, strerror(errno));
-            return 1;
-        }
-    } else if (!S_ISDIR(dst.st_mode)) {
-        fprintf(stderr, "incremental fixture is not a directory: %s\n", d0);
+    /* 增量：在根内建唯一临时目录，排他创建 100 个文件；绝不碰已有根里的同名文件。 */
+    char fixture[AFE_PATH_MAX], f[AFE_PATH_MAX];
+    if ((size_t)snprintf(fixture, sizeof fixture, "%s/.afe-index-bench-inc.XXXXXX", root) >=
+        sizeof fixture) {
+        fprintf(stderr, "incremental fixture path too long\n");
+        return 1;
+    }
+    if (!mkdtemp(fixture)) {
+        fprintf(stderr, "incremental fixture mkdtemp: %s\n", strerror(errno));
         return 1;
     }
     double ti = now_ms();
     int made = 0;
     for (int i = 0; i < 100; i++) {
-        snprintf(f, sizeof f, "%s/inc-%07d.dat", d0, i);
-        int fd = open(f, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        snprintf(f, sizeof f, "%s/inc-%07d.dat", fixture, i);
+        int fd = open(f, O_WRONLY | O_CREAT | O_EXCL, 0644);
         if (fd < 0) {
             fprintf(stderr, "incremental fixture: %s: %s\n", f, strerror(errno));
+            cleanup_incremental_fixture(fixture, made);
             return 1;
         }
         close(fd);
         made++;
     }
-    if (made != 100) return 1;
-    const char *dirs[] = { "d00000" };
+    if (made != 100) {
+        cleanup_incremental_fixture(fixture, made);
+        return 1;
+    }
+    const char *rel = fixture + strlen(root);
+    while (*rel == '/') rel++;
+    const char *dirs[] = { rel };
     bool subtrees[] = { false };
     st = afe_index_refresh(db, dirs, subtrees, 1, NULL);
     double inc = now_ms() - ti;
     if (st != AFE_INDEX_OK) {
         fprintf(stderr, "incremental refresh failed: %d\n", (int)st);
+        cleanup_incremental_fixture(fixture, made);
         return 1;
     }
     t0 = now_ms();
@@ -163,8 +178,10 @@ int main(int argc, char **argv) {
     double inc_save = now_ms() - t0;
     if (st != AFE_INDEX_OK) {
         fprintf(stderr, "incremental save failed: %d\n", (int)st);
+        cleanup_incremental_fixture(fixture, made);
         return 1;
     }
+    cleanup_incremental_fixture(fixture, made);
 
     struct rusage ru;
     getrusage(RUSAGE_SELF, &ru);

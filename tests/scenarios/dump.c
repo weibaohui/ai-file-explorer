@@ -391,6 +391,18 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET index_setfail=%d\n", g->dbg_settings_fail);
         printf("SET index_settings=%d|%d|%d\n", g->auto_rebuild ? 1 : 0,
                g->idle_sec, g->stale_days);
+        printf("SET index_flow=%d|%d|%d|%d|%d|%d\n", g->dbg_jobs, g->dbg_done,
+               g->dbg_cancelled, g->test_save_ready, g->test_save_done, g->dbg_save_acted);
+        printf("SET index_watch=%d\n", g->dbg_watch_attempts);
+        printf("SET index_identity=%d\n", g->dbg_identity_ok);
+        printf("SET index_restore=%d\n", g->dbg_restore_safe);
+        printf("SET index_disable=%d\n", g->dbg_disable_kept);
+        if (g->root_count) {
+            afe_index_meta dm;
+            afe_index_status ds = afe_index_read_meta(g->roots[0].file, &dm);
+            printf("SET index_disk=%d|%d|%llu\n", ds == AFE_INDEX_OK && dm.present ? 1 : 0,
+                   dm.incomplete ? 1 : 0, (unsigned long long)dm.entries);
+        }
         if (g->result_count > 0) printf("SET index_first=%s|%s\n", g->results[0].name, g->results[0].path);
     }
     printf("SET rename_open=%d\n", a->dialogs.rename);

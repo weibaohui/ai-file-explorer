@@ -77,6 +77,7 @@ typedef struct {
     bool dirty_lost;
     uint64_t lost_gen;
     uint64_t build_lost_gen;
+    uint64_t load_lost_gen;
     bool build_failed;
     bool rebuild_requested;
     bool watcher_failed;
@@ -84,6 +85,7 @@ typedef struct {
     bool need_rebuild;
     bool incomplete_pending;
     volatile int test_save_ready;     /* 自测：工作线程到保存点 */
+    volatile int test_save_done;      /* 自测：工作线程完成保存 */
 
     int64_t last_input_ms;
     double next_auto_ms;
@@ -95,6 +97,8 @@ typedef struct {
 
     /* 自测观测 */
     int dbg_jobs, dbg_cancelled, dbg_queries, dbg_results;
+    int dbg_done;                                      /* 自测：完成任务回调次数 */
+    int dbg_watch_attempts;                            /* 自测：FSEvents 启动尝试次数 */
     int dbg_power_blocked, dbg_idle_blocked, dbg_corrupt;
     int dbg_root_slash, dbg_root_users, dbg_root_usersafe;
     cui_rect dbg_root_remove[AFE_INDEX_ROOTS_MAX];       /* 自测：根/排除行「移除」按钮上一帧的矩形 */
@@ -106,6 +110,10 @@ typedef struct {
     int dbg_trunc_prep;                                  /* 自测：截断夹具已成功截到固定头 */
     int dbg_exclude_rebuild;                             /* 自测：关闭态移除排除项仍置重建请求 */
     int dbg_settings_fail;                               /* 自测：设置不可写时拒绝提交内存的位图 */
+    int dbg_save_acted;                                  /* 自测：保存点操作已执行（1 成功，-1 失败） */
+    int dbg_identity_ok;                                 /* 自测：身份变化根未阻塞健康根自动重建 */
+    int dbg_restore_safe;                                /* 自测：恢复失败未覆盖旧内存/磁盘索引 */
+    int dbg_disable_kept;                                /* 自测：关闭时保留下来的重建/丢事件标记位 */
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);

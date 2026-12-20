@@ -114,8 +114,8 @@ afe_index_status afe_index_build(afe_index_db *db, const afe_index_opts *opts);
 /* 增量：刷新这些相对目录的直接子项；dir 事件还会重走整棵子树。 */
 afe_index_status afe_index_refresh(afe_index_db *db, const char *const *rel_dirs,
                                    const bool *subtrees, int count, const afe_index_opts *opts);
-/* 删除相对目录（含自己）下面的所有记录，写墓碑。 */
-void afe_index_remove_subtree(afe_index_db *db, const char *rel_dir);
+/* 删除相对目录（含自己）下面的所有记录，写墓碑，并同步移除父记录里的该目录项。 */
+bool afe_index_remove_subtree(afe_index_db *db, const char *rel_dir);
 
 /* opts 只用到 excludes（用 NULL 也行）。true 表示这个相对/绝对路径应跳过。 */
 bool afe_index_excluded(const afe_index_db *db, const char *rel, const afe_index_opts *opts);
