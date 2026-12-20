@@ -117,6 +117,8 @@ if [ -n "${AFE_BENCH_CROSS_DIR:-}" ]; then
 fi
 
 SANDBOX=$(mktemp -d /tmp/afe-bench.XXXXXX) || { echo "无法创建临时目录" >&2; exit 1; }
+pid=""
+watchdog=""
 
 safe_rmtree() {
     [ -n "${1:-}" ] || return 0
@@ -144,7 +146,24 @@ cleanup() {
     cleanup_cross
     safe_rmtree "$SANDBOX"
 }
-trap cleanup EXIT HUP INT TERM
+trap cleanup EXIT
+bench_on_signal() {
+    code=${1:-143}
+    trap - EXIT HUP INT TERM
+    if [ -n "$watchdog" ]; then
+        kill "$watchdog" 2>/dev/null
+        wait "$watchdog" 2>/dev/null
+    fi
+    if [ -n "$pid" ]; then
+        kill -TERM "$pid" 2>/dev/null
+        wait "$pid" 2>/dev/null
+    fi
+    cleanup
+    exit "$code"
+}
+trap 'bench_on_signal 129' HUP
+trap 'bench_on_signal 130' INT
+trap 'bench_on_signal 143' TERM
 
 FAILED=0
 VARIANTS=${STARTUP_KINDS:-"default"}
@@ -258,6 +277,8 @@ for variant in $VARIANTS; do
             status=$?
             kill "$watchdog" 2>/dev/null
             wait "$watchdog" 2>/dev/null
+            pid=""
+            watchdog=""
 
             if [ "$status" -ne 0 ]; then
                 echo "[bench] size=$size repeat=$repeat 程序退出码 $status" >&2

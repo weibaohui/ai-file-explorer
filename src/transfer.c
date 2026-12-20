@@ -306,7 +306,9 @@ void afe_paste_to(afe_app *a, const char *dst_dir) {
         snprintf(a->test.bench_transfer.dst_dir, sizeof a->test.bench_transfer.dst_dir, "%s", dst_dir);
         a->test.bench_transfer.done = 0;
     }
-    afe_pane *dst = afe_pane_by_path(a, dst_dir);
+    afe_pane *active = afe_active(a);
+    afe_pane *dst = active && !strcmp(active->dir.path, dst_dir)
+                    ? active : afe_pane_by_path(a, dst_dir);
     afe_pane fake;
     if (!dst) {
         memset(&fake, 0, sizeof fake);
