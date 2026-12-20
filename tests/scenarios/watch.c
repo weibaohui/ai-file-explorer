@@ -134,17 +134,17 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             t_op = afe_now_ms();
             phase = 3;
         } else if (phase == 3 && afe_now_ms() - t_op >= 250.0) {
-            char path[AFE_PATH_MAX];
-            snprintf(path, sizeof path, "%s/patchlink", in);
-            symlink("patchtarget", path);
-            t_op = afe_now_ms();
-            phase = 4;
-        } else if (phase == 4 && afe_now_ms() - t_op >= 250.0) {
             char from[AFE_PATH_MAX], to[AFE_PATH_MAX];
             snprintf(from, sizeof from, "%s/patchtarget", in);
             snprintf(to, sizeof to, "%s/patchfinal", in);
             rename(from, to);
             chmod(to, 0000);
+            t_op = afe_now_ms();
+            phase = 4;
+        } else if (phase == 4 && afe_now_ms() - t_op >= 250.0) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/patchlink", in);
+            symlink("patchfinal", path);
             t_op = afe_now_ms();
             phase = 5;
         } else if (phase == 5) {
@@ -165,6 +165,209 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
         if (phase >= 1 && phase < 5) cui_request_wakeup(ui, 0.05f);
         else if (phase == 5 || (phase == 6 && !a->test.dumped)) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchdelete")) {
+        /* 直接子项删除：先等新建的文件补进列表，再删掉，列表也要增量刷掉。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/gone.txt", in);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (fd >= 0) close(fd);
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2 || phase == 3) {
+            afe_pane *p = afe_active(a);
+            bool seen = false;
+            for (int i = 0; i < p->dir.count && !seen; i++)
+                seen = !strcmp(afe_entry_name(&p->dir, i), "gone.txt");
+            bool want_seen = phase == 2;
+            if (((seen == want_seen) && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                if (phase == 2) {
+                    char path[AFE_PATH_MAX];
+                    snprintf(path, sizeof path, "%s/gone.txt", in);
+                    unlink(path);
+                    t_op = afe_now_ms();
+                    phase = 3;
+                } else {
+                    a->test.dump_after = (int)frame + 10;
+                    phase = 4;
+                }
+            }
+        } else if (phase == 4 && a->test.dumped) {
+            cui_app_quit(NULL);
+            phase = 5;
+        }
+        if (phase >= 1 && phase < 4) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 4 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchloss")) {
+        /* 事件丢失：写完文件后把待补名字全部作废，只能走整目录重读。
+         * 转储里要有新文件，fallback 至少一次，回退原因是 1（丢失）。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/lost.txt", in);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (fd >= 0) close(fd);
+            afe_watch_test_lost(a);
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2) {
+            bool seen = false;
+            afe_pane *p = afe_active(a);
+            for (int i = 0; i < p->dir.count && !seen; i++)
+                seen = !strcmp(afe_entry_name(&p->dir, i), "lost.txt");
+            if ((seen && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                a->test.dump_after = (int)frame + 10;
+                phase = 3;
+            }
+        } else if (phase == 3 && a->test.dumped) {
+            cui_app_quit(NULL);
+            phase = 4;
+        }
+        if (phase >= 1 && phase < 3) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 3 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchbulk")) {
+        /* 批量改名：先生成一批文件并等它们补进列表，再一口气全改名。
+         * 一次事件批次里同时有旧名字（删除提示）和新名字（新增）。 */
+        enum { BULK_N = 8 };
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char path[AFE_PATH_MAX];
+            for (int i = 0; i < BULK_N; i++) {
+                snprintf(path, sizeof path, "%s/bulk%d", in, i);
+                int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+                if (fd >= 0) close(fd);
+            }
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2) {
+            afe_pane *p = afe_active(a);
+            int names_n = 0;
+            for (int i = 0; i < p->dir.count; i++)
+                if (!strncmp(afe_entry_name(&p->dir, i), "bulk", 4)) names_n++;
+            if ((names_n == BULK_N && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                char from[AFE_PATH_MAX], to[AFE_PATH_MAX];
+                for (int i = 0; i < BULK_N; i++) {
+                    snprintf(from, sizeof from, "%s/bulk%d", in, i);
+                    snprintf(to, sizeof to, "%s/bulkr%d", in, i);
+                    rename(from, to);
+                }
+                t_op = afe_now_ms();
+                phase = 3;
+            }
+        } else if (phase == 3) {
+            afe_pane *p = afe_active(a);
+            int renamed = 0;
+            bool old_left = false;
+            for (int i = 0; i < p->dir.count; i++) {
+                const char *name = afe_entry_name(&p->dir, i);
+                if (!strncmp(name, "bulkr", 5)) renamed++;
+                else if (!strncmp(name, "bulk", 4)) old_left = true;
+            }
+            if ((renamed == BULK_N && !old_left && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                a->test.dump_after = (int)frame + 10;
+                phase = 4;
+            }
+        } else if (phase == 4 && a->test.dumped) {
+            cui_app_quit(NULL);
+            phase = 5;
+        }
+        if (phase >= 1 && phase < 4) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 4 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchreplace")) {
+        /* 目录整体替换：同名路径换成另一个 inode。旧快照的身份对不上，只能整目录重读。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char away[AFE_PATH_MAX], path[AFE_PATH_MAX];
+            snprintf(away, sizeof away, "%s.old", in);
+            snprintf(path, sizeof path, "%s/fresh.txt", in);
+            rename(in, away);
+            mkdir(in, 0755);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (fd >= 0) close(fd);
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2) {
+            afe_pane *p = afe_active(a);
+            bool fresh = false;
+            for (int i = 0; i < p->dir.count && !fresh; i++)
+                fresh = !strcmp(afe_entry_name(&p->dir, i), "fresh.txt");
+            if ((fresh && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                a->test.dump_after = (int)frame + 10;
+                phase = 3;
+            }
+        } else if (phase == 3 && a->test.dumped) {
+            cui_app_quit(NULL);
+            phase = 4;
+        }
+        if (phase >= 1 && phase < 3) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 3 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchperm")) {
+        /* 目录权限被拿掉：直接子项没法核对，必须整目录重读；权限恢复后再自己刷回来。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        static long reloads0 = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            reloads0 = afe_watch_reload_count();
+            chmod(in, 0000);
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2) {
+            if (afe_watch_reload_count() > reloads0 || afe_now_ms() - t_op >= 15000.0) {
+                chmod(in, 0755);
+                t_op = afe_now_ms();
+                phase = 3;
+            }
+        } else if (phase == 3) {
+            afe_pane *p = afe_active(a);
+            bool back = false;
+            for (int i = 0; i < p->dir.count && !back; i++)
+                back = !strcmp(afe_entry_name(&p->dir, i), "a.txt");
+            if ((back && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                a->test.dump_after = (int)frame + 10;
+                phase = 4;
+            }
+        } else if (phase == 4 && a->test.dumped) {
+            cui_app_quit(NULL);
+            phase = 5;
+        }
+        if (phase >= 1 && phase < 4) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 4 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
     } else return false;
     return true;
 }

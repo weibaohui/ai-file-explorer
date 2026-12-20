@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <sys/stat.h>
 #include <sys/types.h>
 
 #define AFE_PATH_MAX     4096
@@ -75,6 +76,9 @@ typedef struct afe_dir {
     int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
     int *view_tmp;                                    /* 归并排序用的暂存区 */
     int *row_of;                                      /* 条目下标 -> 视图行（不在视图里是 -1），view 的反查 */
+    int row_of_cap;
+    int *name_index;                                  /* 名字 -> 条目下标（开放寻址，增量补条目时用）；NULL 还没建 */
+    int name_index_cap;
     unsigned view_revision;                           /* 视图每重建成功一次加一：框选等增量状态据此判断视图换过 */
     int n_dirs, n_files;
     int err;                                          /* 读取失败时的 errno */
@@ -106,7 +110,45 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel);
 bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
                                 bool show_hidden, const afe_filter *filter, const volatile int *cancel);
-afe_patch_status afe_dir_patch_child(afe_dir *d, const char *name, bool removed_hint, int *item);
+afe_patch_status afe_dir_patch_child(afe_dir *d, const char *name, bool removed_hint, int *item,
+                                     uint64_t *old_size);
+/* 后台线程已经 lstat 好的直接子项属性；exists=false 时 err 是失败原因。 */
+typedef struct {
+    bool exists;
+    int err;
+    struct stat st;
+    bool target_valid;
+    struct stat target;
+} afe_child_stat;
+/* 只用取好的属性改条目表（不开目录、不读盘），界面线程收尾用。 */
+bool afe_dir_patch_apply_begin(afe_dir *d);
+afe_patch_status afe_dir_patch_child_stat(afe_dir *d, const char *name,
+                                          const afe_child_stat *cs, bool removed_hint,
+                                          int *item, uint64_t *old_size);
+/* 批次补条目分两步：先只查快照出计划，再按计划改（改的顺序由调用方定）。 */
+typedef struct {
+    afe_patch_status status;
+    int item;                  /* REMOVED/REPLACED 时是快照里的下标；ADDED 是 -1 */
+    uint64_t old_size;
+} afe_patch_plan;
+afe_patch_status afe_dir_patch_plan_child(afe_dir *d, const char *name,
+                                          const afe_child_stat *cs, bool removed_hint,
+                                          afe_patch_plan *plan);
+afe_patch_status afe_dir_patch_apply_plan(afe_dir *d, const char *name,
+                                          const afe_child_stat *cs, const afe_patch_plan *plan);
+void afe_dir_name_index_drop(afe_dir *d);
+/* 一次事件批次共用同一个目录句柄：begin 核对目录身份，之后逐个补，最后 end。 */
+typedef struct { int fd; } afe_patch_ctx;
+bool afe_dir_patch_begin(afe_dir *d, afe_patch_ctx *ctx);
+afe_patch_status afe_dir_patch_child_at(afe_dir *d, afe_patch_ctx *ctx, const char *name,
+                                        bool removed_hint, int *item, uint64_t *old_size);
+void afe_dir_patch_end(afe_patch_ctx *ctx);
+/* 条目表已经被 afe_dir_patch_child 改过之后，按同一次操作把视图索引跟着挪一格。
+ * item 是新增/替换后的条目下标，删除时是被删掉的那一项原来的下标。
+ * key/desc/query/show_hidden/filter 是当前视图的排序和筛选条件。 */
+void afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
+                        afe_sort_key key, bool desc, const char *query,
+                        bool show_hidden, const afe_filter *filter);
 const char *afe_entry_name(const afe_dir *d, int i);
 /* 所在目录的相对路径（相对 $HOME，家目录外相对文件系统根）和层数。
  * 两者都在 afe_dir 快照阶段算好；界面线程只读，不做拼接。 */

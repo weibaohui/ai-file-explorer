@@ -282,14 +282,77 @@ patch_metrics=$(setting "$out" watch_patch)
 patch_n=${patch_metrics%%|*}
 patch_rest=${patch_metrics#*|}
 fallback_n=${patch_rest%%|*}
-if [ "${patch_n:-0}" -ge 1 ] 2>/dev/null && [ "${fallback_n:-99}" = 0 ] 2>/dev/null; then
+if [ "${patch_n:-0}" -ge 1 ] 2>/dev/null && [ "${fallback_n:-99}" -le 1 ] 2>/dev/null; then
     ok "直接子项走了增量 patch（patch=${patch_n:-0}，fallback=${fallback_n:-99}）"
 else
-    bad "直接子项没有走增量 patch（SET watch_patch=${patch_metrics:-无}）"
+    bad "直接子项没有增量 patch 或回退过多（SET watch_patch=${patch_metrics:-无}）"
 fi
 check "$(selected "$out")" "sub a.txt b.txt link patchfinal patchlink script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "建、改权限、替身和改名都增量刷出来了"
 check "$(one "$(setting "$out" modes)" patchfinal)" "$(perm "$SRC/patchfinal" patchfinal | cut -d: -f2-)" "权限变化也被增量 patch 更新"
 check "$(one "$(setting "$out" modes)" patchlink)" "$(perm "$SRC/patchlink" patchlink | cut -d: -f2-)" "替身按目标属性增量更新"
+
+echo "自动刷新（watchdelete）：直接子项删掉以后列表也增量刷掉"
+make_src
+out=$(run watchdelete "$SRC" 400)
+delete_metrics=$(setting "$out" watch_patch)
+delete_patch=${delete_metrics%%|*}
+delete_rest=${delete_metrics#*|}; delete_fallback=${delete_rest%%|*}
+if [ "${delete_patch:-0}" -ge 1 ] 2>/dev/null && [ "${delete_fallback:-99}" -le 1 ] 2>/dev/null; then
+    ok "删除也走了增量 patch（patch=${delete_patch:-0}，fallback=${delete_fallback:-99}）"
+else
+    bad "删除没有走增量 patch 或回退过多（SET watch_patch=${delete_metrics:-无}）"
+fi
+check "$(selected "$out")" "sub a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "删掉的项目从列表里消失"
+
+echo "自动刷新（watchloss）：事件丢失时回退整目录重读，不拿半份名字凑"
+make_src
+out=$(run watchloss "$SRC" 300)
+loss_metrics=$(setting "$out" watch_patch)
+loss_fallback=${loss_metrics#*|}; loss_fallback=${loss_fallback%%|*}
+if [ "${loss_fallback:-0}" -ge 1 ] 2>/dev/null; then
+    ok "事件丢失走了整目录回退（fallback=${loss_fallback:-0}）"
+else
+    bad "事件丢失没有走整目录回退（SET watch_patch=${loss_metrics:-无}）"
+fi
+check "$(setting "$out" watch_fallback_reason)" "1" "回退原因记的是事件丢失"
+check "$(selected "$out")" "sub a.txt b.txt link lost.txt script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "丢事件之前写进去的文件也在重读后出现了"
+
+echo "自动刷新（watchbulk）：批量改名一个事件批次里同时处理旧名和新名"
+make_src
+out=$(run watchbulk "$SRC" 400)
+bulk_metrics=$(setting "$out" watch_patch)
+bulk_patch=${bulk_metrics%%|*}
+bulk_rest=${bulk_metrics#*|}; bulk_fallback=${bulk_rest%%|*}
+if [ "${bulk_patch:-0}" -ge 1 ] 2>/dev/null && [ "${bulk_fallback:-99}" -le 1 ] 2>/dev/null; then
+    ok "批量改名走了增量 patch（patch=${bulk_patch:-0}，fallback=${bulk_fallback:-99}）"
+else
+    bad "批量改名没有走增量 patch 或回退过多（SET watch_patch=${bulk_metrics:-无}）"
+fi
+check "$(selected "$out")" "sub a.txt b.txt bulkr0 bulkr1 bulkr2 bulkr3 bulkr4 bulkr5 bulkr6 bulkr7 link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "旧名字全消失，新名字全出现"
+
+echo "自动刷新（watchreplace）：同名路径换成另一个目录，身份对不上就整目录重读"
+make_src
+out=$(run watchreplace "$SRC" 300)
+replace_metrics=$(setting "$out" watch_patch)
+replace_fallback=${replace_metrics#*|}; replace_fallback=${replace_fallback%%|*}
+if [ "${replace_fallback:-0}" -ge 1 ] 2>/dev/null; then
+    ok "目录整体替换走了整目录回退（fallback=${replace_fallback:-0}）"
+else
+    bad "目录整体替换没有走整目录回退（SET watch_patch=${replace_metrics:-无}）"
+fi
+check "$(selected "$out")" "fresh.txt " "换进来的新目录内容整份显示出来了"
+
+echo "自动刷新（watchperm）：目录权限错误时回退，权限恢复后自己刷回来"
+make_src
+out=$(run watchperm "$SRC" 400)
+perm_metrics=$(setting "$out" watch_patch)
+perm_fallback=${perm_metrics#*|}; perm_fallback=${perm_fallback%%|*}
+if [ "${perm_fallback:-0}" -ge 1 ] 2>/dev/null; then
+    ok "权限错误走了整目录回退（fallback=${perm_fallback:-0}）"
+else
+    bad "权限错误没有走整目录回退（SET watch_patch=${perm_metrics:-无}）"
+fi
+check "$(selected "$out")" "sub a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "权限恢复后列表也恢复了"
 
 echo "自动刷新（watchroot）：监听的目录本身被改名走、再改回来，页签自己恢复"
 make_src

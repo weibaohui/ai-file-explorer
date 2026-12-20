@@ -135,6 +135,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET watch=%ld\n", afe_watch_reload_count());   /* 文件监听（别的程序动文件夹）触发过几次重扫 */
     printf("SET watch_patch=%ld|%ld|%ld\n", afe_watch_patch_count(),
            afe_watch_fallback_count(), afe_watch_throttled_count());
+    printf("SET watch_fallback_reason=%d\n", afe_watch_fallback_reason());
     if (a->test.resident.w > 0) print_rect("dbg_resident", a->test.resident);   /* 设置框里的「常驻系统状态栏」勾选框 */
     /* 运行状态（status* 场景）：状态栏右下角那个内存占用量画出来没有、「运行状态」小窗开着没有、
      * 问到的内存是多少（字节；-1 是问不到），还有小窗里那几行数，竖线隔开：读盘耗时、帧耗时、

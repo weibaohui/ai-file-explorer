@@ -64,6 +64,7 @@ typedef struct afe_pane {
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     int dbg_no_reload;               /* 自测基准用：后台任务收尾时不再触发这一页的自动刷新 */
     afe_job *index_job;
+    afe_job *patch_job;              /* 监听批次在后台核对直接子项属性，界面线程只收结果 */
     double index_due;
     int photo_scan;
     bool photo_stopped;              /* 用户停止过这一份照片尺寸扫描；重新读目录后恢复 */

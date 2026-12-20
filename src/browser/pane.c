@@ -8,8 +8,6 @@
 #include <math.h>
 #include <stdlib.h>
 
-#define WATCH_BACKGROUND_ITEMS 256
-
 /* ------------------------------------------------------------------ */
 /* 读目录：读取和排序全部放在后台线程                            */
 /* ------------------------------------------------------------------ */
@@ -211,6 +209,7 @@ static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list 
 static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                           load_mode mode, int column_from, int column_item, bool columns_file) {
     afe_job_detach(&p->index_job);
+    afe_job_detach(&p->patch_job);
     p->index_due = 0;
     afe_job_detach(&p->load_job);
     p->load_gen++;
@@ -286,6 +285,7 @@ static void afe_pane_init(afe_pane *p, const char *path, int index) {
 
 void afe_pane_free(afe_pane *p) {
     afe_job_detach(&p->index_job);
+    afe_job_detach(&p->patch_job);
     p->index_due = 0;
     afe_job_detach(&p->load_job);
     p->loading = false;
@@ -359,39 +359,122 @@ static void photo_dims_replace(afe_pane *p, int item) {
     }
 }
 
-bool afe_pane_patch_children(afe_app *a, afe_pane *p, const char *const *names,
-                             const uint32_t *flags, int n) {
+typedef struct {
+    int plan;
+    int item;
+} afe_remove_ref;
+
+/* 删除必须按条目下标从大到小做：先删小的会让后面计划里的下标全部错位。 */
+static int remove_ref_desc(const void *pa, const void *pb) {
+    const afe_remove_ref *a = pa, *b = pb;
+    if (a->item != b->item) return a->item < b->item ? 1 : -1;
+    return a->plan - b->plan;
+}
+
+bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
+                             const uint32_t *flags, const afe_child_stat *stats, int n) {
     if (p->loading || n <= 0) return false;
     if (p->load_job) {
         const afe_load_req *pending = p->load_job->user;
         if (strcmp(pending->dir.path, p->dir.path)) return false;
     }
+    /* 视图索引任务共享着条目表，原地补条目会跟它抢同一份内存。 */
+    if (p->index_job) return false;
+    /* 照片尺寸任务按条目下标回填；下标要挪了，旧结果不能再用。 */
+    afe_job_detach(&a->images.dim_job);
 
-    afe_name_list keep;
-    afe_selection_capture(&keep, p);
-    bool changed = false;
+    if (!afe_dir_patch_apply_begin(&p->dir)) return false;
+    afe_patch_plan *plans = xmalloc((size_t)n * sizeof *plans);
+
     for (int i = 0; i < n; i++) {
-        int item = -1;
         bool removed_hint = (flags[i] & AFE_WATCH_CHILD_REMOVE) != 0;
-        afe_patch_status status = afe_dir_patch_child(&p->dir, names[i], removed_hint, &item);
+        afe_patch_status status = afe_dir_patch_plan_child(&p->dir, names[i], &stats[i],
+                                                           removed_hint, &plans[i]);
         if (status == AFE_PATCH_FALLBACK) {
-            afe_names_free(&keep);
+            free(plans);
             return false;
         }
-        changed |= status != AFE_PATCH_UNCHANGED;
-        if (status == AFE_PATCH_ADDED) photo_dims_insert(p, item);
-        else if (status == AFE_PATCH_REMOVED) photo_dims_remove(p, item);
-        else if (status == AFE_PATCH_REPLACED) photo_dims_replace(p, item);
-    }
-    if (!changed) {
-        afe_names_free(&keep);
-        return true;
     }
 
-    afe_selection_reset(p);
-    if (p->dir.count >= WATCH_BACKGROUND_ITEMS) afe_pane_rebuild_background(a, p);
-    else afe_pane_rebuild(a, p);
-    afe_selection_restore_names(p, &keep);
+    /* 新增/替换只追加或原地改，按计划顺序即可；删除按条目下标降序。 */
+    int *order = xmalloc((size_t)n * sizeof *order);
+    afe_remove_ref *removes = xmalloc((size_t)n * sizeof *removes);
+    int on = 0, rn = 0;
+    for (int i = 0; i < n; i++) {
+        if (plans[i].status == AFE_PATCH_REMOVED) {
+            removes[rn].plan = i;
+            removes[rn].item = plans[i].item;
+            rn++;
+        } else {
+            order[on++] = i;
+        }
+    }
+    qsort(removes, (size_t)rn, sizeof *removes, remove_ref_desc);
+    for (int i = 0; i < rn; i++) order[on++] = removes[i].plan;
+    free(removes);
+
+    afe_dir_name_index_drop(&p->dir);
+    /* 小批量逐项挪视图；上百个变更时整份重排一次更快，也不占后台索引。 */
+    bool rebuild_view = n >= 32 && p->dir.count <= 4096;
+    int cursor_item0 = p->sel.cursor;
+    int cursor_row0 = cursor_item0 >= 0 ? afe_view_row_of_item(&p->dir, cursor_item0) : -1;
+    bool changed = false;
+    for (int oi = 0; oi < on; oi++) {
+        int i = order[oi];
+        const afe_patch_plan *plan = &plans[i];
+        int cursor = p->sel.cursor;
+        int cursor_row = -1;
+        if (!rebuild_view && plan->status == AFE_PATCH_REMOVED && cursor == plan->item)
+            cursor_row = afe_view_row_of_item(&p->dir, cursor);
+
+        afe_patch_status status = afe_dir_patch_apply_plan(&p->dir, names[i],
+                                                           &stats[i], plan);
+        if (status == AFE_PATCH_FALLBACK) {
+            free(order);
+            free(plans);
+            return false;
+        }
+        if (status == AFE_PATCH_UNCHANGED) continue;
+        changed = true;
+        int item = status == AFE_PATCH_ADDED ? p->dir.count - 1 : plan->item;
+        if (status == AFE_PATCH_ADDED) {
+            afe_selection_item_added(p, item);
+            photo_dims_insert(p, item);
+        } else if (status == AFE_PATCH_REMOVED) {
+            afe_selection_item_removed(p, item, plan->old_size);
+            photo_dims_remove(p, item);
+            if (!rebuild_view) {
+                afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
+                                   p->show_hidden, &p->filter);
+                if (cursor == item && cursor_row >= 0) {
+                    if (cursor_row >= p->dir.view_count) cursor_row = p->dir.view_count - 1;
+                    p->sel.cursor = cursor_row >= 0 ? p->dir.view[cursor_row] : -1;
+                    p->sel.anchor = p->sel.cursor;
+                }
+            }
+            continue;
+        } else {
+            afe_selection_item_replaced(p, item, plan->old_size);
+            photo_dims_replace(p, item);
+        }
+        if (!rebuild_view)
+            afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
+                               p->show_hidden, &p->filter);
+    }
+    free(order);
+    free(plans);
+    if (!changed) return true;
+
+    if (rebuild_view) {
+        afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query,
+                             p->show_hidden, &p->filter);
+        if (p->sel.cursor < 0 && cursor_row0 >= 0 && p->dir.view_count > 0) {
+            if (cursor_row0 >= p->dir.view_count) cursor_row0 = p->dir.view_count - 1;
+            p->sel.cursor = p->dir.view[cursor_row0];
+            p->sel.anchor = p->sel.cursor;
+        }
+    }
+    afe_pane_fix_cursor(p);
     p->ctx_row = -1;
     p->scroll_to_cursor = true;
     return true;

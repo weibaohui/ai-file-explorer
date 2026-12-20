@@ -52,7 +52,6 @@ void afe_pane_bench_load_gate(afe_pane *p, bool enabled);
 bool afe_pane_bench_load_gate_on(const afe_pane *p);
 bool afe_pane_bench_gate_match(const char *path);
 void afe_pane_rebuild_uid(afe_app *a, uint64_t uid);       /* 按页签身份重建视图索引（任务管理器重跑 INDEX）*/
-void afe_pane_rebuild_background(afe_app *a, afe_pane *p);
 void afe_reload_select(afe_app *a, const char *name);       /* 刷新当前页签并选中这个名字 */
 void afe_pane_reload_uid(afe_app *a, uint64_t uid);         /* 后台任务做完后同步现场 */
 /* 同一路径可打开多次，返回标签栏里第一个匹配项。 */
@@ -60,8 +59,8 @@ afe_pane *afe_pane_by_path(afe_app *a, const char *path);
 afe_pane *afe_pane_by_uid(afe_app *a, uint64_t uid);
 int  afe_pane_index(const afe_app *a, const afe_pane *p);
 void afe_pane_watch_clear(afe_pane *p);
-bool afe_pane_patch_children(afe_app *a, afe_pane *p, const char *const *names,
-                             const uint32_t *flags, int n);
+bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
+                             const uint32_t *flags, const afe_child_stat *stats, int n);
 
 void afe_select_only(afe_app *a, int item);
 void afe_select_toggle(afe_app *a, int item);
@@ -138,6 +137,8 @@ void afe_watch_bench_arm(bool enabled);                  /* 基准专用：暂�
 long afe_watch_reload_count(void);                       /* 监听触发过几次重扫（自测的转储用）*/
 long afe_watch_patch_count(void);
 long afe_watch_fallback_count(void);
+int afe_watch_fallback_reason(void);
 long afe_watch_throttled_count(void);
+void afe_watch_test_lost(afe_app *a);                    /* 自测专用：模拟事件丢失 */
 
 #endif /* AFE_BROWSER_BROWSER_H */

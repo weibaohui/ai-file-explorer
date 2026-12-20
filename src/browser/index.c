@@ -18,7 +18,7 @@ typedef struct {
     char query[128];
 } index_request;
 
-static void fix_cursor(afe_pane *p) {
+void afe_pane_fix_cursor(afe_pane *p) {
     if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
         p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
     afe_selection_prune_to_view(p);
@@ -93,6 +93,7 @@ static void index_done(afe_job *j) {
             p->dir.view = r->dir.view;
             p->dir.view_tmp = r->dir.view_tmp;
             p->dir.row_of = r->dir.row_of;
+            p->dir.row_of_cap = r->dir.row_of_cap;
             p->dir.view_count = r->dir.view_count;
             p->dir.view_cap = r->dir.view_cap;
             p->dir.view_revision = r->dir.view_revision;
@@ -101,7 +102,7 @@ static void index_done(afe_job *j) {
             r->dir.row_of = NULL;
             p->ctx_row = -1;
             p->scroll_to_cursor = true;
-            fix_cursor(p);
+            afe_pane_fix_cursor(p);
             if (p->view == AFE_VIEW_COLUMNS) {
                 int n = r->col_count < p->col_count ? r->col_count : p->col_count;
                 for (int i = 0; i < n; i++) {
@@ -115,6 +116,7 @@ static void index_done(afe_job *j) {
                     dst->view = src->view;
                     dst->view_tmp = src->view_tmp;
                     dst->row_of = src->row_of;
+                    dst->row_of_cap = src->row_of_cap;
                     dst->view_count = src->view_count;
                     dst->view_cap = src->view_cap;
                     dst->view_revision = src->view_revision;
@@ -155,15 +157,9 @@ void afe_pane_rebuild(afe_app *a, afe_pane *p) {
     if (p->dir.count < BACKGROUND_THRESHOLD && !columns_need_background(p)) {
         afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
         columns_rebuild_views(p, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
-        fix_cursor(p);
+        afe_pane_fix_cursor(p);
         return;
     }
-    index_submit(a, p);
-}
-
-void afe_pane_rebuild_background(afe_app *a, afe_pane *p) {
-    afe_job_detach(&p->index_job);
-    p->index_due = 0;
     index_submit(a, p);
 }
 
