@@ -309,6 +309,7 @@ void afe_pane_watch_clear(afe_pane *p) {
     p->watch_flags = NULL;
     p->watch_n = p->watch_cap = 0;
     p->watch_fallback = false;
+    p->watch_fallback_reason = 0;
 }
 
 /* 照片视图的尺寸数组按条目数分配（读目录后调；里面的值从 0 起，后台扫出来再填） */
@@ -337,7 +338,8 @@ static void photo_dims_insert(afe_pane *p, int item) {
     memmove(p->photo_h + item + 1, p->photo_h + item,
             (size_t)(old - item) * sizeof *p->photo_h);
     p->photo_w[item] = p->photo_h[item] = 0;
-    if (item <= p->photo_scan) p->photo_scan++;
+    /* 扫描已经完成时，新追加的这一项还等着量，进度停在它身上。 */
+    if (item < p->photo_scan) p->photo_scan++;
     p->photo_dims_n = n;
 }
 
@@ -413,6 +415,8 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
     for (int i = 0; i < rn; i++) order[on++] = removes[i].plan;
     free(removes);
 
+    /* 条目下标要挪了，这个页签上框选记的旧下标不能再用来恢复选择。 */
+    if (a->mq.base && a->mq.pane == p->uid) afe_marquee_abort(a);
     afe_dir_name_index_drop(&p->dir);
     /* 小批量逐项挪视图；上百个变更时整份重排一次更快，也不占后台索引。 */
     bool rebuild_view = n >= 32 && p->dir.count <= 4096;
@@ -444,8 +448,12 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
             afe_selection_item_removed(p, item, plan->old_size);
             photo_dims_remove(p, item);
             if (!rebuild_view) {
-                afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
-                                   p->show_hidden, &p->filter);
+                if (!afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
+                                        p->show_hidden, &p->filter)) {
+                    free(order);
+                    free(plans);
+                    return false;
+                }
                 if (cursor == item && cursor_row >= 0) {
                     if (cursor_row >= p->dir.view_count) cursor_row = p->dir.view_count - 1;
                     p->sel.cursor = cursor_row >= 0 ? p->dir.view[cursor_row] : -1;
@@ -457,9 +465,13 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
             afe_selection_item_replaced(p, item, plan->old_size);
             photo_dims_replace(p, item);
         }
-        if (!rebuild_view)
-            afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
-                               p->show_hidden, &p->filter);
+        if (!rebuild_view &&
+            !afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
+                                p->show_hidden, &p->filter)) {
+            free(order);
+            free(plans);
+            return false;
+        }
     }
     free(order);
     free(plans);

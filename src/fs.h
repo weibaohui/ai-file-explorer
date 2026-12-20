@@ -79,8 +79,9 @@ typedef struct afe_dir {
     int row_of_cap;
     int *name_index;                                  /* 名字 -> 条目下标（开放寻址，增量补条目时用）；NULL 还没建 */
     int name_index_cap;
+    int name_index_tombs;                             /* 名字索引里的墓碑数：太密就重建 */
     unsigned view_revision;                           /* 视图每重建成功一次加一：框选等增量状态据此判断视图换过 */
-    int n_dirs, n_files;
+    int n_dirs, n_files, n_links;
     int err;                                          /* 读取失败时的 errno */
     bool loaded;
     bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
@@ -146,7 +147,8 @@ void afe_dir_patch_end(afe_patch_ctx *ctx);
 /* 条目表已经被 afe_dir_patch_child 改过之后，按同一次操作把视图索引跟着挪一格。
  * item 是新增/替换后的条目下标，删除时是被删掉的那一项原来的下标。
  * key/desc/query/show_hidden/filter 是当前视图的排序和筛选条件。 */
-void afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
+/* 返回 false 表示这次变化没法只靠增量保证一致（例如相对日期跨了午夜），调用方要整目录重读。 */
+bool afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
                         afe_sort_key key, bool desc, const char *query,
                         bool show_hidden, const afe_filter *filter);
 const char *afe_entry_name(const afe_dir *d, int i);

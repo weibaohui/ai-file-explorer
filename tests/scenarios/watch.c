@@ -169,6 +169,8 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         /* 直接子项删除：先等新建的文件补进列表，再删掉，列表也要增量刷掉。 */
         static double t0 = 0, t_op = 0;
         static int phase = 0;
+        static long p0 = 0, f0 = 0;
+        static long dp = 0, df = 0;
         if (in_src && frame == 2) {
             a->test.dump_after = 1 << 30;
             t0 = afe_now_ms();
@@ -193,14 +195,73 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     char path[AFE_PATH_MAX];
                     snprintf(path, sizeof path, "%s/gone.txt", in);
                     unlink(path);
+                    p0 = afe_watch_patch_count();
+                    f0 = afe_watch_fallback_count();
                     t_op = afe_now_ms();
                     phase = 3;
                 } else {
+                    dp = afe_watch_patch_count() - p0;
+                    df = afe_watch_fallback_count() - f0;
                     a->test.dump_after = (int)frame + 10;
                     phase = 4;
                 }
             }
         } else if (phase == 4 && a->test.dumped) {
+            printf("SET watchdelete_delta=%ld|%ld\n", dp, df);
+            fflush(stdout);
+            cui_app_quit(NULL);
+            phase = 5;
+        }
+        if (phase >= 1 && phase < 4) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 4 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchattr")) {
+        /* 属性变化单独验证：创建先落定，再 chmod，增量计数要从这一步之后涨。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        static long p0 = 0, f0 = 0;
+        static long dp = 0, df = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/attr.txt", in);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0644);
+            if (fd >= 0) close(fd);
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2 || phase == 3) {
+            afe_pane *p = afe_active(a);
+            bool seen = false;
+            bool mode_ok = false;
+            for (int i = 0; i < p->dir.count; i++) {
+                if (strcmp(afe_entry_name(&p->dir, i), "attr.txt")) continue;
+                seen = true;
+                mode_ok = (p->dir.items[i].mode & 07777) == 0600;
+            }
+            bool ready = phase == 2 ? seen : mode_ok;
+            if ((ready && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                if (phase == 2) {
+                    char path[AFE_PATH_MAX];
+                    snprintf(path, sizeof path, "%s/attr.txt", in);
+                    chmod(path, 0600);
+                    p0 = afe_watch_patch_count();
+                    f0 = afe_watch_fallback_count();
+                    t_op = afe_now_ms();
+                    phase = 3;
+                } else {
+                    dp = afe_watch_patch_count() - p0;
+                    df = afe_watch_fallback_count() - f0;
+                    a->test.dump_after = (int)frame + 10;
+                    phase = 4;
+                }
+            }
+        } else if (phase == 4 && a->test.dumped) {
+            printf("SET watchattr_delta=%ld|%ld\n", dp, df);
+            fflush(stdout);
             cui_app_quit(NULL);
             phase = 5;
         }
@@ -240,12 +301,55 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
         if (phase >= 1 && phase < 3) cui_request_wakeup(ui, 0.05f);
         else if (phase == 3 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
+    } else if (!strcmp(what, "watchlink")) {
+        /* 替身条目显示的是目标的属性：只改目标、不动替身，替身也要跟着更新。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        static long p0 = 0, f0 = 0;
+        static long dp = 0, df = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/a.txt", in);
+            chmod(path, 0640);
+            p0 = afe_watch_patch_count();
+            f0 = afe_watch_fallback_count();
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2) {
+            afe_pane *p = afe_active(a);
+            bool link_ok = false;
+            for (int i = 0; i < p->dir.count; i++) {
+                if (strcmp(afe_entry_name(&p->dir, i), "link")) continue;
+                link_ok = (p->dir.items[i].mode & 07777) == 0640;
+            }
+            if ((link_ok && afe_watch_pending_reloads(p->watch_path) != 1) ||
+                afe_now_ms() - t_op >= 15000.0) {
+                dp = afe_watch_patch_count() - p0;
+                df = afe_watch_fallback_count() - f0;
+                a->test.dump_after = (int)frame + 10;
+                phase = 3;
+            }
+        } else if (phase == 3 && a->test.dumped) {
+            printf("SET watchlink_delta=%ld|%ld\n", dp, df);
+            fflush(stdout);
+            cui_app_quit(NULL);
+            phase = 4;
+        }
+        if (phase >= 1 && phase < 3) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 3 && !a->test.dumped) cui_request_wakeup(ui, 0.05f);
     } else if (!strcmp(what, "watchbulk")) {
         /* 批量改名：先生成一批文件并等它们补进列表，再一口气全改名。
          * 一次事件批次里同时有旧名字（删除提示）和新名字（新增）。 */
         enum { BULK_N = 8 };
         static double t0 = 0, t_op = 0;
         static int phase = 0;
+        static long p0 = 0, f0 = 0;
+        static long dp = 0, df = 0;
         if (in_src && frame == 2) {
             a->test.dump_after = 1 << 30;
             t0 = afe_now_ms();
@@ -273,6 +377,8 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     snprintf(to, sizeof to, "%s/bulkr%d", in, i);
                     rename(from, to);
                 }
+                p0 = afe_watch_patch_count();
+                f0 = afe_watch_fallback_count();
                 t_op = afe_now_ms();
                 phase = 3;
             }
@@ -287,10 +393,14 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             }
             if ((renamed == BULK_N && !old_left && afe_watch_pending_reloads(p->watch_path) != 1) ||
                 afe_now_ms() - t_op >= 15000.0) {
+                dp = afe_watch_patch_count() - p0;
+                df = afe_watch_fallback_count() - f0;
                 a->test.dump_after = (int)frame + 10;
                 phase = 4;
             }
         } else if (phase == 4 && a->test.dumped) {
+            printf("SET watchbulk_delta=%ld|%ld\n", dp, df);
+            fflush(stdout);
             cui_app_quit(NULL);
             phase = 5;
         }

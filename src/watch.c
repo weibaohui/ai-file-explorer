@@ -87,6 +87,7 @@ static bool event_hits(const char *e, const char *w) {
 }
 
 #define WATCH_PENDING_MAX 4096
+#define WATCH_REFRESH_LINKS_MAX 256
 
 static void mark_dirty(afe_pane *p, double now, bool fallback) {
     if (!p->watch_dirty) p->watch_first = now;
@@ -100,9 +101,9 @@ static void mark_all_lost(afe_app *a, double now) {
     for (int j = 0; j < a->browser.count; j++) {
         afe_job_detach(&a->browser.tabs[j].patch_job);
         afe_pane_watch_clear(&a->browser.tabs[j]);
+        a->browser.tabs[j].watch_fallback_reason = 1;
         mark_dirty(&a->browser.tabs[j], now, true);
     }
-    g_fallback_reason = 1;
 }
 
 static bool child_name(const char *event, const char *root, char **name) {
@@ -124,30 +125,35 @@ static bool pending_add(afe_pane *p, const char *name, uint32_t flags, double no
     }
     if (p->watch_n == WATCH_PENDING_MAX) {
         g_throttled++;
-        g_fallback_reason = 3;
         afe_pane_watch_clear(p);
+        p->watch_fallback_reason = 3;
         mark_dirty(p, now, true);
         return false;
     }
     if (p->watch_n == p->watch_cap) {
         int cap = p->watch_cap ? p->watch_cap * 2 : 64;
         char **names = realloc(p->watch_names, (size_t)cap * sizeof *names);
-        uint32_t *flags_out = realloc(p->watch_flags, (size_t)cap * sizeof *flags_out);
-        if (!names || !flags_out) {
-            g_fallback_reason = 3;
-            free(names);
-            free(flags_out);
+        if (!names) {
             afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 3;
             mark_dirty(p, now, true);
             return false;
         }
         p->watch_names = names;
+        uint32_t *flags_out = realloc(p->watch_flags, (size_t)cap * sizeof *flags_out);
+        if (!flags_out) {
+            afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 3;
+            mark_dirty(p, now, true);
+            return false;
+        }
         p->watch_flags = flags_out;
         p->watch_cap = cap;
     }
     p->watch_names[p->watch_n] = strdup(name);
     if (!p->watch_names[p->watch_n]) {
         afe_pane_watch_clear(p);
+        p->watch_fallback_reason = 3;
         mark_dirty(p, now, true);
         return false;
     }
@@ -188,8 +194,8 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
                 (f & kFSEventStreamEventFlagRootChanged) || !child_name(paths[k], g_real[j], &name)) {
                 afe_job_detach(&p->patch_job);
                 afe_pane_watch_clear(p);
+                p->watch_fallback_reason = 2;
                 mark_dirty(p, now, true);
-                g_fallback_reason = 2;
             } else {
                 uint32_t patch_flags = 0;
                 if (f & (kFSEventStreamEventFlagItemRemoved |
@@ -283,6 +289,8 @@ typedef struct {
     uint32_t *flags;
     afe_child_stat *stats;
     int n;
+    uint64_t stat_calls;
+    double work_ms;
     bool fallback;
     double first_ms;
 } watch_patch_req;
@@ -298,6 +306,8 @@ static void patch_req_free(watch_patch_req *r) {
 
 static void patch_work(afe_job *j) {
     watch_patch_req *r = j->user;
+    bool diag = afe_diagnostics();
+    double t0 = diag ? afe_now_ms() : 0;
     int fd = open(r->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (fd < 0) {
         r->fallback = true;
@@ -314,15 +324,18 @@ static void patch_work(afe_job *j) {
     for (int i = 0; i < r->n; i++) {
         if (afe_job_cancelled(j)) break;
         afe_child_stat *cs = &r->stats[i];
+        r->stat_calls++;
         if (fstatat(fd, r->names[i], &cs->st, AT_SYMLINK_NOFOLLOW) == 0) {
             cs->exists = true;
-            if (S_ISLNK(cs->st.st_mode) &&
-                fstatat(fd, r->names[i], &cs->target, 0) == 0)
-                cs->target_valid = true;
+            if (S_ISLNK(cs->st.st_mode)) {
+                r->stat_calls++;
+                if (fstatat(fd, r->names[i], &cs->target, 0) == 0) cs->target_valid = true;
+            }
         } else {
             cs->err = errno;
         }
     }
+    if (diag) r->work_ms = afe_now_ms() - t0;
     close(fd);
 }
 
@@ -340,6 +353,7 @@ static void patch_done(afe_job *j) {
     if (p && p->patch_job == j) p->patch_job = NULL;
     bool current = p && p->load_gen == r->gen && !afe_job_cancelled(j);
     if (current) {
+        afe_diag_io_patch(r->stat_calls, r->work_ms);
         bool fallback = r->fallback ||
                         !afe_pane_apply_children(a, p, (const char *const *)r->names,
                                                  r->flags, r->stats, r->n);
@@ -353,6 +367,7 @@ static void patch_done(afe_job *j) {
         patch_publish(r->first_ms);
         if (fallback) {
             afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 0;
             afe_pane_reload(a, p, NULL);
         }
     }
@@ -360,9 +375,13 @@ static void patch_done(afe_job *j) {
 }
 
 static bool patch_submit(afe_app *a, afe_pane *p) {
+    /* 替身条目显示的是目标的属性，目标变了不一定有替身自己的事件。链接不多时整批顺带
+     * 重 stat 一遍；链接太多就退回整目录重读，别在界面线程上逐个拼名字。 */
+    if (p->dir.n_links > WATCH_REFRESH_LINKS_MAX) return false;
     watch_patch_req *r = calloc(1, sizeof *r);
     if (!r) return false;
-    r->stats = calloc((size_t)p->watch_n, sizeof *r->stats);
+    int cap = p->watch_n + p->dir.n_links;
+    r->stats = calloc((size_t)cap, sizeof *r->stats);
     if (!r->stats) { free(r); return false; }
     r->app = a;
     r->uid = p->uid;
@@ -377,6 +396,39 @@ static bool patch_submit(afe_app *a, afe_pane *p) {
     p->watch_names = NULL;
     p->watch_flags = NULL;
     p->watch_n = p->watch_cap = 0;
+    if (p->dir.n_links > 0) {
+        char **names = calloc((size_t)cap, sizeof *names);
+        uint32_t *flags = calloc((size_t)cap, sizeof *flags);
+        if (!names || !flags) {
+            free(names);
+            free(flags);
+            patch_req_free(r);
+            return false;
+        }
+        for (int i = 0; i < r->n; i++) {
+            names[i] = r->names[i];
+            flags[i] = r->flags[i];
+        }
+        free(r->names);
+        free(r->flags);
+        r->names = names;
+        r->flags = flags;
+        for (int i = 0; i < p->dir.count; i++) {
+            if (!p->dir.items[i].is_link) continue;
+            const char *nm = afe_entry_name(&p->dir, i);
+            bool dup = false;
+            for (int j = 0; j < r->n; j++)
+                if (!strcmp(r->names[j], nm)) { dup = true; break; }
+            if (dup) continue;
+            r->names[r->n] = strdup(nm);
+            if (!r->names[r->n]) {
+                patch_req_free(r);
+                return false;
+            }
+            r->flags[r->n] = 0;
+            r->n++;
+        }
+    }
     p->patch_job = afe_job_run(a, AFE_JOB_SCAN, patch_work, patch_done, r, "更新目录");
     if (!p->patch_job) {
         patch_req_free(r);
@@ -399,7 +451,9 @@ void afe_watch_tick(afe_app *a) {
         if (wait > 0) { cui_request_wakeup(a->ui, (float)(wait / 1000)); continue; }
         p->watch_dirty = false;
         if (p->watch_fallback) {
+            g_fallback_reason = p->watch_fallback_reason ? p->watch_fallback_reason : 4;
             afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 0;
             g_reloads++;
             g_fallbacks++;
             patch_publish(p->watch_first);
@@ -471,6 +525,7 @@ void afe_watch_reset(const char *path) {
                 afe_pane_watch_clear(p);
                 p->watch_dirty = false;
                 p->watch_fallback = false;
+                p->watch_fallback_reason = 0;
                 p->watch_first = p->watch_last = 0;
             }
         }

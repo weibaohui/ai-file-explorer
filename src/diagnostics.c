@@ -349,6 +349,16 @@ void afe_diag_io_dir(int entries, uint64_t name_bytes, uint64_t stat_calls, doub
     pthread_mutex_unlock(&g_lock);
 }
 
+void afe_diag_io_patch(uint64_t stat_calls, double ms) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) {
+        g_stat_calls += stat_calls;
+        g_io.dir_ms += clean_ms(ms);
+    }
+    pthread_mutex_unlock(&g_lock);
+}
+
 void afe_diag_usage_partial(double scan_ms, double merge_ms, double write_ms, double read_ms,
                             double compact_ms, double load_ms, double total_ms,
                             int scanned, int records, uint64_t write_bytes, uint64_t read_bytes,

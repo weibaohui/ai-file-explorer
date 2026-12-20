@@ -80,6 +80,7 @@ typedef struct afe_pane {
     uint32_t *watch_flags;
     int watch_n, watch_cap;
     bool watch_fallback;
+    int watch_fallback_reason;
 } afe_pane;
 
 /* 一组名字：重新读盘前记下选中的项目，读完按名字找回来

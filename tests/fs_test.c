@@ -216,6 +216,7 @@ int main(void) {
 
     afe_dir patched = {0};
     CHECK(afe_dir_load(&patched, project_dir, -1) == AFE_LOAD_OK);
+    int links0 = patched.n_links;
     CHECK(afe_dir_patch_child(&patched, "patch-missing", true, NULL, NULL) == AFE_PATCH_UNCHANGED);
     CHECK(afe_dir_patch_child(&patched, "patch-missing", false, NULL, NULL) == AFE_PATCH_UNCHANGED);
     CHECK(afe_dir_patch_child(&patched, "bad/name", false, NULL, NULL) == AFE_PATCH_FALLBACK);
@@ -236,6 +237,7 @@ int main(void) {
     item = entry_index(&patched, "patch-link");
     CHECK(item >= 0 && patched.items[item].is_link && !patched.items[item].is_dir);
     CHECK(patched.items[item].kind == AFE_KIND_LINK && patched.items[item].size == 10);
+    CHECK(patched.n_links == links0 + 1);
 
     char moved_path[AFE_PATH_MAX];
     snprintf(moved_path, sizeof moved_path, "%s/patch-renamed", project_dir);
@@ -255,6 +257,7 @@ int main(void) {
     snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
     CHECK(unlink(file_path) == 0);
     CHECK(afe_dir_patch_child(&patched, "patch-link", true, NULL, NULL) == AFE_PATCH_REMOVED);
+    CHECK(patched.n_links == links0);
     afe_dir_free(&patched);
 
     /* 直接子项补进条目表后，视图索引也要增量跟上，结果和整表重排一致。 */
@@ -317,6 +320,30 @@ int main(void) {
     for (int i = 0; i < 3; i++) CHECK(!strcmp(afe_entry_name(&view_dir, view_dir.view[i]), want_removed[i]));
     CHECK(entry_index(&view_dir, "A.txt") < 0);
 
+    /* 修改后不再满足大小筛选：旧行被移除时版本也要涨。 */
+    afe_filter small = {.size = AFE_SIZE_UNDER_1MB};
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_SIZE, true, NULL, true, &small);
+    CHECK(view_dir.view_count == 3);
+    unsigned rev = view_dir.view_revision;
+    snprintf(view_file, sizeof view_file, "%s/b.txt", view_path);
+    CHECK(truncate(view_file, 1000000) == 0);
+    CHECK(afe_dir_patch_child(&view_dir, "b.txt", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_REPLACED, item, AFE_SORT_SIZE, true, NULL, true, &small);
+    CHECK(view_dir.view_count == 2);
+    CHECK(view_dir.view_revision != rev);
+    CHECK(afe_view_row_of_item(&view_dir, item) < 0);
+
+    /* 相对日期边界变了（例如跨过午夜）：不能拿新边界只补一个名字。 */
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_SIZE, true, NULL, true, NULL);
+    view_dir.cache_since = 1;
+    view_dir.cache_before = 2;
+    snprintf(view_file, sizeof view_file, "%s/c.txt", view_path);
+    CHECK(chmod(view_file, 0640) == 0);
+    CHECK(afe_dir_patch_child(&view_dir, "c.txt", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    CHECK(!afe_dir_view_patch(&view_dir, AFE_PATCH_REPLACED, item, AFE_SORT_SIZE, true, NULL, true, NULL));
+    CHECK(view_dir.view_count == 3);
+    CHECK(view_dir.cache_since == 1 && view_dir.cache_before == 2);
+
     /* 条目表还被后台索引共享时不能原地改。 */
     afe_dir shared = {0};
     afe_dir_share_entries(&shared, &view_dir);
@@ -373,6 +400,9 @@ int main(void) {
     CHECK(afe_dir_patch_child(&idx_dir, "f39", false, &item, &old_size) == AFE_PATCH_REPLACED);
     afe_dir_view_patch(&idx_dir, AFE_PATCH_REPLACED, item, AFE_SORT_NAME, false, NULL, true, NULL);
     CHECK((idx_dir.items[item].mode & 07777) == 0640);
+    /* 墓碑把空槽吃光时，找不存在的名字也要能收手（不能绕着探测圈转）。 */
+    for (int i = 0; i < idx_dir.name_index_cap; i++) idx_dir.name_index[i] = -2;
+    CHECK(afe_dir_patch_child(&idx_dir, "not-there", false, NULL, NULL) == AFE_PATCH_UNCHANGED);
     afe_dir_free(&idx_dir);
 
     /* 一批事件同时改名/新建：先按计划全部规划，再先补后删，删除按下标降序。 */

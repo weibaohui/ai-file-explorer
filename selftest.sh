@@ -291,6 +291,32 @@ check "$(selected "$out")" "sub a.txt b.txt link patchfinal patchlink script.sh 
 check "$(one "$(setting "$out" modes)" patchfinal)" "$(perm "$SRC/patchfinal" patchfinal | cut -d: -f2-)" "权限变化也被增量 patch 更新"
 check "$(one "$(setting "$out" modes)" patchlink)" "$(perm "$SRC/patchlink" patchlink | cut -d: -f2-)" "替身按目标属性增量更新"
 
+echo "自动刷新（watchattr）：创建落定后的权限变化单独走增量 patch"
+make_src
+out=$(run watchattr "$SRC" 400)
+attr_delta=$(setting "$out" watchattr_delta)
+attr_patch=${attr_delta%%|*}
+attr_fallback=${attr_delta#*|}
+if [ "${attr_patch:-0}" -ge 1 ] 2>/dev/null && [ "${attr_fallback:-1}" -eq 0 ] 2>/dev/null; then
+    ok "权限变化走了增量 patch（patch=${attr_patch:-0}，fallback=${attr_fallback:-1}）"
+else
+    bad "权限变化没有独立走增量 patch（SET watchattr_delta=${attr_delta:-无}）"
+fi
+check "$(one "$(setting "$out" modes)" attr.txt)" "$(perm "$SRC/attr.txt" attr.txt | cut -d: -f2-)" "权限变化后的属性正确"
+
+echo "自动刷新（watchlink）：只改链接目标，链接条目的属性也跟着更新"
+make_src
+out=$(run watchlink "$SRC" 400)
+link_delta=$(setting "$out" watchlink_delta)
+link_patch=${link_delta%%|*}
+link_fallback=${link_delta#*|}
+if [ "${link_patch:-0}" -ge 1 ] 2>/dev/null && [ "${link_fallback:-1}" -eq 0 ] 2>/dev/null; then
+    ok "目标变化走了增量 patch（patch=${link_patch:-0}，fallback=${link_fallback:-1}）"
+else
+    bad "目标变化没有走增量 patch（SET watchlink_delta=${link_delta:-无}）"
+fi
+check "$(one "$(setting "$out" modes)" link)" "$(perm "$SRC/link" link | cut -d: -f2-)" "链接属性随目标更新"
+
 echo "自动刷新（watchdelete）：直接子项删掉以后列表也增量刷掉"
 make_src
 out=$(run watchdelete "$SRC" 400)
@@ -301,6 +327,14 @@ if [ "${delete_patch:-0}" -ge 1 ] 2>/dev/null && [ "${delete_fallback:-99}" -le 
     ok "删除也走了增量 patch（patch=${delete_patch:-0}，fallback=${delete_fallback:-99}）"
 else
     bad "删除没有走增量 patch 或回退过多（SET watch_patch=${delete_metrics:-无}）"
+fi
+delete_delta=$(setting "$out" watchdelete_delta)
+delete_dpatch=${delete_delta%%|*}
+delete_dfallback=${delete_delta#*|}
+if [ "${delete_dpatch:-0}" -ge 1 ] 2>/dev/null && [ "${delete_dfallback:-1}" -eq 0 ] 2>/dev/null; then
+    ok "删除这一步自己走了增量 patch（patch=${delete_dpatch:-0}，fallback=${delete_dfallback:-1}）"
+else
+    bad "删除这一步没有独立走增量 patch（SET watchdelete_delta=${delete_delta:-无}）"
 fi
 check "$(selected "$out")" "sub a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "删掉的项目从列表里消失"
 
@@ -327,6 +361,14 @@ if [ "${bulk_patch:-0}" -ge 1 ] 2>/dev/null && [ "${bulk_fallback:-99}" -le 1 ] 
     ok "批量改名走了增量 patch（patch=${bulk_patch:-0}，fallback=${bulk_fallback:-99}）"
 else
     bad "批量改名没有走增量 patch 或回退过多（SET watch_patch=${bulk_metrics:-无}）"
+fi
+bulk_delta=$(setting "$out" watchbulk_delta)
+bulk_dpatch=${bulk_delta%%|*}
+bulk_dfallback=${bulk_delta#*|}
+if [ "${bulk_dpatch:-0}" -ge 1 ] 2>/dev/null && [ "${bulk_dfallback:-1}" -eq 0 ] 2>/dev/null; then
+    ok "改名这一步自己走了增量 patch（patch=${bulk_dpatch:-0}，fallback=${bulk_dfallback:-1}）"
+else
+    bad "改名这一步没有独立走增量 patch（SET watchbulk_delta=${bulk_delta:-无}）"
 fi
 check "$(selected "$out")" "sub a.txt b.txt bulkr0 bulkr1 bulkr2 bulkr3 bulkr4 bulkr5 bulkr6 bulkr7 link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "旧名字全消失，新名字全出现"
 
