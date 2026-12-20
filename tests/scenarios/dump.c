@@ -399,6 +399,8 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET index_disable=%d\n", g->dbg_disable_kept);
         printf("SET index_release=%d|%d|%d|%d\n", g->dbg_release_disk,
                g->dbg_release_pending, g->dbg_release_start, g->dbg_release_recovered);
+        printf("SET index_watchsave=%d\n", g->dbg_watchsave);
+        printf("SET index_watchsave_restart=%d\n", g->dbg_watchsave_restart);
         if (g->root_count) {
             afe_index_meta dm;
             afe_index_status ds = afe_index_read_meta(g->roots[0].file, &dm);

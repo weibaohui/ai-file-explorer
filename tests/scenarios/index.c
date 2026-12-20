@@ -56,13 +56,15 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool perm_nomem = !strcmp(what, "indexpermnomem");
     bool release_prep = !strcmp(what, "indexreleaseprep");
     bool release_check = !strcmp(what, "indexreleasecheck");
+    bool watchsave_prep = !strcmp(what, "indexwatchsaveprep");
+    bool watchsave_check = !strcmp(what, "indexwatchsavecheck");
     if (!on && !off && !cancel && !lost && !corrupt && !wake && !power && !root &&
         !perm && !events && !lostjob && !clearjob && !removejob && !canceljob && !exclude &&
         !uiquit && !truncate_prep && !truncate_check && !disabled_prep && !disabled_clear &&
         !disabled_remove && !disabled_same && !exclude_reenable && !exclude_keep &&
         !settings_fail &&
         !watch_retry && !query_power && !identity && !lost_cancel && !perm_nomem &&
-        !release_prep && !release_check)
+        !release_prep && !release_check && !watchsave_prep && !watchsave_check)
         return false;
     static int phase, f0;
     static bool acted;
@@ -100,7 +102,8 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (truncate_prep || truncate_check || disabled_prep ||
             disabled_clear || disabled_remove || disabled_same ||
             exclude_reenable || exclude_keep || settings_fail || lostjob || watch_retry || query_power ||
-            identity || lost_cancel || perm_nomem || release_prep || release_check) {
+            identity || lost_cancel || perm_nomem || release_prep || release_check ||
+            watchsave_prep || watchsave_check) {
             setenv("AFE_INDEX_IDLE_SEC", "3600", 1);
         }
         if (off) {
@@ -257,6 +260,23 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_global_search *s = &a->globalsearch;
             s->dbg_release_start = s->root_count == 2 && s->dbg_init_incomplete == 2;
             phase = 100;
+        } else if (watchsave_prep) {
+            char dir[AFE_PATH_MAX], file[AFE_PATH_MAX];
+            snprintf(dir, sizeof dir, "%s/watchsave", paths->in);
+            mkdir(dir, 0755);
+            snprintf(file, sizeof file, "%s/alpha.txt", dir);
+            (void)touch_file(file);
+            setenv("AFE_INDEX_TEST_WATCH_FAIL", "1", 1);
+            setenv("AFE_INDEX_TEST_SAVE_HOLD_MS", "2500", 1);
+            setenv("AFE_INDEX_TEST_POSTSAVE_HOLD_MS", "2500", 1);
+            afe_global_search_add_root(a, dir);
+            afe_global_search_set_enabled(a, true);
+            phase = 110;
+        } else if (watchsave_check) {
+            afe_global_search *s = &a->globalsearch;
+            (void)unsetenv("AFE_INDEX_TEST_WATCH_FAIL");
+            s->dbg_watchsave_restart = s->dbg_init_incomplete == 1 ? 1 : 0;
+            phase = 111;
         } else if (on || lost || corrupt || power || perm || events || lostjob || clearjob ||
                    removejob || canceljob || exclude) {
             afe_global_search_add_root(a, paths->in);
@@ -628,6 +648,45 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             bool disk1 = afe_index_read_meta(s->roots[1].file, &m1) == AFE_INDEX_OK &&
                          m1.present && !m1.incomplete && m1.entries > 0;
             s->dbg_release_recovered = disk0 && disk1 && s->result_count > 0;
+            a->test.dump_after = (int)frame + 2;
+            phase = 9;
+        }
+        if (afe_now_ms() - t0 > 25000.0) { a->test.dump_after = (int)frame + 2; phase = 9; }
+    } else if (phase == 110) {
+        afe_global_search *s = &a->globalsearch;
+        if (!acted) {
+            if (s->watcher_failed) {
+                afe_global_search_rebuild(a);
+                acted = true;
+                t0 = afe_now_ms();
+            }
+        } else if (s->job && s->test_save_done) {
+            int mask = 0;
+            if (s->watcher_failed) mask |= 1;
+            if (s->incomplete_pending) mask |= 2;
+            if (s->root_count > 0 && s->roots[0].incomplete) mask |= 4;
+            afe_index_meta m;
+            if (s->root_count > 0 &&
+                afe_index_read_meta(s->roots[0].file, &m) == AFE_INDEX_OK &&
+                m.present && m.incomplete) mask |= 8;
+            if (s->need_rebuild) mask |= 16;
+            s->dbg_watchsave = mask;
+            a->test.dump_after = (int)frame + 2;
+            phase = 9;
+        }
+        if (afe_now_ms() - t0 > 20000.0) { a->test.dump_after = (int)frame + 2; phase = 9; }
+    } else if (phase == 111) {
+        afe_global_search *s = &a->globalsearch;
+        if (!s->job && s->root_count == 1 && s->stat_rebuilds >= 1 && s->db[0] &&
+            s->roots[0].loaded && !s->need_rebuild && !s->roots[0].incomplete &&
+            s->dirty_count == 0) {
+            afe_global_search_set_scope(a, AFE_SEARCH_SCOPE_INDEX);
+            afe_global_search_set_query(a, "alpha");
+            afe_global_search_run(a);
+            afe_index_meta m;
+            bool disk_ok = afe_index_read_meta(s->roots[0].file, &m) == AFE_INDEX_OK &&
+                           m.present && !m.incomplete && m.entries > 0;
+            if (s->result_count > 0 && disk_ok) s->dbg_watchsave_restart |= 2;
             a->test.dump_after = (int)frame + 2;
             phase = 9;
         }

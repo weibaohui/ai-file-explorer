@@ -1193,6 +1193,24 @@ if any_on indexreleaseprep indexreleasecheck; then
     fi
 fi
 
+if any_on indexwatchsaveprep indexwatchsavecheck; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexwatchsaveprep "indexwatchsavecheck" "$SRC" 360)
+    ws=$(setting "$out" index_watchsave)
+    ws=$(( ${ws:-0} ))
+    require "$((ws & 1))" "1" "watcher 启动失败时活动 BUILD 仍在跑"
+    require "$((ws & 4))" "4" "watcher 失败后内存根标成不完整"
+    require "$((ws & 8))" "8" "watcher 失败后的 BUILD 保存没有把磁盘头写成完整"
+    require "$((ws & 16))" "16" "BUILD 完成前后 need_rebuild 没有被清掉"
+    if only_on indexwatchsavecheck; then
+        out=$(run indexwatchsavecheck "$SRC" 360)
+        check "$(setting "$out" index_watchsave_restart)" "3" "重启后从不完整磁盘头安排并完成重建"
+        check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "重建后根完整且已载入"
+        check "$(setting "$out" index_first | cut -d'|' -f1)" "alpha.txt" "重启重建后能搜到夹具"
+    fi
+fi
+
 if any_on indextruncate indextruncatecheck; then
     make_src
     rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"

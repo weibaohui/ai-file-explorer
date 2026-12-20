@@ -119,6 +119,8 @@ typedef struct {
     int dbg_release_start;                               /* 自测：重启时两个根都从磁盘看到不完整 */
     int dbg_release_recovered;                           /* 自测：重启后两个根重建完成且可搜 */
     int dbg_init_incomplete;                             /* 自测：启动时从磁盘头读到的不完整根数 */
+    int dbg_watchsave;                                   /* 自测：watcher 失败 + BUILD 保存后的状态位图 */
+    int dbg_watchsave_restart;                           /* 自测：重启看到不完整并重建可搜 */
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);

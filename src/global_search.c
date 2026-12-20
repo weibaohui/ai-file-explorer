@@ -745,7 +745,10 @@ static bool save_index_job(afe_app *a, index_req *r, afe_job *j, bool append) {
     afe_global_search *s = &a->globalsearch;
     pthread_mutex_lock(&s->save_lock);
     bool valid = r->gen == s->gen && !__atomic_load_n(&j->cancel, __ATOMIC_RELAXED);
-    if (valid && s->lost_gen != r->lost_gen) afe_index_set_incomplete(r->db, true);
+    /* 保存前把所有还没解决的“不完整”原因合并进这一份文件头：
+     * 事件丢失、watcher 启动失败、以及尚未落盘的 pending 标记。 */
+    if (valid && (s->lost_gen != r->lost_gen || s->watcher_failed || s->incomplete_pending))
+        afe_index_set_incomplete(r->db, true);
     r->status = valid ? afe_index_save(r->db, r->file, append) : AFE_INDEX_ERR_CANCELLED;
     pthread_mutex_unlock(&s->save_lock);
     return valid;
@@ -1142,7 +1145,8 @@ static void index_done(afe_job *j) {
             s->job_manual = false;
             if (r->kind == AFE_INDEX_JOB_BUILD) {
                 if (s->lost_gen == s->build_lost_gen && !s->build_failed &&
-                    !s->rebuild_requested)
+                    !s->rebuild_requested && !s->watcher_failed &&
+                    !s->incomplete_pending)
                     s->need_rebuild = false;
                 else
                     s->need_rebuild = true;
@@ -1158,6 +1162,16 @@ static void index_done(afe_job *j) {
     } else {
         s->job_kind = AFE_INDEX_JOB_NONE;
         s->job_manual = false;
+    }
+    /* watcher 失败或仍有 pending 原因：保存出来的头即使这次是完整扫描，
+     * 也要在内存里恢复重建请求并重新写盘，不能靠 BUILD 完成把它们清掉。 */
+    if (s->watcher_failed || s->incomplete_pending) {
+        s->need_rebuild = true;
+        s->incomplete_pending = true;
+        for (int i = 0; i < s->root_count; i++) {
+            s->roots[i].incomplete = true;
+            s->roots[i].meta.incomplete = true;
+        }
     }
     free_index_req(r);
 }
@@ -1592,8 +1606,10 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
         if (!s->roots[i].identity_changed) { healthy = true; break; }
     bool dirty_healthy = dirty_on_healthy_root(s);
     bool stale_auto = s->auto_rebuild && index_stale_auto(a);
-    bool auto_need = s->need_rebuild && healthy;
-    bool auto_ok = s->auto_rebuild && ready && !hold;
+    /* watcher 没起来时不自动重建：保留 need_rebuild 让面板/重启知道不完整，
+     * 等 5 秒重试成功或用户手动重建，避免每个空闲周期都重扫。 */
+    bool auto_need = s->need_rebuild && healthy && !s->watcher_failed;
+    bool auto_ok = s->auto_rebuild && ready && !hold && !s->watcher_failed;
     if (s->manual) {
         if (s->need_rebuild) {
             start_build_all(a);
@@ -1740,6 +1756,10 @@ void afe_global_search_init(afe_app *a) {
 void afe_global_search_release(afe_app *a) {
     afe_global_search *s = &a->globalsearch;
     pthread_mutex_lock(&s->save_lock);
+    /* 退出时还有没做完的增量/重建：把磁盘头标成不完整，重启后重扫，
+     * 不让完整头配着尚未处理的目录事件继续返回陈旧结果。 */
+    if (s->enabled && s->root_count && (s->dirty_count > 0 || s->need_rebuild))
+        s->incomplete_pending = true;
     (void)flush_incomplete_pending_locked(s);
     if (s->job) { afe_job_cancel(s->job); s->gen++; s->job = NULL; }
     pthread_mutex_unlock(&s->save_lock);
