@@ -98,4 +98,20 @@ void afe_jobs_poll(struct cui_ctx *ui, afe_app *a);
 /* 还有没有界面要盯着的任务（启动类任务里等过头的那些不算，见 afe_job.unwatched）*/
 bool afe_jobs_waiting(const afe_app *a);
 
+/* ------------------------------------------------------------------ */
+/* 有上限的本地并行任务池（空间扫描的工作块调度）                       */
+/* ------------------------------------------------------------------ */
+typedef struct afe_pool afe_pool;
+typedef void (*afe_pool_task)(void *ctx, void *task);
+
+/* 最多 max_threads 个线程同时跑（含调用线程），待处理队列最多 queue_cap 项。
+ * 辅助线程用低优先级和磁盘限流；不做无上限线程或队列。 */
+afe_pool *afe_pool_new(void *ctx, afe_pool_task fn, int max_threads, int queue_cap);
+/* 排队一个任务；队列满时返回 false，由调用方就地执行（背压），不会无限堆积。 */
+bool afe_pool_submit(afe_pool *p, void *task);
+/* 调用线程先执行 first（可为 NULL），再一起把队列跑空；参与期间降为低优先级，返回前恢复并
+ * join 掉全部辅助线程。 */
+void afe_pool_run(afe_pool *p, void *first_task);
+void afe_pool_free(afe_pool *p);
+
 #endif /* AFE_JOBS_H */

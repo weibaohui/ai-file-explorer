@@ -14,10 +14,15 @@
 #include "app.h"
 #include "monotonic.h"
 
+#include <errno.h>
 #include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/resource.h>
+#if defined(__APPLE__)
+#include <pthread/qos.h>
+#endif
 
 #define WAKE_INTERVAL 0.016f    /* 有任务在跑时隔多久看一次进度（秒）*/
 #define WORKER_STACK  (4u << 20)  /* 拷贝、删除按目录层级递归，每层带两个路径缓冲 */
@@ -316,4 +321,214 @@ int afe_job_queue_limit(afe_job_kind kind) {
     if (kind == AFE_JOB_AI) return models.limit;
     if (kind == AFE_JOB_USAGE) return usage.limit;
     return disk.limit;
+}
+
+/* ------------------------------------------------------------------ */
+/* 有上限的本地并行任务池                                              */
+/* ------------------------------------------------------------------ */
+
+#define AFE_POOL_MAX_THREADS 8
+
+struct afe_pool {
+    void *ctx;
+    afe_pool_task fn;
+    int max_threads, queue_cap;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    void **queue;
+    int qhead, qtail, qcount;
+    pthread_t tids[AFE_POOL_MAX_THREADS];
+    int worker_count, idle_workers, active;
+    bool shutdown;
+};
+
+static void pool_low_priority(void) {
+#if defined(__APPLE__)
+    (void)pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0);
+    (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+#else
+    (void)setpriority(PRIO_PROCESS, 0, 10);
+#endif
+}
+
+typedef struct {
+#if defined(__APPLE__)
+    qos_class_t qos;
+    int rel;
+    bool qos_changed;
+    int io_policy;
+#else
+    int nice_value;
+    bool nice_changed;
+#endif
+} pool_prio_save;
+
+static void pool_prio_begin(pool_prio_save *s) {
+    memset(s, 0, sizeof *s);
+#if defined(__APPLE__)
+    qos_class_t cur = QOS_CLASS_UNSPECIFIED;
+    int rel = 0;
+    if (pthread_get_qos_class_np(pthread_self(), &cur, &rel) == 0 &&
+        (cur == QOS_CLASS_UNSPECIFIED || cur > QOS_CLASS_UTILITY)) {
+        s->qos = cur;
+        s->rel = rel;
+        if (pthread_set_qos_class_self_np(QOS_CLASS_UTILITY, 0) == 0) s->qos_changed = true;
+    }
+    s->io_policy = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD);
+    if (s->io_policy >= 0 && s->io_policy != IOPOL_THROTTLE)
+        (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE);
+#else
+    errno = 0;
+    int cur = getpriority(PRIO_PROCESS, 0);
+    if (errno == 0 && cur < 10) {
+        s->nice_value = cur;
+        if (setpriority(PRIO_PROCESS, 0, 10) == 0) s->nice_changed = true;
+    }
+#endif
+}
+
+static void pool_prio_end(pool_prio_save *s) {
+#if defined(__APPLE__)
+    if (s->io_policy >= 0) (void)setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, s->io_policy);
+    if (s->qos_changed) {
+        qos_class_t q = s->qos == QOS_CLASS_UNSPECIFIED ? QOS_CLASS_DEFAULT : s->qos;
+        (void)pthread_set_qos_class_self_np(q, s->rel);
+    }
+#else
+    if (s->nice_changed) (void)setpriority(PRIO_PROCESS, 0, s->nice_value);
+#endif
+}
+
+static void pool_enqueue(afe_pool *p, void *task) {
+    p->queue[p->qtail] = task;
+    p->qtail = (p->qtail + 1) % p->queue_cap;
+    p->qcount++;
+}
+
+static void *pool_dequeue(afe_pool *p) {
+    void *task = p->queue[p->qhead];
+    p->qhead = (p->qhead + 1) % p->queue_cap;
+    p->qcount--;
+    return task;
+}
+
+static void *pool_worker(void *arg) {
+    afe_pool *p = arg;
+    pool_low_priority();
+    pthread_mutex_lock(&p->mu);
+    for (;;) {
+        while (!p->qcount && !p->shutdown) {
+            p->idle_workers++;
+            pthread_cond_wait(&p->cv, &p->mu);
+            p->idle_workers--;
+        }
+        if (!p->qcount) break;
+        void *task = pool_dequeue(p);
+        p->active++;
+        pthread_mutex_unlock(&p->mu);
+        p->fn(p->ctx, task);
+        pthread_mutex_lock(&p->mu);
+        p->active--;
+        pthread_cond_broadcast(&p->cv);
+    }
+    pthread_mutex_unlock(&p->mu);
+    return NULL;
+}
+
+static void pool_maybe_spawn(afe_pool *p) {
+    /* 调用线程不占辅助线程名额：最多 max_threads - 1 个辅助线程和它一起跑。
+     * 调用方持有 p->mu。创建失败也不影响正确性：提交的任务总会被调用线程或已有线程取走。 */
+    if (p->qcount <= p->idle_workers) {
+        pthread_cond_signal(&p->cv);
+        return;
+    }
+    int cap = p->max_threads - 1;
+    if (cap < 0) cap = 0;
+    if (p->worker_count >= cap) {
+        pthread_cond_signal(&p->cv);
+        return;
+    }
+    pthread_attr_t attr;
+    pthread_attr_init(&attr);
+    pthread_attr_setstacksize(&attr, WORKER_STACK);
+    pthread_t tid;
+    int rc = pthread_create(&tid, &attr, pool_worker, p);
+    pthread_attr_destroy(&attr);
+    if (!rc) {
+        p->tids[p->worker_count++] = tid;
+        return;
+    }
+    pthread_cond_signal(&p->cv);
+}
+
+afe_pool *afe_pool_new(void *ctx, afe_pool_task fn, int max_threads, int queue_cap) {
+    if (!fn || max_threads < 1 || queue_cap < 1) return NULL;
+    if (max_threads > AFE_POOL_MAX_THREADS) max_threads = AFE_POOL_MAX_THREADS;
+    afe_pool *p = calloc(1, sizeof *p);
+    if (!p) return NULL;
+    p->queue = calloc((size_t)queue_cap, sizeof *p->queue);
+    if (!p->queue) {
+        free(p);
+        return NULL;
+    }
+    p->ctx = ctx;
+    p->fn = fn;
+    p->max_threads = max_threads;
+    p->queue_cap = queue_cap;
+    pthread_mutex_init(&p->mu, NULL);
+    pthread_cond_init(&p->cv, NULL);
+    return p;
+}
+
+bool afe_pool_submit(afe_pool *p, void *task) {
+    if (!p || p->shutdown) return false;
+    pthread_mutex_lock(&p->mu);
+    if (p->shutdown || p->qcount >= p->queue_cap) {
+        pthread_mutex_unlock(&p->mu);
+        return false;
+    }
+    pool_enqueue(p, task);
+    pool_maybe_spawn(p);
+    pthread_cond_signal(&p->cv);
+    pthread_mutex_unlock(&p->mu);
+    return true;
+}
+
+void afe_pool_run(afe_pool *p, void *first_task) {
+    if (!p) return;
+    pool_prio_save prio;
+    pool_prio_begin(&prio);
+    if (first_task) p->fn(p->ctx, first_task);
+
+    pthread_mutex_lock(&p->mu);
+    for (;;) {
+        if (p->qcount) {
+            void *task = pool_dequeue(p);
+            p->active++;
+            pthread_mutex_unlock(&p->mu);
+            p->fn(p->ctx, task);
+            pthread_mutex_lock(&p->mu);
+            p->active--;
+            pthread_cond_broadcast(&p->cv);
+            continue;
+        }
+        if (p->active == 0) break;
+        pthread_cond_wait(&p->cv, &p->mu);
+    }
+    p->shutdown = true;
+    pthread_cond_broadcast(&p->cv);
+    int n = p->worker_count;
+    pthread_t tids[AFE_POOL_MAX_THREADS];
+    memcpy(tids, p->tids, (size_t)n * sizeof *tids);
+    pthread_mutex_unlock(&p->mu);
+    for (int i = 0; i < n; i++) pthread_join(tids[i], NULL);
+    pool_prio_end(&prio);
+}
+
+void afe_pool_free(afe_pool *p) {
+    if (!p) return;
+    pthread_cond_destroy(&p->cv);
+    pthread_mutex_destroy(&p->mu);
+    free(p->queue);
+    free(p);
 }

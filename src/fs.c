@@ -25,6 +25,9 @@
 #include <sys/statvfs.h>
 #include <unistd.h>
 #include <time.h>
+#if defined(__APPLE__)
+#include <sys/attr.h>
+#endif
 
 /* ------------------------------------------------------------------ */
 /* 内存管理                                                            */
@@ -204,6 +207,351 @@ const char *afe_kind_label(afe_kind k) {
 /* 读目录                                                              */
 /* ------------------------------------------------------------------ */
 
+#define AFE_BULK_BUF (32u * 1024u)
+/* 很大的目录（实测 20 万项）getattrlistbulk 会比 readdir + fstatat 慢一点，
+ * 先问一下条目数，超过这个门槛就不走批量接口。 */
+#define AFE_BULK_MAX_ENTRIES 131072u
+
+struct afe_dir_iter {
+    int fd;
+    DIR *dir;
+    bool bulk;
+    bool eof;
+    bool io_error;
+    int count, index;
+    char *next;
+    char buf[];
+};
+
+#if defined(__APPLE__)
+static uint16_t bulk_mode(uint32_t objtype, uint32_t access, bool *ok) {
+    uint32_t type = 0;
+    switch (objtype) {
+    case AFE_OBJ_REG:  type = S_IFREG; break;
+    case AFE_OBJ_DIR:  type = S_IFDIR; break;
+    case AFE_OBJ_BLK:  type = S_IFBLK; break;
+    case AFE_OBJ_CHR:  type = S_IFCHR; break;
+    case AFE_OBJ_LNK:  type = S_IFLNK; break;
+    case AFE_OBJ_SOCK: type = S_IFSOCK; break;
+    case AFE_OBJ_FIFO: type = S_IFIFO; break;
+    default:    *ok = false; return 0;
+    }
+    *ok = true;
+    return (uint16_t)(type | (access & 07777u));
+}
+
+static void bulk_attrlist(struct attrlist *al) {
+    memset(al, 0, sizeof *al);
+    al->bitmapcount = ATTR_BIT_MAP_COUNT;
+    al->commonattr = ATTR_CMN_RETURNED_ATTRS | ATTR_CMN_ERROR | ATTR_CMN_NAME |
+                     ATTR_CMN_DEVID | ATTR_CMN_OBJTYPE | ATTR_CMN_MODTIME |
+                     ATTR_CMN_ACCESSMASK | ATTR_CMN_FLAGS | ATTR_CMN_FILEID;
+    al->fileattr = ATTR_FILE_LINKCOUNT | ATTR_FILE_ALLOCSIZE | ATTR_FILE_DATALENGTH;
+}
+
+static bool bulk_parse_entry(char *entry, size_t avail, afe_dirent_meta *out) {
+    if (avail < 4 + sizeof(attribute_set_t)) return false;
+    uint32_t len;
+    memcpy(&len, entry, sizeof len);
+    if (len < 4 + sizeof(attribute_set_t) || len > avail) return false;
+
+    attribute_set_t returned;
+    memcpy(&returned, entry + 4, sizeof returned);
+    char *p = entry + 4 + sizeof returned;
+    char *end = entry + len;
+    uint32_t err = 0;
+    if (returned.commonattr & ATTR_CMN_ERROR) {
+        if ((size_t)(end - p) < sizeof err) return false;
+        memcpy(&err, p, sizeof err);
+        p += sizeof err;
+    }
+
+    const char *name = NULL;
+    size_t name_len = 0;
+    if (returned.commonattr & ATTR_CMN_NAME) {
+        if ((size_t)(end - p) < sizeof(attrreference_t)) return false;
+        char *refp = p;
+        attrreference_t ref;
+        memcpy(&ref, p, sizeof ref);
+        p += sizeof ref;
+        char *data = refp + ref.attr_dataoffset;
+        size_t bytes = (size_t)ref.attr_length;
+        if (ref.attr_dataoffset < 0 || data < entry || data > end || bytes > (size_t)(end - data))
+            return false;
+        name = data;
+        while (name_len < bytes && data[name_len]) name_len++;
+        if (name_len == bytes) return false;
+    }
+
+    dev_t dev = 0;
+    bool have_dev = false;
+    if (returned.commonattr & ATTR_CMN_DEVID) {
+        if ((size_t)(end - p) < sizeof dev) return false;
+        memcpy(&dev, p, sizeof dev);
+        p += sizeof dev;
+        have_dev = true;
+    }
+    fsobj_type_t objtype = 0;
+    bool have_type = false;
+    if (returned.commonattr & ATTR_CMN_OBJTYPE) {
+        if ((size_t)(end - p) < sizeof objtype) return false;
+        memcpy(&objtype, p, sizeof objtype);
+        p += sizeof objtype;
+        have_type = true;
+    }
+    struct timespec mtime = {0, 0};
+    bool have_mtime = false;
+    if (returned.commonattr & ATTR_CMN_MODTIME) {
+        if ((size_t)(end - p) < sizeof mtime) return false;
+        memcpy(&mtime, p, sizeof mtime);
+        p += sizeof mtime;
+        have_mtime = true;
+    }
+    uint32_t access = 0;
+    bool have_access = false;
+    if (returned.commonattr & ATTR_CMN_ACCESSMASK) {
+        if ((size_t)(end - p) < sizeof access) return false;
+        memcpy(&access, p, sizeof access);
+        p += sizeof access;
+        have_access = true;
+    }
+    uint32_t flags = 0;
+    bool have_flags = false;
+    if (returned.commonattr & ATTR_CMN_FLAGS) {
+        if ((size_t)(end - p) < sizeof flags) return false;
+        memcpy(&flags, p, sizeof flags);
+        p += sizeof flags;
+        have_flags = true;
+    }
+    uint64_t ino = 0;
+    bool have_ino = false;
+    if (returned.commonattr & ATTR_CMN_FILEID) {
+        if ((size_t)(end - p) < sizeof ino) return false;
+        memcpy(&ino, p, sizeof ino);
+        p += sizeof ino;
+        have_ino = true;
+    }
+    uint32_t nlink = 0;
+    bool have_nlink = false;
+    if (returned.fileattr & ATTR_FILE_LINKCOUNT) {
+        if ((size_t)(end - p) < sizeof nlink) return false;
+        memcpy(&nlink, p, sizeof nlink);
+        p += sizeof nlink;
+        have_nlink = true;
+    }
+    off_t alloc = 0;
+    bool have_alloc = false;
+    if (returned.fileattr & ATTR_FILE_ALLOCSIZE) {
+        if ((size_t)(end - p) < sizeof alloc) return false;
+        memcpy(&alloc, p, sizeof alloc);
+        p += sizeof alloc;
+        have_alloc = true;
+    }
+    off_t size = 0;
+    bool have_size = false;
+    if (returned.fileattr & ATTR_FILE_DATALENGTH) {
+        if ((size_t)(end - p) < sizeof size) return false;
+        memcpy(&size, p, sizeof size);
+        p += sizeof size;
+        have_size = true;
+    }
+
+    memset(out, 0, sizeof *out);
+    out->name = name;
+    out->name_len = (uint32_t)name_len;
+    out->objtype = (uint32_t)objtype;
+    out->flags = flags;
+    out->has_flags = have_flags;
+    out->nlink = nlink;
+    out->has_nlink = have_nlink;
+    out->dev = (uint64_t)dev;
+    out->ino = ino;
+    out->has_identity = have_ino && have_dev;
+    out->size = size >= 0 && have_size ? (uint64_t)size : 0;
+    out->has_size = have_size;
+    out->alloc = alloc >= 0 && have_alloc ? (uint64_t)alloc : 0;
+    out->has_alloc = have_alloc;
+    out->mtime_sec = (int64_t)mtime.tv_sec;
+    out->mtime_nsec = (int64_t)mtime.tv_nsec;
+    out->err = (int)err;
+    out->from_bulk = true;
+    bool mode_ok = false;
+    if (have_type && have_access) out->mode = bulk_mode(objtype, access, &mode_ok);
+    out->valid = err == 0 && have_type && have_access && have_mtime && mode_ok;
+    return true;
+}
+
+static int bulk_fetch(afe_dir_iter *it) {
+    struct attrlist al;
+    bulk_attrlist(&al);
+    int n = getattrlistbulk(it->fd, &al, it->buf, AFE_BULK_BUF, 0);
+    if (n < 0) {
+        it->io_error = true;
+        it->eof = true;
+        return -1;
+    }
+    it->count = n;
+    it->index = 0;
+    it->next = it->buf;
+    if (n == 0) it->eof = true;
+    return n;
+}
+
+typedef struct {
+    uint32_t len;
+    attribute_set_t returned;
+    uint32_t count;
+} __attribute__((aligned(8))) bulk_dir_count;
+
+static bool bulk_entry_count(int fd, uint32_t *count) {
+    struct attrlist al;
+    memset(&al, 0, sizeof al);
+    al.bitmapcount = ATTR_BIT_MAP_COUNT;
+    al.commonattr = ATTR_CMN_RETURNED_ATTRS;
+    al.dirattr = ATTR_DIR_ENTRYCOUNT;
+    bulk_dir_count r;
+    memset(&r, 0, sizeof r);
+    if (fgetattrlist(fd, &al, &r, sizeof r, 0) != 0) return false;
+    if (!(r.returned.dirattr & ATTR_DIR_ENTRYCOUNT) ||
+        r.len < offsetof(bulk_dir_count, count) + sizeof r.count)
+        return false;
+    *count = r.count;
+    return true;
+}
+#endif
+
+static uint16_t dtype_mode(unsigned char dtype) {
+    switch (dtype) {
+    case DT_DIR:  return S_IFDIR;
+    case DT_REG:  return S_IFREG;
+    case DT_LNK:  return S_IFLNK;
+    case DT_BLK:  return S_IFBLK;
+    case DT_CHR:  return S_IFCHR;
+    case DT_FIFO: return S_IFIFO;
+    case DT_SOCK: return S_IFSOCK;
+    default:      return 0;
+    }
+}
+
+afe_dir_iter *afe_dir_iter_open(const char *path) {
+    int fd = open(path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return NULL;
+    afe_dir_iter *it = malloc(sizeof *it + AFE_BULK_BUF);
+    if (!it) { close(fd); errno = ENOMEM; return NULL; }
+    memset(it, 0, sizeof *it);
+    it->fd = fd;
+#if defined(__APPLE__)
+    uint32_t entries = 0;
+    it->bulk = !(bulk_entry_count(fd, &entries) && entries > AFE_BULK_MAX_ENTRIES);
+    if (it->bulk && bulk_fetch(it) < 0) {
+        /* 有些文件系统（网络卷、外置卷）不支持 getattrlistbulk：关掉重开，逐项 fstatat */
+        close(it->fd);
+        it->fd = -1;
+        it->bulk = false;
+        it->io_error = false;
+        it->eof = false;
+        it->dir = opendir(path);
+        if (!it->dir) {
+            int err = errno;
+            free(it);
+            errno = err;
+            return NULL;
+        }
+        it->fd = dirfd(it->dir);
+    } else if (!it->bulk) {
+        it->dir = fdopendir(fd);
+        if (!it->dir) {
+            int err = errno;
+            close(fd);
+            free(it);
+            errno = err;
+            return NULL;
+        }
+        it->fd = dirfd(it->dir);
+    }
+#else
+    it->bulk = false;
+    it->dir = fdopendir(fd);
+    if (!it->dir) { close(fd); free(it); return NULL; }
+    it->fd = dirfd(it->dir);
+#endif
+    return it;
+}
+
+int afe_dir_iter_dirfd(const afe_dir_iter *it) { return it ? it->fd : -1; }
+bool afe_dir_iter_error(const afe_dir_iter *it) { return it && it->io_error; }
+
+afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out) {
+    if (!it || it->eof) return AFE_ITER_END;
+    memset(out, 0, sizeof *out);
+#if defined(__APPLE__)
+    if (it->bulk) {
+        for (;;) {
+            if (it->index >= it->count) {
+                int n = bulk_fetch(it);
+                if (n < 0) return AFE_ITER_ERROR;
+                if (n == 0) return AFE_ITER_END;
+            }
+            char *entry = it->next;
+            size_t avail = (size_t)(it->buf + AFE_BULK_BUF - entry);
+            uint32_t len = 0;
+            if (avail >= sizeof len) memcpy(&len, entry, sizeof len);
+            if (len < 4 + sizeof(attribute_set_t) || len > avail) {
+                it->io_error = true;
+                it->eof = true;
+                return AFE_ITER_ERROR;
+            }
+            it->next = entry + len;
+            it->index++;
+            afe_dirent_meta meta;
+            if (!bulk_parse_entry(entry, avail, &meta)) {
+                it->io_error = true;
+                it->eof = true;
+                return AFE_ITER_ERROR;
+            }
+            if (!meta.name || !meta.name[0] || afe_is_dot_name(meta.name)) continue;
+            *out = meta;
+            return AFE_ITER_ENTRY;
+        }
+    }
+#endif
+    struct dirent *de;
+    errno = 0;
+    while ((de = readdir(it->dir)) != NULL) {
+        if (afe_is_dot_name(de->d_name)) continue;
+        memset(out, 0, sizeof *out);
+        out->name = de->d_name;
+        out->name_len = (uint32_t)strlen(de->d_name);
+        out->mode = dtype_mode(de->d_type);
+        switch (de->d_type) {
+        case DT_DIR:  out->objtype = AFE_OBJ_DIR; break;
+        case DT_REG:  out->objtype = AFE_OBJ_REG; break;
+        case DT_LNK:  out->objtype = AFE_OBJ_LNK; break;
+        case DT_BLK:  out->objtype = AFE_OBJ_BLK; break;
+        case DT_CHR:  out->objtype = AFE_OBJ_CHR; break;
+        case DT_FIFO: out->objtype = AFE_OBJ_FIFO; break;
+        case DT_SOCK: out->objtype = AFE_OBJ_SOCK; break;
+        default: break;
+        }
+        out->from_bulk = false;
+        out->valid = false;
+        return AFE_ITER_ENTRY;
+    }
+    if (errno != 0) {
+        it->io_error = true;
+        return AFE_ITER_ERROR;
+    }
+    it->eof = true;
+    return AFE_ITER_END;
+}
+
+void afe_dir_iter_close(afe_dir_iter *it) {
+    if (!it) return;
+    if (it->dir) closedir(it->dir);
+    else if (it->fd >= 0) close(it->fd);
+    free(it);
+}
+
 afe_load_status afe_dir_load(afe_dir *d, const char *path, double budget_ms) {
     return afe_dir_load_cancelable(d, path, budget_ms, NULL);
 }
@@ -296,49 +644,71 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     if (path != d->path) snprintf(d->path, sizeof d->path, "%s", path);
     double t0 = afe_now_ms();
 
-    DIR *dp = opendir(d->path);
-    if (!dp) {
+    afe_dir_iter *it = afe_dir_iter_open(d->path);
+    if (!it) {
         d->err = errno;
         d->loaded = true;
         d->load_ms = afe_now_ms() - t0;
         return AFE_LOAD_ERROR;
     }
-    /* 条目的属性用目录句柄去取（fstatat），比逐个拼完整路径再 stat 少走一遍路径解析；
+    /* 条目的属性用目录句柄去取（bulk 或 fstatat），比逐个拼完整路径再 stat 少走一遍路径解析；
      * 十万项的目录上这一项就省下一大半时间 */
-    int dfd = dirfd(dp);
+    int dfd = afe_dir_iter_dirfd(it);
     struct stat root_st;
     if (fstat(dfd, &root_st) == 0) {
         d->root_dev = (uint64_t)root_st.st_dev;
         d->root_inode = (uint64_t)root_st.st_ino;
     }
 
-    struct dirent *de;
     long checked = 0;
     uint64_t read_bytes = 0, stat_calls = 0;
-    while (!cancelled(cancel) && (de = readdir(dp)) != NULL) {
-        const char *nm = de->d_name;
-        if (nm[0] == '.' && (nm[1] == 0 || (nm[1] == '.' && nm[2] == 0))) continue;
+    afe_dirent_meta meta;
+    while (!cancelled(cancel) && afe_dir_iter_next(it, &meta) == AFE_ITER_ENTRY) {
+        const char *nm = meta.name;
         if (d->count >= AFE_MAX_ENTRIES) { d->truncated = true; break; }
 
-        struct stat st;
-        stat_calls++;
-        if (fstatat(dfd, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
-        read_bytes += (uint64_t)(strlen(nm) + 1);
+        bool from_bulk = meta.from_bulk && meta.valid && meta.err == 0 && meta.has_flags &&
+                         (S_ISDIR(meta.mode) || S_ISLNK(meta.mode) || meta.has_size);
+        uint16_t mode = 0;
+        bool is_link = false, is_dir = false, hidden = nm[0] == '.';
+        uint64_t size = 0;
+        int64_t mtime = 0;
+        if (from_bulk) {
+            mode = meta.mode;
+            is_link = S_ISLNK(mode);
+            is_dir = S_ISDIR(mode);
+            size = is_dir ? 0 : meta.size;
+            mtime = meta.mtime_sec;
+#if defined(__APPLE__)
+            if (meta.flags & UF_HIDDEN) hidden = true;
+#endif
+        } else {
+            struct stat st;
+            stat_calls++;
+            if (fstatat(dfd, nm, &st, AT_SYMLINK_NOFOLLOW) != 0) continue;
+            mode = (uint16_t)st.st_mode;
+            is_link = S_ISLNK(st.st_mode);
+            is_dir = S_ISDIR(st.st_mode);
+            size = is_dir ? 0 : (uint64_t)st.st_size;
+            mtime = (int64_t)st.st_mtime;
+#if defined(__APPLE__)
+            if (st.st_flags & UF_HIDDEN) hidden = true;
+#endif
+        }
+        read_bytes += (uint64_t)(meta.name_len + 1);
 
         afe_entry *e = dir_push(d);
         memset(e, 0, sizeof *e);
-        size_t nl = strlen(nm);
+        size_t nl = meta.name_len;
         e->name_off = names_push(d, nm, nl);
         e->name_len = (uint32_t)nl;
-        e->mtime = (int64_t)st.st_mtime;
-        e->is_link = S_ISLNK(st.st_mode);
-        e->is_hidden = nm[0] == '.';
-#if defined(__APPLE__)
-        if (st.st_flags & UF_HIDDEN) e->is_hidden = true;
-#endif
+        e->mtime = mtime;
+        e->is_link = is_link;
+        e->is_hidden = hidden;
         if (e->is_link) {
             /* 替身按它指向的东西来归类：指向文件夹就能进得去 */
             struct stat target;
+            stat_calls++;
             if (fstatat(dfd, nm, &target, 0) == 0) {
                 e->is_dir = S_ISDIR(target.st_mode);
                 e->size = e->is_dir ? 0 : (uint64_t)target.st_size;
@@ -346,9 +716,9 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
                 e->mode = (uint16_t)target.st_mode;    /* 权限也记它指向的东西的：替身自己的权限位系统不看，各台机器上也不一样 */
             }
         } else {
-            e->is_dir = S_ISDIR(st.st_mode);
-            e->size = e->is_dir ? 0 : (uint64_t)st.st_size;
-            e->mode = (uint16_t)st.st_mode;
+            e->is_dir = is_dir;
+            e->size = size;
+            e->mode = mode;
         }
         /* 可执行文件：普通文件，带执行位（同 ls -F 的 *、ls --color 的绿色）。文件夹都有执行位，
          * 那是"进得去"的意思，不算；指向的东西已经不在了的替身（mode 是 0）也不算 */
@@ -360,14 +730,14 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
         /* 界面线程上的时间预算：每 64 项看一次表，超了就把读了一半的丢掉，
          * 让调用方转给后台线程从头读（刚才读过的都还在系统缓存里，不亏）*/
         if (budget_ms >= 0 && (++checked & 63) == 0 && afe_now_ms() - t0 > budget_ms) {
-            closedir(dp);
+            afe_dir_iter_close(it);
             double spent = afe_now_ms() - t0;
             afe_dir_free(d);
             d->load_ms = spent;
             return AFE_LOAD_SLOW;
         }
     }
-    closedir(dp);
+    afe_dir_iter_close(it);
     if (cancelled(cancel)) {
         afe_dir_free(d);
         return AFE_LOAD_CANCELLED;

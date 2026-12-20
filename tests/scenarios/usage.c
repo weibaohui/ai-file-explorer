@@ -47,6 +47,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
     bool volume = !strcmp(what, "usagevolroot");
+    bool volume_scan = !strcmp(what, "usagevolume");
     bool firstrun = !strcmp(what, "usagefirstrun");
     bool warn = !strcmp(what, "usagewarn");
     bool reanalyze = !strcmp(what, "usagereanalyze");
@@ -58,6 +59,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool refresh = refresh_tree || refresh_file || refresh_removed ||
                    refresh_many || refresh_compact;
     bool tree_refresh = refresh_tree || refresh_many || refresh_compact;
+    bool edges = !strcmp(what, "usageedges");
+    bool cancel = !strcmp(what, "usagecancel");
     static int phase;
     static bool trash_started;
     if (frame == 5) {
@@ -74,7 +77,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_usage_open(a);
         } else {
             afe_settings_set(a, "usage.enabled", "1");
-            if (manual) {
+            if (manual || cancel || volume_scan) {
                 usage_window_outside(a);
             } else if (view_only) {
                 usage_window_outside(a);
@@ -92,8 +95,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->usage.dbg_protected_blocked = 0;
                 afe_usage_reanalyze(a);
             }
-            if (panel || analyzer || volume || refresh) afe_usage_open(a);
-            if (volume) afe_usage_set_volume_root(a, paths->in);
+            if (panel || analyzer || volume || volume_scan || refresh) afe_usage_open(a);
+            if (volume || volume_scan) afe_usage_set_volume_root(a, paths->in);
             if (manual) {
                 a->usage.dbg_scans = 0;
                 afe_usage_reanalyze(a);
@@ -101,6 +104,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->usage.dbg_manual_cancel =
                     a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
             }
+            if (cancel) afe_usage_reanalyze(a);
         }
     }
     if (!a->test.dumped) {
@@ -116,12 +120,48 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (analyzer || volume)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
                     a->usage.tree_count > 0;
-        if (ready && frame > 10 && !analyzer && !view_only &&
+        if (ready && frame > 10 && !analyzer && !view_only && !edges && !cancel && !volume_scan &&
             (!refresh || (phase == 2 && !refresh_compact)))
             a->test.dump_after = frame + 2;
         if (ready && frame > 10 && analyzer && phase == 3)
             a->test.dump_after = frame + 2;
         if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
+        if (edges) {
+            if (phase == 0 && !a->usage.job && a->usage.dbg_scans > 0) {
+                afe_usage_open(a);
+                phase = 1;
+            } else if (phase == 1 && a->dialogs.usage && !a->usage.job &&
+                       a->usage.view_state == 2 && a->usage.tree_count > 0) {
+                a->test.dump_after = frame + 2;
+                phase = 2;
+            }
+        }
+        if (cancel) {
+            if (phase == 0) {
+                int items = 0;
+                if (a->usage.job) {
+                    afe_job_read(a->usage.job, NULL, NULL, &items, NULL, NULL);
+                    if (items > 0) {
+                        afe_usage_stop(a);
+                        phase = 1;
+                    }
+                }
+            } else if (phase == 1 && !a->usage.job) {
+                a->test.dump_after = frame + 2;
+                phase = 2;
+            }
+        }
+        if (volume_scan) {
+            if (phase == 0 && !a->usage.job && !strcmp(a->usage.root, paths->in)) {
+                afe_usage_reanalyze(a);
+                phase = 1;
+            } else if (phase == 1 && a->dialogs.usage && !a->usage.job &&
+                       a->usage.dbg_scans > 0 && a->usage.view_state == 2 &&
+                       a->usage.tree_count > 0) {
+                a->test.dump_after = frame + 2;
+                phase = 2;
+            }
+        }
         if (firstrun) {
             if (phase == 0) {
                 if (!a->usage.job && a->usage.view_state == 2 && a->usage.tree_index_missing &&

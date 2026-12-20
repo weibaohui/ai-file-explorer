@@ -6,6 +6,7 @@
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 #include "../src/app.h"
 
@@ -109,6 +110,32 @@ static void poll_until(int *counter, int target) {
         if (*counter < target) nanosleep(&(struct timespec){0, 1000000}, NULL);
     }
     CHECK(*counter == target);
+}
+
+typedef struct {
+    int id;
+} pool_item;
+
+typedef struct {
+    volatile int done, active, peak;
+    volatile int seen[16];
+    int delay_ms;
+} pool_probe;
+
+static void pool_task(void *ctx, void *task) {
+    pool_probe *p = ctx;
+    pool_item *item = task;
+    int cur = __atomic_add_fetch(&p->active, 1, __ATOMIC_RELAXED);
+    int peak = __atomic_load_n(&p->peak, __ATOMIC_RELAXED);
+    while (cur > peak &&
+           !__atomic_compare_exchange_n(&p->peak, &peak, cur, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED)) {}
+    if (p->delay_ms > 0)
+        nanosleep(&(struct timespec){0, (long)p->delay_ms * 1000000}, NULL);
+    CHECK(item->id >= 0 && item->id < 16);
+    __atomic_add_fetch(&p->seen[item->id], 1, __ATOMIC_RELAXED);
+    __atomic_sub_fetch(&p->active, 1, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&p->done, 1, __ATOMIC_RELAXED);
 }
 
 int main(void) {
@@ -215,6 +242,46 @@ int main(void) {
     CHECK(p3.steps == steps3);                  /* 取消以后没有再多走一步 */
     CHECK(records == 3 && last_outcome == AFE_JOB_CANCELLED);
     CHECK(!app.jobs && !afe_jobs_waiting(&app));
+
+    /* 有上限的任务池：单线程时队列满了由调用方就地跑；多线程时辅助线程不超过上限减一；
+     * 队列跑空后进程内不再留工作线程。 */
+    pool_probe pp = {0};
+    pool_item items[16];
+    for (int i = 0; i < 16; i++) items[i].id = i;
+    CHECK(!afe_pool_new(NULL, NULL, 2, 2));
+    CHECK(!afe_pool_new(&pp, pool_task, 0, 2));
+    CHECK(!afe_pool_new(&pp, pool_task, 2, 0));
+    CHECK(!afe_pool_submit(NULL, &items[0]));
+    afe_pool *pool = afe_pool_new(&pp, pool_task, 1, 2);
+    CHECK(pool);
+    int created_before = created;
+    CHECK(afe_pool_submit(pool, &items[0]));
+    CHECK(afe_pool_submit(pool, &items[1]));
+    CHECK(!afe_pool_submit(pool, &items[2]));
+    CHECK(created == created_before);
+    afe_pool_run(pool, &items[3]);
+    CHECK(created == created_before);
+    CHECK(__atomic_load_n(&pp.done, __ATOMIC_RELAXED) == 3);
+    CHECK(pp.seen[0] == 1 && pp.seen[1] == 1 && pp.seen[3] == 1);
+    CHECK(pp.seen[2] == 0 && pp.seen[4] == 0);
+    CHECK(!afe_pool_submit(pool, &items[0]));
+    afe_pool_free(pool);
+
+    memset(&pp, 0, sizeof pp);
+    pp.delay_ms = 2;
+    pool = afe_pool_new(&pp, pool_task, 3, 32);
+    CHECK(pool);
+    created_before = created;
+    for (int i = 0; i < 16; i++) CHECK(afe_pool_submit(pool, &items[i]));
+    afe_pool_run(pool, NULL);
+    int spawned = created - created_before;
+    CHECK(spawned >= 1 && spawned <= 2);
+    CHECK(__atomic_load_n(&pp.done, __ATOMIC_RELAXED) == 16);
+    CHECK(__atomic_load_n(&pp.peak, __ATOMIC_RELAXED) <= 3);
+    CHECK(__atomic_load_n(&pp.peak, __ATOMIC_RELAXED) >= 1);
+    for (int i = 0; i < 16; i++) CHECK(pp.seen[i] == 1);
+    afe_pool_free(pool);
+
     puts("jobs: OK");
     return 0;
 }

@@ -27,6 +27,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -41,6 +42,8 @@
 #define USAGE_MAX_BYTES        (256ull << 20)
 #define USAGE_MAX_DEPTH        128
 #define USAGE_BATCH            512
+#define USAGE_WORKERS          2   /* 连同调用线程最多两个 worker：实测 CPU/帧耗时不退化 */
+#define USAGE_QUEUE_CAP        64
 #define USAGE_FLUSH_RECORDS    256
 #define USAGE_FLUSH_MS         2000.0
 #define USAGE_FULL_RESCAN_SEC  (30LL * 86400)
@@ -86,14 +89,19 @@ typedef struct {
     bool capped;
 } usage_ino_set;
 
-typedef struct {
-    DIR *dp;
-    size_t len;
+typedef struct usage_task {
+    struct usage_task *parent;
+    size_t path_len;
     int64_t mtime;
     uint64_t bytes, disk;
     uint32_t files, dirs;
+    int pending;
+    int level;
+    bool entries_done;
     bool incomplete;
-} usage_frame;
+    bool aborted;
+    char path[];
+} usage_task;
 
 typedef struct {
     afe_app *a;
@@ -154,11 +162,13 @@ typedef struct {
     afe_job *j;
     afe_usage_db *db;
     char path[AFE_PATH_MAX];
-    usage_frame stack[USAGE_MAX_DEPTH];
-    int top;
+    afe_pool *pool;
+    pthread_mutex_t lock;
+    volatile int stop;
+    volatile int limits_entries;
+    volatile int window_busy;
     FILE *out;
     int written;
-    int seen;
     uint64_t pend_bytes;
     int pend_items;
     double last_flush;
@@ -166,7 +176,6 @@ typedef struct {
     uint64_t diag_bytes;
     double diag_write_ms;
     usage_ino_set inos;
-    bool stopped;
 } usage_scan;
 
 typedef struct {
@@ -1053,12 +1062,20 @@ static void ino_free(usage_ino_set *s) { free(s->key); memset(s, 0, sizeof *s); 
 /* 扫描                                                                */
 /* ------------------------------------------------------------------ */
 
-static void scan_write(usage_scan *c, const char *path, int64_t mtime, uint64_t bytes,
-                       uint64_t disk, uint32_t files, uint32_t dirs, uint8_t flags) {
+static bool scan_is_stopped(const usage_scan *c) {
+    return __atomic_load_n(&c->stop, __ATOMIC_RELAXED) != 0;
+}
+
+static void scan_stop_locked(usage_scan *c) {
+    __atomic_store_n(&c->stop, 1, __ATOMIC_RELAXED);
+}
+
+static void scan_write_locked(usage_scan *c, const char *path, int64_t mtime, uint64_t bytes,
+                              uint64_t disk, uint32_t files, uint32_t dirs, uint8_t flags) {
     usage_req *r = c->r;
     if (db_live_count(c->db) >= USAGE_MAX_DIRS || db_bytes(c->db) >= USAGE_MAX_BYTES) {
         r->too_big = true;
-        c->stopped = true;
+        scan_stop_locked(c);
         return;
     }
     if (!db_set(c->db, path, mtime, bytes, disk, files, dirs, flags)) r->failed = true;
@@ -1074,11 +1091,11 @@ static void scan_write(usage_scan *c, const char *path, int64_t mtime, uint64_t 
     c->written++;
     if (ferror(c->out) || ftell(c->out) > (long)USAGE_MAX_BYTES) {
         r->too_big = true;
-        c->stopped = true;
+        scan_stop_locked(c);
     }
 }
 
-static void scan_invalidate(usage_scan *c, const char *path) {
+static void scan_invalidate_locked(usage_scan *c, const char *path) {
     usage_req *r = c->r;
     if (!c->db || !db_find(c->db, path)) return;
     db_kill(c->db, path);
@@ -1091,16 +1108,16 @@ static void scan_invalidate(usage_scan *c, const char *path) {
     }
     if (ferror(c->out)) {
         r->failed = true;
-        c->stopped = true;
+        scan_stop_locked(c);
         return;
     }
     double f0 = c->diag ? now_ms() : 0;
     fflush(c->out);                         /* 作废先落盘：崩了以后父目录一定要再进 */
     if (c->diag) c->diag_write_ms += now_ms() - f0;
-    if (ferror(c->out)) { r->failed = true; c->stopped = true; }
+    if (ferror(c->out)) { r->failed = true; scan_stop_locked(c); }
 }
 
-static void scan_flush(usage_scan *c, bool force) {
+static void scan_flush_locked(usage_scan *c, bool force) {
     if (!c->out) return;
     double t = now_ms();
     if (force || c->written >= USAGE_FLUSH_RECORDS || t - c->last_flush >= USAGE_FLUSH_MS) {
@@ -1112,159 +1129,338 @@ static void scan_flush(usage_scan *c, bool force) {
     }
 }
 
-static void scan_progress(usage_scan *c) {
-    if (c->pend_items) {
-        afe_job_add(c->j, c->pend_bytes, c->pend_items);
-        c->pend_bytes = 0;
-        c->pend_items = 0;
+static void scan_flush(usage_scan *c, bool force) {
+    pthread_mutex_lock(&c->lock);
+    scan_flush_locked(c, force);
+    pthread_mutex_unlock(&c->lock);
+}
+
+static void scan_report(usage_scan *c, uint64_t *bytes, int *items) {
+    if (*items) {
+        afe_job_add(c->j, *bytes, *items);
+        *bytes = 0;
+        *items = 0;
     }
 }
 
-static bool scan_limits_ok(usage_scan *c);
+static void scan_set_why(usage_scan *c, const char *why) {
+    usage_req *r = c->r;
+    pthread_mutex_lock(&c->lock);
+    if (!r->why[0]) snprintf(r->why, sizeof r->why, "%s", why);
+    pthread_mutex_unlock(&c->lock);
+}
+
+static bool scan_limits_ok(usage_scan *c) {
+    if (!afe_job_pause_point(c->j)) { scan_set_why(c, "cancelled"); return false; }
+    return true;
+}
+
+static bool scan_claim_window_check(usage_scan *c) {
+    int cur = __atomic_load_n(&c->limits_entries, __ATOMIC_RELAXED);
+    while (cur >= USAGE_BATCH) {
+        if (__atomic_compare_exchange_n(&c->limits_entries, &cur, cur - USAGE_BATCH, false,
+                                        __ATOMIC_RELAXED, __ATOMIC_RELAXED))
+            return true;
+    }
+    return false;
+}
+
+/* 窗口/电源/空闲门限：查系统状态比看取消标志贵，按处理过的条目数节流。 */
+static bool scan_window_ok(usage_scan *c) {
+    usage_req *r = c->r;
+    if (r->manual) return true;
+    if (__atomic_exchange_n(&c->window_busy, 1, __ATOMIC_ACQUIRE)) return true;
+    bool ok = true;
+    int minute = 0;
+    local_now(&minute, NULL);
+    if (!inside_window(r->start_min, r->end_min, minute)) {
+        scan_set_why(c, "window");
+        ok = false;
+    } else if (!usage_power_ok()) {
+        scan_set_why(c, "battery");
+        ok = false;
+    } else if (r->idle_sec > 0) {
+        int64_t idle = usage_idle_ms(r->a);
+        if (idle < (int64_t)r->idle_sec * 1000) {
+            scan_set_why(c, "user");
+            ok = false;
+        }
+    }
+    __atomic_store_n(&c->window_busy, 0, __ATOMIC_RELEASE);
+    return ok;
+}
+
+static bool scan_limits_full(usage_scan *c) {
+    return scan_limits_ok(c) && scan_window_ok(c);
+}
+
 static bool path_under(const char *path, const char *root);
 static void scan_prepare(usage_scan *c) {
     usage_req *r = c->r;
     errno = 0;
-    if (!scan_limits_ok(c)) r->stopped = true;
+    if (!scan_limits_full(c)) r->stopped = true;
 }
 
-static bool scan_limits_ok(usage_scan *c) {
+static usage_task *usage_task_new(usage_task *parent, const char *path, size_t len,
+                                  int64_t mtime, int level) {
+    usage_task *t = calloc(1, sizeof *t + len + 1);
+    if (!t) return NULL;
+    memcpy(t->path, path, len);
+    t->path[len] = 0;
+    t->path_len = len;
+    t->mtime = mtime;
+    t->parent = parent;
+    t->level = level;
+    return t;
+}
+
+/* 子目录扫完（或中止）以后写自己的记录、把总量加到父目录，父目录的子项也齐了就继续往上收。
+ * 调用方持有 c->lock。 */
+static void usage_task_complete_locked(usage_scan *c, usage_task *t) {
+    usage_task *p = t->parent;
+    if (!t->aborted && !scan_is_stopped(c)) {
+        uint8_t flags = t->incomplete ? REC_PARTIAL : REC_COMPLETE;
+        scan_write_locked(c, t->path, t->mtime, t->bytes, t->disk, t->files, t->dirs, flags);
+    }
+    if (p) {
+        if (!t->aborted) {
+            p->bytes += t->bytes;
+            p->disk += t->disk;
+            p->files += t->files;
+            p->dirs += t->dirs;
+        }
+        if (t->incomplete || t->aborted) p->incomplete = true;
+        p->pending--;
+    }
+    free(t);
+    if (p && p->entries_done && p->pending == 0) usage_task_complete_locked(c, p);
+}
+
+static void usage_task_abort(usage_scan *c, usage_task *t) {
+    pthread_mutex_lock(&c->lock);
+    t->aborted = true;
+    t->entries_done = true;
+    if (t->pending == 0) usage_task_complete_locked(c, t);
+    pthread_mutex_unlock(&c->lock);
+}
+
+static void usage_task_run(void *ctx, void *arg) {
+    usage_scan *c = ctx;
     usage_req *r = c->r;
-    if (!afe_job_pause_point(c->j)) { snprintf(r->why, sizeof r->why, "cancelled"); return false; }
-    if (r->manual) return true;
-    int minute = 0;
-    local_now(&minute, NULL);
-    if (!inside_window(r->start_min, r->end_min, minute)) {
-        snprintf(r->why, sizeof r->why, "window");
-        return false;
-    }
-    if (!usage_power_ok()) { snprintf(r->why, sizeof r->why, "battery"); return false; }
-    if (r->idle_sec > 0) {
-        int64_t idle = usage_idle_ms(r->a);
-        if (idle < (int64_t)r->idle_sec * 1000) { snprintf(r->why, sizeof r->why, "user"); return false; }
-    }
-    return true;
-}
+    usage_task *t = arg;
 
-static void frame_finish(usage_scan *c) {
-    usage_frame *f = &c->stack[c->top];
-    c->path[f->len] = 0;
-    scan_write(c, c->path, f->mtime, f->bytes, f->disk, f->files, f->dirs,
-               f->incomplete ? REC_PARTIAL : REC_COMPLETE);
-    if (c->top > 0) {
-        usage_frame *p = &c->stack[c->top - 1];
-        p->bytes += f->bytes;
-        p->disk += f->disk;
-        p->files += f->files;
-        p->dirs += f->dirs;
-        if (f->incomplete) p->incomplete = true;
+    if (scan_is_stopped(c)) { usage_task_abort(c, t); return; }
+    if (!scan_limits_ok(c)) {
+        __atomic_store_n(&c->stop, 1, __ATOMIC_RELAXED);
+        usage_task_abort(c, t);
+        return;
     }
-    closedir(f->dp);
-    c->top--;
+    if (scan_claim_window_check(c)) {
+        usleep(r->fast ? 1000 : 4000);   /* 测试里也留一个短检查点，别把界面挤掉 */
+        if (!scan_window_ok(c)) {
+            __atomic_store_n(&c->stop, 1, __ATOMIC_RELAXED);
+            usage_task_abort(c, t);
+            return;
+        }
+    }
+
+    afe_dir_iter *it = afe_dir_iter_open(t->path);
+    if (!it) {
+        int err = errno;
+        pthread_mutex_lock(&c->lock);
+        if (!t->parent) {
+            r->failed = true;
+            if (!r->err) r->err = err;
+            scan_stop_locked(c);
+        }
+        t->incomplete = true;
+        t->entries_done = true;
+        if (t->pending == 0) usage_task_complete_locked(c, t);
+        pthread_mutex_unlock(&c->lock);
+        return;
+    }
+    __atomic_add_fetch(&r->open_calls, 1, __ATOMIC_RELAXED);
+
+    int dfd = afe_dir_iter_dirfd(it);
+    char child[AFE_PATH_MAX];
+    uint64_t own_bytes = 0, own_disk = 0;
+    uint32_t own_files = 0, own_dirs = 0;
+    bool own_incomplete = false;
+    int seen = 0;
+    uint64_t pend_bytes = 0;
+    int pend_items = 0;
+
+    for (;;) {
+        if (scan_is_stopped(c)) { t->aborted = true; break; }
+        afe_dirent_meta m;
+        afe_iter_status status = afe_dir_iter_next(it, &m);
+        if (status == AFE_ITER_END) break;
+        if (status == AFE_ITER_ERROR) { own_incomplete = true; break; }
+
+        const char *nm = m.name;
+        size_t nl = m.name_len;
+        /* 默认范围是整盘：外置卷、网络卷都挂在 /Volumes 下面，默认不跟进去；
+         * 用户要盯的话，把那个卷加成重点对象（这时 root 不是 /，照常扫） */
+        if (!strcmp(r->root, "/") && t->level == 0 && !strcmp(nm, "Volumes")) continue;
+        size_t slash = t->path_len == 1 && t->path[0] == '/' ? 0 : 1;
+        if (t->path_len + slash + nl >= sizeof child) { own_incomplete = true; continue; }
+        memcpy(child, t->path, t->path_len);
+        if (slash) child[t->path_len] = '/';
+        memcpy(child + t->path_len + slash, nm, nl);
+        child[t->path_len + slash + nl] = 0;
+        size_t child_len = t->path_len + slash + nl;
+        seen++;
+
+        bool bulk_ok = m.from_bulk && m.valid && m.err == 0;
+        if (bulk_ok && !S_ISDIR(m.mode) &&
+            (!m.has_size || !m.has_alloc || !m.has_nlink || !m.has_identity))
+            bulk_ok = false;
+        struct stat st;
+        bool have = false;
+        bool is_dir = false;
+        int64_t mt = -1;
+        uint64_t fsize = 0, falloc = 0, fdev = 0, fino = 0;
+        uint32_t fnlink = 1;
+        if (bulk_ok) {
+            have = true;
+            is_dir = S_ISDIR(m.mode);
+            mt = m.mtime_sec * 1000000000LL + m.mtime_nsec;
+            fsize = m.size;
+            falloc = m.alloc;
+            fdev = m.dev;
+            fino = m.ino;
+            fnlink = m.nlink;
+        } else if (fstatat(dfd, nm, &st, AT_SYMLINK_NOFOLLOW) == 0) {
+            have = true;
+            is_dir = S_ISDIR(st.st_mode);
+            mt = mtime_ns(&st);
+            fsize = (uint64_t)st.st_size;
+            falloc = (uint64_t)st.st_blocks * 512;
+            fdev = (uint64_t)st.st_dev;
+            fino = (uint64_t)st.st_ino;
+            fnlink = (uint32_t)st.st_nlink;
+        } else {
+            is_dir = S_ISDIR(m.mode) || m.objtype == AFE_OBJ_DIR;
+        }
+
+        if (is_dir) {
+            own_dirs++;
+            bool hit = false;
+            if (!r->force_full) {
+                pthread_mutex_lock(&c->lock);
+                usage_rec *rec = db_find(c->db, child);
+                if (rec && rec->mtime == mt && rec->flags == REC_COMPLETE) {
+                    own_bytes += rec->bytes;
+                    own_disk += rec->disk;
+                    own_files += rec->files;
+                    own_dirs += rec->dirs;
+                    r->skip_calls++;
+                    pend_items++;
+                    hit = true;
+                }
+                pthread_mutex_unlock(&c->lock);
+            }
+            if (hit) {
+                /* 整棵子树直接用缓存总量 */
+            } else {
+                if (!have) own_incomplete = true;
+                if (t->level + 1 >= USAGE_MAX_DEPTH) {
+                    own_incomplete = true;
+                    pthread_mutex_lock(&c->lock);
+                    scan_write_locked(c, child, mt, 0, 0, 0, 0, REC_PARTIAL);
+                    pthread_mutex_unlock(&c->lock);
+                } else {
+                    usage_task *ct = NULL;
+                    pthread_mutex_lock(&c->lock);
+                    if (scan_is_stopped(c)) {
+                        t->aborted = true;
+                        pthread_mutex_unlock(&c->lock);
+                        break;
+                    }
+                    ct = usage_task_new(t, child, child_len, mt, t->level + 1);
+                    if (!ct) {
+                        r->failed = true;
+                        if (!r->err) r->err = ENOMEM;
+                        scan_stop_locked(c);
+                        own_incomplete = true;
+                    } else {
+                        scan_invalidate_locked(c, child);
+                        t->pending++;
+                    }
+                    pthread_mutex_unlock(&c->lock);
+                    if (ct && (!c->pool || !afe_pool_submit(c->pool, ct))) usage_task_run(c, ct);
+                }
+            }
+        } else {
+            if (!have) { own_incomplete = true; continue; }
+            bool counted = true;
+            if (fnlink > 1) {
+                pthread_mutex_lock(&c->lock);
+                if (ino_seen(&c->inos, fdev, fino)) counted = false;
+                pthread_mutex_unlock(&c->lock);
+            }
+            if (counted) {
+                own_files++;
+                own_bytes += fsize;
+                own_disk += falloc;
+                pend_bytes += fsize;
+            }
+            pend_items++;
+        }
+
+        if (seen % USAGE_BATCH == 0) {
+            scan_report(c, &pend_bytes, &pend_items);
+            pthread_mutex_lock(&c->lock);
+            scan_flush_locked(c, false);
+            pthread_mutex_unlock(&c->lock);
+            usleep(r->fast ? 1000 : 4000);   /* 每批让出一次，保持后台优先级 */
+            if (!scan_limits_full(c)) {
+                __atomic_store_n(&c->stop, 1, __ATOMIC_RELAXED);
+                t->aborted = true;
+                break;
+            }
+        }
+    }
+    afe_dir_iter_close(it);
+    scan_report(c, &pend_bytes, &pend_items);
+    if (seen) __atomic_add_fetch(&c->limits_entries, seen, __ATOMIC_RELAXED);
+
+    pthread_mutex_lock(&c->lock);
+    if (!t->aborted) {
+        t->bytes += own_bytes;
+        t->disk += own_disk;
+        t->files += own_files;
+        t->dirs += own_dirs;
+        if (own_incomplete) t->incomplete = true;
+    }
+    t->entries_done = true;
+    if (t->pending == 0) usage_task_complete_locked(c, t);
+    scan_flush_locked(c, false);
+    pthread_mutex_unlock(&c->lock);
 }
 
 static void scan_walk(usage_scan *c, int64_t root_mtime) {
     usage_req *r = c->r;
-    DIR *dp = opendir(c->path);
-    if (!dp) { r->failed = true; r->err = errno; c->stopped = true; return; }
-    r->open_calls++;
-    c->top = 0;
-    c->stack[0] = (usage_frame){ .dp = dp, .len = strlen(c->path), .mtime = root_mtime };
-    while (c->top >= 0) {
-        usage_frame *f = &c->stack[c->top];
-        errno = 0;
-        struct dirent *de = readdir(f->dp);
-        if (!de) {
-            if (errno != 0) f->incomplete = true;
-            frame_finish(c);
-            continue;
-        }
-        if (afe_is_dot_name(de->d_name)) continue;
-        /* 默认范围是整盘：外置卷、网络卷都挂在 /Volumes 下面，默认不跟进去；
-         * 用户要盯的话，把那个卷加成重点对象（这时 root 不是 /，照常扫） */
-        if (!strcmp(r->root, "/") && f->len == 1 && !strcmp(de->d_name, "Volumes")) continue;
-        size_t nl = strlen(de->d_name);
-        size_t slash = f->len == 1 && c->path[0] == '/' ? 0 : 1;
-        if (f->len + slash + nl >= sizeof c->path) { f->incomplete = true; continue; }
-        if (slash) c->path[f->len] = '/';
-        memcpy(c->path + f->len + slash, de->d_name, nl + 1);
-        c->seen++;
-
-        bool is_dir = de->d_type == DT_DIR;
-        struct stat st;
-        bool have = false;
-        if (de->d_type == DT_UNKNOWN || de->d_type == DT_LNK || is_dir) {
-            if (lstat(c->path, &st) == 0) {
-                have = true;
-                is_dir = de->d_type == DT_LNK ? false : S_ISDIR(st.st_mode);
-            } else if (is_dir) {
-                f->incomplete = true;
-            }
-        }
-
-        if (is_dir) {
-            f->dirs++;
-            int64_t mt = have ? mtime_ns(&st) : -1;
-            if (!have && lstat(c->path, &st) == 0) { have = true; mt = mtime_ns(&st); }
-            usage_rec *cached = db_find(c->db, c->path);
-            if (!r->force_full && cached && cached->mtime == mt && cached->flags == REC_COMPLETE) {
-                f->bytes += cached->bytes;
-                f->disk += cached->disk;
-                f->files += cached->files;
-                f->dirs += cached->dirs;
-                r->skip_calls++;
-                c->pend_items++;
-            } else if (c->top + 1 >= USAGE_MAX_DEPTH) {
-                f->incomplete = true;
-                char *save = strdup(c->path);
-                if (save) {
-                    scan_write(c, save, mt, 0, 0, 0, 0, REC_PARTIAL);
-                    free(save);
-                }
-            } else {
-                DIR *sub = opendir(c->path);
-                if (!sub) {
-                    f->incomplete = true;
-                    char *save = strdup(c->path);
-                    if (save) {
-                        scan_write(c, save, mt, 0, 0, 0, 0, REC_PARTIAL);
-                        free(save);
-                    }
-                } else {
-                    r->open_calls++;
-                    scan_invalidate(c, c->path);
-                    size_t len = f->len + slash + nl;
-                    c->top++;
-                    c->stack[c->top] = (usage_frame){ .dp = sub, .len = len, .mtime = mt };
-                }
-            }
-        } else {
-            if (!have && lstat(c->path, &st) != 0) { f->incomplete = true; continue; }
-            if (st.st_nlink > 1 && ino_seen(&c->inos, (uint64_t)st.st_dev, (uint64_t)st.st_ino)) {
-                c->pend_items++;
-            } else {
-                f->files++;
-                f->bytes += (uint64_t)st.st_size;
-                f->disk += (uint64_t)st.st_blocks * 512;
-                c->pend_bytes += (uint64_t)st.st_size;
-                c->pend_items++;
-            }
-        }
-
-        if (c->seen % USAGE_BATCH == 0) {
-            scan_progress(c);
-            scan_flush(c, false);
-            if (!r->fast) usleep(4000);
-            if (!scan_limits_ok(c)) { c->stopped = true; break; }
-        }
+    c->pool = afe_pool_new(c, usage_task_run, USAGE_WORKERS, USAGE_QUEUE_CAP);
+    usage_task *root = usage_task_new(NULL, c->path, strlen(c->path), root_mtime, 0);
+    if (!root) {
+        pthread_mutex_lock(&c->lock);
+        r->failed = true;
+        r->err = ENOMEM;
+        scan_stop_locked(c);
+        pthread_mutex_unlock(&c->lock);
+        if (c->pool) { afe_pool_free(c->pool); c->pool = NULL; }
+        return;
     }
-    scan_progress(c);
-    while (c->top >= 0) {
-        closedir(c->stack[c->top].dp);
-        c->top--;
+    if (c->pool) {
+        afe_pool_run(c->pool, root);
+        afe_pool_free(c->pool);
+        c->pool = NULL;
+    } else {
+        usage_task_run(c, root);
     }
-    if (!c->stopped) {
-        /* frame_finish 已经把根的总量写进 db；从根记录取回来当这一趟的结果 */
+    if (!scan_is_stopped(c)) {
+        /* 根记录已经写进 db；从根记录取回来当这一趟的结果 */
         const char *root = c->path;
         char root2[AFE_PATH_MAX];
         snprintf(root2, sizeof root2, "%s", r->root);
@@ -1401,6 +1597,7 @@ static void partial_scan(usage_req *r, afe_job *j) {
     double t0 = now_ms();
     usage_scan c;
     memset(&c, 0, sizeof c);
+    pthread_mutex_init(&c.lock, NULL);
     afe_usage_db *sub = NULL;
     bool is_dir = false;
     c.r = r;
@@ -1450,7 +1647,7 @@ static void partial_scan(usage_req *r, afe_job *j) {
     scan_walk(&c, mtime_ns(&st));
 
 out:
-    if (c.stopped) r->stopped = true;
+    if (scan_is_stopped(&c)) r->stopped = true;
     r->records = c.db ? db_live_count(c.db) : 0;
     r->scan_ms = now_ms() - t0;
     ino_free(&c.inos);
@@ -1530,6 +1727,7 @@ out:
         }
     }
     db_free(sub);
+    pthread_mutex_destroy(&c.lock);
 }
 
 static void scan_run(usage_req *r, afe_job *j) {
@@ -1540,6 +1738,7 @@ static void scan_run(usage_req *r, afe_job *j) {
     double t0 = now_ms();
     usage_scan c;
     memset(&c, 0, sizeof c);
+    pthread_mutex_init(&c.lock, NULL);
     c.r = r;
     c.j = j;
     const bool diag = afe_diagnostics();
@@ -1632,7 +1831,7 @@ static void scan_run(usage_req *r, afe_job *j) {
     }
 
     scan_walk(&c, mt);
-    if (c.stopped) r->stopped = true;
+    if (scan_is_stopped(&c)) r->stopped = true;
     if (r->too_big) r->stopped = true;
     scan_flush(&c, true);
     if (c.out) {
@@ -1648,7 +1847,7 @@ static void scan_run(usage_req *r, afe_job *j) {
     }
 
 out:
-    if (c.stopped) r->stopped = true;
+    if (scan_is_stopped(&c)) r->stopped = true;
     if (r->too_big) r->stopped = true;
     if (r->too_big) {
         r->meta.incomplete = true;
@@ -1715,6 +1914,7 @@ out:
                                 r->full_compact_bytes, r->full_updated);
         }
     }
+    pthread_mutex_destroy(&c.lock);
 }
 
 /* ------------------------------------------------------------------ */
