@@ -367,8 +367,14 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         printf("SET index_scope=%d|%s\n", g->scope, g->query);
         printf("SET index_debug=%d|%d|%d|%d|%d\n", g->dbg_jobs, g->dbg_cancelled,
                g->dbg_queries, g->dbg_results, g->dbg_corrupt);
-        printf("SET index_power=%d|%d|%llu|%d\n", g->dbg_power_blocked, g->dbg_idle_blocked,
-               (unsigned long long)g->stat_updates, g->dirty_count);
+        printf("SET index_power=%d|%d|%llu|%d|%llu\n", g->dbg_power_blocked, g->dbg_idle_blocked,
+               (unsigned long long)g->stat_updates, g->dirty_count,
+               (unsigned long long)g->stat_rebuilds);
+        printf("SET index_rootmatch=%d|%d\n",
+               afe_global_search_root_indexed(a, "/Users/afe-probe"),
+               afe_global_search_root_indexed(a, "/Usersafe"));
+        printf("SET index_rootprobe=%d|%d|%d\n", g->dbg_root_slash, g->dbg_root_users,
+               g->dbg_root_usersafe);
         printf("SET index_meta=%d|%d|%d|%lld|%llu\n",
                g->root_count ? g->roots[0].meta.present : 0,
                g->root_count ? g->roots[0].meta.incomplete : 0,

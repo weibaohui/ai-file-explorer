@@ -4,6 +4,7 @@
 #include "base.h"
 #include "global_index.h"
 #include <cui/cui.h>
+#include <pthread.h>
 
 /* 全局文件名索引的界面/调度状态（global_search.c / ui_global_search.c）。
  * 索引核心在 global_index.c；这里只做授权根目录、电源/空闲门限、watcher、后台任务和搜索。 */
@@ -36,6 +37,7 @@ typedef struct {
     char path[AFE_PATH_MAX];
     int root;
     bool subtree;
+    uint64_t seq;
 } afe_index_dirty;
 
 typedef struct {
@@ -68,11 +70,16 @@ typedef struct {
     bool job_manual;
     bool cancelled;
 
+    pthread_mutex_t save_lock;        /* 保存和 clear/remove_root/gen 失效串行化 */
     afe_index_dirty dirty[AFE_INDEX_DIRTY_MAX];
     int dirty_count;
+    uint64_t dirty_gen;
     bool dirty_lost;
+    uint64_t lost_gen;
+    uint64_t build_lost_gen;
     bool need_rebuild;
     bool incomplete_pending;
+    volatile int test_save_ready;     /* 自测：工作线程到保存点 */
 
     int64_t last_input_ms;
     double next_auto_ms;
@@ -85,6 +92,7 @@ typedef struct {
     /* 自测观测 */
     int dbg_jobs, dbg_cancelled, dbg_queries, dbg_results;
     int dbg_power_blocked, dbg_idle_blocked, dbg_corrupt;
+    int dbg_root_slash, dbg_root_users, dbg_root_usersafe;
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);

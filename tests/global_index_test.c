@@ -191,6 +191,66 @@ int main(void) {
     CHECK(afe_index_build(loaded, &opts) == AFE_INDEX_ERR_CANCELLED);
     (void)afe_index_root_available(loaded, &changed2);
 
+    /* 根级子树删除：空 rel 必须匹配所有后代。 */
+    afe_index_db *rmdb = afe_index_new(root);
+    CHECK(rmdb != NULL);
+    CHECK(afe_index_build(rmdb, NULL) == AFE_INDEX_OK);
+    n = run_search(rmdb, "deep2", out, 512);
+    CHECK(find_name(out, n, "deep2.txt") == 1);
+    afe_index_remove_subtree(rmdb, "");
+    CHECK(afe_index_entry_count(rmdb) == 0);
+    n = run_search(rmdb, "deep2", out, 512);
+    CHECK(find_name(out, n, "deep2.txt") == 0);
+    CHECK(afe_index_save(rmdb, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+    n = run_search(loaded, "deep2", out, 512);
+    CHECK(find_name(out, n, "deep2.txt") == 0);
+    afe_index_free(rmdb);
+
+    /* 已有索引后权限被拒：重建和子树刷新都要保留旧名字并标不完整。 */
+    if (can_deny) {
+        afe_index_db *permdb = afe_index_new(root);
+        CHECK(permdb != NULL);
+        CHECK(afe_index_build(permdb, NULL) == AFE_INDEX_OK);
+        snprintf(p, sizeof p, "%s/sub", root);
+        CHECK(chmod(p, 0000) == 0);
+        CHECK(afe_index_build(permdb, NULL) == AFE_INDEX_OK);
+        CHECK(afe_index_incomplete(permdb));
+        n = run_search(permdb, "deep2", out, 512);
+        CHECK(find_name(out, n, "deep2.txt") == 1);
+        CHECK(afe_index_save(permdb, saved, false) == AFE_INDEX_OK);
+
+        afe_index_db *reloaded = afe_index_new(root);
+        CHECK(reloaded != NULL);
+        CHECK(afe_index_load(reloaded, saved, &meta) == AFE_INDEX_OK);
+        bool sub[] = { true };
+        const char *subdir[] = { "sub" };
+        CHECK(afe_index_refresh(reloaded, subdir, sub, 1, NULL) == AFE_INDEX_OK);
+        CHECK(afe_index_incomplete(reloaded));
+        n = run_search(reloaded, "deep2", out, 512);
+        CHECK(find_name(out, n, "deep2.txt") == 1);
+        afe_index_free(reloaded);
+        CHECK(chmod(p, 0755) == 0);
+        afe_index_free(permdb);
+    }
+
+    /* 根 /：排除和内部目录比较不能拼出 //。 */
+    const char *saved_home = getenv("HOME");
+    char home_copy[AFE_PATH_MAX];
+    snprintf(home_copy, sizeof home_copy, "%s", saved_home ? saved_home : "");
+    CHECK(setenv("HOME", "/Users/afe-probe", 1) == 0);
+    afe_index_db *slashdb = afe_index_new("/");
+    CHECK(slashdb != NULL);
+    CHECK(afe_index_excluded(slashdb, "Users/afe-probe/.FileExplorer/settings.conf", NULL));
+    const char *root_excludes[] = { "/Users/afe-probe/Documents" };
+    afe_index_opts root_opts = { .excludes = root_excludes, .exclude_count = 1 };
+    CHECK(afe_index_excluded(slashdb, "Users/afe-probe/Documents/a.txt", &root_opts));
+    CHECK(!afe_index_excluded(slashdb, "Users/afe-probe/Documents2/a.txt", &root_opts));
+    CHECK(afe_index_excluded(slashdb, "System/Volumes/Data", NULL));
+    afe_index_free(slashdb);
+    if (saved_home) CHECK(setenv("HOME", home_copy, 1) == 0);
+    else CHECK(unsetenv("HOME") == 0);
+
     /* 卷/根目录不在了。 */
     char away[AFE_PATH_MAX];
     snprintf(away, sizeof away, "%s.away", root);

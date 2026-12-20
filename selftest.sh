@@ -196,6 +196,7 @@ selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM 
 sorted()   { (cd "$1" 2>/dev/null && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
+    chmod 755 "$SRC/sub" 2>/dev/null          # 全局索引权限场景会把 sub 设成不可读
     chmod 755 "$SRC/sub/locked" 2>/dev/null   # 属性那一节摆的"没权限"文件夹：先解锁才删得掉
     chmod 755 "$SRC/noperm" 2>/dev/null       # 路径栏那一节摆的"能穿过、不能列表"的文件夹：同上
     chflags nouchg "$SRC/.vault" 2>/dev/null  # 那一节还锁了一个文件夹：先解开
@@ -1091,6 +1092,8 @@ cdbg=$(setting "$out" index_debug)
 ccancel=$(echo "$cdbg" | cut -d'|' -f2)
 [ "${ccancel:-0}" -ge 1 ] && ok "取消建索引任务后结果被丢弃" || bad "取消没有生效（index_debug=${cdbg:-无}）"
 check "$(setting "$out" index | cut -d'|' -f5)" "0" "取消后没有残留任务"
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "取消后不落盘" || bad "取消后仍写出了索引文件"
 
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
@@ -1105,6 +1108,60 @@ rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/setting
 out=$(run globalsearchcorrupt "$SRC" 260)
 corrupt_n=$(setting "$out" index_debug | cut -d'|' -f5)
 [ "${corrupt_n:-0}" -ge 1 ] && ok "损坏的索引被识别并转入重建" || bad "损坏索引没有被识别（index_debug=${corrupt_n:-无}）"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexroot "$SRC" 100)
+check "$(setting "$out" index_rootprobe)" "1|1|0" "根 / 归属 /Users，/Users 根不误吞 /Usersafe"
+check "$(setting "$out" index_rootmatch)" "1|0" "FSEvents 归属按最长根正确匹配 /Users"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexperm "$SRC" 300)
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|1|1" "重建遇到 chmod 000 保留旧名字并标不完整"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "权限拒绝后旧名字仍能搜到"
+ip_rebuild=$(setting "$out" index_power | cut -d'|' -f5)
+[ "${ip_rebuild:-0}" -ge 2 ] && ok "权限场景确实跑过一次后台重建" || bad "权限场景没有重建（rebuilds=${ip_rebuild:-?}）"
+
+export AFE_INDEX_TEST_HOLD_MS=1200
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexevents "$SRC" 320)
+check "$(setting "$out" index_first | cut -d'|' -f1)" "during.txt" "任务运行中新增的事件没有丢，增量后能搜到新文件"
+ip_updates=$(setting "$out" index_power | cut -d'|' -f3)
+ip_dirty=$(setting "$out" index_power | cut -d'|' -f4)
+[ "${ip_updates:-0}" -ge 1 ] && [ "${ip_dirty:-1}" = 0 ] \
+    && ok "任务中新增的事件保留到下一轮增量" || bad "任务中事件丢了（updates=${ip_updates:-?} dirty=${ip_dirty:-?}）"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexlostjob "$SRC" 320)
+check "$(setting "$out" index | cut -d'|' -f6)|$(setting "$out" index_meta | cut -d'|' -f2)" "1|1" \
+    "任务运行中事件丢失，结束后仍保留不完整/待重建标记"
+unset AFE_INDEX_TEST_HOLD_MS
+
+export AFE_INDEX_TEST_SAVE_HOLD_MS=800
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexclear "$SRC" 220)
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "工作线程到保存点后清理，旧任务没有把索引写回来" || bad "清理后旧任务又写出了索引"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "清理后任务收尾，没有残留任务"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexremove "$SRC" 220)
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "工作线程到保存点后移除根，旧任务没有把索引写回来" || bad "移除根后旧任务又写出了索引"
+check "$(setting "$out" index | cut -d'|' -f2)" "0" "移除根后根列表为空"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexcanceljob "$SRC" 220)
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "工作线程到保存点后取消，任务没有落盘" || bad "取消后旧任务又写出了索引"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "取消后任务收尾，没有残留任务"
+unset AFE_INDEX_TEST_SAVE_HOLD_MS
 
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
 out=$(run indexpower "$SRC" 300)
