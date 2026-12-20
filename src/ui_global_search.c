@@ -82,8 +82,10 @@ static void index_job_bar(cui_ctx *ui, afe_app *a) {
                        .disabled = !s->enabled || s->root_count == 0 || s->job != NULL))
             afe_global_search_rebuild(a);
         if (cui_button(ui, "清理", .variant = CUI_BUTTON_GHOST, .size = CUI_SIZE_SM,
-                       .disabled = s->job != NULL))
-            afe_global_search_clear(a);
+                       .disabled = s->job != NULL)) {
+            if (!afe_global_search_clear(a))
+                afe_note(a, "旧索引文件没有删除", CUI_TONE_WARNING);
+        }
     }
 }
 
@@ -155,7 +157,7 @@ static void search_results(cui_ctx *ui, afe_app *a) {
         cui_empty_state(ui, "输入文件名", .icon = CUI_ICON_SEARCH);
         return;
     }
-    if (s->job && s->job_kind == AFE_INDEX_JOB_LOAD) {
+    if (s->scope == AFE_SEARCH_SCOPE_INDEX && s->job && s->job_kind == AFE_INDEX_JOB_LOAD) {
         cui_empty_state(ui, "正在读取索引…", .icon = CUI_ICON_DATABASE);
         return;
     }

@@ -68,6 +68,8 @@ typedef struct {
     bool incomplete;
     bool corrupt;
     bool version_mismatch;
+    bool needs_rebuild;               /* 加载发现记录缺失/尾部残缺/条目数不符：整根重扫 */
+    bool needs_rewrite;               /* 只需整份压缩重写（例如未提交的追加残留） */
     uint64_t root_dev, root_ino;
     int64_t last_full_sec, last_update_sec;
     uint64_t records, entries;
@@ -101,6 +103,9 @@ bool afe_index_incomplete(const afe_index_db *db);
 void afe_index_set_incomplete(afe_index_db *db, bool incomplete);
 void afe_index_set_identity(afe_index_db *db, uint64_t dev, uint64_t ino);
 void afe_index_set_times(afe_index_db *db, int64_t last_full_sec, int64_t last_update_sec);
+int64_t afe_index_last_full_sec(const afe_index_db *db);
+int64_t afe_index_last_update_sec(const afe_index_db *db);
+uint64_t afe_index_record_count(const afe_index_db *db);
 /* 根目录还在、而且还是建索引时那个卷/目录（卷被卸载、换挂载点、目录被重建都算不在了）。 */
 bool afe_index_root_available(const afe_index_db *db, bool *identity_changed);
 

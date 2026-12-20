@@ -142,6 +142,7 @@ int main(void) {
     afe_index_db *loaded = afe_index_new(root);
     CHECK(loaded != NULL);
     CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
     CHECK(afe_index_entry_count(loaded) == afe_index_entry_count(db));
     n = run_search(loaded, "deep", out, 512);
     CHECK(find_name(out, n, "deep.txt") == 1);
@@ -248,6 +249,7 @@ int main(void) {
     CHECK(truncate(saved, record_at + 12 + body_len) == 0);
     CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
+    CHECK(meta.needs_rebuild);
     CHECK(afe_index_incomplete(loaded));
 
     /* 只剩固定头也必须标不完整，不能当成空索引静默成功。 */
@@ -255,6 +257,7 @@ int main(void) {
     CHECK(truncate(saved, 72 + (long)strlen(root)) == 0);
     CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
+    CHECK(meta.needs_rebuild);
     CHECK(meta.records == 0);
     CHECK(afe_index_entry_count(loaded) == 0);
 
@@ -265,6 +268,7 @@ int main(void) {
     CHECK(truncate(saved, tst.st_size - 5) == 0);
     CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
+    CHECK(meta.needs_rebuild);
 
     /* 取消：一个目录都不发布。 */
     volatile int cancel = 1;
@@ -296,8 +300,10 @@ int main(void) {
         CHECK(afe_index_build(permdb, NULL) == AFE_INDEX_OK);
         snprintf(p, sizeof p, "%s/sub", root);
         CHECK(chmod(p, 0000) == 0);
+        afe_index_set_times(permdb, 12345, 12345);
         CHECK(afe_index_build(permdb, NULL) == AFE_INDEX_OK);
         CHECK(afe_index_incomplete(permdb));
+        CHECK(afe_index_last_full_sec(permdb) == 12345);
         n = run_search(permdb, "deep2", out, 512);
         CHECK(find_name(out, n, "deep2.txt") == 1);
         CHECK(afe_index_save(permdb, saved, false) == AFE_INDEX_OK);

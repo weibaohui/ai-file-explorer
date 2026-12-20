@@ -422,6 +422,9 @@ void afe_index_set_times(afe_index_db *db, int64_t last_full_sec, int64_t last_u
     db->last_full_sec = last_full_sec;
     db->last_update_sec = last_update_sec;
 }
+int64_t afe_index_last_full_sec(const afe_index_db *db) { return db ? db->last_full_sec : 0; }
+int64_t afe_index_last_update_sec(const afe_index_db *db) { return db ? db->last_update_sec : 0; }
+uint64_t afe_index_record_count(const afe_index_db *db) { return db ? (uint64_t)db->rec_count : 0; }
 
 bool afe_index_root_available(const afe_index_db *db, bool *identity_changed) {
     if (identity_changed) *identity_changed = false;
@@ -901,8 +904,11 @@ afe_index_status afe_index_build(afe_index_db *db, const afe_index_opts *opts) {
     };
     afe_index_status s = walk_dir(&w, "", 0);
     db->incomplete = w.incomplete || s == AFE_INDEX_ERR_DENIED;
-    db->last_full_sec = (int64_t)time(NULL);
-    db->last_update_sec = db->last_full_sec;
+    int64_t now = (int64_t)time(NULL);
+    /* 不完整的重建不算一次“完整扫描”：保留原来的 last_full_sec（从未完整过就是 0），
+     * 让重启和 stale 检查仍会再试，而不是把权限拒绝/预算截断当成已完成。 */
+    if (!db->incomplete) db->last_full_sec = now;
+    db->last_update_sec = now;
     db->watermark = db->rec_count;
     db->file_records = 0;
     progress(&w);
@@ -1155,11 +1161,13 @@ afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_me
     fclose(fp);
     bool missing = parsed < declared;
     bool entries_mismatch = db->live_entries != meta->entries;
-    db->needs_rewrite = tail || missing || extra || entries_mismatch;
-    /* 头部声明多于实际记录（记录之间被截断）或记录多于头部（未提交的尾部）都要求下次整份重写；
-     * 两种情况下都不能把当前文件当成完整索引继续追加。 */
-    if (missing || extra || entries_mismatch) db->incomplete = true;
-    db->incomplete = db->incomplete || tail;
+    bool needs_rebuild = missing || entries_mismatch || tail;
+    db->needs_rewrite = needs_rebuild || extra;
+    /* 缺失记录/尾部残缺/条目数不符意味着已提交的数据不完整，必须整根重扫；
+     * 只有未提交的追加残留（extra）时，提交点之前的数据是完整的，整份重写丢掉尾部即可。 */
+    if (needs_rebuild) db->incomplete = true;
+    meta->needs_rebuild = needs_rebuild;
+    meta->needs_rewrite = extra && !needs_rebuild;
     db->watermark = db->rec_count;
     db->file_records = parsed;
     meta->incomplete = db->incomplete;

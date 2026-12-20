@@ -80,6 +80,7 @@ typedef struct {
     bool build_failed;
     bool rebuild_requested;
     bool watcher_failed;
+    double watch_retry_at;
     bool need_rebuild;
     bool incomplete_pending;
     volatile int test_save_ready;     /* 自测：工作线程到保存点 */
@@ -99,6 +100,9 @@ typedef struct {
     cui_rect dbg_root_remove[AFE_INDEX_ROOTS_MAX];       /* 自测：根/排除行「移除」按钮上一帧的矩形 */
     cui_rect dbg_exclude_remove[AFE_INDEX_EXCLUDES_MAX];
     int dbg_uiquit_kept;                                 /* 自测：点第二行「移除」后留下的是第一个根 */
+    int dbg_file_set;                                    /* 自测：关闭态启动时已算出索引文件路径 */
+    int dbg_trunc_disk_ok;                               /* 自测：截断重启重建后磁盘头完整且有条目 */
+    uint64_t dbg_trunc_disk_entries;
 } afe_global_search;
 
 void afe_global_search_init(afe_app *a);
@@ -128,7 +132,7 @@ void afe_global_search_set_query(afe_app *a, const char *q);
 void afe_global_search_run(afe_app *a);
 void afe_global_search_rebuild(afe_app *a);
 void afe_global_search_cancel(afe_app *a);
-void afe_global_search_clear(afe_app *a);
+bool afe_global_search_clear(afe_app *a);
 void afe_global_search_open_result(afe_app *a, int index);
 
 void afe_global_search_mark_lost(afe_app *a);

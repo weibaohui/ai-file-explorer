@@ -1131,6 +1131,44 @@ check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "权限拒绝�
 ip_rebuild=$(setting "$out" index_power | cut -d'|' -f5)
 [ "${ip_rebuild:-0}" -ge 2 ] && ok "权限场景确实跑过一次后台重建" || bad "权限场景没有重建（rebuilds=${ip_rebuild:-?}）"
 
+if [ "${ONLY:-}" = "=indextruncate" ]; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(run indextruncate "$SRC" 180)
+    [ -n "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] && ok "截断场景已建立索引文件" || bad "截断场景没有索引文件"
+fi
+out=$(run indextruncatecheck "$SRC" 300)
+trunc=$(setting "$out" index_trunc)
+trunc_ok=${trunc%%|*}; trunc_entries=${trunc##*|}
+check "$trunc_ok" "1" "截断索引重启后自动整根重建"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "截断恢复后没有残留重建任务"
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "截断恢复后内存索引完整可搜索"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "截断恢复后能查到夹具"
+[ "${trunc_entries:-0}" -gt 0 ] && ok "截断恢复后磁盘头有条目（${trunc_entries}）" || bad "截断恢复后磁盘索引为空"
+
+if [ "${ONLY:-}" = "=indexdisabledprep" ]; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(run indexdisabledprep "$SRC" 180)
+    [ -n "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] && ok "关闭态清理场景先保留索引文件" || bad "关闭态清理场景没有索引文件"
+fi
+out=$(run indexdisabledclear "$SRC" 120)
+check "$(setting "$out" index_file_set)" "1" "关闭态启动时仍计算出索引文件路径"
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "关闭态清理真实删除索引文件" || bad "关闭态清理没有删除索引文件"
+
+if [ "${ONLY:-}" = "=indexdisabledprep" ]; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(run indexdisabledprep "$SRC" 180)
+    [ -n "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] && ok "关闭态移除场景先保留索引文件" || bad "关闭态移除场景没有索引文件"
+fi
+out=$(run indexdisabledremove "$SRC" 120)
+check "$(setting "$out" index_file_set)" "1" "关闭态移除仍删除对应索引文件"
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "关闭态移除根真实删除索引文件" || bad "关闭态移除根没有删除索引文件"
+check "$(setting "$out" index | cut -d'|' -f2)" "0" "关闭态移除后根列表为空"
+
 export AFE_INDEX_TEST_HOLD_MS=1200
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
