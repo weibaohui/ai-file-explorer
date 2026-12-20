@@ -4,8 +4,9 @@
  * 应用自己的增删改（新建、重命名、粘贴、删除、AI 改名……）在各自的操作里
  * 就刷新了列表；看不见的是「别的程序」的改动：在访达里解压、终端里 touch、
  * 别的编辑器存盘……以前只能手动 ⌘R。这里用系统的文件监听（FSEvents）盯着
- * 所有开着的页签的文件夹，一有变动就把那个页签记成「列表过期」，界面线程
- * 按页签合并短时间内的多次回调，只有存在未处理的变动时才预约唤醒。
+ * 所有开着的页签的文件夹。直接子项事件先按名字合并，防抖后逐个 lstat 核对
+ * 最终状态并增量补进快照；RootChanged、事件丢失和身份对不上这类拿不准的
+ * 情况仍然记成「列表过期」，整目录重读。只有存在未处理的变动时才预约唤醒。
  *
  * 为什么中间要绕一下（读懂这一段就明白整个机制）：
  *   空闲时主循环阻塞在 NSApp「取下一个事件」里睡死了，事后改 CUI 的唤醒
@@ -28,9 +29,12 @@
 
 #include <CoreServices/CoreServices.h>
 #include <dispatch/dispatch.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 
 static FSEventStreamRef g_stream;                     /* 现在的监听流，NULL 没有 */
 static afe_app *g_app;                                /* 回调找回页签用的应用指针 */
@@ -40,6 +44,10 @@ static uint64_t g_uid[AFE_MAX_TABS];                  /* 按页签顺序记的�
 static char g_real[AFE_MAX_TABS][AFE_PATH_MAX];       /* 每个页签目录的真实路径（事件路径是规范化的，得对得上）*/
 static int g_tab_n;
 static long g_reloads;                                /* 监听触发过几次重扫（自测的转储用）*/
+static long g_patches;                                /* 其中几次按直接子项事件增量补 */
+static long g_fallbacks;                              /* 其中几次拿不准一致性、整目录重载 */
+static int g_fallback_reason;                         /* 最近一次回退：1丢失 2根 3节流 4补丁 */
+static uint64_t g_throttled;                          /* 超过合并上限后要求整刷的事件数 */
 static uint64_t g_events;
 static double g_debounce_ms;
 static bool g_bench_armed;
@@ -74,13 +82,84 @@ void afe_watch_resolve(const char *path, char *out, size_t cap) {
 static bool event_hits(const char *e, const char *w) {
     size_t en = strlen(e), wn = strlen(w);
     if (en <= wn) return false;
-    return strncmp(e, w, wn) == 0 && e[wn] == '/' && !strchr(e + wn + 1, '/');
+    return strncmp(e, w, wn) == 0 && (wn == 1 || e[wn] == '/') &&
+           !strchr(e + wn + 1, '/');
 }
 
-static void mark_dirty(afe_pane *p, double now) {
+#define WATCH_PENDING_MAX 4096
+#define WATCH_REFRESH_LINKS_MAX 256
+
+static void mark_dirty(afe_pane *p, double now, bool fallback) {
     if (!p->watch_dirty) p->watch_first = now;
     p->watch_last = now;
     p->watch_dirty = true;
+    if (fallback) p->watch_fallback = true;
+}
+
+/* 事件丢了：所有页签的待补名字都不作数，记成整目录重载。 */
+static void mark_all_lost(afe_app *a, double now) {
+    for (int j = 0; j < a->browser.count; j++) {
+        afe_job_detach(&a->browser.tabs[j].patch_job);
+        afe_pane_watch_clear(&a->browser.tabs[j]);
+        a->browser.tabs[j].watch_fallback_reason = 1;
+        mark_dirty(&a->browser.tabs[j], now, true);
+    }
+}
+
+static bool child_name(const char *event, const char *root, char **name) {
+    size_t root_len = strlen(root);
+    if (strncmp(event, root, root_len) != 0) return false;
+    const char *slash = event + root_len;
+    if (root_len == 1) slash = event;
+    if (*slash != '/') return false;
+    *name = (char *)slash + 1;
+    return **name && !strchr(*name, '/');
+}
+
+static bool pending_add(afe_pane *p, const char *name, uint32_t flags, double now) {
+    for (int i = 0; i < p->watch_n; i++) {
+        if (strcmp(p->watch_names[i], name)) continue;
+        p->watch_flags[i] |= flags;
+        mark_dirty(p, now, false);
+        return true;
+    }
+    if (p->watch_n == WATCH_PENDING_MAX) {
+        g_throttled++;
+        afe_pane_watch_clear(p);
+        p->watch_fallback_reason = 3;
+        mark_dirty(p, now, true);
+        return false;
+    }
+    if (p->watch_n == p->watch_cap) {
+        int cap = p->watch_cap ? p->watch_cap * 2 : 64;
+        char **names = realloc(p->watch_names, (size_t)cap * sizeof *names);
+        if (!names) {
+            afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 3;
+            mark_dirty(p, now, true);
+            return false;
+        }
+        p->watch_names = names;
+        uint32_t *flags_out = realloc(p->watch_flags, (size_t)cap * sizeof *flags_out);
+        if (!flags_out) {
+            afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 3;
+            mark_dirty(p, now, true);
+            return false;
+        }
+        p->watch_flags = flags_out;
+        p->watch_cap = cap;
+    }
+    p->watch_names[p->watch_n] = strdup(name);
+    if (!p->watch_names[p->watch_n]) {
+        afe_pane_watch_clear(p);
+        p->watch_fallback_reason = 3;
+        mark_dirty(p, now, true);
+        return false;
+    }
+    p->watch_flags[p->watch_n++] = flags;
+    mark_dirty(p, now, false);
+    return true;
 }
 
 static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
@@ -95,9 +174,10 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
     for (size_t k = 0; k < n; k++) {
         uint32_t f = flags[k];
         if (f & kFSEventStreamEventFlagHistoryDone) continue;   /* 开场报告，不是变化 */
-        if (f & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped)) {
+        if (f & (kFSEventStreamEventFlagUserDropped | kFSEventStreamEventFlagKernelDropped |
+                 kFSEventStreamEventFlagMustScanSubDirs)) {
             /* 事件丢了来不及说哪里变了：所有页签都当过期，宁多刷不漏刷 */
-            for (int j = 0; j < a->browser.count; j++) mark_dirty(&a->browser.tabs[j], now);
+            mark_all_lost(a, now);
             dirty = true;
             continue;
         }
@@ -108,7 +188,22 @@ static void watch_cb(ConstFSEventStreamRef stream, void *info, size_t n,
              * 又出现（RootChanged）报的也是监听目录自己，少了这一路就漏刷 */
             if (!event_hits(paths[k], g_real[j]) && strcmp(paths[k], g_real[j]) != 0) continue;
             afe_pane *p = afe_pane_by_uid(a, g_uid[j]);
-            if (p && !strcmp(p->watch_path, g_real[j])) { mark_dirty(p, now); dirty = true; hits++; }
+            if (!p || strcmp(p->watch_path, g_real[j])) continue;
+            char *name = NULL;
+            if (strcmp(paths[k], g_real[j]) == 0 ||
+                (f & kFSEventStreamEventFlagRootChanged) || !child_name(paths[k], g_real[j], &name)) {
+                afe_job_detach(&p->patch_job);
+                afe_pane_watch_clear(p);
+                p->watch_fallback_reason = 2;
+                mark_dirty(p, now, true);
+            } else {
+                uint32_t patch_flags = 0;
+                if (f & (kFSEventStreamEventFlagItemRemoved |
+                         kFSEventStreamEventFlagItemRenamed))
+                    patch_flags |= AFE_WATCH_CHILD_REMOVE;
+                if (pending_add(p, name, patch_flags, now)) hits++;
+            }
+            dirty = true;
         }
     }
     if (hits) g_events += hits;
@@ -184,28 +279,203 @@ void afe_watch_update(afe_app *a) {
     g_stream = s;
 }
 
+/* 直接子项事件先在这里按名字记下；去抖结束后把 lstat 交给后台任务，界面线程只收结果改快照。 */
+typedef struct {
+    afe_app *app;
+    uint64_t uid, gen;
+    char path[AFE_PATH_MAX];
+    uint64_t root_dev, root_inode;
+    char **names;
+    uint32_t *flags;
+    afe_child_stat *stats;
+    int n;
+    uint64_t stat_calls;
+    double work_ms;
+    bool fallback;
+    double first_ms;
+} watch_patch_req;
+
+static void patch_req_free(watch_patch_req *r) {
+    if (!r) return;
+    for (int i = 0; i < r->n; i++) free(r->names[i]);
+    free(r->names);
+    free(r->flags);
+    free(r->stats);
+    free(r);
+}
+
+static void patch_work(afe_job *j) {
+    watch_patch_req *r = j->user;
+    bool diag = afe_diagnostics();
+    double t0 = diag ? afe_now_ms() : 0;
+    int fd = open(r->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) {
+        r->fallback = true;
+        return;
+    }
+    struct stat root_st;
+    if (fstat(fd, &root_st) != 0 ||
+        r->root_dev != (uint64_t)root_st.st_dev ||
+        r->root_inode != (uint64_t)root_st.st_ino) {
+        close(fd);
+        r->fallback = true;
+        return;
+    }
+    for (int i = 0; i < r->n; i++) {
+        if (afe_job_cancelled(j)) break;
+        afe_child_stat *cs = &r->stats[i];
+        r->stat_calls++;
+        if (fstatat(fd, r->names[i], &cs->st, AT_SYMLINK_NOFOLLOW) == 0) {
+            cs->exists = true;
+            if (S_ISLNK(cs->st.st_mode)) {
+                r->stat_calls++;
+                if (fstatat(fd, r->names[i], &cs->target, 0) == 0) cs->target_valid = true;
+            }
+        } else {
+            cs->err = errno;
+        }
+    }
+    if (diag) r->work_ms = afe_now_ms() - t0;
+    close(fd);
+}
+
+static void patch_publish(double first_ms) {
+    if (!afe_diagnostics() || first_ms <= 0) return;
+    g_debounce_ms = afe_now_ms() - first_ms;
+    afe_diag_watch(g_events, (uint64_t)g_reloads, (uint64_t)g_patches,
+                   (uint64_t)g_fallbacks, g_throttled, g_debounce_ms);
+}
+
+static void patch_done(afe_job *j) {
+    watch_patch_req *r = j->user;
+    afe_app *a = r->app;
+    afe_pane *p = afe_pane_by_uid(a, r->uid);
+    if (p && p->patch_job == j) p->patch_job = NULL;
+    bool current = p && p->load_gen == r->gen && !afe_job_cancelled(j);
+    if (current) {
+        afe_diag_io_patch(r->stat_calls, r->work_ms);
+        bool fallback = r->fallback ||
+                        !afe_pane_apply_children(a, p, (const char *const *)r->names,
+                                                 r->flags, r->stats, r->n);
+        g_reloads++;
+        if (fallback) {
+            g_fallbacks++;
+            g_fallback_reason = 4;
+        } else {
+            g_patches++;
+        }
+        patch_publish(r->first_ms);
+        if (fallback) {
+            afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 0;
+            afe_pane_reload(a, p, NULL);
+        }
+    }
+    patch_req_free(r);
+}
+
+static bool patch_submit(afe_app *a, afe_pane *p) {
+    /* 替身条目显示的是目标的属性，目标变了不一定有替身自己的事件。链接不多时整批顺带
+     * 重 stat 一遍；链接太多就退回整目录重读，别在界面线程上逐个拼名字。 */
+    if (p->dir.n_links > WATCH_REFRESH_LINKS_MAX) return false;
+    watch_patch_req *r = calloc(1, sizeof *r);
+    if (!r) return false;
+    int cap = p->watch_n + p->dir.n_links;
+    r->stats = calloc((size_t)cap, sizeof *r->stats);
+    if (!r->stats) { free(r); return false; }
+    r->app = a;
+    r->uid = p->uid;
+    r->gen = p->load_gen;
+    snprintf(r->path, sizeof r->path, "%s", p->dir.path);
+    r->root_dev = p->dir.root_dev;
+    r->root_inode = p->dir.root_inode;
+    r->names = p->watch_names;
+    r->flags = p->watch_flags;
+    r->n = p->watch_n;
+    r->first_ms = p->watch_first;
+    p->watch_names = NULL;
+    p->watch_flags = NULL;
+    p->watch_n = p->watch_cap = 0;
+    if (p->dir.n_links > 0) {
+        char **names = calloc((size_t)cap, sizeof *names);
+        uint32_t *flags = calloc((size_t)cap, sizeof *flags);
+        if (!names || !flags) {
+            free(names);
+            free(flags);
+            patch_req_free(r);
+            return false;
+        }
+        for (int i = 0; i < r->n; i++) {
+            names[i] = r->names[i];
+            flags[i] = r->flags[i];
+        }
+        free(r->names);
+        free(r->flags);
+        r->names = names;
+        r->flags = flags;
+        for (int i = 0; i < p->dir.count; i++) {
+            if (!p->dir.items[i].is_link) continue;
+            const char *nm = afe_entry_name(&p->dir, i);
+            bool dup = false;
+            for (int j = 0; j < r->n; j++)
+                if (!strcmp(r->names[j], nm)) { dup = true; break; }
+            if (dup) continue;
+            r->names[r->n] = strdup(nm);
+            if (!r->names[r->n]) {
+                patch_req_free(r);
+                return false;
+            }
+            r->flags[r->n] = 0;
+            r->n++;
+        }
+    }
+    p->patch_job = afe_job_run(a, AFE_JOB_SCAN, patch_work, patch_done, r, "更新目录");
+    if (!p->patch_job) {
+        patch_req_free(r);
+        return false;
+    }
+    afe_job_set_detail(p->patch_job, p->dir.path);
+    afe_job_set_target(p->patch_job, p->uid, p->dir.path);
+    return true;
+}
+
 /* 每帧调：上一帧里监听报过变动的页签重扫一遍。正在后台读的页签留着记号，读完下一帧再刷 */
 void afe_watch_tick(afe_app *a) {
     for (int i = 0; i < a->browser.count; i++) {
         afe_pane *p = &a->browser.tabs[i];
-        if (!p->watch_dirty || p->loading) continue;
+        if (!p->watch_dirty || p->loading || p->patch_job) continue;
         /* 最后一次变化后等 150ms，持续写入时至多等 1 秒。 */
         double now = afe_now_ms();
         double wait = p->watch_last + 150 - now;
         if (wait > p->watch_first + 1000 - now) wait = p->watch_first + 1000 - now;
         if (wait > 0) { cui_request_wakeup(a->ui, (float)(wait / 1000)); continue; }
         p->watch_dirty = false;
-        g_reloads++;
-        if (afe_diagnostics() && p->watch_first > 0) {
-            g_debounce_ms = afe_now_ms() - p->watch_first;
-            afe_diag_watch(g_events, (uint64_t)g_reloads, g_debounce_ms);
+        if (p->watch_fallback) {
+            g_fallback_reason = p->watch_fallback_reason ? p->watch_fallback_reason : 4;
+            afe_pane_watch_clear(p);
+            p->watch_fallback_reason = 0;
+            g_reloads++;
+            g_fallbacks++;
+            patch_publish(p->watch_first);
+            afe_pane_reload(a, p, NULL);
+            continue;
         }
+        if (p->watch_n > 0 && patch_submit(a, p)) continue;
+        /* 交不出去（没内存/任务队列满）：只能整目录重读。 */
+        afe_pane_watch_clear(p);
+        g_reloads++;
+        g_fallbacks++;
+        g_fallback_reason = 4;
+        patch_publish(p->watch_first);
         afe_pane_reload(a, p, NULL);
     }
 }
 
 void afe_watch_release(afe_app *a) {
-    (void)a;
+    for (int i = 0; a && i < a->browser.count; i++) {
+        afe_job_detach(&a->browser.tabs[i].patch_job);
+        afe_pane_watch_clear(&a->browser.tabs[i]);
+    }
     stream_stop();
     g_count = 0;
     g_tab_n = 0;
@@ -222,7 +492,18 @@ void afe_watch_bench_arm(bool enabled) {
     }
     g_events = 0;
     g_reloads = 0;
+    g_patches = 0;
+    g_fallbacks = 0;
+    g_throttled = 0;
+    g_fallback_reason = 0;
     g_debounce_ms = 0.0;
+}
+
+/* 自测专用：模拟系统报事件丢失（MustScanSubDirs / dropped），走同一条回退路。 */
+void afe_watch_test_lost(afe_app *a) {
+    if (!a || g_disabled) return;
+    mark_all_lost(a, afe_now_ms());
+    afe_native_wake();
 }
 
 bool afe_watch_tracking(const char *path) {
@@ -239,7 +520,14 @@ void afe_watch_reset(const char *path) {
     for (int i = 0; i < g_tab_n; i++) {
         if (!strcmp(g_real[i], real)) {
             afe_pane *p = g_app ? afe_pane_by_uid(g_app, g_uid[i]) : NULL;
-            if (p) { p->watch_dirty = false; p->watch_first = p->watch_last = 0; }
+            if (p) {
+                afe_job_detach(&p->patch_job);
+                afe_pane_watch_clear(p);
+                p->watch_dirty = false;
+                p->watch_fallback = false;
+                p->watch_fallback_reason = 0;
+                p->watch_first = p->watch_last = 0;
+            }
         }
     }
 }
@@ -251,12 +539,16 @@ int afe_watch_pending_reloads(const char *path) {
     for (int i = 0; i < g_tab_n; i++) {
         if (strcmp(g_real[i], real)) continue;
         afe_pane *p = afe_pane_by_uid(g_app, g_uid[i]);
-        if (p) return p->watch_dirty ? 1 : 0;
+        if (p) return p->watch_dirty || p->patch_job ? 1 : 0;
     }
     return -1;
 }
 
 long afe_watch_reload_count(void) { return g_reloads; }
+long afe_watch_patch_count(void) { return g_patches; }
+long afe_watch_fallback_count(void) { return g_fallbacks; }
+int afe_watch_fallback_reason(void) { return g_fallback_reason; }
+long afe_watch_throttled_count(void) { return (long)g_throttled; }
 
 #else   /* 非 macOS：没有 FSEvents，整块功能空着 */
 
@@ -268,6 +560,11 @@ bool afe_watch_tracking(const char *path) { (void)path; return false; }
 void afe_watch_reset(const char *path) { (void)path; }
 int afe_watch_pending_reloads(const char *path) { (void)path; return -1; }
 void afe_watch_bench_arm(bool enabled) { (void)enabled; }
+void afe_watch_test_lost(afe_app *a) { (void)a; }
 long afe_watch_reload_count(void) { return 0; }
+long afe_watch_patch_count(void) { return 0; }
+long afe_watch_fallback_count(void) { return 0; }
+int afe_watch_fallback_reason(void) { return 0; }
+long afe_watch_throttled_count(void) { return 0; }
 
 #endif

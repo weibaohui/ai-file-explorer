@@ -46,6 +46,38 @@ void afe_selection_reset(afe_pane *p) {
     s->bytes = 0;
 }
 
+/* 监听增量改条目表时，选中标记也按下标跟着挪，不整份重来。 */
+void afe_selection_item_added(afe_pane *p, int item) {
+    if (item < 0 || item >= p->dir.count) return;
+    sel_reserve(&p->sel, p->dir.count);
+    p->sel.flags[item] = false;
+}
+
+void afe_selection_item_removed(afe_pane *p, int item, uint64_t old_size) {
+    afe_sel *s = &p->sel;
+    if (item < 0 || item > p->dir.count) return;
+    bool selected = s->flags && item < s->cap && s->flags[item];
+    if (s->flags && s->cap > item)
+        memmove(s->flags + item, s->flags + item + 1,
+                (size_t)(p->dir.count - item) * sizeof *s->flags);
+    if (s->flags && p->dir.count < s->cap) s->flags[p->dir.count] = false;
+    if (selected) {
+        s->count--;
+        s->bytes -= old_size;
+    }
+    if (s->cursor == item) s->cursor = -1;
+    else if (s->cursor > item) s->cursor--;
+    if (s->anchor == item) s->anchor = -1;
+    else if (s->anchor > item) s->anchor--;
+}
+
+void afe_selection_item_replaced(afe_pane *p, int item, uint64_t old_size) {
+    afe_sel *s = &p->sel;
+    if (item < 0 || item >= p->dir.count) return;
+    if (!s->flags || item >= s->cap || !s->flags[item]) return;
+    s->bytes = s->bytes - old_size + p->dir.items[item].size;
+}
+
 void afe_selection_prune_to_view(afe_pane *p) {
     for (int i = 0; i < p->dir.count; i++)
         if (p->sel.flags[i] && afe_view_row_of_item(&p->dir, i) < 0)

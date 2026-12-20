@@ -9,6 +9,8 @@
 /* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
 #include "../src/fs.h"
 
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +31,24 @@ static int entry_index(const afe_dir *d, const char *name) {
     for (int i = 0; i < d->count; ++i)
         if (!strcmp(afe_entry_name(d, i), name)) return i;
     return -1;
+}
+
+static bool view_matches(const afe_dir *a, const afe_dir *b) {
+    if (a->view_count != b->view_count) return false;
+    for (int i = 0; i < a->view_count; i++)
+        if (strcmp(afe_entry_name(a, a->view[i]), afe_entry_name(b, b->view[i]))) return false;
+    return true;
+}
+
+static bool view_index_consistent(const afe_dir *d) {
+    if (d->view_count != d->count) return false;
+    for (int i = 0; i < d->count; i++) {
+        int row = d->row_of[i];
+        if (row < 0 || row >= d->view_count || d->view[row] != i) return false;
+    }
+    for (int r = 0; r < d->view_count; r++)
+        if (d->view[r] < 0 || d->view[r] >= d->count || d->row_of[d->view[r]] != r) return false;
+    return true;
 }
 
 int main(void) {
@@ -193,6 +213,323 @@ int main(void) {
     afe_dir_rebuild_view(&snapshot, AFE_SORT_SIZE, true, NULL, true, NULL);
     CHECK(snapshot.view_count == snapshot.count && snapshot.count > 0);
     afe_dir_free(&snapshot);
+
+    afe_dir patched = {0};
+    CHECK(afe_dir_load(&patched, project_dir, -1) == AFE_LOAD_OK);
+    int links0 = patched.n_links;
+    CHECK(afe_dir_patch_child(&patched, "patch-missing", true, NULL, NULL) == AFE_PATCH_UNCHANGED);
+    CHECK(afe_dir_patch_child(&patched, "patch-missing", false, NULL, NULL) == AFE_PATCH_UNCHANGED);
+    CHECK(afe_dir_patch_child(&patched, "bad/name", false, NULL, NULL) == AFE_PATCH_FALLBACK);
+    snprintf(file_path, sizeof file_path, "%s/patch-new", project_dir);
+    int fd = open(file_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    CHECK(fd >= 0);
+    CHECK(write(fd, "1234567890", 10) == 10);
+    CHECK(close(fd) == 0);
+    int item = -1;
+    CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_ADDED);
+    CHECK(item == entry_index(&patched, "patch-new") && item >= 0);
+    CHECK(patched.items[item].size == 10 && (patched.items[item].mode & 07777) == 0600);
+    CHECK(patched.items[item].subdir_len && patched.items[item].depth > 0);
+
+    snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
+    CHECK(symlink("patch-new", file_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-link", false, &item, NULL) == AFE_PATCH_ADDED);
+    item = entry_index(&patched, "patch-link");
+    CHECK(item >= 0 && patched.items[item].is_link && !patched.items[item].is_dir);
+    CHECK(patched.items[item].kind == AFE_KIND_LINK && patched.items[item].size == 10);
+    CHECK(patched.n_links == links0 + 1);
+
+    char moved_path[AFE_PATH_MAX];
+    snprintf(moved_path, sizeof moved_path, "%s/patch-renamed", project_dir);
+    snprintf(file_path, sizeof file_path, "%s/patch-new", project_dir);
+    CHECK(rename(file_path, moved_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-new", true, NULL, NULL) == AFE_PATCH_REMOVED);
+    CHECK(entry_index(&patched, "patch-new") < 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-renamed", false, NULL, NULL) == AFE_PATCH_ADDED);
+    CHECK(entry_index(&patched, "patch-renamed") >= 0);
+
+    CHECK(chmod(moved_path, 0644) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-renamed", false, NULL, NULL) == AFE_PATCH_REPLACED);
+    item = entry_index(&patched, "patch-renamed");
+    CHECK(item >= 0 && (patched.items[item].mode & 07777) == 0644);
+    CHECK(unlink(moved_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-renamed", true, NULL, NULL) == AFE_PATCH_REMOVED);
+    snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
+    CHECK(unlink(file_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-link", true, NULL, NULL) == AFE_PATCH_REMOVED);
+    CHECK(patched.n_links == links0);
+    afe_dir_free(&patched);
+
+    /* 直接子项补进条目表后，视图索引也要增量跟上，结果和整表重排一致。 */
+    char view_path[AFE_PATH_MAX], view_file[AFE_PATH_MAX];
+    snprintf(view_path, sizeof view_path, "%s/view", work_dir);
+    CHECK(mkdir(view_path, 0700) == 0);
+    const char *view_names[] = {"b.txt", "d.txt", "A.txt"};
+    for (int i = 0; i < 3; i++) {
+        snprintf(view_file, sizeof view_file, "%s/%s", view_path, view_names[i]);
+        CHECK(touch(view_file));
+    }
+    afe_dir view_dir = {0};
+    CHECK(afe_dir_load(&view_dir, view_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_NAME, false, NULL, true, NULL);
+    const char *want_view[] = {"A.txt", "b.txt", "d.txt"};
+    CHECK(view_dir.view_count == 3);
+    for (int i = 0; i < 3; i++) CHECK(!strcmp(afe_entry_name(&view_dir, view_dir.view[i]), want_view[i]));
+
+    snprintf(view_file, sizeof view_file, "%s/c.txt", view_path);
+    CHECK(touch(view_file));
+    uint64_t old_size = 0;
+    CHECK(afe_dir_patch_child(&view_dir, "c.txt", false, &item, &old_size) == AFE_PATCH_ADDED);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_ADDED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    const char *want_insert[] = {"A.txt", "b.txt", "c.txt", "d.txt"};
+    CHECK(view_dir.view_count == 4);
+    for (int i = 0; i < 4; i++) CHECK(!strcmp(afe_entry_name(&view_dir, view_dir.view[i]), want_insert[i]));
+
+    char view_renamed[AFE_PATH_MAX];
+    snprintf(view_file, sizeof view_file, "%s/d.txt", view_path);
+    snprintf(view_renamed, sizeof view_renamed, "%s/e.txt", view_path);
+    CHECK(rename(view_file, view_renamed) == 0);
+    CHECK(afe_dir_patch_child(&view_dir, "d.txt", true, &item, &old_size) == AFE_PATCH_REMOVED);
+    CHECK(old_size > 0);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_REMOVED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(afe_dir_patch_child(&view_dir, "e.txt", false, &item, &old_size) == AFE_PATCH_ADDED);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_ADDED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    const char *want_rename[] = {"A.txt", "b.txt", "c.txt", "e.txt"};
+    CHECK(view_dir.view_count == 4);
+    for (int i = 0; i < 4; i++) CHECK(!strcmp(afe_entry_name(&view_dir, view_dir.view[i]), want_rename[i]));
+
+    snprintf(view_file, sizeof view_file, "%s/b.txt", view_path);
+    CHECK(chmod(view_file, 0600) == 0);
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_SIZE, true, NULL, true, NULL);
+    CHECK(afe_dir_patch_child(&view_dir, "b.txt", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_REPLACED, item, AFE_SORT_SIZE, true, NULL, true, NULL);
+    int incremental_view[4], incremental_rows[4];
+    memcpy(incremental_view, view_dir.view, (size_t)view_dir.view_count * sizeof *view_dir.view);
+    memcpy(incremental_rows, view_dir.row_of, (size_t)view_dir.count * sizeof *view_dir.row_of);
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_SIZE, true, NULL, true, NULL);
+    CHECK(view_dir.view_count == 4);
+    CHECK(!memcmp(incremental_view, view_dir.view, (size_t)view_dir.view_count * sizeof *view_dir.view));
+    CHECK(!memcmp(incremental_rows, view_dir.row_of, (size_t)view_dir.count * sizeof *view_dir.row_of));
+
+    snprintf(view_file, sizeof view_file, "%s/A.txt", view_path);
+    CHECK(unlink(view_file) == 0);
+    CHECK(afe_dir_patch_child(&view_dir, "A.txt", true, &item, &old_size) == AFE_PATCH_REMOVED);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_REMOVED, item, AFE_SORT_SIZE, true, NULL, true, NULL);
+    const char *want_removed[] = {"e.txt", "c.txt", "b.txt"};
+    CHECK(view_dir.view_count == 3);
+    for (int i = 0; i < 3; i++) CHECK(!strcmp(afe_entry_name(&view_dir, view_dir.view[i]), want_removed[i]));
+    CHECK(entry_index(&view_dir, "A.txt") < 0);
+
+    /* 修改后不再满足大小筛选：旧行被移除时版本也要涨。 */
+    afe_filter small = {.size = AFE_SIZE_UNDER_1MB};
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_SIZE, true, NULL, true, &small);
+    CHECK(view_dir.view_count == 3);
+    unsigned rev = view_dir.view_revision;
+    snprintf(view_file, sizeof view_file, "%s/b.txt", view_path);
+    CHECK(truncate(view_file, 1000000) == 0);
+    CHECK(afe_dir_patch_child(&view_dir, "b.txt", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    afe_dir_view_patch(&view_dir, AFE_PATCH_REPLACED, item, AFE_SORT_SIZE, true, NULL, true, &small);
+    CHECK(view_dir.view_count == 2);
+    CHECK(view_dir.view_revision != rev);
+    CHECK(afe_view_row_of_item(&view_dir, item) < 0);
+
+    /* 相对日期边界变了（例如跨过午夜）：不能拿新边界只补一个名字。 */
+    afe_dir_rebuild_view(&view_dir, AFE_SORT_SIZE, true, NULL, true, NULL);
+    view_dir.cache_since = 1;
+    view_dir.cache_before = 2;
+    snprintf(view_file, sizeof view_file, "%s/c.txt", view_path);
+    CHECK(chmod(view_file, 0640) == 0);
+    CHECK(afe_dir_patch_child(&view_dir, "c.txt", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    CHECK(!afe_dir_view_patch(&view_dir, AFE_PATCH_REPLACED, item, AFE_SORT_SIZE, true, NULL, true, NULL));
+    CHECK(view_dir.view_count == 3);
+    CHECK(view_dir.cache_since == 1 && view_dir.cache_before == 2);
+
+    /* 条目表还被后台索引共享时不能原地改。 */
+    afe_dir shared = {0};
+    afe_dir_share_entries(&shared, &view_dir);
+    CHECK(afe_dir_patch_child(&view_dir, "c.txt", false, NULL, NULL) == AFE_PATCH_FALLBACK);
+    afe_dir_free(&shared);
+    afe_dir_free(&view_dir);
+
+    /* 目录权限读不了：没法核对直接子项，必须回退整目录。 */
+    char perm_path[AFE_PATH_MAX];
+    snprintf(perm_path, sizeof perm_path, "%s/perm", work_dir);
+    CHECK(mkdir(perm_path, 0700) == 0);
+    snprintf(view_file, sizeof view_file, "%s/inside.txt", perm_path);
+    CHECK(touch(view_file));
+    afe_dir perm_dir = {0};
+    CHECK(afe_dir_load(&perm_dir, perm_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&perm_dir, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(chmod(perm_path, 0000) == 0);
+    CHECK(afe_dir_patch_child(&perm_dir, "inside.txt", false, NULL, NULL) == AFE_PATCH_FALLBACK);
+    CHECK(chmod(perm_path, 0700) == 0);
+    afe_dir_free(&perm_dir);
+
+    /* 条目多时监听补条目走名字索引；建索引、扩容、删除后的下标都对得上。 */
+    char idx_path[AFE_PATH_MAX], idx_file[AFE_PATH_MAX];
+    snprintf(idx_path, sizeof idx_path, "%s/indexed", work_dir);
+    CHECK(mkdir(idx_path, 0700) == 0);
+    for (int i = 0; i < 40; i++) {
+        snprintf(idx_file, sizeof idx_file, "%s/f%02d", idx_path, i);
+        CHECK(touch(idx_file));
+    }
+    afe_dir idx_dir = {0};
+    CHECK(afe_dir_load(&idx_dir, idx_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&idx_dir, AFE_SORT_NAME, false, NULL, true, NULL);
+    snprintf(idx_file, sizeof idx_file, "%s/f07", idx_path);
+    CHECK(chmod(idx_file, 0600) == 0);
+    CHECK(afe_dir_patch_child(&idx_dir, "f07", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    afe_dir_view_patch(&idx_dir, AFE_PATCH_REPLACED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK((idx_dir.items[item].mode & 07777) == 0600);
+    for (int i = 0; i < 6; i++) {
+        char idx_name[16];
+        snprintf(idx_file, sizeof idx_file, "%s/g%02d", idx_path, i);
+        snprintf(idx_name, sizeof idx_name, "g%02d", i);
+        CHECK(touch(idx_file));
+        CHECK(afe_dir_patch_child(&idx_dir, idx_name, false, &item, &old_size) == AFE_PATCH_ADDED);
+        afe_dir_view_patch(&idx_dir, AFE_PATCH_ADDED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    }
+    snprintf(idx_file, sizeof idx_file, "%s/f10", idx_path);
+    CHECK(unlink(idx_file) == 0);
+    CHECK(afe_dir_patch_child(&idx_dir, "f10", true, &item, &old_size) == AFE_PATCH_REMOVED);
+    afe_dir_view_patch(&idx_dir, AFE_PATCH_REMOVED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(entry_index(&idx_dir, "f10") < 0);
+    CHECK(entry_index(&idx_dir, "g05") >= 0 && idx_dir.count == 45);
+    snprintf(idx_file, sizeof idx_file, "%s/f39", idx_path);
+    CHECK(chmod(idx_file, 0640) == 0);
+    CHECK(afe_dir_patch_child(&idx_dir, "f39", false, &item, &old_size) == AFE_PATCH_REPLACED);
+    afe_dir_view_patch(&idx_dir, AFE_PATCH_REPLACED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK((idx_dir.items[item].mode & 07777) == 0640);
+    /* 墓碑把空槽吃光时，找不存在的名字也要能收手（不能绕着探测圈转）。 */
+    for (int i = 0; i < idx_dir.name_index_cap; i++) idx_dir.name_index[i] = -2;
+    CHECK(afe_dir_patch_child(&idx_dir, "not-there", false, NULL, NULL) == AFE_PATCH_UNCHANGED);
+    afe_dir_free(&idx_dir);
+
+    /* 一批事件同时改名/新建：先按计划全部规划，再先补后删，删除按下标降序。 */
+    char batch_path[AFE_PATH_MAX], batch_file[AFE_PATH_MAX];
+    snprintf(batch_path, sizeof batch_path, "%s/batch", work_dir);
+    CHECK(mkdir(batch_path, 0700) == 0);
+    const char *batch_old[] = {"a.txt", "b.txt", "c.txt", "d.txt", "e.txt", "f.txt", "g.txt", "h.txt"};
+    for (int i = 0; i < 8; i++) {
+        snprintf(batch_file, sizeof batch_file, "%s/%s", batch_path, batch_old[i]);
+        CHECK(touch(batch_file));
+    }
+    afe_dir batch_dir = {0};
+    CHECK(afe_dir_load(&batch_dir, batch_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&batch_dir, AFE_SORT_NAME, false, NULL, true, NULL);
+
+    const char *batch_add[] = {"br-c.txt", "br-e.txt", "br-g.txt", "br-n1.txt", "br-n2.txt"};
+    for (int i = 0; i < 5; i++) {
+        snprintf(batch_file, sizeof batch_file, "%s/%s", batch_path, batch_add[i]);
+        CHECK(touch(batch_file));
+    }
+    for (int i = 0; i < 8; i++) {
+        if (i != 2 && i != 4 && i != 6) continue;
+        snprintf(batch_file, sizeof batch_file, "%s/%s", batch_path, batch_old[i]);
+        CHECK(unlink(batch_file) == 0);
+    }
+
+    const char *batch_events[] = {
+        "c.txt", "br-c.txt", "e.txt", "br-e.txt", "g.txt", "br-g.txt",
+        "br-n1.txt", "br-n2.txt",
+    };
+    const bool batch_want_remove[] = {true, false, true, false, true, false, false, false};
+    enum { BATCH_N = 8 };
+    afe_patch_plan batch_plans[BATCH_N];
+    afe_child_stat batch_stats[BATCH_N];
+    for (int i = 0; i < BATCH_N; i++) {
+        memset(&batch_stats[i], 0, sizeof batch_stats[i]);
+        snprintf(batch_file, sizeof batch_file, "%s/%s", batch_path, batch_events[i]);
+        if (!batch_want_remove[i]) {
+            CHECK(stat(batch_file, &batch_stats[i].st) == 0);
+            batch_stats[i].exists = true;
+        } else {
+            batch_stats[i].err = ENOENT;
+        }
+        CHECK(afe_dir_patch_plan_child(&batch_dir, batch_events[i], &batch_stats[i],
+                                       batch_want_remove[i], &batch_plans[i]) != AFE_PATCH_FALLBACK);
+    }
+    int batch_order[BATCH_N], batch_on = 0;
+    for (int i = 0; i < BATCH_N; i++)
+        if (batch_plans[i].status != AFE_PATCH_REMOVED) batch_order[batch_on++] = i;
+    for (int item = batch_dir.count - 1; item >= 0; item--)
+        for (int i = 0; i < BATCH_N; i++)
+            if (batch_plans[i].status == AFE_PATCH_REMOVED && batch_plans[i].item == item)
+                batch_order[batch_on++] = i;
+    CHECK(batch_on == BATCH_N);
+    for (int oi = 0; oi < BATCH_N; oi++) {
+        int i = batch_order[oi];
+        afe_patch_status status = afe_dir_patch_apply_plan(&batch_dir, batch_events[i],
+                                                           &batch_stats[i], &batch_plans[i]);
+        CHECK(status == batch_plans[i].status);
+        int apply_item = status == AFE_PATCH_ADDED ? batch_dir.count - 1 : batch_plans[i].item;
+        afe_dir_view_patch(&batch_dir, status, apply_item, AFE_SORT_NAME, false, NULL, true, NULL);
+        CHECK(view_index_consistent(&batch_dir));
+    }
+
+    afe_dir batch_fresh = {0};
+    CHECK(afe_dir_load(&batch_fresh, batch_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&batch_fresh, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(batch_dir.count == batch_fresh.count);
+    CHECK(view_matches(&batch_dir, &batch_fresh));
+    afe_dir_free(&batch_fresh);
+
+    /* 空目录也要能把第一条增量补进视图（重建空目录时 row_of 还没分配）。 */
+    char empty_path[AFE_PATH_MAX];
+    snprintf(empty_path, sizeof empty_path, "%s/empty", work_dir);
+    CHECK(mkdir(empty_path, 0700) == 0);
+    afe_dir empty_dir = {0};
+    CHECK(afe_dir_load(&empty_dir, empty_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&empty_dir, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(empty_dir.view_count == 0);
+    snprintf(batch_file, sizeof batch_file, "%s/first.txt", empty_path);
+    CHECK(touch(batch_file));
+    CHECK(afe_dir_patch_child(&empty_dir, "first.txt", false, &item, &old_size) == AFE_PATCH_ADDED);
+    afe_dir_view_patch(&empty_dir, AFE_PATCH_ADDED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(empty_dir.view_count == 1);
+    CHECK(afe_view_row_of_item(&empty_dir, item) == 0);
+    CHECK(!strcmp(afe_entry_name(&empty_dir, empty_dir.view[0]), "first.txt"));
+    CHECK(unlink(batch_file) == 0);
+    CHECK(afe_dir_patch_child(&empty_dir, "first.txt", true, &item, &old_size) == AFE_PATCH_REMOVED);
+    afe_dir_view_patch(&empty_dir, AFE_PATCH_REMOVED, item, AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(empty_dir.view_count == 0);
+    afe_dir_free(&empty_dir);
+
+    /* 规划结果和返回值必须一致：UNCHANGED 的 plan 不能被当成 FALLBACK 去应用。 */
+    afe_patch_plan unchanged_plan;
+    afe_child_stat missing_stat;
+    memset(&missing_stat, 0, sizeof missing_stat);
+    missing_stat.err = ENOENT;
+    CHECK(afe_dir_patch_plan_child(&batch_dir, "never-there", &missing_stat, false,
+                                   &unchanged_plan) == AFE_PATCH_UNCHANGED);
+    CHECK(unchanged_plan.status == AFE_PATCH_UNCHANGED);
+
+    /* 快照里有、现在 lstat 不到：即使事件没带删除标记也按删除处理。 */
+    snprintf(batch_file, sizeof batch_file, "%s/br-n1.txt", batch_path);
+    CHECK(unlink(batch_file) == 0);
+    CHECK(afe_dir_patch_plan_child(&batch_dir, "br-n1.txt", &missing_stat, false,
+                                   &unchanged_plan) == AFE_PATCH_REMOVED);
+    CHECK(afe_dir_patch_apply_plan(&batch_dir, "br-n1.txt", &missing_stat,
+                                   &unchanged_plan) == AFE_PATCH_REMOVED);
+    afe_dir_view_patch(&batch_dir, AFE_PATCH_REMOVED, unchanged_plan.item,
+                       AFE_SORT_NAME, false, NULL, true, NULL);
+    CHECK(entry_index(&batch_dir, "br-n1.txt") < 0);
+    CHECK(view_index_consistent(&batch_dir));
+    afe_dir_free(&batch_dir);
+
+    /* 同名路径换了一个目录（新 inode）：旧快照不能继续往上补。 */
+    char replace_path[AFE_PATH_MAX], replace_old[AFE_PATH_MAX];
+    snprintf(replace_path, sizeof replace_path, "%s/replace", work_dir);
+    snprintf(replace_old, sizeof replace_old, "%s/replace-old", work_dir);
+    CHECK(mkdir(replace_path, 0700) == 0);
+    snprintf(view_file, sizeof view_file, "%s/old.txt", replace_path);
+    CHECK(touch(view_file));
+    afe_dir replace_dir = {0};
+    CHECK(afe_dir_load(&replace_dir, replace_path, -1) == AFE_LOAD_OK);
+    CHECK(rename(replace_path, replace_old) == 0);
+    CHECK(mkdir(replace_path, 0700) == 0);
+    CHECK(afe_dir_patch_child(&replace_dir, "new.txt", false, NULL, NULL) == AFE_PATCH_FALLBACK);
+    afe_dir_free(&replace_dir);
 
     /* 在实行夏令时的时区，这一天可能只有 23 小时。 */
     struct tm start = {.tm_year = 124, .tm_mon = 2, .tm_mday = 10, .tm_isdst = -1};

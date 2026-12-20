@@ -52,6 +52,10 @@ void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
     out->view = out->view_tmp = NULL;
     out->view_count = out->view_cap = 0;
     out->row_of = NULL;
+    out->row_of_cap = 0;
+    out->name_index = NULL;
+    out->name_index_cap = 0;
+    out->name_index_tombs = 0;
     out->read_bytes = source->read_bytes;
     out->stat_calls = source->stat_calls;
 }
@@ -69,8 +73,9 @@ void afe_dir_free(afe_dir *d) {
     d->fold_names = NULL; d->fold_names_len = d->fold_names_cap = 0;
     free(d->view);     d->view = NULL;     d->view_count = d->view_cap = 0;
     free(d->view_tmp); d->view_tmp = NULL;
-    free(d->row_of);   d->row_of = NULL;
-    d->n_dirs = d->n_files = 0;
+    free(d->row_of);   d->row_of = NULL; d->row_of_cap = 0;
+    free(d->name_index); d->name_index = NULL; d->name_index_cap = 0; d->name_index_tombs = 0;
+    d->n_dirs = d->n_files = d->n_links = 0;
     d->read_bytes = 0;
     d->stat_calls = 0;
     d->loaded = false;
@@ -79,6 +84,7 @@ void afe_dir_free(afe_dir *d) {
     d->cache_since = d->cache_before = 0;
     d->have_space = false;
     d->truncated = false;
+    d->root_dev = d->root_inode = 0;
 }
 
 static afe_entry *dir_push(afe_dir *d) {
@@ -300,6 +306,11 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     /* 条目的属性用目录句柄去取（fstatat），比逐个拼完整路径再 stat 少走一遍路径解析；
      * 十万项的目录上这一项就省下一大半时间 */
     int dfd = dirfd(dp);
+    struct stat root_st;
+    if (fstat(dfd, &root_st) == 0) {
+        d->root_dev = (uint64_t)root_st.st_dev;
+        d->root_inode = (uint64_t)root_st.st_ino;
+    }
 
     struct dirent *de;
     long checked = 0;
@@ -344,6 +355,7 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
         e->is_exec = S_ISREG(e->mode) && (e->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
         e->kind = (uint8_t)(e->is_link && !e->is_dir ? AFE_KIND_LINK : afe_kind_of(nm, e->is_dir));
         if (e->is_dir) d->n_dirs++; else d->n_files++;
+        if (e->is_link) d->n_links++;
 
         /* 界面线程上的时间预算：每 64 项看一次表，超了就把读了一半的丢掉，
          * 让调用方转给后台线程从头读（刚才读过的都还在系统缓存里，不亏）*/
@@ -407,6 +419,332 @@ metadata_error:;
     d->read_bytes = read_bytes;
     d->stat_calls = stat_calls;
     return AFE_LOAD_OK;
+}
+
+static void dir_remove_at(afe_dir *d, int item) {
+    if (d->items[item].is_dir) d->n_dirs--;
+    else d->n_files--;
+    if (d->items[item].is_link) d->n_links--;
+    memmove(d->items + item, d->items + item + 1,
+            (size_t)(d->count - item - 1) * sizeof *d->items);
+    d->count--;
+}
+
+/* 名字 -> 条目下标。条目多的时候，一个事件批次里逐项线性找名字太慢。 */
+#define NAME_INDEX_TOMB (-2)
+
+static uint64_t name_hash(const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        h ^= *p;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+static bool name_index_build(afe_dir *d) {
+    int cap = 64;
+    while (cap < d->count * 2 + 1) cap *= 2;
+    free(d->name_index);
+    int *index = xrealloc(NULL, (size_t)cap * sizeof *index);
+    for (int i = 0; i < cap; i++) index[i] = -1;
+    d->name_index = index;
+    d->name_index_cap = cap;
+    d->name_index_tombs = 0;
+    for (int i = 0; i < d->count; i++) {
+        uint64_t h = name_hash(afe_entry_name(d, i)) & (uint64_t)(cap - 1);
+        while (index[h] >= 0) h = (h + 1) & (uint64_t)(cap - 1);
+        index[h] = i;
+    }
+    return true;
+}
+
+static int name_index_find(const afe_dir *d, const char *name) {
+    if (!d->name_index) return -1;
+    uint64_t h = name_hash(name) & (uint64_t)(d->name_index_cap - 1);
+    for (int probes = 0; probes < d->name_index_cap; probes++) {
+        int item = d->name_index[h];
+        if (item == -1) return -1;
+        if (item >= 0 && !strcmp(afe_entry_name(d, item), name)) return item;
+        h = (h + 1) & (uint64_t)(d->name_index_cap - 1);
+    }
+    return -1;                       /* 墓碑把空槽吃光了：当作没找到，别在这里转圈 */
+}
+
+static void name_index_insert(afe_dir *d, int item) {
+    if (!d->name_index) {
+        if (d->count < 32) return;
+        name_index_build(d);
+        return;
+    }
+    if ((d->count + d->name_index_tombs + 1) * 2 > d->name_index_cap) {
+        name_index_build(d);
+        return;
+    }
+    uint64_t h = name_hash(afe_entry_name(d, item)) & (uint64_t)(d->name_index_cap - 1);
+    int probes = 0;
+    while (d->name_index[h] >= 0 && probes++ < d->name_index_cap)
+        h = (h + 1) & (uint64_t)(d->name_index_cap - 1);
+    if (probes >= d->name_index_cap) {
+        name_index_build(d);
+        return;
+    }
+    if (d->name_index[h] == NAME_INDEX_TOMB) d->name_index_tombs--;
+    d->name_index[h] = item;
+}
+
+static void name_index_remove(afe_dir *d, int item, const char *name) {
+    if (!d->name_index) return;
+    uint64_t h = name_hash(name) & (uint64_t)(d->name_index_cap - 1);
+    for (int probes = 0; probes < d->name_index_cap; probes++) {
+        if (d->name_index[h] == item) break;
+        if (d->name_index[h] == -1) return;
+        h = (h + 1) & (uint64_t)(d->name_index_cap - 1);
+        if (probes + 1 == d->name_index_cap) return;
+    }
+    d->name_index[h] = NAME_INDEX_TOMB;
+    d->name_index_tombs++;
+    for (int i = 0; i < d->name_index_cap; i++)
+        if (d->name_index[i] > item) d->name_index[i]--;
+}
+
+static int dir_find_name(const afe_dir *d, const char *name) {
+    if (d->name_index) return name_index_find(d, name);
+    for (int i = 0; i < d->count; i++)
+        if (!strcmp(afe_entry_name(d, i), name)) return i;
+    return -1;
+}
+
+static void dir_fill_entry(afe_dir *d, afe_entry *e, const char *name,
+                           const struct stat *st, const struct stat *target,
+                           uint32_t subdir_off, uint16_t depth, uint32_t name_off) {
+    size_t len = strlen(name);
+    memset(e, 0, sizeof *e);
+    e->name_off = name_off == UINT32_MAX ? names_push(d, name, len) : name_off;
+    e->name_len = (uint32_t)len;
+    e->subdir_off = subdir_off;
+    e->subdir_len = (uint32_t)strlen(d->names + subdir_off);
+    e->depth = depth;
+    e->mtime = (int64_t)st->st_mtime;
+    e->is_link = S_ISLNK(st->st_mode);
+    e->is_hidden = name[0] == '.';
+#if defined(__APPLE__)
+    if (st->st_flags & UF_HIDDEN) e->is_hidden = true;
+#endif
+    if (e->is_link) {
+        if (target) {
+            e->is_dir = S_ISDIR(target->st_mode);
+            e->size = e->is_dir ? 0 : (uint64_t)target->st_size;
+            e->mtime = (int64_t)target->st_mtime;
+            e->mode = (uint16_t)target->st_mode;
+        }
+    } else {
+        e->is_dir = S_ISDIR(st->st_mode);
+        e->size = e->is_dir ? 0 : (uint64_t)st->st_size;
+        e->mode = (uint16_t)st->st_mode;
+    }
+    e->is_exec = S_ISREG(e->mode) && (e->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
+    e->kind = (uint8_t)(e->is_link && !e->is_dir ? AFE_KIND_LINK : afe_kind_of(name, e->is_dir));
+    if (e->is_dir) d->n_dirs++; else d->n_files++;
+    if (e->is_link) d->n_links++;
+}
+
+static bool dir_subdir_meta(afe_dir *d, uint32_t *off, uint16_t *depth) {
+    char subdir[AFE_PATH_MAX], normalized[AFE_PATH_MAX];
+    if (d->count > 0) {
+        *off = d->items[0].subdir_off;
+        *depth = d->items[0].depth;
+        return true;
+    }
+    int level = 0;
+    if (d->path[0] != '/') {
+        char cwd[AFE_PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd) ||
+            snprintf(normalized, sizeof normalized, "%s/%s", cwd, d->path) >= (int)sizeof normalized)
+            return false;
+    } else {
+        snprintf(normalized, sizeof normalized, "%s", d->path);
+    }
+    path_normalize_segments(normalized);
+    relative_path(normalized, subdir, sizeof subdir, &level);
+    *off = names_push(d, subdir, strlen(subdir));
+    *depth = (uint16_t)(level > UINT16_MAX ? UINT16_MAX : level);
+    return true;
+}
+
+bool afe_dir_patch_apply_begin(afe_dir *d) {
+    if (!d || !d->loaded || d->err || d->truncated) return false;
+    /* 后台索引任务还共享着这份条目表时不能原地改：它会同时读 items/names。 */
+    if (d->entry_refs && __atomic_load_n(d->entry_refs, __ATOMIC_ACQUIRE) > 1)
+        return false;
+    /* 删除只挪下标，名字池里的旧名字还留着。历史变更太多时回退重读，
+     * 让整份快照重新分配，避免内存随总变更次数一直涨。 */
+    if (d->names_len > 64 * 1024) {
+        size_t live = 0;
+        for (int i = 0; i < d->count; i++) live += d->items[i].name_len + 1;
+        if (d->count && d->items[0].subdir_len) live += d->items[0].subdir_len + 1;
+        if (d->names_len > live * 2) return false;
+    }
+    if (!d->name_index && d->count >= 32) name_index_build(d);
+    if (d->name_index && (d->count + d->name_index_tombs + 1) * 2 > d->name_index_cap)
+        name_index_build(d);
+    return true;
+}
+
+bool afe_dir_patch_begin(afe_dir *d, afe_patch_ctx *ctx) {
+    ctx->fd = -1;
+    if (!afe_dir_patch_apply_begin(d)) return false;
+
+    int fd = open(d->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat root_st;
+    bool same_root = fstat(fd, &root_st) == 0 &&
+                     d->root_dev == (uint64_t)root_st.st_dev &&
+                     d->root_inode == (uint64_t)root_st.st_ino;
+    if (!same_root) {
+        close(fd);
+        return false;
+    }
+    ctx->fd = fd;
+    return true;
+}
+
+void afe_dir_patch_end(afe_patch_ctx *ctx) {
+    if (ctx && ctx->fd >= 0) close(ctx->fd);
+    if (ctx) ctx->fd = -1;
+}
+
+afe_patch_status afe_dir_patch_plan_child(afe_dir *d, const char *name,
+                                          const afe_child_stat *cs, bool removed_hint,
+                                          afe_patch_plan *plan) {
+    if (plan) {
+        plan->status = AFE_PATCH_FALLBACK;
+        plan->item = -1;
+        plan->old_size = 0;
+    }
+    if (!d || !cs || !name || !*name ||
+        afe_is_dot_name(name) || strchr(name, '/') || !plan) return AFE_PATCH_FALLBACK;
+
+    int at = dir_find_name(d, name);
+    if (!cs->exists) {
+        bool gone = cs->err == ENOENT || cs->err == ENOTDIR;
+        if (!gone) return AFE_PATCH_FALLBACK;
+        /* lstat 说没有就是没有：快照里有就删掉，没有就不用动。事件只是提示，
+         * 改名/删除合并后可能只留下一条不带删除标记的事件。 */
+        (void)removed_hint;
+        if (at < 0) {
+            plan->status = AFE_PATCH_UNCHANGED;
+            return AFE_PATCH_UNCHANGED;
+        }
+        plan->status = AFE_PATCH_REMOVED;
+        plan->item = at;
+        plan->old_size = d->items[at].size;
+        return AFE_PATCH_REMOVED;
+    }
+    if (at >= 0) {
+        plan->status = AFE_PATCH_REPLACED;
+        plan->item = at;
+        plan->old_size = d->items[at].size;
+        return AFE_PATCH_REPLACED;
+    }
+    if (d->count >= AFE_MAX_ENTRIES) return AFE_PATCH_FALLBACK;
+    plan->status = AFE_PATCH_ADDED;
+    return AFE_PATCH_ADDED;
+}
+
+afe_patch_status afe_dir_patch_apply_plan(afe_dir *d, const char *name,
+                                          const afe_child_stat *cs, const afe_patch_plan *plan) {
+    if (!d || !cs || !name || !plan) return AFE_PATCH_FALLBACK;
+    if (plan->status == AFE_PATCH_UNCHANGED) return AFE_PATCH_UNCHANGED;
+    if (plan->status == AFE_PATCH_REMOVED) {
+        if (plan->item < 0 || plan->item >= d->count) return AFE_PATCH_FALLBACK;
+        dir_remove_at(d, plan->item);
+        d->cache_valid = false;
+        return AFE_PATCH_REMOVED;
+    }
+    if (plan->status != AFE_PATCH_ADDED && plan->status != AFE_PATCH_REPLACED)
+        return AFE_PATCH_FALLBACK;
+    d->read_bytes += (uint64_t)(strlen(name) + 1);
+    uint32_t subdir_off;
+    uint16_t depth;
+    if (!dir_subdir_meta(d, &subdir_off, &depth)) return AFE_PATCH_FALLBACK;
+    if (plan->status == AFE_PATCH_REPLACED) {
+        if (plan->item < 0 || plan->item >= d->count) return AFE_PATCH_FALLBACK;
+        bool was_dir = d->items[plan->item].is_dir;
+        bool was_link = d->items[plan->item].is_link;
+        uint32_t name_off = d->items[plan->item].name_off;
+        if (was_dir) d->n_dirs--;
+        else d->n_files--;
+        if (was_link) d->n_links--;
+        dir_fill_entry(d, &d->items[plan->item], name, &cs->st,
+                       cs->target_valid ? &cs->target : NULL, subdir_off, depth, name_off);
+        d->cache_valid = false;
+        return AFE_PATCH_REPLACED;
+    }
+    if (d->count >= AFE_MAX_ENTRIES) return AFE_PATCH_FALLBACK;
+    afe_entry *e = dir_push(d);
+    dir_fill_entry(d, e, name, &cs->st, cs->target_valid ? &cs->target : NULL,
+                   subdir_off, depth, UINT32_MAX);
+    d->cache_valid = false;
+    return AFE_PATCH_ADDED;
+}
+
+afe_patch_status afe_dir_patch_child_stat(afe_dir *d, const char *name,
+                                          const afe_child_stat *cs, bool removed_hint,
+                                          int *item, uint64_t *old_size) {
+    if (item) *item = -1;
+    if (old_size) *old_size = 0;
+    afe_patch_plan plan;
+    afe_patch_status status = afe_dir_patch_plan_child(d, name, cs, removed_hint, &plan);
+    if (status == AFE_PATCH_FALLBACK || status == AFE_PATCH_UNCHANGED) return status;
+    if (status == AFE_PATCH_REMOVED) name_index_remove(d, plan.item, name);
+    status = afe_dir_patch_apply_plan(d, name, cs, &plan);
+    if (status == AFE_PATCH_FALLBACK) return status;
+    if (status == AFE_PATCH_ADDED) {
+        name_index_insert(d, d->count - 1);
+        if (item) *item = d->count - 1;
+    } else if (item) {
+        *item = plan.item;
+    }
+    if (old_size) *old_size = plan.old_size;
+    return status;
+}
+
+void afe_dir_name_index_drop(afe_dir *d) {
+    if (!d) return;
+    free(d->name_index);
+    d->name_index = NULL;
+    d->name_index_cap = 0;
+    d->name_index_tombs = 0;
+}
+
+afe_patch_status afe_dir_patch_child_at(afe_dir *d, afe_patch_ctx *ctx, const char *name,
+                                        bool removed_hint, int *item, uint64_t *old_size) {
+    afe_child_stat cs;
+    memset(&cs, 0, sizeof cs);
+    if (!d || !ctx || ctx->fd < 0 || !name) return AFE_PATCH_FALLBACK;
+    d->stat_calls++;
+    if (fstatat(ctx->fd, name, &cs.st, AT_SYMLINK_NOFOLLOW) == 0) {
+        cs.exists = true;
+        if (S_ISLNK(cs.st.st_mode)) {
+            d->stat_calls++;
+            if (fstatat(ctx->fd, name, &cs.target, 0) == 0) cs.target_valid = true;
+        }
+    } else {
+        cs.err = errno;
+    }
+    return afe_dir_patch_child_stat(d, name, &cs, removed_hint, item, old_size);
+}
+
+afe_patch_status afe_dir_patch_child(afe_dir *d, const char *name, bool removed_hint, int *item,
+                                     uint64_t *old_size) {
+    if (item) *item = -1;
+    if (old_size) *old_size = 0;
+    afe_patch_ctx ctx;
+    if (!afe_dir_patch_begin(d, &ctx)) return AFE_PATCH_FALLBACK;
+    afe_patch_status status = afe_dir_patch_child_at(d, &ctx, name, removed_hint, item, old_size);
+    afe_dir_patch_end(&ctx);
+    return status;
 }
 
 /* ------------------------------------------------------------------ */
@@ -600,22 +938,70 @@ static bool query_cache_matches(const afe_dir *d, afe_sort_key key, bool desc, c
            !memcmp(&d->cache_filter, filter, sizeof *filter);
 }
 
+typedef struct {
+    const afe_filter *filter;
+    const char *query;
+    bool show_hidden;
+    uint64_t min_size, max_size;
+    int64_t since, before;
+} view_query;
+
+static void view_query_init(view_query *vq, const char *query, bool show_hidden,
+                            const afe_filter *filter, int64_t since, int64_t before) {
+    static const uint64_t size_edges[] = {0, 1000000, 10000000, 100000000, 1000000000};
+    static const afe_filter empty = {0};
+    if (!filter) filter = &empty;
+    vq->filter = filter;
+    vq->query = query ? query : "";
+    vq->show_hidden = show_hidden;
+    vq->min_size = 0;
+    vq->max_size = UINT64_MAX;
+    if (filter->size == AFE_SIZE_CUSTOM) {
+        vq->min_size = filter->min_bytes;
+        vq->max_size = filter->max_bytes;
+    } else if (filter->size != AFE_SIZE_ANY) {
+        vq->min_size = size_edges[filter->size - 1];
+        if (filter->size != AFE_SIZE_1GB_UP) vq->max_size = size_edges[filter->size] - 1;
+    }
+    vq->since = since;
+    vq->before = before;
+}
+
+static bool view_entry_visible(const afe_dir *d, int i, const view_query *vq) {
+    const afe_entry *e = &d->items[i];
+    const char *name = d->names + e->name_off;
+    if (!vq->show_hidden && e->is_hidden) return false;
+    if (vq->query[0] && !name_contains(d, i, vq->query)) return false;
+    if (!filter_type_matches(vq->filter, e, name)) return false;
+    if (vq->filter->size != AFE_SIZE_ANY &&
+        (e->is_dir || e->size < vq->min_size || e->size > vq->max_size)) return false;
+    if (e->mtime < vq->since || e->mtime >= vq->before) return false;
+    return true;
+}
+
+static void row_of_ensure_to(afe_dir *d, int need) {
+    if (d->row_of_cap >= need) return;
+    int cap = d->row_of_cap ? d->row_of_cap : 64;
+    while (cap < need) cap *= 2;
+    int old = d->row_of_cap;
+    d->row_of = xrealloc(d->row_of, (size_t)cap * sizeof *d->row_of);
+    for (int i = old; i < cap; i++) d->row_of[i] = -1;
+    d->row_of_cap = cap;
+}
+
+static void row_of_ensure(afe_dir *d) {
+    row_of_ensure_to(d, d->count);
+}
+
 bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
                                 bool show_hidden, const afe_filter *filter, const volatile int *cancel) {
+    const char *query_text = query ? query : "";
+    int64_t since = INT64_MIN, before = INT64_MAX;
     const afe_filter empty = {0};
     if (!filter) filter = &empty;
-    const char *query_text = query ? query : "";
-    static const uint64_t size_edges[] = {0, 1000000, 10000000, 100000000, 1000000000};
-    uint64_t min_size = 0, max_size = UINT64_MAX;
-    if (filter->size == AFE_SIZE_CUSTOM) {
-        min_size = filter->min_bytes;
-        max_size = filter->max_bytes;
-    } else if (filter->size != AFE_SIZE_ANY) {
-        min_size = size_edges[filter->size - 1];
-        if (filter->size != AFE_SIZE_1GB_UP) max_size = size_edges[filter->size] - 1;
-    }
-    int64_t since = INT64_MIN, before = INT64_MAX;
     filter_dates(filter, &since, &before);
+    view_query vq;
+    view_query_init(&vq, query_text, show_hidden, filter, since, before);
 
     bool incremental = query_cache_matches(d, key, desc, query_text, show_hidden, filter,
                                            since, before);
@@ -633,13 +1019,7 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
     for (int source_index = 0; source_index < source_count; source_index++) {
         if (!(source_index & 255) && cancelled(cancel)) return false;
         int i = incremental ? source[source_index] : source_index;
-        const afe_entry *e = &d->items[i];
-        const char *name = d->names + e->name_off;
-        if (!show_hidden && e->is_hidden) continue;
-        if (query_text[0] && !name_contains(d, i, query_text)) continue;
-        if (!filter_type_matches(filter, e, name)) continue;
-        if (filter->size != AFE_SIZE_ANY && (e->is_dir || e->size < min_size || e->size > max_size)) continue;
-        if (e->mtime < since || e->mtime >= before) continue;
+        if (!view_entry_visible(d, i, &vq)) continue;
         if (incremental) d->view_tmp[n++] = i;
         else d->view[n++] = i;
     }
@@ -651,7 +1031,7 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
         return false;
     }
     d->view_count = n;
-    if (d->count > 0 && !d->row_of) d->row_of = xrealloc(NULL, (size_t)d->count * sizeof *d->row_of);
+    row_of_ensure(d);
     if (d->row_of) {
         for (int i = 0; i < d->count; i++) d->row_of[i] = -1;
         for (int i = 0; i < n; i++) if (d->view[i] >= 0 && d->view[i] < d->count) d->row_of[d->view[i]] = i;
@@ -665,6 +1045,88 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
         d->cache_since = since; d->cache_before = before;
         d->cache_valid = true;
     } else d->cache_valid = false;
+    return true;
+}
+
+/* 稳定排序的比较：同键时按下标先后排，和整表归并排序的结果一致。 */
+static bool view_less(const afe_dir *d, int a, int b, afe_sort_key key, bool desc) {
+    if (entry_before(d, a, b, key, desc)) return true;
+    if (entry_before(d, b, a, key, desc)) return false;
+    return a < b;
+}
+
+static void view_remove_row(afe_dir *d, int row) {
+    if (row < 0 || row >= d->view_count) return;
+    memmove(d->view + row, d->view + row + 1,
+            (size_t)(d->view_count - row - 1) * sizeof *d->view);
+    d->view_count--;
+    for (int r = row; r < d->view_count; r++) d->row_of[d->view[r]] = r;
+}
+
+static void view_insert_item(afe_dir *d, int item, afe_sort_key key, bool desc) {
+    int lo = 0, hi = d->view_count;
+    while (lo < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (view_less(d, item, d->view[mid], key, desc)) hi = mid;
+        else lo = mid + 1;
+    }
+    memmove(d->view + lo + 1, d->view + lo,
+            (size_t)(d->view_count - lo) * sizeof *d->view);
+    d->view[lo] = item;
+    d->view_count++;
+    for (int r = lo; r < d->view_count; r++) d->row_of[d->view[r]] = r;
+}
+
+bool afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
+                        afe_sort_key key, bool desc, const char *query,
+                        bool show_hidden, const afe_filter *filter) {
+    if (!d || item < 0) return true;
+    const afe_filter empty = {0};
+    if (!filter) filter = &empty;
+    int64_t since = INT64_MIN, before = INT64_MAX;
+    filter_dates(filter, &since, &before);
+    /* “今天”这类相对日期跨过午夜后，旧视图是按昨天筛的：交给整目录重读，
+     * 让重排在后台按新边界做，别在界面线程上重排十万项。 */
+    if (d->cache_since != since || d->cache_before != before) return false;
+    d->cache_valid = false;
+    if (status == AFE_PATCH_REMOVED) {
+        if (!d->view || !d->row_of) return true;
+        int old_count = d->count + 1;
+        row_of_ensure_to(d, old_count);
+        int row = item < old_count ? d->row_of[item] : -1;
+        view_remove_row(d, row);
+        for (int r = 0; r < d->view_count; r++)
+            if (d->view[r] > item) d->view[r]--;
+        if (item < d->row_of_cap) {
+            int moved = d->count - item;
+            if (moved > 0)
+                memmove(d->row_of + item, d->row_of + item + 1,
+                        (size_t)moved * sizeof *d->row_of);
+            d->row_of[d->count] = -1;
+        }
+        if (row >= 0) d->view_revision++;
+        return true;
+    }
+    if (status != AFE_PATCH_ADDED && status != AFE_PATCH_REPLACED) return true;
+    if (item >= d->count) return true;
+    if (d->view_cap < d->count + 1) {
+        d->view_cap = d->count + 1;
+        d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
+        d->view_tmp = xrealloc(d->view_tmp, (size_t)d->view_cap * sizeof *d->view_tmp);
+    }
+    row_of_ensure(d);
+    view_query vq;
+    view_query_init(&vq, query, show_hidden, filter, since, before);
+    bool visible = view_entry_visible(d, item, &vq);
+    int old_row = item < d->row_of_cap ? d->row_of[item] : -1;
+    if (old_row >= 0) view_remove_row(d, old_row);
+    d->row_of[item] = -1;
+    if (!visible) {
+        if (old_row >= 0) d->view_revision++;
+        return true;
+    }
+    view_insert_item(d, item, key, desc);
+    if (old_row != d->row_of[item]) d->view_revision++;
     return true;
 }
 

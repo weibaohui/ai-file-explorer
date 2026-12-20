@@ -18,7 +18,8 @@ void afe_diag_resource_baseline(afe_resource_sample sample);
 void afe_diag_resource_total(afe_resource_sample sample);
 int64_t afe_diag_memory_bytes(void);
 void afe_diag_startup(double first_frame_ms, double loaded_ms);
-void afe_diag_watch(uint64_t events, uint64_t reloads, double debounce_ms);
+void afe_diag_watch(uint64_t events, uint64_t reloads, uint64_t patches,
+                    uint64_t fallbacks, uint64_t throttled, double debounce_ms);
 void afe_diag_batch(const char *name, double queue_ms, double work_ms,
                     int items, uint64_t bytes, bool cancelled);
 void afe_diag_dupe(int walked, int hashed, int verified, int unverified, bool partial,
@@ -29,6 +30,7 @@ void afe_diag_job(int kind, double queue_ms, double work_ms, bool cancelled);
 void afe_diag_io_read(uint64_t bytes, double ms);
 void afe_diag_io_write(uint64_t bytes, double ms);
 void afe_diag_io_dir(int entries, uint64_t name_bytes, uint64_t stat_calls, double ms);
+void afe_diag_io_patch(uint64_t stat_calls, double ms);
 void afe_diag_usage_partial(double scan_ms, double merge_ms, double write_ms, double read_ms,
                             double compact_ms, double load_ms, double total_ms,
                             int scanned, int records, uint64_t write_bytes, uint64_t read_bytes,

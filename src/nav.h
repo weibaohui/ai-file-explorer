@@ -64,6 +64,7 @@ typedef struct afe_pane {
     uint64_t load_gen;               /* 每发起一次读取加一，用来丢弃过期的读取结果 */
     int dbg_no_reload;               /* 自测基准用：后台任务收尾时不再触发这一页的自动刷新 */
     afe_job *index_job;
+    afe_job *patch_job;              /* 监听批次在后台核对直接子项属性，界面线程只收结果 */
     double index_due;
     int photo_scan;
     bool photo_stopped;              /* 用户停止过这一份照片尺寸扫描；重新读目录后恢复 */
@@ -75,6 +76,11 @@ typedef struct afe_pane {
     bool watch_dirty;                /* 文件监听报过变动（watch.c），下一帧该重扫一遍 */
     bool locked;                     /* 锁定：这个标签页不离开自己的文件夹，要去的别处另开标签页 */
     uint8_t color;                   /* 标签页颜色，0 是没有，1..AFE_TAB_COLORS 是调色板里的序号 */
+    char **watch_names;
+    uint32_t *watch_flags;
+    int watch_n, watch_cap;
+    bool watch_fallback;
+    int watch_fallback_reason;
 } afe_pane;
 
 /* 一组名字：重新读盘前记下选中的项目，读完按名字找回来
