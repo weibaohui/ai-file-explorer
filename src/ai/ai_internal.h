@@ -231,6 +231,7 @@ typedef struct afe_ai_dupe {
     bool ai_advised;               /* AI 的保留建议用上了 */
     char message[256];
     int ok, failed, skipped, selected;   /* 执行后的计数 */
+    int dbg_walked, dbg_hashed, dbg_verified;   /* 自测：最近一次扫描的统计 */
     int64_t start_ms;              /* 扫描开始（状态条数秒）*/
     char journal[AFE_PATH_MAX];
     uint64_t pane_uid;

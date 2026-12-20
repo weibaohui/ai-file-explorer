@@ -176,12 +176,20 @@ static double g_startup_loaded_ms = -1.0;
 static int64_t g_memory_bytes = -1;
 static batch_entry g_batches[DIAG_BATCH_KINDS];
 static uint64_t g_stat_calls;
-static afe_resource_sample g_cpu;
+static afe_resource_sample g_cpu_baseline;
+static afe_resource_sample g_cpu_total;
 
 void afe_diag_resource_baseline(afe_resource_sample sample) {
     if (!afe_diagnostics()) return;
     pthread_mutex_lock(&g_lock);
-    if (!g_finished) g_cpu = sample;
+    if (!g_finished) g_cpu_baseline = sample;
+    pthread_mutex_unlock(&g_lock);
+}
+
+void afe_diag_resource_total(afe_resource_sample sample) {
+    if (!afe_diagnostics()) return;
+    pthread_mutex_lock(&g_lock);
+    if (!g_finished) g_cpu_total = sample;
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -430,22 +438,25 @@ void afe_diag_batch(const char *name, double queue_ms, double work_ms,
         batch_entry *e = batch_entry_for(name);
         if (e) {
             if (e->samples == 0) snprintf(e->name, sizeof e->name, "%s", name);
-            double *q = realloc(e->queue_ms, (e->samples + 1) * sizeof *q);
-            double *w = realloc(e->work_ms, (e->samples + 1) * sizeof *w);
-            if (!q || !w) {
-                free(q);
-                free(w);
+            size_t next = e->samples + 1;
+            double *q = realloc(e->queue_ms, next * sizeof *q);
+            if (!q) {
                 diag_error("batch sample allocation failed");
             } else {
                 e->queue_ms = q;
-                e->work_ms = w;
-                e->queue_ms[e->samples] = clean_ms(queue_ms);
-                e->work_ms[e->samples] = clean_ms(work_ms);
-                e->samples++;
-                e->summary.count++;
-                e->summary.items += items > 0 ? (uint64_t)items : 0;
-                e->summary.bytes += bytes;
-                if (cancelled) e->summary.cancelled++;
+                double *w = realloc(e->work_ms, next * sizeof *w);
+                if (!w) {
+                    diag_error("batch sample allocation failed");
+                } else {
+                    e->work_ms = w;
+                    e->queue_ms[e->samples] = clean_ms(queue_ms);
+                    e->work_ms[e->samples] = clean_ms(work_ms);
+                    e->samples++;
+                    e->summary.count++;
+                    e->summary.items += items > 0 ? (uint64_t)items : 0;
+                    e->summary.bytes += bytes;
+                    if (cancelled) e->summary.cancelled++;
+                }
             }
         }
     }
@@ -463,8 +474,8 @@ void afe_diag_dupe(int walked, int hashed, int verified, int unverified, bool pa
             if (e->samples == 0) {
                 double *q = calloc(3, sizeof *q);
                 double *w = calloc(3, sizeof *w);
-                if (q) e->queue_ms = q;
-                if (w) e->work_ms = w;
+                if (q && w) { e->queue_ms = q; e->work_ms = w; }
+                else { free(q); free(w); }
             }
             if (e->queue_ms && e->work_ms) {
                 double values[3] = {clean_ms(scan_ms), clean_ms(hash_ms), clean_ms(compare_ms)};
@@ -568,14 +579,21 @@ static int cmp_batch(const void *a, const void *b) {
 
 static void batch_percentiles(batch_entry *e) {
     if (!e->samples) return;
-    qsort(e->queue_ms, e->samples, sizeof *e->queue_ms, cmp_double);
-    qsort(e->work_ms, e->samples, sizeof *e->work_ms, cmp_double);
-    e->summary.queue_p50 = percentile(e->queue_ms, e->samples, 0.50);
-    e->summary.queue_p95 = percentile(e->queue_ms, e->samples, 0.95);
-    e->summary.queue_max = e->queue_ms[e->samples - 1];
-    e->summary.work_p50 = percentile(e->work_ms, e->samples, 0.50);
-    e->summary.work_p95 = percentile(e->work_ms, e->samples, 0.95);
-    e->summary.work_max = e->work_ms[e->samples - 1];
+    double *q = malloc(e->samples * sizeof *q);
+    double *w = malloc(e->samples * sizeof *w);
+    if (!q || !w) { free(q); free(w); diag_error("batch percentile allocation failed"); return; }
+    memcpy(q, e->queue_ms, e->samples * sizeof *q);
+    memcpy(w, e->work_ms, e->samples * sizeof *w);
+    qsort(q, e->samples, sizeof *q, cmp_double);
+    qsort(w, e->samples, sizeof *w, cmp_double);
+    e->summary.queue_p50 = percentile(q, e->samples, 0.50);
+    e->summary.queue_p95 = percentile(q, e->samples, 0.95);
+    e->summary.queue_max = q[e->samples - 1];
+    e->summary.work_p50 = percentile(w, e->samples, 0.50);
+    e->summary.work_p95 = percentile(w, e->samples, 0.95);
+    e->summary.work_max = w[e->samples - 1];
+    free(q);
+    free(w);
 }
 
 void afe_diag_finish(void) {
@@ -662,6 +680,12 @@ void afe_diag_finish(void) {
     qsort(g_batches, DIAG_BATCH_KINDS, sizeof g_batches[0], cmp_batch);
     uint64_t footprint_bytes = g_memory_bytes < 0 ? 0 : (uint64_t)g_memory_bytes;
     int64_t final_memory = g_memory_bytes;
+    bool cpu_valid = g_cpu_baseline.valid && g_cpu_total.valid &&
+                     g_cpu_total.user_cpu_ns >= g_cpu_baseline.user_cpu_ns &&
+                     g_cpu_total.system_cpu_ns >= g_cpu_baseline.system_cpu_ns;
+    if (!cpu_valid) diag_error("resource CPU sample unavailable or invalid");
+    uint64_t user_cpu_ns = cpu_valid ? g_cpu_total.user_cpu_ns - g_cpu_baseline.user_cpu_ns : 0;
+    uint64_t system_cpu_ns = cpu_valid ? g_cpu_total.system_cpu_ns - g_cpu_baseline.system_cpu_ns : 0;
 
     jbuf out = {0};
     jb_printf(&out,
@@ -710,6 +734,10 @@ void afe_diag_finish(void) {
     if (g_mode == DIAG_JSON) {
         char error_json[192];
         json_string(error_json, sizeof error_json, g_error);
+        char fixture_json[8192], scenario_json[1024], startup_kind_json[128];
+        json_string(fixture_json, sizeof fixture_json, getenv("AFE_BENCH_FIXTURE"));
+        json_string(scenario_json, sizeof scenario_json, getenv("AFE_BENCH_SCENARIO"));
+        json_string(startup_kind_json, sizeof startup_kind_json, getenv("AFE_BENCH_STARTUP_KIND"));
         jb_printf(&out, "AFE_DIAG_JSON {\"version\":2,\"elapsed_ms\":%.3f,"
                   "\"recent_limit\":%d,\"thresholds\":{\"slow_job_ms\":%.1f,\"slow_frame_ms\":%.1f},"
                   "\"frames\":{\"count\":%llu,\"sampled\":%zu,\"avg_ms\":%.3f,\"p50_ms\":%.3f,"
@@ -718,17 +746,24 @@ void afe_diag_finish(void) {
                   (unsigned long long)g_frame_total, nf, clean_ms(frame_avg), clean_ms(frame_p50),
                   clean_ms(frame_p95), clean_ms(frame_p99), clean_ms(frame_max),
                   (unsigned long long)g_slow_frame_total);
-        jb_printf(&out, "\"environment\":{\"os\":\"%s\",\"arch\":\"%s\",\"fixture\":\"%s\",\"scenario\":\"%s\"},"
-                  "\"resources\":{\"footprint_bytes\":%llu,\"user_cpu_ms\":%.3f,\"system_cpu_ms\":%.3f},"
+        jb_printf(&out, "\"environment\":{\"os\":\"%s\",\"arch\":\"%s\",\"fixture\":\"%s\","
+                  "\"scenario\":\"%s\",\"startup_kind\":\"%s\"},"
+                  "\"resources\":{\"footprint_bytes\":%llu,\"user_cpu_ms\":%.3f,\"system_cpu_ms\":%.3f,"
+                  "\"cpu_valid\":%s,\"cpu_baseline_user_ms\":%.3f,\"cpu_baseline_system_ms\":%.3f,"
+                  "\"cpu_total_user_ms\":%.3f,\"cpu_total_system_ms\":%.3f},"
                   "\"startup\":{\"first_frame_ms\":%.3f,\"loaded_ms\":%.3f},"
                   "\"memory\":{\"rss_or_footprint_bytes\":%lld},"
                   "\"watch\":{\"events\":%llu,\"reloads\":%llu,\"debounce_ms\":%.3f},"
                   "\"errors\":\"%s\",\"batches\":[",
                   g_os_name, g_arch_name,
-                  getenv("AFE_BENCH_FIXTURE") ? getenv("AFE_BENCH_FIXTURE") : "",
-                  getenv("AFE_BENCH_SCENARIO") ? getenv("AFE_BENCH_SCENARIO") : "",
+                  fixture_json, scenario_json, startup_kind_json,
                   (unsigned long long)footprint_bytes,
-                  g_cpu.user_cpu_ns / 1000000.0, g_cpu.system_cpu_ns / 1000000.0,
+                  user_cpu_ns / 1000000.0, system_cpu_ns / 1000000.0,
+                  cpu_valid ? "true" : "false",
+                  g_cpu_baseline.user_cpu_ns / 1000000.0,
+                  g_cpu_baseline.system_cpu_ns / 1000000.0,
+                  g_cpu_total.user_cpu_ns / 1000000.0,
+                  g_cpu_total.system_cpu_ns / 1000000.0,
                   clean_ms(g_startup_first_frame_ms), clean_ms(g_startup_loaded_ms),
                   (long long)final_memory,
                   (unsigned long long)g_watch.events,

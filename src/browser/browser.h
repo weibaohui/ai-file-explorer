@@ -128,8 +128,7 @@ void afe_watch_release(afe_app *a);                      /* 退出时停掉监�
 bool afe_watch_tracking(const char *path);
 void afe_watch_reset(const char *path);
 int afe_watch_pending_reloads(const char *path);
-void afe_watch_expect_churn(uint64_t count);
-bool afe_watch_using_benchmark_queue(void);
+void afe_watch_bench_arm(bool enabled);                  /* 基准专用：暂停监听，进入监听阶段时清零统计并开启 */
 long afe_watch_reload_count(void);                       /* 监听触发过几次重扫（自测的转储用）*/
 
 #endif /* AFE_BROWSER_BROWSER_H */

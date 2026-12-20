@@ -37,6 +37,7 @@ static afe_resource_sample resource_sample(void) {
     struct rusage ru;
     afe_resource_sample sample = {0};
     if (getrusage(RUSAGE_SELF, &ru) != 0) return sample;
+    sample.valid = true;
     sample.user_cpu_ns = (uint64_t)ru.ru_utime.tv_sec * 1000000000ull +
                          (uint64_t)ru.ru_utime.tv_usec * 1000ull;
     sample.system_cpu_ns = (uint64_t)ru.ru_stime.tv_sec * 1000000000ull +
@@ -44,12 +45,14 @@ static afe_resource_sample resource_sample(void) {
     return sample;
 }
 
-afe_resource_sample afe_res_baseline(void) { return resource_sample(); }
-
 afe_resource_sample afe_res_total(void) { return resource_sample(); }
 
 void afe_res_set_baseline(afe_resource_sample sample) {
     afe_diag_resource_baseline(sample);
+}
+
+void afe_res_set_total(afe_resource_sample sample) {
+    afe_diag_resource_total(sample);
 }
 
 void afe_res_restart(afe_app *a, double now, bool after_fade) {

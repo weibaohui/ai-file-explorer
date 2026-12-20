@@ -14,6 +14,7 @@ void afe_ai_toolbar(cui_ctx *ui, afe_app *a) {}
 void afe_ai_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {}
 void afe_ai_organize_begin(afe_app *a, afe_pane *p) {}
 void afe_ai_dupe_begin(afe_app *a, afe_pane *p) {}
+void afe_ai_dupe_dismiss(afe_app *a) {}
 void afe_ai_filter_toolbar(cui_ctx *ui, afe_app *a, afe_pane *p) {}
 bool afe_ai_ready(const afe_app *a) { return false; }
 void afe_ai_settings(cui_ctx *ui, afe_app *a) {}

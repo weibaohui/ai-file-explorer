@@ -306,11 +306,15 @@ void afe_paste_to(afe_app *a, const char *dst_dir) {
         snprintf(a->test.bench_transfer.dst_dir, sizeof a->test.bench_transfer.dst_dir, "%s", dst_dir);
         a->test.bench_transfer.done = 0;
     }
+    afe_pane *dst = afe_pane_by_path(a, dst_dir);
     afe_pane fake;
-    memset(&fake, 0, sizeof fake);
-    snprintf(fake.dir.path, sizeof fake.dir.path, "%s", dst_dir);
-    fake.uid = 0;
-    afe_transfer *t = transfer_alloc(a, a->transfers.clip.dir, &fake, a->transfers.clip.cut, a->transfers.clip.count);
+    if (!dst) {
+        memset(&fake, 0, sizeof fake);
+        snprintf(fake.dir.path, sizeof fake.dir.path, "%s", dst_dir);
+        fake.uid = 0;
+        dst = &fake;
+    }
+    afe_transfer *t = transfer_alloc(a, a->transfers.clip.dir, dst, a->transfers.clip.cut, a->transfers.clip.count);
     for (int i = 0; i < t->count; i++) t->names[i] = xstrdup(a->transfers.clip.names[i]);
     afe_job *job = afe_job_run(a, AFE_JOB_PREFLIGHT, check_work, check_done, t, "正在检查同名项目");
     if (!job) {
@@ -325,7 +329,16 @@ void afe_paste_to(afe_app *a, const char *dst_dir) {
 
 void afe_paste(afe_app *a) {
     if (!afe_directory_ready(a)) return;
-    afe_paste_to(a, afe_active(a)->dir.path);
+    afe_pane *p = afe_active(a);
+    if (!clip_can_paste(a)) {
+        afe_note(a, "没有可粘贴的项目（先按 " K_CMD "C 拷贝或 " K_CMD "X 剪切）", CUI_TONE_WARNING);
+        return;
+    }
+    if (a->transfers.clip.cut && !strcmp(a->transfers.clip.dir, p->dir.path)) {
+        afe_note(a, "要移动的项目已经在这个文件夹里了", CUI_TONE_WARNING);
+        return;
+    }
+    afe_paste_to(a, p->dir.path);
 }
 
 void afe_paste_resolve(afe_app *a, afe_conflict_policy policy) {

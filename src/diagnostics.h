@@ -10,10 +10,12 @@
 bool afe_diagnostics(void);
 bool afe_diagnostics_json(void);
 typedef struct {
+    bool valid;
     uint64_t user_cpu_ns, system_cpu_ns;
 } afe_resource_sample;
 void afe_diag_memory(int64_t bytes);
 void afe_diag_resource_baseline(afe_resource_sample sample);
+void afe_diag_resource_total(afe_resource_sample sample);
 int64_t afe_diag_memory_bytes(void);
 void afe_diag_startup(double first_frame_ms, double loaded_ms);
 void afe_diag_watch(uint64_t events, uint64_t reloads, double debounce_ms);

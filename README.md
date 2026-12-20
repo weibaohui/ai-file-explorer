@@ -501,10 +501,11 @@ AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只�
 全量 `./selftest.sh` 只在收尾（准备合并 PR 前）和改了测试基础设施的时候跑。
 
 手动性能基准不进 CI 的确定性全集，按需单独跑。同一台机器一次只跑一份基准或 selftest，
-避免 CPU、夹具和 FSEvents 互相干扰：
+避免 CPU、夹具和 FSEvents 互相干扰。启动基准默认分别跑 cold 和 hot：cold 每次重建夹具，
+hot 复用同一份夹具；这是同机夹具 fresh/reuse 口径，不会清空系统页缓存。
 
 ```sh
-AFE_BENCH_MODE=startup ./tests/bench.sh      # 冷/热启动：0、10k、100k、200k
+AFE_BENCH_MODE=startup ./tests/bench.sh      # cold/hot：0、10k、100k、200k
 AFE_BENCH_MODE=browse ./tests/bench.sh       # 100k/200k 读目录、排序、筛选、搜索、框选和占用索引
 AFE_BENCH_MODE=batch ./tests/bench.sh        # 10k 打开后的批量拷贝、删除、重复扫描
 AFE_BENCH_MODE=watch ./tests/bench.sh        # FSEvents 高频变更；先做小批量 I/O
@@ -513,7 +514,13 @@ AFE_BENCH_MODE=watch AFE_BENCH_TIMEOUT=120 AFE_BENCH_PHASE_TIMEOUT_MS=12000 ./te
 AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/bench.sh
 ```
 
-启动模式记录首帧、加载完成、进程内存和 CPU；批量模式按队列/执行记录拷贝和删除，重复扫描单独记录
-子树遍历、SHA-256 和逐字节核对；监听模式记录事件数、合并后重扫数和去抖耗时。结果包含系统和夹具
-元数据、错误字段与逐次原始 JSON；多次运行取中位数。跨卷目录必须先在另一块卷上准备好，脚本会在
-目标路径下重建本次夹具副本。
+批量默认创建 10000 个 1 KiB 小文件，用 `AFE_BENCH_BATCH_FILES` 和 `AFE_BENCH_BATCH_KB` 调整；
+重复扫描固定在 `a_batch/dupe` 里运行，并输出遍历、哈希和逐字节核对三个阶段。监听模式在本次运行
+专属目录里做 create/rename/delete，输出事件数、合并后重扫数和去抖耗时。JSON 里的 CPU 字段是
+进程基线扣减后的值，同时保留基线、总量和 `cpu_valid`；环境元数据包含 `startup_kind`。
+
+`AFE_BENCH_CROSS_DIR` 必须已经存在且可写；脚本只在它下面创建本次运行专属的
+`afe-bench.*` 子目录，结束时也只清理这个子目录，不删除基目录里的已有内容，也不跟随符号链接。
+没有另一块挂载卷时，可在本机已有目录里做同一安全路径口径的等价验证。结果按
+`startup-cold`、`startup-hot`、`batch`、`browse`、`watch` 分前缀写入，多次运行时生成对应的
+`*-median.json`；不要并行运行基准或 selftest，否则 CPU、夹具和 FSEvents 数据会互相污染。

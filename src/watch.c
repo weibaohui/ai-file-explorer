@@ -42,9 +42,7 @@ static int g_tab_n;
 static long g_reloads;                                /* 监听触发过几次重扫（自测的转储用）*/
 static uint64_t g_events;
 static double g_debounce_ms;
-static bool g_bench_serial;
-static dispatch_queue_t g_benchmark_queue;
-static uint64_t g_bench_expected_events;
+static bool g_bench_armed;
 static int g_disabled = -1;                           /* AFE_WATCH=0：整个功能关掉（调试用）*/
 
 /* 系统报上来的路径是规范化过的（/tmp 是 /private/tmp 的替身，替身目录也指到本尊），
@@ -133,15 +131,11 @@ void afe_watch_update(afe_app *a) {
         g_disabled = env && !strcmp(env, "0") ? 1 : 0;
     }
     if (g_disabled) return;
-    if (getenv("AFE_BENCH_MODE") && strcmp(getenv("AFE_BENCH_MODE"), "watch") != 0) {
-        g_disabled = 1;
-        return;
-    }
-    if (getenv("AFE_BENCH_MODE")) {
+    const char *bench = getenv("AFE_BENCH_MODE");
+    if (bench) {
+        if (strcmp(bench, "watch") != 0) { g_disabled = 1; return; }
+        if (!g_bench_armed) return;
         g_disabled = 0;
-        g_bench_serial = true;
-        if (!g_benchmark_queue)
-            g_benchmark_queue = dispatch_queue_create("afe.bench.fs-events", DISPATCH_QUEUE_SERIAL);
     }
 
     /* 这一帧该盯哪些：所有页签的目录，规范化、去重。空路径和非绝对路径（不该有）跳过 */
@@ -183,7 +177,7 @@ void afe_watch_update(afe_app *a) {
     if (!s) return;                    /* 建不起来（比如磁盘不支持）：退回手动刷新，不影响别的 */
     /* 挂到主队列上：回调到主线程，而主队列跟着主 runloop 走——主循环空闲时阻塞在
      * 「取下一个事件」里，等待期间 runloop 照样泵，回调就是在那个时候送到的 */
-    FSEventStreamSetDispatchQueue(s, g_bench_serial ? g_benchmark_queue : dispatch_get_main_queue());
+    FSEventStreamSetDispatchQueue(s, dispatch_get_main_queue());
     if (!FSEventStreamStart(s)) {
         FSEventStreamSetDispatchQueue(s, NULL); FSEventStreamInvalidate(s); FSEventStreamRelease(s); return;
     }
@@ -215,8 +209,20 @@ void afe_watch_release(afe_app *a) {
     stream_stop();
     g_count = 0;
     g_tab_n = 0;
-    if (g_benchmark_queue) { dispatch_release(g_benchmark_queue); g_benchmark_queue = NULL; }
-    g_bench_serial = false;
+    g_bench_armed = false;
+}
+
+void afe_watch_bench_arm(bool enabled) {
+    g_bench_armed = enabled;
+    if (!enabled) {
+        stream_stop();
+        g_count = 0;
+        g_tab_n = 0;
+        return;
+    }
+    g_events = 0;
+    g_reloads = 0;
+    g_debounce_ms = 0.0;
 }
 
 bool afe_watch_tracking(const char *path) {
@@ -237,14 +243,6 @@ void afe_watch_reset(const char *path) {
         }
     }
 }
-
-void afe_watch_expect_churn(uint64_t count) {
-    if (!g_bench_serial) return;
-    g_events += g_bench_expected_events;
-    g_bench_expected_events = count;
-}
-
-bool afe_watch_using_benchmark_queue(void) { return g_bench_serial && g_benchmark_queue != NULL; }
 
 int afe_watch_pending_reloads(const char *path) {
     if (!g_app) return -1;
@@ -269,6 +267,7 @@ void afe_watch_release(afe_app *a) { (void)a; }
 bool afe_watch_tracking(const char *path) { (void)path; return false; }
 void afe_watch_reset(const char *path) { (void)path; }
 int afe_watch_pending_reloads(const char *path) { (void)path; return -1; }
+void afe_watch_bench_arm(bool enabled) { (void)enabled; }
 long afe_watch_reload_count(void) { return 0; }
 
 #endif
