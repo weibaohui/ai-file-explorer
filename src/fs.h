@@ -138,6 +138,8 @@ typedef struct {
 } afe_dirent_meta;
 typedef enum { AFE_ITER_END = 0, AFE_ITER_ENTRY = 1, AFE_ITER_ERROR = -1 } afe_iter_status;
 afe_dir_iter *afe_dir_iter_open(const char *path);
+/* 已打开的目录描述符：调用后 fd 归迭代器所有。 */
+afe_dir_iter *afe_dir_iter_open_fd(int fd);
 afe_iter_status afe_dir_iter_next(afe_dir_iter *it, afe_dirent_meta *out);
 int afe_dir_iter_dirfd(const afe_dir_iter *it);
 bool afe_dir_iter_error(const afe_dir_iter *it);

@@ -117,7 +117,7 @@ typedef struct {
     cui_rect ai_skills_download;
     cui_rect ai_skills_confirm;
     cui_rect ai_skills_cancel;
-    cui_rect set_tab[8];         /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
+    cui_rect set_tab[12];        /* 自测用：设置框左边竖向标签上一帧的矩形（下标同 AFE_SET_TAB_*）*/
     const char *eject_find;       /* 自测用：要找的卷名，侧栏里对上号的才记 */
     cui_rect eject;               /* 自测用：那个卷行上「推出」按钮上一帧的矩形（本地磁盘不给按钮） */
     int eject_before_click;       /* 推出完成后侧栏会重建，转储时保留点击前的按钮数 */

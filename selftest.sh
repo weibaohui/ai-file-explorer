@@ -97,6 +97,8 @@ any_on() {
 ok()   { [ -f "$SKIPF" ] && return 0; pass=$((pass + 1)); echo "  ✓ $1"; }
 bad()  { [ -f "$SKIPF" ] && return 0; fail=$((fail + 1)); echo "  ✗ $1"; }
 check() { if [ "$1" = "$2" ]; then ok "$3"; else bad "$3（期望「$2」，实际「$1」）"; fi; }
+# 前置夹具的核对：即使前置场景本身没被 AFE_ONLY 选中，下游场景也必须有这份夹具才能继续。
+require() { if [ "$1" = "$2" ]; then pass=$((pass + 1)); echo "  ✓ $3"; else fail=$((fail + 1)); echo "  ✗ $3（期望「$2」，实际「$1」）"; fi; }
 full_conf() {                                              # 写满 $1 项打开方式的规则
     i=0
     while [ "$i" -lt "$1" ]; do printf 'open.r%02d = /Applications/X%02d.app\n' "$i" "$i"; i=$((i + 1)); done
@@ -158,6 +160,8 @@ run() {
     AFE_ICONS_DIR=$SANDBOX/icons \
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
+    AFE_INDEX_DIR=$SANDBOX/index-idx AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt \
+    AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt AFE_INDEX_POWER=1 AFE_INDEX_IDLE_SEC=3600 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 # 前置场景：下游任一场景被选中时照常启动它；它自己没被选中时把 SKIPF 留着，跳过它的核对。
@@ -194,6 +198,7 @@ selected() { echo "$1" | tail -n +2 | grep -v '^BM \|^BMN \|^JOB \|^SET \|^TERM 
 sorted()   { (cd "$1" 2>/dev/null && LC_ALL=C ls -A | LC_ALL=C sort | tr '\n' ' '); }
 
 make_src() {
+    chmod 755 "$SRC/sub" 2>/dev/null          # 全局索引权限场景会把 sub 设成不可读
     chmod 755 "$SRC/sub/locked" 2>/dev/null   # 属性那一节摆的"没权限"文件夹：先解锁才删得掉
     chmod 755 "$SRC/noperm" 2>/dev/null       # 路径栏那一节摆的"能穿过、不能列表"的文件夹：同上
     chflags nouchg "$SRC/.vault" 2>/dev/null  # 那一节还锁了一个文件夹：先解开
@@ -1050,6 +1055,364 @@ check "$(setting "$out" tasks_caps | grep -o 'USAGE:[^;]*')" "USAGE:list,pause,s
 hist_n=$(echo "$out" | grep -c '^HIST ')
 [ "$hist_n" -ge 4 ] && ok "历史里留了 $hist_n 条：三个探针任务 + 重跑的目录读取" || bad "历史里只有 $hist_n 条，至少该有 4 条"
 echo "    $SHOTS/tasks.png"
+
+echo "全局文件名索引：默认关闭、按根授权、建/查/取消、事件丢失和损坏恢复"
+rm -rf "$SANDBOX/index-idx"; rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt"
+make_src
+out=$(run globalsearch "$SRC" 260)
+idx=$(setting "$out" index)
+idx_on=${idx%%|*}; idx_rest=${idx#*|}
+idx_roots=${idx_rest%%|*}; idx_rest=${idx_rest#*|}
+idx_entries=${idx_rest%%|*}; idx_rest=${idx_rest#*|}
+idx_results=${idx_rest%%|*}; idx_rest=${idx_rest#*|}
+idx_job=${idx_rest%%|*}
+check "$idx_on|$idx_roots" "1|1" "显式启用并授权一个根目录"
+[ "${idx_entries:-0}" -ge 8 ] && ok "建索引后条目数 ${idx_entries}" || bad "条目数太少（${idx_entries:-?}）"
+[ "${idx_results:-0}" -ge 1 ] && ok "全盘搜索返回 ${idx_results} 项" || bad "全盘搜索没有结果"
+check "$(setting "$out" index_scope)" "1|inner" "搜索范围是全盘，查询词原样保留"
+first=$(setting "$out" index_first)
+case "$first" in
+    inner.txt|*/sub/inner.txt) ok "命中路径是当前授权根下的 sub/inner.txt" ;;
+    *) bad "命中路径不对（${first:-无}）" ;;
+esac
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "索引文件有头、完整、已载入"
+idbg=$(setting "$out" index_debug)
+[ "${idbg%%|*}" -ge 1 ] 2>/dev/null && ok "后台建索引任务跑过" || bad "没有建索引任务（index_debug=${idbg:-无}）"
+[ -n "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] && ok "索引文件落盘" || bad "索引文件没有落盘"
+
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run globalsearchoff "$SRC" 160)
+check "$(setting "$out" index | cut -d'|' -f1,2,5)" "0|0|0" "默认关闭：没有授权根、没有后台任务"
+check "$(setting "$out" index_debug | cut -d'|' -f1)" "0" "默认关闭不建索引"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt"; rm -rf "$SANDBOX/index-idx"
+export AFE_INDEX_TEST_HOLD_MS=1200
+out=$(run globalsearchcancel "$SRC" 220)
+unset AFE_INDEX_TEST_HOLD_MS
+cdbg=$(setting "$out" index_debug)
+ccancel=$(echo "$cdbg" | cut -d'|' -f2)
+[ "${ccancel:-0}" -ge 1 ] && ok "取消建索引任务后结果被丢弃" || bad "取消没有生效（index_debug=${cdbg:-无}）"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "取消后没有残留任务"
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "取消后不落盘" || bad "取消后仍写出了索引文件"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run globalsearchlost "$SRC" 220)
+lost_meta=$(setting "$out" index_meta)
+lost_incomplete=$(echo "$lost_meta" | cut -d'|' -f2)
+lost_dropped=$(setting "$out" index | cut -d'|' -f7)
+check "$lost_incomplete|$lost_dropped" "1|1" "事件丢失把索引标记成不完整并等待重建"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run globalsearchcorrupt "$SRC" 260)
+corrupt_n=$(setting "$out" index_debug | cut -d'|' -f5)
+[ "${corrupt_n:-0}" -ge 1 ] && ok "损坏的索引被识别并转入重建" || bad "损坏索引没有被识别（index_debug=${corrupt_n:-无}）"
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "损坏索引重建后有完整且已载入的索引"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "损坏索引重建后能查询到夹具"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexroot "$SRC" 100)
+check "$(setting "$out" index_rootprobe)" "1|1|0" "根 / 归属 /Users，/Users 根不误吞 /Usersafe"
+check "$(setting "$out" index_rootmatch)" "1|0" "FSEvents 归属按最长根正确匹配 /Users"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexuiquit "$SRC" 220)
+check "$(setting "$out" index_uiquit)" "1|0" "点第二行移除只删第二行，排除行移除只删排除项"
+check "$(setting "$out" index | cut -d'|' -f2,5)" "1|0" "管理区点击后根数和任务状态正确"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexperm "$SRC" 300)
+check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|1|1" "重建遇到 chmod 000 保留旧名字并标不完整"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "权限拒绝后旧名字仍能搜到"
+ip_rebuild=$(setting "$out" index_power | cut -d'|' -f5)
+[ "${ip_rebuild:-0}" -ge 2 ] && ok "权限场景确实跑过一次后台重建" || bad "权限场景没有重建（rebuilds=${ip_rebuild:-?}）"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexpermnomem "$SRC" 300)
+check "$(setting "$out" index_restore)" "15" "恢复旧子树失败时不覆盖旧内存/磁盘索引"
+check "$(setting "$out" index | cut -d'|' -f1,2)" "1|1" "恢复失败后授权根和旧索引仍然可用"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexwatchretry "$SRC" 120)
+check "$(setting "$out" index_watch)" "1" "watcher 首次启动失败后按五秒退避，不再每帧重试"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexquerypower "$SRC" 220)
+qflow=$(setting "$out" index_flow)
+qcancel=$(echo "$qflow" | cut -d'|' -f3)
+qrebuild=$(setting "$out" index_power | cut -d'|' -f5)
+qqueries=$(setting "$out" index_debug | cut -d'|' -f3)
+[ "${qcancel:-0}" -ge 1 ] && [ "${qrebuild:-1}" = 0 ] \
+    && ok "查询等待期间切电池仍会取消自动 BUILD" \
+    || bad "查询等待绕过了电源门限（cancel=${qcancel:-?} rebuilds=${qrebuild:-?}）"
+[ "${qqueries:-0}" -ge 1 ] \
+    && ok "切换电池后等待中的查询仍被实际处理（queries=${qqueries}）" \
+    || bad "等待查询没有被处理（queries=${qqueries:-?}）"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexidentity "$SRC" 300)
+check "$(setting "$out" index_identity)" "1" "身份变化根只跳过自己，健康根仍能自动重建"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexlostcancel "$SRC" 320)
+lflow=$(setting "$out" index_flow)
+lcancel=$(echo "$lflow" | cut -d'|' -f3)
+ldone=$(echo "$lflow" | cut -d'|' -f2)
+lsaved=$(echo "$lflow" | cut -d'|' -f5)
+lacted=$(echo "$lflow" | cut -d'|' -f6)
+ldisk=$(setting "$out" index_disk)
+check "$lcancel|$lsaved|$lacted" "1|1|1" "保存后被取消的旧任务已到达保存点并收尾"
+[ "${ldone:-0}" -ge 1 ] && ok "保存后取消的旧任务完成回调已执行" || bad "旧任务完成回调没有执行（done=${ldone:-?}）"
+check "$(echo "$ldisk" | cut -d'|' -f1,2)|$(setting "$out" index | cut -d'|' -f6)" "1|1|1" \
+    "任务中丢事件后取消，磁盘仍保留不完整标记以便重启重建"
+
+if any_on indexreleaseprep indexreleasecheck; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexreleaseprep "indexreleasecheck" "$SRC" 320)
+    rel=$(setting "$out" index_release)
+    require "$(echo "$rel" | cut -d'|' -f1)" "3" "held BUILD 丢事件后直接 release，两个根磁盘头都不完整"
+    require "$(echo "$rel" | cut -d'|' -f2)" "0" "release 已把 pending 不完整标记写盘并清掉"
+    if only_on indexreleasecheck; then
+        out=$(run indexreleasecheck "$SRC" 320)
+        rel=$(setting "$out" index_release)
+        check "$(echo "$rel" | cut -d'|' -f3)" "1" "重启时两个根都从磁盘头看到不完整"
+        check "$(echo "$rel" | cut -d'|' -f4)" "1" "重启后两个根自动重建完成、查询可搜"
+        check "$(setting "$out" index | cut -d'|' -f1,2,6)" "1|2|0" "重建完成后两个根都完整、没有残留重建请求"
+    fi
+fi
+
+if any_on indexwatchsaveprep indexwatchsavecheck; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexwatchsaveprep "indexwatchsavecheck" "$SRC" 360)
+    ws=$(setting "$out" index_watchsave)
+    ws=$(( ${ws:-0} ))
+    require "$((ws & 1))" "1" "watcher 启动失败时活动 BUILD 仍在跑"
+    require "$((ws & 4))" "4" "watcher 失败后内存根标成不完整"
+    require "$((ws & 8))" "8" "watcher 失败后的 BUILD 保存没有把磁盘头写成完整"
+    require "$((ws & 16))" "16" "BUILD 完成前后 need_rebuild 没有被清掉"
+    if only_on indexwatchsavecheck; then
+        out=$(run indexwatchsavecheck "$SRC" 360)
+        check "$(setting "$out" index_watchsave_restart)" "3" "重启后从不完整磁盘头安排并完成重建"
+        check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "重建后根完整且已载入"
+        check "$(setting "$out" index_first | cut -d'|' -f1)" "alpha.txt" "重启重建后能搜到夹具"
+    fi
+fi
+
+if any_on indextruncate indextruncatecheck; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indextruncate "indextruncatecheck" "$SRC" 180)
+    require "$(setting "$out" index_truncprep)" "1" "截断夹具已真正把索引截到固定头"
+    trunc_idx=$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null | head -n 1)
+    trunc_root=$(setting "$out" index_root)
+    trunc_size=$([ -n "$trunc_idx" ] && stat -f %z "$trunc_idx" 2>/dev/null)
+    require "${trunc_size:-0}" "$((72 + ${#trunc_root}))" "截断夹具只剩固定头和根路径"
+    if only_on indextruncatecheck; then
+        out=$(run indextruncatecheck "$SRC" 300)
+        trunc=$(setting "$out" index_trunc)
+        trunc_ok=${trunc%%|*}; trunc_entries=${trunc##*|}
+        check "$trunc_ok" "1" "截断索引重启后自动整根重建"
+        check "$(setting "$out" index | cut -d'|' -f5)" "0" "截断恢复后没有残留重建任务"
+        check "$(setting "$out" index_meta | cut -d'|' -f1,2,3)" "1|0|1" "截断恢复后内存索引完整可搜索"
+        check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "截断恢复后能查到夹具"
+        [ "${trunc_entries:-0}" -gt 0 ] && ok "截断恢复后磁盘头有条目（${trunc_entries}）" || bad "截断恢复后磁盘索引为空"
+    fi
+fi
+
+if [ -z "$ONLY" ] || only_on indexdisabledclear; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexdisabledprep "indexdisabledclear" "$SRC" 180)
+    require "$(setting "$out" index_file_set)" "1" "同进程关闭后仍保留索引文件路径"
+    idx=$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null | head -n 1)
+    [ -n "$idx" ] && [ -f "$idx.corrupt" ] && [ -f "$idx.tmp.LEAK" ] \
+        && seed_ok=1 || seed_ok=0
+    require "$seed_ok" "1" "关闭态清理夹具含主文件、备份和临时文件"
+    if only_on indexdisabledclear; then
+        out=$(run indexdisabledclear "$SRC" 120)
+        check "$(setting "$out" index_file_set)" "1" "关闭态启动时仍计算出索引文件路径"
+        [ -z "$(ls -A "$SANDBOX/index-idx" 2>/dev/null)" ] \
+            && ok "关闭态清理删除索引、备份和临时文件" || bad "关闭态清理仍留有索引文件"
+    fi
+fi
+
+if [ -z "$ONLY" ] || only_on indexdisabledremove; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexdisabledprep "indexdisabledremove" "$SRC" 180)
+    require "$(setting "$out" index_file_set)" "1" "关闭态移除夹具已在同进程关闭后保留索引路径"
+    idx=$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null | head -n 1)
+    [ -n "$idx" ] && [ -f "$idx.corrupt" ] && [ -f "$idx.tmp.LEAK" ] \
+        && seed_ok=1 || seed_ok=0
+    require "$seed_ok" "1" "关闭态移除夹具含主文件、备份和临时文件"
+    if only_on indexdisabledremove; then
+        out=$(run indexdisabledremove "$SRC" 120)
+        check "$(setting "$out" index_file_set)" "1" "关闭态移除仍删除对应索引文件"
+        [ -z "$(ls -A "$SANDBOX/index-idx" 2>/dev/null)" ] \
+            && ok "关闭态移除根删除索引、备份和临时文件" || bad "关闭态移除根仍留有索引文件"
+        check "$(setting "$out" index | cut -d'|' -f2)" "0" "关闭态移除后根列表为空"
+    fi
+fi
+
+if [ -n "$ONLY" ] && only_on indexdisabledprep &&
+   ! only_on indexdisabledclear && ! only_on indexdisabledremove &&
+   ! only_on indexdisabledsame; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(run indexdisabledprep "$SRC" 180)
+    check "$(setting "$out" index_file_set)" "1" "同进程关闭后仍保留索引文件路径"
+    idx=$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null | head -n 1)
+    [ -n "$idx" ] && [ -f "$idx.corrupt" ] && [ -f "$idx.tmp.LEAK" ] \
+        && ok "关闭态夹具含主文件、备份和临时文件" \
+        || bad "关闭态夹具不完整（${idx:-无}）"
+fi
+
+if [ -z "$ONLY" ] || only_on indexdisabledsame; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(seed_run indexdisabledprep "indexdisabledsame" "$SRC" 180)
+    idx=$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null | head -n 1)
+    [ -n "$idx" ] && [ -f "$idx.corrupt" ] && [ -f "$idx.tmp.LEAK" ] \
+        && seed_ok=1 || seed_ok=0
+    require "$seed_ok" "1" "同进程关闭夹具含主文件、备份和临时文件"
+    if only_on indexdisabledsame; then
+        out=$(run indexdisabledsame "$SRC" 120)
+        check "$(setting "$out" index_file_set)" "1" "同进程关闭后清理和移除根都删除索引及备份/临时文件"
+        check "$(setting "$out" index | cut -d'|' -f2)" "0" "同进程移除后根列表为空"
+        [ -z "$(ls -A "$SANDBOX/index-idx" 2>/dev/null)" ] \
+            && ok "同进程清理和移除后索引目录为空" || bad "同进程清理或移除仍留有索引文件"
+    fi
+fi
+
+export AFE_INDEX_TEST_HOLD_MS=1200
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexevents "$SRC" 320)
+check "$(setting "$out" index_first | cut -d'|' -f1)" "during.txt" "任务运行中新增的事件没有丢，增量后能搜到新文件"
+ip_updates=$(setting "$out" index_power | cut -d'|' -f3)
+ip_dirty=$(setting "$out" index_power | cut -d'|' -f4)
+[ "${ip_updates:-0}" -ge 1 ] && [ "${ip_dirty:-1}" = 0 ] \
+    && ok "任务中新增的事件保留到下一轮增量" || bad "任务中事件丢了（updates=${ip_updates:-?} dirty=${ip_dirty:-?}）"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexexclude "$SRC" 280)
+check "$(setting "$out" index | cut -d'|' -f2,4)" "1|0" "排除目录后已索引的名字立即失效"
+check "$(setting "$out" index_scope)" "1|inner" "排除场景仍然可以查询"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexexcludereenable "$SRC" 300)
+check "$(setting "$out" index_excluderebuild)" "1" "关闭态移除排除项仍置重建请求"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "重新启用后解除排除的目录可搜索"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexexcludekeep "$SRC" 400)
+check "$(setting "$out" index_disable)" "3" "启用中解除排除/丢事件后关闭仍保留重建标记"
+check "$(setting "$out" index_first | cut -d'|' -f1)" "inner.txt" "重新启用并重建后解除排除的目录可搜索"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexsettingsfail "$SRC" 100)
+check "$(setting "$out" index_setfail)" "15" "设置不可写时 auto/idle/stale/enabled 都不提交内存"
+check "$(setting "$out" index_settings)" "0|60|7" "设置不可写时内存参数保持原值"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+export AFE_INDEX_TEST_HOLD_MS=1200
+out=$(run indexlostjob "$SRC" 320)
+unset AFE_INDEX_TEST_HOLD_MS
+check "$(setting "$out" index | cut -d'|' -f6)|$(setting "$out" index_meta | cut -d'|' -f2)" "1|1" \
+    "任务运行中事件丢失，结束后仍保留不完整/待重建标记"
+ljob_flow=$(setting "$out" index_flow)
+ljob_done=$(echo "$ljob_flow" | cut -d'|' -f2)
+ljob_cancel=$(echo "$ljob_flow" | cut -d'|' -f3)
+ljob_rebuilds=$(setting "$out" index_power | cut -d'|' -f5)
+check "$ljob_cancel" "0" "丢事件测试没有取消正在验证的 BUILD"
+[ "${ljob_done:-0}" -ge 1 ] && [ "${ljob_rebuilds:-0}" -ge 1 ] \
+    && ok "丢事件测试走的是成功保存路径（done=${ljob_done} rebuilds=${ljob_rebuilds}）" \
+    || bad "丢事件测试没有完成原 BUILD（done=${ljob_done:-?} rebuilds=${ljob_rebuilds:-?}）"
+
+export AFE_INDEX_TEST_SAVE_HOLD_MS=800
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexclear "$SRC" 220)
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "工作线程到保存点后清理，旧任务没有把索引写回来" || bad "清理后旧任务又写出了索引"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "清理后任务收尾，没有残留任务"
+clear_flow=$(setting "$out" index_flow)
+check "$(echo "$clear_flow" | cut -d'|' -f1,4,6)" "1|1|1" "清理场景已创建任务、到达保存点并执行清理"
+clear_done=$(echo "$clear_flow" | cut -d'|' -f2)
+[ "${clear_done:-0}" -ge 1 ] \
+    && ok "清理后旧任务完成回调已执行" || bad "清理后没有看到旧任务收尾"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexremove "$SRC" 220)
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "工作线程到保存点后移除根，旧任务没有把索引写回来" || bad "移除根后旧任务又写出了索引"
+check "$(setting "$out" index | cut -d'|' -f2)" "0" "移除根后根列表为空"
+remove_flow=$(setting "$out" index_flow)
+check "$(echo "$remove_flow" | cut -d'|' -f1,4,6)" "1|1|1" "移除场景已创建任务、到达保存点并执行移除"
+remove_done=$(echo "$remove_flow" | cut -d'|' -f2)
+[ "${remove_done:-0}" -ge 1 ] \
+    && ok "移除根后旧任务完成回调已执行" || bad "移除根后没有看到旧任务收尾"
+
+make_src
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexcanceljob "$SRC" 220)
+[ -z "$(find "$SANDBOX/index-idx" -name '*.idx' 2>/dev/null)" ] \
+    && ok "工作线程到保存点后取消，任务没有落盘" || bad "取消后旧任务又写出了索引"
+check "$(setting "$out" index | cut -d'|' -f5)" "0" "取消后任务收尾，没有残留任务"
+cancel_flow=$(setting "$out" index_flow)
+check "$(echo "$cancel_flow" | cut -d'|' -f1,4,6)" "1|1|1" "取消场景已创建任务、到达保存点并执行取消"
+cancel_done=$(echo "$cancel_flow" | cut -d'|' -f2)
+cancel_n=$(echo "$cancel_flow" | cut -d'|' -f3)
+[ "${cancel_done:-0}" -ge 1 ] && [ "${cancel_n:-0}" -ge 1 ] \
+    && ok "取消后旧任务完成回调与取消分支都执行了" || bad "取消后没有看到旧任务收尾"
+unset AFE_INDEX_TEST_SAVE_HOLD_MS
+
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+out=$(run indexpower "$SRC" 300)
+ipower=$(setting "$out" index_power)
+ip_blocked=$(echo "$ipower" | cut -d'|' -f1)
+ip_updates=$(echo "$ipower" | cut -d'|' -f3)
+ip_dirty=$(echo "$ipower" | cut -d'|' -f4)
+[ "${ip_blocked:-0}" -ge 1 ] && ok "电池上不跑自动增量（拦了 ${ip_blocked} 帧）" || bad "电源门限没有拦住自动维护（index_power=${ipower:-无}）"
+check "$ip_updates|$ip_dirty" "1|0" "接电源后增量维护把事件目录刷完，没有残留脏目录"
+
+echo "全局索引默认关闭时的空闲唤醒"
+if only_on indexwake; then
+rm -f "$SKIPF"
+rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+AFE_SELFTEST=indexwake AFE_SELFTEST_IN=$SRC AFE_HIDDEN=1 \
+    AFE_SETTINGS_FILE=$SANDBOX/settings.conf AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt \
+    AFE_SESSION_FILE=$SANDBOX/session.txt AFE_INDEX_DIR=$SANDBOX/index-idx \
+    AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt \
+    "$APP" --hidden "$SRC" >"$SANDBOX/indexwake.out" 2>/dev/null &
+iwpid=$!
+wait "$iwpid"
+set -- $(sed -n 's/^INDEX_WAKE //p' "$SANDBOX/indexwake.out")
+frames=${1:-99}; enabled=${2:-?}; roots=${3:-?}
+[ "$enabled" = 0 ] && [ "$roots" = 0 ] && [ "$frames" -le 2 ] \
+    && ok "索引关闭时空闲 0.9 秒只醒了 $frames 次（没有后台唤醒）" \
+    || bad "索引关闭时仍在后台唤醒（frames=$frames enabled=$enabled roots=$roots）"
+fi   # indexwake
+
 echo "闲时磁盘占用：后台按目录记索引，没变过的目录靠 mtime 整棵跳过；面板按大小排前排"
 # 夹具：整盘范围指到这个沙盒根（AFE_USAGE_ROOT），窗口设成「现在」，电源和用户活动门限由
 # AFE_USAGE_POWER=1、AFE_USAGE_IDLE_SEC=0 定住。第一遍建立索引，第二遍应当一次 opendir 都不做。
@@ -2719,6 +3082,9 @@ check "$(nitem "$out" 文件 重命名（Return）)" "- | 0 | 0 | 0" "选了好�
 out=$(nrun nmenudialog "$SRC" 150)                             # 设置框开着
 check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
       "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "对话框开着：应用自己的菜单项都灰了（打勾的照旧显示）"
+out=$(nrun nmenuglobal "$SRC" 150)                             # 全局搜索框开着
+check "$(nitem "$out" 文件 新建标签页)/$(nitem "$out" 显示 列表视图)/$(nitem "$out" 收藏夹 收藏当前文件夹)" \
+      "t | 1 | 0 | 0/1 | 1 | 0 | 1/b | 1 | 0 | 0" "全局搜索开着：底层文件菜单项也灰了"
 check "$(nitem "$out" "${APP##*/}" "退出 ${APP##*/}")" "q | 1 | 1 | 0" "系统的退出不受影响"
 out=$(nrun nmenuact "$SRC" 240)                                # 在菜单里点两项
 check "$(setting "$out" view)" "1" "显示 › 图标视图：换过去了"

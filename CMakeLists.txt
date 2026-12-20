@@ -42,6 +42,12 @@ target_link_libraries(afe-fs-test PRIVATE afe_fs)
 add_executable(afe-filter-bench EXCLUDE_FROM_ALL tests/filter_bench.c)
 target_link_libraries(afe-filter-bench PRIVATE afe_fs)
 
+add_executable(afe-index-test EXCLUDE_FROM_ALL tests/global_index_test.c src/global_index.c src/fs.c)
+target_compile_options(afe-index-test PRIVATE -Wall -Wextra)
+
+add_executable(afe-index-bench EXCLUDE_FROM_ALL tests/global_index_bench.c src/global_index.c src/fs.c)
+target_compile_options(afe-index-bench PRIVATE -Wall -Wextra)
+
 add_executable(afe-thumb-cache-test EXCLUDE_FROM_ALL tests/thumb_cache_test.c src/thumb_cache.c)
 target_compile_options(afe-thumb-cache-test PRIVATE -Wall -Wextra)
 target_link_libraries(afe-thumb-cache-test PRIVATE Threads::Threads)
@@ -92,6 +98,7 @@ set(AFE_SOURCES
   tests/scenarios/media.c
   tests/scenarios/appearance.c
   tests/scenarios/usage.c
+  tests/scenarios/index.c
   tests/scenarios/columns.c
   tests/scenarios/bench.c
   src/state.c
@@ -136,6 +143,8 @@ set(AFE_SOURCES
   src/session.c
   src/folder_views.c
   src/drag.c
+  src/global_search.c
+  src/global_index.c
   src/quicklook.c
   src/ui_quicklook.c
   src/thumb_cache.c
@@ -151,6 +160,7 @@ set(AFE_SOURCES
   src/ui_props.c
   src/ui_tasks.c
   src/ui_dialogs.c
+  src/ui_global_search.c
   src/ui_settings.c
   src/menu.c
   src/marquee.c)

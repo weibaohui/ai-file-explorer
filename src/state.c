@@ -22,6 +22,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
+    afe_global_search_init(a);        /* 可选全局文件名索引：默认关闭，读授权根目录 */
     afe_thumbs_init(a);               /* 缩略图磁盘缓存：容量/过期读设置，第一次用时才扫目录 */
     afe_theme_palette_load(a);
     afe_theme_init(a);
@@ -70,6 +71,7 @@ void afe_app_free(afe_app *a) {
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
     afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
+    afe_global_search_release(a);    /* 全局索引：叫停任务、停掉自己的监听 */
     afe_ext_update_release(&a->ext_update);
 }
 
@@ -520,6 +522,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     const double start = afe_diagnostics() ? afe_now_ms() : 0;
     afe_jobs_poll(ui, a);                        /* 先收下跑完的后台任务（缩略图贴图、照片尺寸都在这里兑现）*/
     afe_usage_tick(ui, a);                       /* 夜间窗口、电源、用户活动门限和续跑 */
+    afe_global_search_tick(ui, a);               /* 可选全局索引：watcher、空闲门限和查询 */
     afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_icons_tick(ui, a);                       /* 图标套餐：目录扫描完成后换上当前明暗的一套纹理 */

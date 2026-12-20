@@ -19,6 +19,7 @@ static selftest_scenario *const scenarios[] = {
     selftest_media,
     selftest_appearance,
     selftest_usage,
+    selftest_index,
     selftest_columns,
     selftest_bench,
 };

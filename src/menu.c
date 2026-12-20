@@ -78,6 +78,7 @@ const afe_menu_item *afe_menu_build(int menu, int *count) {
             IT("在访达中显示", AFE_M_REVEAL, NULL, 0, false, false);
             IT("在终端中打开", AFE_M_TERMINAL, NULL, 0, false, false);
             IT("空间分析…", AFE_M_USAGE, NULL, 0, false, false);
+            IT("全局搜索…", AFE_M_GLOBAL_SEARCH, "f", MK_CMD | MK_ALT, false, false);
             SEP();
             /* Return、F2、Esc 不写成菜单项的快捷键：不带 ⌘ 的功能键，系统会先拿去和菜单对，
              * 对上了就不送给窗口了，正在打字的时候按 Return 就不对了。键名写在标题里 */
@@ -177,6 +178,7 @@ void afe_menu_run(afe_app *a) {
     case AFE_M_REVEAL:     afe_reveal(a); break;
     case AFE_M_TERMINAL:   afe_terminal(a); break;
     case AFE_M_USAGE:      afe_usage_open(a); break;
+    case AFE_M_GLOBAL_SEARCH: afe_global_search_open(a); break;
     case AFE_M_RENAME:     afe_rename(a); break;
     case AFE_M_TRASH:      afe_trash(a); break;
     case AFE_M_DELETE:     afe_delete(a); break;

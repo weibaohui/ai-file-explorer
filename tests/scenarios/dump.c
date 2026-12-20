@@ -356,6 +356,59 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET usage_cols=%d|%d|%d\n", a->usage.col_count, a->usage.col_stack[0],
            a->usage.col_stack[1]);
     printf("SET usage_checks=%d\n", a->usage.dbg_workspace_checks);
+    {
+        afe_global_search *g = &a->globalsearch;
+        int entries = 0;
+        for (int i = 0; i < g->root_count; i++)
+            if (g->db[i]) entries += (int)afe_index_entry_count(g->db[i]);
+        printf("SET index=%d|%d|%d|%d|%d|%d|%d\n", g->enabled ? 1 : 0, g->root_count,
+               entries, g->result_count, g->job_kind, g->need_rebuild ? 1 : 0,
+               g->stat_dropped > 0 ? 1 : 0);
+        printf("SET index_scope=%d|%s\n", g->scope, g->query);
+        printf("SET index_debug=%d|%d|%d|%d|%d\n", g->dbg_jobs, g->dbg_cancelled,
+               g->dbg_queries, g->dbg_results, g->dbg_corrupt);
+        printf("SET index_power=%d|%d|%llu|%d|%llu\n", g->dbg_power_blocked, g->dbg_idle_blocked,
+               (unsigned long long)g->stat_updates, g->dirty_count,
+               (unsigned long long)g->stat_rebuilds);
+        printf("SET index_rootmatch=%d|%d\n",
+               afe_global_search_root_indexed(a, "/Users/afe-probe"),
+               afe_global_search_root_indexed(a, "/Usersafe"));
+        printf("SET index_rootprobe=%d|%d|%d\n", g->dbg_root_slash, g->dbg_root_users,
+               g->dbg_root_usersafe);
+        printf("SET index_meta=%d|%d|%d|%lld|%llu\n",
+               g->root_count ? g->roots[0].meta.present : 0,
+               g->root_count ? g->roots[0].meta.incomplete : 0,
+               g->root_count ? g->roots[0].loaded : 0,
+               (long long)(g->root_count ? g->roots[0].meta.last_full_sec : 0),
+               (unsigned long long)(g->root_count ? g->roots[0].meta.entries : 0));
+        if (g->root_count) printf("SET index_root=%s\n", g->roots[0].path);
+        printf("SET index_uiquit=%d|%d\n", g->dbg_uiquit_kept, g->exclude_count);
+        printf("SET index_file_set=%d\n", g->dbg_file_set);
+        printf("SET index_trunc=%d|%llu\n", g->dbg_trunc_disk_ok,
+               (unsigned long long)g->dbg_trunc_disk_entries);
+        printf("SET index_truncprep=%d\n", g->dbg_trunc_prep);
+        printf("SET index_excluderebuild=%d\n", g->dbg_exclude_rebuild);
+        printf("SET index_setfail=%d\n", g->dbg_settings_fail);
+        printf("SET index_settings=%d|%d|%d\n", g->auto_rebuild ? 1 : 0,
+               g->idle_sec, g->stale_days);
+        printf("SET index_flow=%d|%d|%d|%d|%d|%d\n", g->dbg_jobs, g->dbg_done,
+               g->dbg_cancelled, g->test_save_ready, g->test_save_done, g->dbg_save_acted);
+        printf("SET index_watch=%d\n", g->dbg_watch_attempts);
+        printf("SET index_identity=%d\n", g->dbg_identity_ok);
+        printf("SET index_restore=%d\n", g->dbg_restore_safe);
+        printf("SET index_disable=%d\n", g->dbg_disable_kept);
+        printf("SET index_release=%d|%d|%d|%d\n", g->dbg_release_disk,
+               g->dbg_release_pending, g->dbg_release_start, g->dbg_release_recovered);
+        printf("SET index_watchsave=%d\n", g->dbg_watchsave);
+        printf("SET index_watchsave_restart=%d\n", g->dbg_watchsave_restart);
+        if (g->root_count) {
+            afe_index_meta dm;
+            afe_index_status ds = afe_index_read_meta(g->roots[0].file, &dm);
+            printf("SET index_disk=%d|%d|%llu\n", ds == AFE_INDEX_OK && dm.present ? 1 : 0,
+                   dm.incomplete ? 1 : 0, (unsigned long long)dm.entries);
+        }
+        if (g->result_count > 0) printf("SET index_first=%s|%s\n", g->results[0].name, g->results[0].path);
+    }
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET rename_target=%s\n", a->dialogs.target);
     printf("SET rename_text=%s\n", a->dialogs.text);

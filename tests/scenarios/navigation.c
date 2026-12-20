@@ -112,6 +112,8 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         if (in_src && frame == 5) { afe_select_all(a); afe_clip_copy(a, false); a->test.dump_after = 120; }
     } else if (!strcmp(what, "nmenudialog")) {    /* 设置框开着：应用自己的菜单项都灰了 */
         if (frame == 5) { afe_settings_open(a); a->test.dump_after = 120; }
+    } else if (!strcmp(what, "nmenuglobal")) {    /* 全局搜索框开着：同一套模态门禁 */
+        if (frame == 5) { afe_global_search_open(a); a->test.dump_after = 120; }
     } else if (!strcmp(what, "nmenuact")) {       /* 在系统菜单里选两项：新建标签页、换成图标视图 */
         if (frame == 5) a->test.dump_after = 200;
         if (frame == 60) afe_native_menu_click("文件", "新建标签页");
