@@ -2,6 +2,7 @@
 #include "internal.h"
 #include "../monotonic.h"
 
+/* 1-4k 排序 0.4-1.8ms 可留在 UI；8k 约 4ms、16k 约 9ms，4096 以上交给后台。 */
 #define BACKGROUND_THRESHOLD 4096
 #define SEARCH_DELAY_MS 120
 
@@ -21,6 +22,19 @@ static void fix_cursor(afe_pane *p) {
     if (p->sel.cursor >= 0 && afe_view_row_of_item(&p->dir, p->sel.cursor) < 0)
         p->sel.cursor = p->dir.view_count ? p->dir.view[0] : -1;
     afe_selection_prune_to_view(p);
+}
+
+static void share_cached_entries(afe_dir *dst, const afe_dir *source) {
+    afe_dir_share_entries(dst, (afe_dir *)source);
+    if (!source->cache_valid || !source->view || source->cache_count < 0 ||
+        source->cache_count > source->count) return;
+    dst->view = xmalloc(((size_t)source->count + 1) * sizeof *dst->view);
+    memcpy(dst->view, source->view, (size_t)source->cache_count * sizeof *dst->view);
+    dst->view_tmp = xmalloc(((size_t)source->count + 1) * sizeof *dst->view_tmp);
+    dst->view_count = source->cache_count;
+    dst->view_cap = source->count + 1;
+    dst->cache_count = source->cache_count;
+    dst->cache_valid = true;
 }
 
 static void columns_rebuild_views(afe_pane *p, afe_sort_key sort, bool desc, const char *query,
@@ -71,6 +85,13 @@ static void index_done(afe_job *j) {
             p->dir.view_count = r->dir.view_count;
             p->dir.view_cap = r->dir.view_cap;
             p->dir.view_revision = r->dir.view_revision;
+            snprintf(p->dir.cache_query, sizeof p->dir.cache_query, "%s", r->dir.cache_query);
+            p->dir.cache_sort = r->dir.cache_sort;
+            p->dir.cache_desc = r->dir.cache_desc;
+            p->dir.cache_hidden = r->dir.cache_hidden;
+            p->dir.cache_filter = r->dir.cache_filter;
+            p->dir.cache_count = r->dir.cache_count;
+            p->dir.cache_valid = r->dir.cache_valid;
             r->dir.view = r->dir.view_tmp = NULL;
             r->dir.row_of = NULL;
             p->ctx_row = -1;
@@ -114,7 +135,7 @@ void afe_pane_rebuild(afe_app *a, afe_pane *p) {
     *r = (index_request){ .app = a, .uid = p->uid, .gen = p->load_gen, .sort = p->sort,
                           .desc = p->sort_desc, .hidden = p->show_hidden, .filter = p->filter };
     snprintf(r->query, sizeof r->query, "%s", p->query);
-    afe_dir_share_entries(&r->dir, &p->dir);
+    share_cached_entries(&r->dir, &p->dir);
     if (p->view == AFE_VIEW_COLUMNS) {
         r->col_count = p->col_count;
         for (int i = 0; i < r->col_count; i++)

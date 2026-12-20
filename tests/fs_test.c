@@ -124,13 +124,53 @@ int main(void) {
     CHECK(!strcmp(afe_entry_subdir(&athome, 0), "."));
     CHECK(afe_entry_depth(&athome, 0) == 0);
     afe_dir_free(&athome);
+
+    const char *fold_names[] = {"File 2.txt", "FILE 10.txt", "file 1.txt"};
+    char fold_path[AFE_PATH_MAX];
+    snprintf(fold_path, sizeof fold_path, "%s/fold", project_dir);
+    CHECK(mkdir(fold_path, 0755) == 0);
+    for (size_t i = 0; i < sizeof fold_names / sizeof fold_names[0]; ++i) {
+        char fold_file[AFE_PATH_MAX];
+        snprintf(fold_file, sizeof fold_file, "%s/%s", fold_path, fold_names[i]);
+        CHECK(touch(fold_file));
+    }
+    afe_dir fold_dir = {0};
+    CHECK(afe_dir_load(&fold_dir, fold_path, -1) == AFE_LOAD_OK);
+    afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, NULL, false, NULL);
+    CHECK(fold_dir.view_count == 3);
+    CHECK(fold_dir.view[0] == 1 && fold_dir.view[1] == 0 && fold_dir.view[2] == 2);
+    unsigned view_revision = fold_dir.view_revision;
+    afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE", false, NULL);
+    CHECK(fold_dir.view_count == 3 && fold_dir.view_revision == view_revision + 1);
+    afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE 1", false, NULL);
+    CHECK(fold_dir.view_count == 2 && fold_dir.view[0] == 1 && fold_dir.view[1] == 2);
+    CHECK(fold_dir.view_revision == view_revision + 2);
+    afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE 10", false, NULL);
+    CHECK(fold_dir.view_count == 1 && fold_dir.view[0] == 2);
+    CHECK(fold_dir.view_revision == view_revision + 3);
+    afe_dir_rebuild_view(&fold_dir, AFE_SORT_NAME, false, "FILE 10.", false, NULL);
+    CHECK(fold_dir.view_count == 1 && fold_dir.view[0] == 2);
+    CHECK(afe_view_row_of_item(&fold_dir, 2) == 0);
+    CHECK(afe_view_row_of_item(&fold_dir, 0) == -1);
+    CHECK(fold_dir.view_revision == view_revision + 4);
+    stop = 1;
+    CHECK(!afe_dir_rebuild_cancelable(&fold_dir, AFE_SORT_NAME, false, "FILE 10.t",
+                                      false, NULL, &stop));
+    CHECK(fold_dir.view_count == 0 && fold_dir.view_revision == view_revision + 4);
+    stop = 0;
+    CHECK(afe_dir_rebuild_cancelable(&fold_dir, AFE_SORT_NAME, false, "FILE 10.t",
+                                     false, NULL, &stop));
+    CHECK(fold_dir.view_count == 1 && fold_dir.view[0] == 2);
+    CHECK(fold_dir.view_revision == view_revision + 5);
+    afe_dir_free(&fold_dir);
     if (old_home) CHECK(setenv("HOME", saved_home, 1) == 0);
     else CHECK(unsetenv("HOME") == 0);
     CHECK(chdir(saved_cwd) == 0);
 
     afe_dir snapshot = {0};
     afe_dir_share_entries(&snapshot, &reload);
-    CHECK(snapshot.items == reload.items && snapshot.names == reload.names && !snapshot.view);
+    CHECK(snapshot.items == reload.items && snapshot.names == reload.names &&
+          snapshot.fold_names == reload.fold_names && !snapshot.view);
     afe_dir_free(&reload);
     afe_dir_rebuild_view(&snapshot, AFE_SORT_SIZE, true, NULL, true, NULL);
     CHECK(snapshot.view_count == snapshot.count && snapshot.count > 0);
@@ -194,6 +234,7 @@ int main(void) {
     CHECK(afe_view_row_of_item(&dir, 0) >= 0);
     CHECK(afe_view_row_of_item(&dir, dir.count) == -1);
     CHECK(afe_view_row_of_item(&dir, dir.view[0]) == 0);
+
     char cnt[32];
     afe_fmt_count(0, cnt, sizeof cnt); CHECK(!strcmp(cnt, "0"));
     afe_fmt_count(999, cnt, sizeof cnt); CHECK(!strcmp(cnt, "999"));

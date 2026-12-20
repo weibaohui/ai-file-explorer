@@ -2,7 +2,8 @@
 # bench.sh —— 手动性能基准（不加入 CI；按需单独跑）
 #
 # 用法:
-#   AFE_BENCH_MODE=startup|browse|batch|watch ./tests/bench.sh
+#   AFE_BENCH_MODE=startup|browse|batch|watch|filter ./tests/bench.sh
+#   cmake --build build --target afe-filter-bench && ./build/afe-filter-bench
 #   AFE_BENCH_MODE=startup AFE_BENCH_SIZES="0 10000 100000 200000" ./tests/bench.sh
 #   AFE_BENCH_MODE=startup AFE_BENCH_STARTUP_KINDS="cold hot" AFE_BENCH_REPEATS=3 ./tests/bench.sh
 #   AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
@@ -40,11 +41,12 @@ if [ -z "${AFE_BENCH_MODE:-}" ]; then
 fi
 MODE=${AFE_BENCH_MODE}
 case "$MODE" in
-    startup|browse|batch|watch) ;;
-    *) die_usage "AFE_BENCH_MODE 只支持 startup|browse|batch|watch: $MODE" ;;
+    startup|browse|batch|watch|filter) ;;
+    *) die_usage "AFE_BENCH_MODE 只支持 startup|browse|batch|watch|filter: $MODE" ;;
 esac
 case "$MODE" in
     startup) DEFAULT_SIZES="0 10000 100000 200000"; MIN_SIZE=0 ;;
+    filter) DEFAULT_SIZES="1000 2000 4000 8000 16000"; MIN_SIZE=1 ;;
     browse) DEFAULT_SIZES="100000 200000"; MIN_SIZE=4096 ;;
     batch|watch) DEFAULT_SIZES="10000"; MIN_SIZE=1 ;;
 esac

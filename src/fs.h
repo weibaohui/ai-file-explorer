@@ -66,6 +66,7 @@ typedef struct afe_dir {
     unsigned *entry_refs;  /* 只共享加载完成的条目和名字，视图索引独立 */
     afe_entry *items;  int count, cap;
     char *names;       size_t names_len, names_cap;
+    char *fold_names;  size_t fold_names_len, fold_names_cap;
     int *view;         int view_count, view_cap;   /* 过滤+排序后的条目下标 */
     int *view_tmp;                                    /* 归并排序用的暂存区 */
     int *row_of;                                      /* 条目下标 -> 视图行（不在视图里是 -1），view 的反查 */
@@ -74,6 +75,10 @@ typedef struct afe_dir {
     int err;                                          /* 读取失败时的 errno */
     bool loaded;
     bool truncated;                                   /* 超过 AFE_MAX_ENTRIES 被截断 */
+    char cache_query[128];                            /* 上次查询；新查询是它的延长时可增量过滤 */
+    int cache_count;
+    afe_sort_key cache_sort; bool cache_desc, cache_hidden, cache_valid;
+    afe_filter cache_filter;
     double load_ms;                                   /* 读盘耗时 */
     uint64_t read_bytes;                              /* 本快照读到的文件名字节数 */
     uint64_t stat_calls;                              /* 目录快照逐项 lstat 次数 */

@@ -15,7 +15,6 @@
 #include "monotonic.h"
 
 #include <dirent.h>
-#include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -44,6 +43,8 @@ void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
     }
     __atomic_add_fetch(source->entry_refs, 1, __ATOMIC_RELAXED);
     *out = *source;
+    out->cache_valid = false;
+    out->cache_count = 0;
     out->view = out->view_tmp = NULL;
     out->view_count = out->view_cap = 0;
     out->row_of = NULL;
@@ -56,10 +57,12 @@ void afe_dir_free(afe_dir *d) {
         free(d->entry_refs);
         free(d->items);
         free(d->names);
+        free(d->fold_names);
     }
     d->entry_refs = NULL;
     d->items = NULL; d->count = d->cap = 0;
     d->names = NULL; d->names_len = d->names_cap = 0;
+    d->fold_names = NULL; d->fold_names_len = d->fold_names_cap = 0;
     free(d->view);     d->view = NULL;     d->view_count = d->view_cap = 0;
     free(d->view_tmp); d->view_tmp = NULL;
     free(d->row_of);   d->row_of = NULL;
@@ -67,6 +70,8 @@ void afe_dir_free(afe_dir *d) {
     d->read_bytes = 0;
     d->stat_calls = 0;
     d->loaded = false;
+    d->cache_valid = false;
+    d->cache_count = 0;
     d->have_space = false;
     d->truncated = false;
 }
@@ -80,16 +85,31 @@ static afe_entry *dir_push(afe_dir *d) {
 }
 
 static uint32_t names_push(afe_dir *d, const char *name, size_t len) {
+    if (!d->fold_names && d->names_len) {
+        d->fold_names_cap = d->names_cap ? d->names_cap : d->names_len;
+        d->fold_names = xrealloc(NULL, d->fold_names_cap);
+        for (size_t i = 0; i < d->names_len; i++)
+            d->fold_names[i] = (char)((d->names[i] >= 'A' && d->names[i] <= 'Z')
+                                      ? d->names[i] + 32 : d->names[i]);
+        d->fold_names_len = d->names_len;
+    }
     if (d->names_len + len + 1 > d->names_cap) {
         size_t cap = d->names_cap ? d->names_cap : 4096;
         while (cap < d->names_len + len + 1) cap *= 2;
         d->names = xrealloc(d->names, cap);
+        d->fold_names = xrealloc(d->fold_names, cap);
         d->names_cap = cap;
+        d->fold_names_cap = cap;
     }
     uint32_t off = (uint32_t)d->names_len;
     memcpy(d->names + off, name, len);
     d->names[off + len] = 0;
+    for (size_t i = 0; i < len; i++)
+        d->fold_names[off + i] = (char)((name[i] >= 'A' && name[i] <= 'Z')
+                                        ? name[i] + 32 : name[i]);
+    d->fold_names[off + len] = 0;
     d->names_len += len + 1;
+    d->fold_names_len = d->names_len;
     return off;
 }
 
@@ -433,8 +453,15 @@ static bool entry_before(const afe_dir *d, int a, int b, afe_sort_key key, bool 
     default: break;
     }
     const char *na = d->names + ea->name_off, *nb = d->names + eb->name_off;
-    if (!c) c = name_cmp(na, nb);
-    if (!c) c = strcmp(na, nb);
+    if (!c) {
+        if (d->fold_names) {
+            c = name_cmp(d->fold_names + ea->name_off, d->fold_names + eb->name_off);
+            if (!c) c = strcmp(na, nb);
+        } else {
+            c = name_cmp(na, nb);
+            if (!c) c = strcmp(na, nb);
+        }
+    }
     return desc ? c > 0 : c < 0;
 }
 
@@ -457,16 +484,41 @@ static bool sort_view(afe_dir *d, int n, afe_sort_key key, bool desc, const vola
     return true;
 }
 
-static bool name_contains(const char *name, const char *needle) {
-    if (!*needle) return true;
-    size_t nl = strlen(needle);
-    for (const char *p = name; *p; p++) {
-        size_t i = 0;
-        while (i < nl && p[i] &&
-               tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i])) i++;
-        if (i == nl) return true;
+static bool name_contains_fold(const afe_dir *d, int item, const char *needle, size_t nl) {
+    const afe_entry *e = &d->items[item];
+    const char *haystack = d->fold_names ? d->fold_names + e->name_off
+                                         : d->names + e->name_off;
+    const char *end = haystack + e->name_len;
+    for (const char *p = haystack; p + nl <= end; p++) {
+        if (*p != needle[0]) {
+            const char *next = memchr(p + 1, needle[0], (size_t)(end - p - 1));
+            if (!next) return false;
+            p = next - 1;
+            continue;
+        }
+        if (d->fold_names) {
+            if (!memcmp(p, needle, nl)) return true;
+        } else {
+            size_t j = 0;
+            while (j < nl && (p[j] >= 'A' && p[j] <= 'Z' ? p[j] + 32 : p[j]) == needle[j]) j++;
+            if (j == nl) return true;
+        }
     }
     return false;
+}
+
+static bool name_contains(const afe_dir *d, int item, const char *query) {
+    if (!*query) return true;
+    size_t nl = strlen(query);
+    char stack[256];
+    char *needle = stack;
+    if (nl >= sizeof stack) needle = xrealloc(NULL, nl + 1);
+    for (size_t i = 0; i < nl; i++)
+        needle[i] = (char)((query[i] >= 'A' && query[i] <= 'Z') ? query[i] + 32 : query[i]);
+    needle[nl] = 0;
+    bool found = name_contains_fold(d, item, needle, nl);
+    if (needle != stack) free(needle);
+    return found;
 }
 
 bool afe_filter_active(const afe_filter *f) {
@@ -529,8 +581,22 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
     afe_dir_rebuild_cancelable(d, key, desc, query, show_hidden, filter, NULL);
 }
 
+static bool query_cache_matches(const afe_dir *d, afe_sort_key key, bool desc, const char *query,
+                                bool show_hidden, const afe_filter *filter) {
+    size_t prefix_len = strlen(d->cache_query);
+    return d->cache_valid && prefix_len < sizeof d->cache_query &&
+           strlen(query) >= prefix_len && strlen(query) < sizeof d->cache_query &&
+           !memcmp(query, d->cache_query, prefix_len) &&
+           d->cache_sort == key && d->cache_desc == desc && d->cache_hidden == show_hidden &&
+           !memcmp(&d->cache_filter, filter, sizeof *filter);
+}
+
 bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
                                 bool show_hidden, const afe_filter *filter, const volatile int *cancel) {
+    const afe_filter empty = {0};
+    if (!filter) filter = &empty;
+    const char *query_text = query ? query : "";
+    bool incremental = query_cache_matches(d, key, desc, query_text, show_hidden, filter);
     d->view_count = 0;
     if (cancelled(cancel)) return false;
     if (d->view_cap < d->count + 1) {
@@ -538,8 +604,6 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
         d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
         d->view_tmp = xrealloc(d->view_tmp, (size_t)d->view_cap * sizeof *d->view_tmp);
     }
-    const afe_filter empty = {0};
-    if (!filter) filter = &empty;
     static const uint64_t size_edges[] = {0, 1000000, 10000000, 100000000, 1000000000};
     uint64_t min_size = 0, max_size = UINT64_MAX;
     if (filter->size == AFE_SIZE_CUSTOM) {
@@ -552,19 +616,29 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
     int64_t since = INT64_MIN, before = INT64_MAX;
     filter_dates(filter, &since, &before);
 
+    int source_count = incremental ? d->cache_count : d->count;
+    const int *source = incremental ? d->view : NULL;
     int n = 0;
-    for (int i = 0; i < d->count; i++) {
-        if (!(i & 255) && cancelled(cancel)) return false;
+    for (int source_index = 0; source_index < source_count; source_index++) {
+        if (!(source_index & 255) && cancelled(cancel)) return false;
+        int i = incremental ? source[source_index] : source_index;
         const afe_entry *e = &d->items[i];
         const char *name = d->names + e->name_off;
         if (!show_hidden && e->is_hidden) continue;
-        if (query && *query && !name_contains(name, query)) continue;
+        if (query_text[0] && !name_contains(d, i, query_text)) continue;
         if (!filter_type_matches(filter, e, name)) continue;
         if (filter->size != AFE_SIZE_ANY && (e->is_dir || e->size < min_size || e->size > max_size)) continue;
         if (e->mtime < since || e->mtime >= before) continue;
-        d->view[n++] = i;
+        if (incremental) d->view_tmp[n++] = i;
+        else d->view[n++] = i;
     }
-    if (n > 1 && !sort_view(d, n, key, desc, cancel)) return false;
+    if (incremental) {
+        int *view = d->view, *view_tmp = d->view_tmp;
+        d->view = view_tmp; d->view_tmp = view;
+        d->view_count = n;
+    } else if (n > 1 && !sort_view(d, n, key, desc, cancel)) {
+        return false;
+    }
     d->view_count = n;
     if (d->count > 0 && !d->row_of) d->row_of = xrealloc(NULL, (size_t)d->count * sizeof *d->row_of);
     if (d->row_of) {
@@ -572,6 +646,13 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
         for (int i = 0; i < n; i++) if (d->view[i] >= 0 && d->view[i] < d->count) d->row_of[d->view[i]] = i;
     }
     d->view_revision++;
+    if (strlen(query_text) < sizeof d->cache_query) {
+        snprintf(d->cache_query, sizeof d->cache_query, "%s", query_text);
+        d->cache_sort = key; d->cache_desc = desc; d->cache_hidden = show_hidden;
+        d->cache_filter = *filter;
+        d->cache_count = n;
+        d->cache_valid = true;
+    } else d->cache_valid = false;
     return true;
 }
 
