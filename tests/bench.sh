@@ -560,7 +560,8 @@ print(
 )
 print(
     f"  watch:  events={watch['events']} reloads={watch['reloads']} "
-    f"debounce_ms={watch['debounce_ms']:.1f}"
+    f"patches={watch.get('patches', 0)} fallbacks={watch.get('fallbacks', 0)} "
+    f"throttled={watch.get('throttled', 0)} debounce_ms={watch['debounce_ms']:.1f}"
 )
 for batch in batches:
     phases = " ".join(f"{p['name']}={p['work_ms']:.1f}ms" for p in batch.get("phases", []))
@@ -675,7 +676,7 @@ for size in sizes:
             "phase_ms": phase_ms,
         }
     watch = {}
-    for field in ("events", "reloads", "debounce_ms"):
+    for field in ("events", "reloads", "patches", "fallbacks", "throttled", "debounce_ms"):
         values = [doc.get("watch", {}).get(field) for doc in docs]
         values = [value for value in values if isinstance(value, (int, float))]
         if values:

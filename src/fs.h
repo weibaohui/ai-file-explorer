@@ -11,6 +11,11 @@
 #define AFE_MAX_ENTRIES 200000
 
 typedef enum {
+    AFE_PATCH_UNCHANGED = 0, AFE_PATCH_ADDED, AFE_PATCH_REPLACED,
+    AFE_PATCH_REMOVED, AFE_PATCH_FALLBACK
+} afe_patch_status;
+
+typedef enum {
     AFE_KIND_FOLDER = 0, AFE_KIND_APP, AFE_KIND_IMAGE, AFE_KIND_AUDIO, AFE_KIND_VIDEO,
     AFE_KIND_ARCHIVE, AFE_KIND_CODE, AFE_KIND_DOC, AFE_KIND_PDF, AFE_KIND_SHEET,
     AFE_KIND_SLIDE, AFE_KIND_FONT, AFE_KIND_LINK, AFE_KIND_FILE, AFE_KIND_COUNT
@@ -84,6 +89,7 @@ typedef struct afe_dir {
     uint64_t read_bytes;                              /* 本快照读到的文件名字节数 */
     uint64_t stat_calls;                              /* 目录快照逐项 lstat 次数 */
     uint64_t free_bytes, total_bytes; bool have_space;/* statvfs 缓存，读目录时取一次 */
+    uint64_t root_dev, root_inode;
 } afe_dir;
 
 /* 在提交任务前由所有者创建只读快照。out 必须为空，之后用 afe_dir_free 释放。 */
@@ -100,6 +106,7 @@ void afe_dir_rebuild_view(afe_dir *d, afe_sort_key key, bool desc, const char *q
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel);
 bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const char *query,
                                 bool show_hidden, const afe_filter *filter, const volatile int *cancel);
+afe_patch_status afe_dir_patch_child(afe_dir *d, const char *name, bool removed_hint, int *item);
 const char *afe_entry_name(const afe_dir *d, int i);
 /* 所在目录的相对路径（相对 $HOME，家目录外相对文件系统根）和层数。
  * 两者都在 afe_dir 快照阶段算好；界面线程只读，不做拼接。 */

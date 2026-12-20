@@ -79,7 +79,7 @@ typedef struct {
 } thumb_stats;
 
 typedef struct {
-    uint64_t events, reloads;
+    uint64_t events, reloads, patches, fallbacks, throttled;
     double debounce_ms;
 } watch_stats;
 
@@ -454,12 +454,16 @@ void afe_diag_startup(double first_frame_ms, double loaded_ms) {
     pthread_mutex_unlock(&g_lock);
 }
 
-void afe_diag_watch(uint64_t events, uint64_t reloads, double debounce_ms) {
+void afe_diag_watch(uint64_t events, uint64_t reloads, uint64_t patches,
+                    uint64_t fallbacks, uint64_t throttled, double debounce_ms) {
     if (!afe_diagnostics()) return;
     pthread_mutex_lock(&g_lock);
     if (!g_finished) {
         g_watch.events = events;
         g_watch.reloads = reloads;
+        g_watch.patches = patches;
+        g_watch.fallbacks = fallbacks;
+        g_watch.throttled = throttled;
         g_watch.debounce_ms = clean_ms(debounce_ms);
     }
     pthread_mutex_unlock(&g_lock);
@@ -757,8 +761,11 @@ void afe_diag_finish(void) {
                   clean_ms(s->work_p50), clean_ms(s->work_p95), (unsigned long long)s->cancelled);
     }
     if (g_watch.reloads || g_watch.events)
-        jb_printf(&out, "afe diag watch events=%llu reloads=%llu debounce_ms=%.1f\n",
+        jb_printf(&out, "afe diag watch events=%llu reloads=%llu patches=%llu "
+                  "fallbacks=%llu throttled=%llu debounce_ms=%.1f\n",
                   (unsigned long long)g_watch.events, (unsigned long long)g_watch.reloads,
+                  (unsigned long long)g_watch.patches, (unsigned long long)g_watch.fallbacks,
+                  (unsigned long long)g_watch.throttled,
                   clean_ms(g_watch.debounce_ms));
     for (size_t i = 0; i < g_slow_job_count; i++) {
         const job_sample *s = &g_slow_jobs[ring_index(g_slow_job_head, g_slow_job_count,
@@ -796,7 +803,8 @@ void afe_diag_finish(void) {
                   "\"cpu_total_user_ms\":%.3f,\"cpu_total_system_ms\":%.3f},"
                   "\"startup\":{\"first_frame_ms\":%.3f,\"loaded_ms\":%.3f},"
                   "\"memory\":{\"rss_or_footprint_bytes\":%lld},"
-                  "\"watch\":{\"events\":%llu,\"reloads\":%llu,\"debounce_ms\":%.3f},"
+                  "\"watch\":{\"events\":%llu,\"reloads\":%llu,\"patches\":%llu,"
+                  "\"fallbacks\":%llu,\"throttled\":%llu,\"debounce_ms\":%.3f},"
                   "\"errors\":\"%s\",\"batches\":[",
                   g_os_name, g_arch_name,
                   fixture_json, scenario_json, startup_kind_json,
@@ -810,7 +818,11 @@ void afe_diag_finish(void) {
                   clean_ms(g_startup_first_frame_ms), clean_ms(g_startup_loaded_ms),
                   (long long)final_memory,
                   (unsigned long long)g_watch.events,
-                  (unsigned long long)g_watch.reloads, clean_ms(g_watch.debounce_ms),
+                  (unsigned long long)g_watch.reloads,
+                  (unsigned long long)g_watch.patches,
+                  (unsigned long long)g_watch.fallbacks,
+                  (unsigned long long)g_watch.throttled,
+                  clean_ms(g_watch.debounce_ms),
                   error_json);
         bool first_batch = true;
         for (size_t i = 0; i < DIAG_BATCH_KINDS && g_batches[i].samples; i++) {

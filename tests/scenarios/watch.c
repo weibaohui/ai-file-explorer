@@ -110,6 +110,61 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (phase == 1 || phase == 2 || phase == 3) cui_request_wakeup(ui, 0.1f);   /* 心跳：前面几步走得动就行 */
         else if (phase == 4) cui_request_wakeup(ui, 30.0f);      /* 看门狗：监听叫不醒也得走到转储 */
         else if (phase == 5 || (phase == 6 && !a->test.dumped)) cui_request_wakeup(ui, 0.05f);   /* 醒过来了：照常走完 */
+    } else if (!strcmp(what, "watchpatch")) {
+        /* 直接子项增量：建文件、改权限、加替身、改名。转储里应有新名字和 000 权限，
+         * 且 patch 计数涨过、fallback 仍是 0。RootChanged 与事件丢失场景另测回退。 */
+        static double t0 = 0, t_op = 0;
+        static int phase = 0;
+        if (in_src && frame == 2) {
+            a->test.dump_after = 1 << 30;
+            t0 = afe_now_ms();
+            phase = 1;
+        } else if (phase == 1 && afe_now_ms() - t0 >= 1500.0 &&
+                   !a->terminal.scanning && afe_active(a)->dir.loaded) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/patchtarget", in);
+            int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd >= 0) close(fd);
+            t_op = afe_now_ms();
+            phase = 2;
+        } else if (phase == 2 && afe_now_ms() - t_op >= 250.0) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/patchtarget", in);
+            chmod(path, 0000);
+            t_op = afe_now_ms();
+            phase = 3;
+        } else if (phase == 3 && afe_now_ms() - t_op >= 250.0) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/patchlink", in);
+            symlink("patchtarget", path);
+            t_op = afe_now_ms();
+            phase = 4;
+        } else if (phase == 4 && afe_now_ms() - t_op >= 250.0) {
+            char from[AFE_PATH_MAX], to[AFE_PATH_MAX];
+            snprintf(from, sizeof from, "%s/patchtarget", in);
+            snprintf(to, sizeof to, "%s/patchfinal", in);
+            rename(from, to);
+            chmod(to, 0000);
+            t_op = afe_now_ms();
+            phase = 5;
+        } else if (phase == 5) {
+            afe_pane *p = afe_active(a);
+            bool target = false, link = false;
+            for (int i = 0; i < p->dir.count; i++) {
+                const char *name = afe_entry_name(&p->dir, i);
+                if (!strcmp(name, "patchfinal")) target = true;
+                if (!strcmp(name, "patchlink")) link = true;
+            }
+            if ((target && link) || afe_now_ms() - t_op >= 15000.0) {
+                a->test.dump_after = (int)frame + 10;
+                phase = 6;
+            }
+        } else if (phase == 6 && a->test.dumped) {
+            cui_app_quit(NULL);
+            phase = 7;
+        }
+        if (phase >= 1 && phase < 5) cui_request_wakeup(ui, 0.05f);
+        else if (phase == 5 || (phase == 6 && !a->test.dumped)) cui_request_wakeup(ui, 0.05f);
     } else return false;
     return true;
 }

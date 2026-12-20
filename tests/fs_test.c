@@ -9,6 +9,7 @@
 /* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
 #include "../src/fs.h"
 
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -193,6 +194,49 @@ int main(void) {
     afe_dir_rebuild_view(&snapshot, AFE_SORT_SIZE, true, NULL, true, NULL);
     CHECK(snapshot.view_count == snapshot.count && snapshot.count > 0);
     afe_dir_free(&snapshot);
+
+    afe_dir patched = {0};
+    CHECK(afe_dir_load(&patched, project_dir, -1) == AFE_LOAD_OK);
+    CHECK(afe_dir_patch_child(&patched, "patch-missing", true, NULL) == AFE_PATCH_UNCHANGED);
+    CHECK(afe_dir_patch_child(&patched, "patch-missing", false, NULL) == AFE_PATCH_FALLBACK);
+    CHECK(afe_dir_patch_child(&patched, "bad/name", false, NULL) == AFE_PATCH_FALLBACK);
+    snprintf(file_path, sizeof file_path, "%s/patch-new", project_dir);
+    int fd = open(file_path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    CHECK(fd >= 0);
+    CHECK(write(fd, "1234567890", 10) == 10);
+    CHECK(close(fd) == 0);
+    int item = -1;
+    CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item) == AFE_PATCH_ADDED);
+    CHECK(item == entry_index(&patched, "patch-new") && item >= 0);
+    CHECK(patched.items[item].size == 10 && (patched.items[item].mode & 07777) == 0600);
+    CHECK(patched.items[item].subdir_len && patched.items[item].depth > 0);
+
+    snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
+    CHECK(symlink("patch-new", file_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-link", false, &item) == AFE_PATCH_ADDED);
+    item = entry_index(&patched, "patch-link");
+    CHECK(item >= 0 && patched.items[item].is_link && !patched.items[item].is_dir);
+    CHECK(patched.items[item].kind == AFE_KIND_LINK && patched.items[item].size == 10);
+
+    char moved_path[AFE_PATH_MAX];
+    snprintf(moved_path, sizeof moved_path, "%s/patch-renamed", project_dir);
+    snprintf(file_path, sizeof file_path, "%s/patch-new", project_dir);
+    CHECK(rename(file_path, moved_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-new", true, NULL) == AFE_PATCH_REMOVED);
+    CHECK(entry_index(&patched, "patch-new") < 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-renamed", false, NULL) == AFE_PATCH_ADDED);
+    CHECK(entry_index(&patched, "patch-renamed") >= 0);
+
+    CHECK(chmod(moved_path, 0644) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-renamed", false, NULL) == AFE_PATCH_REPLACED);
+    item = entry_index(&patched, "patch-renamed");
+    CHECK(item >= 0 && (patched.items[item].mode & 07777) == 0644);
+    CHECK(unlink(moved_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-renamed", true, NULL) == AFE_PATCH_REMOVED);
+    snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
+    CHECK(unlink(file_path) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-link", true, NULL) == AFE_PATCH_REMOVED);
+    afe_dir_free(&patched);
 
     /* 在实行夏令时的时区，这一天可能只有 23 小时。 */
     struct tm start = {.tm_year = 124, .tm_mon = 2, .tm_mday = 10, .tm_isdst = -1};

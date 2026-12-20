@@ -79,6 +79,7 @@ void afe_dir_free(afe_dir *d) {
     d->cache_since = d->cache_before = 0;
     d->have_space = false;
     d->truncated = false;
+    d->root_dev = d->root_inode = 0;
 }
 
 static afe_entry *dir_push(afe_dir *d) {
@@ -300,6 +301,11 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
     /* 条目的属性用目录句柄去取（fstatat），比逐个拼完整路径再 stat 少走一遍路径解析；
      * 十万项的目录上这一项就省下一大半时间 */
     int dfd = dirfd(dp);
+    struct stat root_st;
+    if (fstat(dfd, &root_st) == 0) {
+        d->root_dev = (uint64_t)root_st.st_dev;
+        d->root_inode = (uint64_t)root_st.st_ino;
+    }
 
     struct dirent *de;
     long checked = 0;
@@ -407,6 +413,137 @@ metadata_error:;
     d->read_bytes = read_bytes;
     d->stat_calls = stat_calls;
     return AFE_LOAD_OK;
+}
+
+static void dir_remove_at(afe_dir *d, int item) {
+    if (d->items[item].is_dir) d->n_dirs--;
+    else d->n_files--;
+    memmove(d->items + item, d->items + item + 1,
+            (size_t)(d->count - item - 1) * sizeof *d->items);
+    d->count--;
+}
+
+static int dir_find_name(const afe_dir *d, const char *name) {
+    for (int i = 0; i < d->count; i++)
+        if (!strcmp(afe_entry_name(d, i), name)) return i;
+    return -1;
+}
+
+static void dir_fill_entry(afe_dir *d, afe_entry *e, const char *name,
+                           const struct stat *st, int dfd,
+                           uint32_t subdir_off, uint16_t depth) {
+    size_t len = strlen(name);
+    memset(e, 0, sizeof *e);
+    e->name_off = names_push(d, name, len);
+    e->name_len = (uint32_t)len;
+    e->subdir_off = subdir_off;
+    e->subdir_len = (uint32_t)strlen(d->names + subdir_off);
+    e->depth = depth;
+    e->mtime = (int64_t)st->st_mtime;
+    e->is_link = S_ISLNK(st->st_mode);
+    e->is_hidden = name[0] == '.';
+#if defined(__APPLE__)
+    if (st->st_flags & UF_HIDDEN) e->is_hidden = true;
+#endif
+    if (e->is_link) {
+        struct stat target;
+        d->stat_calls++;
+        if (fstatat(dfd, name, &target, 0) == 0) {
+            e->is_dir = S_ISDIR(target.st_mode);
+            e->size = e->is_dir ? 0 : (uint64_t)target.st_size;
+            e->mtime = (int64_t)target.st_mtime;
+            e->mode = (uint16_t)target.st_mode;
+        }
+    } else {
+        e->is_dir = S_ISDIR(st->st_mode);
+        e->size = e->is_dir ? 0 : (uint64_t)st->st_size;
+        e->mode = (uint16_t)st->st_mode;
+    }
+    e->is_exec = S_ISREG(e->mode) && (e->mode & (S_IXUSR | S_IXGRP | S_IXOTH)) != 0;
+    e->kind = (uint8_t)(e->is_link && !e->is_dir ? AFE_KIND_LINK : afe_kind_of(name, e->is_dir));
+    if (e->is_dir) d->n_dirs++; else d->n_files++;
+}
+
+static bool dir_subdir_meta(afe_dir *d, uint32_t *off, uint16_t *depth) {
+    char subdir[AFE_PATH_MAX], normalized[AFE_PATH_MAX];
+    if (d->count > 0) {
+        *off = d->items[0].subdir_off;
+        *depth = d->items[0].depth;
+        return true;
+    }
+    int level = 0;
+    if (d->path[0] != '/') {
+        char cwd[AFE_PATH_MAX];
+        if (!getcwd(cwd, sizeof cwd) ||
+            snprintf(normalized, sizeof normalized, "%s/%s", cwd, d->path) >= (int)sizeof normalized)
+            return false;
+    } else {
+        snprintf(normalized, sizeof normalized, "%s", d->path);
+    }
+    path_normalize_segments(normalized);
+    relative_path(normalized, subdir, sizeof subdir, &level);
+    *off = names_push(d, subdir, strlen(subdir));
+    *depth = (uint16_t)(level > UINT16_MAX ? UINT16_MAX : level);
+    return true;
+}
+
+afe_patch_status afe_dir_patch_child(afe_dir *d, const char *name, bool removed_hint, int *item) {
+    if (item) *item = -1;
+    if (!d || !d->loaded || d->err || d->truncated || !name || !*name ||
+        afe_is_dot_name(name) || strchr(name, '/')) return AFE_PATCH_FALLBACK;
+
+    int fd = open(d->path, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return AFE_PATCH_FALLBACK;
+    struct stat root_st;
+    bool same_root = fstat(fd, &root_st) == 0 &&
+                     d->root_dev == (uint64_t)root_st.st_dev &&
+                     d->root_inode == (uint64_t)root_st.st_ino;
+    if (!same_root) {
+        close(fd);
+        return AFE_PATCH_FALLBACK;
+    }
+
+    int at = dir_find_name(d, name);
+    struct stat st;
+    d->stat_calls++;
+    if (fstatat(fd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+        bool gone = errno == ENOENT || errno == ENOTDIR;
+        close(fd);
+        if (!gone || !removed_hint) return AFE_PATCH_FALLBACK;
+        if (at < 0) return AFE_PATCH_UNCHANGED;
+        dir_remove_at(d, at);
+        if (item) *item = at;
+        d->cache_valid = false;
+        return AFE_PATCH_REMOVED;
+    }
+    d->read_bytes += (uint64_t)(strlen(name) + 1);
+
+    uint32_t subdir_off;
+    uint16_t depth;
+    if (!dir_subdir_meta(d, &subdir_off, &depth)) {
+        close(fd);
+        return AFE_PATCH_FALLBACK;
+    }
+    if (at >= 0) {
+        bool was_dir = d->items[at].is_dir;
+        if (was_dir) d->n_dirs--;
+        else d->n_files--;
+        dir_fill_entry(d, &d->items[at], name, &st, fd, subdir_off, depth);
+        close(fd);
+        if (item) *item = at;
+        d->cache_valid = false;
+        return AFE_PATCH_REPLACED;
+    }
+    if (d->count >= AFE_MAX_ENTRIES) {
+        close(fd);
+        return AFE_PATCH_FALLBACK;
+    }
+    afe_entry *e = dir_push(d);
+    dir_fill_entry(d, e, name, &st, fd, subdir_off, depth);
+    close(fd);
+    if (item) *item = d->count - 1;
+    d->cache_valid = false;
+    return AFE_PATCH_ADDED;
 }
 
 /* ------------------------------------------------------------------ */

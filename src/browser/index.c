@@ -128,15 +128,7 @@ static void index_done(afe_job *j) {
     index_request_free(r);
 }
 
-void afe_pane_rebuild(afe_app *a, afe_pane *p) {
-    afe_job_detach(&p->index_job);
-    p->index_due = 0;
-    if (p->dir.count < BACKGROUND_THRESHOLD && !columns_need_background(p)) {
-        afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
-        columns_rebuild_views(p, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
-        fix_cursor(p);
-        return;
-    }
+static void index_submit(afe_app *a, afe_pane *p) {
     index_request *r = xmalloc(sizeof *r);
     *r = (index_request){ .app = a, .uid = p->uid, .gen = p->load_gen, .sort = p->sort,
                           .desc = p->sort_desc, .hidden = p->show_hidden, .filter = p->filter };
@@ -155,6 +147,24 @@ void afe_pane_rebuild(afe_app *a, afe_pane *p) {
         afe_job_set_detail(p->index_job, p->dir.path);
         afe_job_set_target(p->index_job, p->uid, p->dir.path);
     }
+}
+
+void afe_pane_rebuild(afe_app *a, afe_pane *p) {
+    afe_job_detach(&p->index_job);
+    p->index_due = 0;
+    if (p->dir.count < BACKGROUND_THRESHOLD && !columns_need_background(p)) {
+        afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
+        columns_rebuild_views(p, p->sort, p->sort_desc, p->query, p->show_hidden, &p->filter);
+        fix_cursor(p);
+        return;
+    }
+    index_submit(a, p);
+}
+
+void afe_pane_rebuild_background(afe_app *a, afe_pane *p) {
+    afe_job_detach(&p->index_job);
+    p->index_due = 0;
+    index_submit(a, p);
 }
 
 void afe_set_query(afe_app *a, const char *q) {

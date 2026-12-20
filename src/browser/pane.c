@@ -8,6 +8,8 @@
 #include <math.h>
 #include <stdlib.h>
 
+#define WATCH_BACKGROUND_ITEMS 256
+
 /* ------------------------------------------------------------------ */
 /* 读目录：读取和排序全部放在后台线程                            */
 /* ------------------------------------------------------------------ */
@@ -137,6 +139,7 @@ static void load_done(afe_job *j) {
             p->filter = (afe_filter){0};
             p->filter_revision++;
             p->watch_dirty = false;
+            afe_pane_watch_clear(p);
             a->browser.session_dirty = true;
         }
         if (r->mode == LOAD_ROOT) {
@@ -211,6 +214,7 @@ static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_li
     p->index_due = 0;
     afe_job_detach(&p->load_job);
     p->load_gen++;
+    afe_pane_watch_clear(p);
     afe_thumb_queue_clear(a);
     afe_load_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
@@ -294,6 +298,17 @@ void afe_pane_free(afe_pane *p) {
     free(p->photo_h);
     p->photo_w = p->photo_h = NULL;
     p->photo_dims_n = 0;
+    afe_pane_watch_clear(p);
+}
+
+void afe_pane_watch_clear(afe_pane *p) {
+    for (int i = 0; i < p->watch_n; i++) free(p->watch_names[i]);
+    free(p->watch_names);
+    free(p->watch_flags);
+    p->watch_names = NULL;
+    p->watch_flags = NULL;
+    p->watch_n = p->watch_cap = 0;
+    p->watch_fallback = false;
 }
 
 /* 照片视图的尺寸数组按条目数分配（读目录后调；里面的值从 0 起，后台扫出来再填） */
@@ -306,6 +321,80 @@ static void photo_dims_alloc(afe_pane *p) {
     p->photo_scan = 0;
     p->photo_stopped = false;
     p->photo_dims_n = p->dir.count;
+}
+
+static void photo_dims_insert(afe_pane *p, int item) {
+    int n = p->dir.count, old = p->photo_dims_n;
+    if (item < 0 || item >= n || old != n - 1) { photo_dims_alloc(p); return; }
+    p->photo_w = realloc(p->photo_w, (size_t)n * sizeof *p->photo_w);
+    p->photo_h = realloc(p->photo_h, (size_t)n * sizeof *p->photo_h);
+    if (n && (!p->photo_w || !p->photo_h)) {
+        fprintf(stderr, "afe: out of memory\n");
+        abort();
+    }
+    memmove(p->photo_w + item + 1, p->photo_w + item,
+            (size_t)(old - item) * sizeof *p->photo_w);
+    memmove(p->photo_h + item + 1, p->photo_h + item,
+            (size_t)(old - item) * sizeof *p->photo_h);
+    p->photo_w[item] = p->photo_h[item] = 0;
+    if (item <= p->photo_scan) p->photo_scan++;
+    p->photo_dims_n = n;
+}
+
+static void photo_dims_remove(afe_pane *p, int item) {
+    int n = p->dir.count, old = p->photo_dims_n;
+    if (item < 0 || item >= old || old != n + 1) { photo_dims_alloc(p); return; }
+    memmove(p->photo_w + item, p->photo_w + item + 1,
+            (size_t)(old - item - 1) * sizeof *p->photo_w);
+    memmove(p->photo_h + item, p->photo_h + item + 1,
+            (size_t)(old - item - 1) * sizeof *p->photo_h);
+    if (item < p->photo_scan) p->photo_scan--;
+    p->photo_dims_n = n;
+}
+
+static void photo_dims_replace(afe_pane *p, int item) {
+    if (item >= 0 && item < p->photo_dims_n) {
+        p->photo_w[item] = p->photo_h[item] = 0;
+        if (item < p->photo_scan) p->photo_scan = item;
+    }
+}
+
+bool afe_pane_patch_children(afe_app *a, afe_pane *p, const char *const *names,
+                             const uint32_t *flags, int n) {
+    if (p->loading || n <= 0) return false;
+    if (p->load_job) {
+        const afe_load_req *pending = p->load_job->user;
+        if (strcmp(pending->dir.path, p->dir.path)) return false;
+    }
+
+    afe_name_list keep;
+    afe_selection_capture(&keep, p);
+    bool changed = false;
+    for (int i = 0; i < n; i++) {
+        int item = -1;
+        bool removed_hint = (flags[i] & AFE_WATCH_CHILD_REMOVE) != 0;
+        afe_patch_status status = afe_dir_patch_child(&p->dir, names[i], removed_hint, &item);
+        if (status == AFE_PATCH_FALLBACK) {
+            afe_names_free(&keep);
+            return false;
+        }
+        changed |= status != AFE_PATCH_UNCHANGED;
+        if (status == AFE_PATCH_ADDED) photo_dims_insert(p, item);
+        else if (status == AFE_PATCH_REMOVED) photo_dims_remove(p, item);
+        else if (status == AFE_PATCH_REPLACED) photo_dims_replace(p, item);
+    }
+    if (!changed) {
+        afe_names_free(&keep);
+        return true;
+    }
+
+    afe_selection_reset(p);
+    if (p->dir.count >= WATCH_BACKGROUND_ITEMS) afe_pane_rebuild_background(a, p);
+    else afe_pane_rebuild(a, p);
+    afe_selection_restore_names(p, &keep);
+    p->ctx_row = -1;
+    p->scroll_to_cursor = true;
+    return true;
 }
 
 /* 新建一个页签：发一个稳定身份，读入目录，压入历史。select：读完要选中的名字（可以为 NULL） */

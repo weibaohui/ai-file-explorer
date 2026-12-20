@@ -75,6 +75,10 @@ typedef struct afe_pane {
     bool watch_dirty;                /* 文件监听报过变动（watch.c），下一帧该重扫一遍 */
     bool locked;                     /* 锁定：这个标签页不离开自己的文件夹，要去的别处另开标签页 */
     uint8_t color;                   /* 标签页颜色，0 是没有，1..AFE_TAB_COLORS 是调色板里的序号 */
+    char **watch_names;
+    uint32_t *watch_flags;
+    int watch_n, watch_cap;
+    bool watch_fallback;
 } afe_pane;
 
 /* 一组名字：重新读盘前记下选中的项目，读完按名字找回来

@@ -275,12 +275,35 @@ check "$(selected "$out")" "newdir sub a.txt * link new.txt renamed.txt script.s
 ms=$(setting "$out" watch_ms)
 if [ -n "$ms" ] && [ "$ms" -lt 5000 ]; then ok "睡着也被监听叫醒了（写盘到重扫 ${ms}ms）"; else bad "主循环睡死之后没被监听叫醒（watch_ms=${ms:-无}，看门狗是 30 秒）"; fi
 
+echo "自动刷新（watchpatch）：直接子项建、改权限、替身和改名增量刷出来"
+make_src
+out=$(run watchpatch "$SRC" 400)
+patch_metrics=$(setting "$out" watch_patch)
+patch_n=${patch_metrics%%|*}
+patch_rest=${patch_metrics#*|}
+fallback_n=${patch_rest%%|*}
+if [ "${patch_n:-0}" -ge 1 ] 2>/dev/null && [ "${fallback_n:-99}" = 0 ] 2>/dev/null; then
+    ok "直接子项走了增量 patch（patch=${patch_n:-0}，fallback=${fallback_n:-99}）"
+else
+    bad "直接子项没有走增量 patch（SET watch_patch=${patch_metrics:-无}）"
+fi
+check "$(selected "$out")" "sub a.txt b.txt link patchfinal patchlink script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "建、改权限、替身和改名都增量刷出来了"
+check "$(one "$(setting "$out" modes)" patchfinal)" "$(perm "$SRC/patchfinal" patchfinal | cut -d: -f2-)" "权限变化也被增量 patch 更新"
+check "$(one "$(setting "$out" modes)" patchlink)" "$(perm "$SRC/patchlink" patchlink | cut -d: -f2-)" "替身按目标属性增量更新"
+
 echo "自动刷新（watchroot）：监听的目录本身被改名走、再改回来，页签自己恢复"
 make_src
 out=$(run watchroot "$SRC" 300)
 w=$(setting "$out" watch)
 # 挪走、挪回来是两次分开的变动（中间隔了近一秒），各自都该触发重扫
 if [ "${w:-0}" -ge 2 ]; then ok "根目录的变动触发了重扫（共 $w 次）"; else bad "根目录的变动没触发重扫（SET watch=${w:-无}，要 ≥ 2）"; fi
+root_metrics=$(setting "$out" watch_patch)
+root_fallback=${root_metrics#*|}; root_fallback=${root_fallback%%|*}
+if [ "${root_fallback:-0}" -ge 2 ] 2>/dev/null; then
+    ok "RootChanged 走了整目录回退（fallback=${root_fallback:-0}）"
+else
+    bad "RootChanged 没有走整目录回退（SET watch_patch=${root_metrics:-无}）"
+fi
 # 场景把 $SRC 整个挪走，趁它不在监听路径上的时候往里写 restored.txt，再挪回原位：
 # 挪走、写文件这两步监听都收不到（不在盯着的路径上），能靠的只有挪回来那次 RootChanged
 # ——事件路径就是监听目录自己。列表里出现 restored.txt，就是页签自己恢复的证据
