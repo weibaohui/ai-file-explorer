@@ -3579,6 +3579,37 @@ check "${4:-x}" "0" "它退出后：子进程收掉了，任务从表里摘掉"
 check "$zombies" "0" "进程表里没有僵尸进程"
 fi   # termfg
 
+echo "关于对话框：显示版本号（.app 读 Info.plist 的 CFBundleShortVersionString，裸二进制用构建版本兜底）"
+make_src
+ver=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
+out=$(run about "$SRC" 200)
+check "$(setting "$out" about_open)" "1" "关于对话框开着"
+check "$(setting "$out" about_version)" "$ver" "裸二进制读不到 bundle 信息：用构建期写入的版本号兜底"
+# 把同一个可执行文件放进临时 .app，Info.plist 写一个和构建版本不同的 CFBundleShortVersionString：
+# 运行时读到的必须是 bundle 里的值，不是写死的版本号
+ABOUT_APP="$SANDBOX/VersionProbe.app"
+rm -rf "$ABOUT_APP"
+mkdir -p "$ABOUT_APP/Contents/MacOS"
+cp "$APP" "$ABOUT_APP/Contents/MacOS/FileExplorer"
+cat > "$ABOUT_APP/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleExecutable</key>
+	<string>FileExplorer</string>
+	<key>CFBundleIdentifier</key>
+	<string>com.weibaohui.FileExplorer.selftest</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>9.8.7</string>
+</dict>
+</plist>
+PLIST
+out=$( (APP="$ABOUT_APP/Contents/MacOS/FileExplorer"; run about "$SRC" 200 "$SRC" about-bundle) )
+check "$(setting "$out" about_version)" "9.8.7" ".app 里读 CFBundleShortVersionString（和构建版本不同）"
+
 echo "自测没有动到用户真的配置文件"
 real_same "$(real_sum)" "~/.FileExplorer/（和没挪完的旧位置）里的东西前后一样" \
           "~/.FileExplorer/（和没挪完的旧位置）里的东西变了"

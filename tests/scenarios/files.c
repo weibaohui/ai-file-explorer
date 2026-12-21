@@ -59,6 +59,8 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (frame == 5) afe_new_tab(a);
     } else if (!strcmp(what, "shortcuts")) {
         if (frame == 5) a->dialogs.shortcuts = true;
+    } else if (!strcmp(what, "about")) {
+        if (frame == 5) a->dialogs.about = true;
     } else if (!strcmp(what, "sort")) {
         if (frame == 5) afe_sort_click(a, AFE_SORT_MTIME);
     } else if (!strcmp(what, "sortmode") || !strcmp(what, "sortmodedesc")) {
