@@ -96,6 +96,7 @@ void afe_openwith_refresh(afe_app *a);
 void afe_defer_openwith_settings(afe_app *a, const char *ext);
 afe_ow_icon_status afe_ow_icon_query(afe_app *a, const char *path);
 void afe_openwith_release(afe_app *a);                    /* 退出之前：把记着的列表放掉 */
+void afe_open_with_targets(afe_app *a, afe_pane *p, int item, const char *app, const char *ext);   /* 右键「打开方式」选中的应用 */
 void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item);   /* 右键菜单里的「打开方式 ›」和它的级联菜单 */
 void afe_ui_openwith_settings(cui_ctx *ui, afe_app *a);                      /* 设置框里「打开方式」那一栏 */
 

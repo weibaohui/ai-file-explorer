@@ -1,5 +1,13 @@
 #include "internal.h"
 
+#include <errno.h>
+
+static int find_item(const afe_pane *p, const char *name) {
+    for (int i = 0; i < p->dir.count; i++)
+        if (!strcmp(afe_entry_name(&p->dir, i), name)) return i;
+    return -1;
+}
+
 bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     const char *arg = paths->arg;
     const char *in = paths->in;
@@ -11,7 +19,7 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
              !strcmp(what, "gotodot") || !strcmp(what, "gotobad") || !strcmp(what, "gotoempty") || !strcmp(what, "gotofile") ||
              !strcmp(what, "gotohidden") || !strcmp(what, "gotofull") || !strcmp(what, "gotokey") ||
              !strcmp(what, "authdeny") || !strcmp(what, "authdenied") ||
-             !strcmp(what, "authretry") || !strcmp(what, "authsettings")) {
+             !strcmp(what, "authretry")) {
         static char text[AFE_PATH_MAX + 16];
         static bool armed = false;
         if (in_src && frame == 5) armed = true;      /* 开满标签页之后当前目录就不是起始文件夹了，先把许可记下来 */
@@ -30,7 +38,6 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             else if (!strcmp(what, "authdeny"))       snprintf(text, sizeof text, "%s/auth", in);
             else if (!strcmp(what, "authdenied"))     snprintf(text, sizeof text, "%s/auth", in);
             else if (!strcmp(what, "authretry"))      snprintf(text, sizeof text, "%s/auth", in);
-            else if (!strcmp(what, "authsettings"))   snprintf(text, sizeof text, "%s/auth", in);
             else                                     text[0] = 0;
         }
         if (in_src && frame == 5 && !strcmp(what, "gotofull"))
@@ -49,18 +56,19 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         } else {
             selftest_goto(ui, a, frame, armed ? text : "");
         }
-        if (in_src && frame == 5 &&
-            (!strcmp(what, "authretry") || !strcmp(what, "authsettings")))
-            a->test.dump_after = !strcmp(what, "authretry") ? 1000000000 : 400;
+        if (in_src && frame == 5 && (!strcmp(what, "authretry") || !strcmp(what, "authdenied")))
+            a->test.dump_after = 1000000000;
         static bool auth_armed = false;
-        if (!strcmp(what, "authretry") || !strcmp(what, "authsettings")) {
+        static bool auth_scheduled = false;
+        if (frame == 5) auth_scheduled = false;
+        if (!strcmp(what, "authretry")) {
             if (frame == 5) auth_armed = false;
             if (!auth_armed && a->dialogs.disk_auth_open) {
                 auth_armed = true;
-                if (!strcmp(what, "authretry")) {
-                    chmod(getenv("AFE_SELFTEST_AUTH"), 0755);
-                    afe_disk_access_retry(a);
-                } else afe_native_open_disk_access();
+                char path[AFE_PATH_MAX];
+                snprintf(path, sizeof path, "%s/auth", in);
+                chmod(path, 0755);
+                afe_disk_access_retry(a);
             }
         }
         if (!strcmp(what, "authdenied")) {
@@ -69,11 +77,159 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
                 auth_armed = true;
                 afe_disk_access_retry(a);
             }
-            if (a->dialogs.disk_auth == AFE_DISK_AUTH_DENIED)
+            if (a->dialogs.disk_auth == AFE_DISK_AUTH_DENIED && !auth_scheduled) {
+                auth_scheduled = true;
                 a->test.dump_after = (int)frame + 40;
+            }
         }
-        if (!strcmp(what, "authretry") && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED)
+        if (!strcmp(what, "authretry") && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !auth_scheduled) {
+            auth_scheduled = true;
             a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authsettings")) {
+        /* EPERM（TCC）分支：直接注入一次 EPERM，再用真的点击走「打开磁盘访问设置」和重试 */
+        static int stage = 0;
+        static uint64_t click_at = 0;
+        static char target[AFE_PATH_MAX];
+        if (in_src && frame == 5) {
+            stage = 0;
+            click_at = 0;
+            snprintf(target, sizeof target, "%s/auth", in);
+            afe_disk_access_request(a, target, EPERM, AFE_DISK_AUTH_DIR);
+            a->test.dump_after = 1000000000;
+        }
+        if (frame > 5) {
+            if (stage == 0 && a->test.disk_auth_settings.w > 0) {
+                stage = 1;
+                click_at = frame + 2;
+            }
+            if (stage == 1) {
+                selftest_click_rect(ui, a->test.disk_auth_settings, frame, click_at);
+                if (a->test.disk_settings_calls > 0) {
+                    chmod(target, 0755);
+                    stage = 2;
+                    click_at = frame + 2;
+                }
+            } else if (stage == 2) {
+                selftest_click_rect(ui, a->test.disk_auth_retry, frame, click_at);
+                if (a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED) {
+                    stage = 3;
+                    a->test.dump_after = (int)frame + 40;
+                }
+            }
+        }
+    } else if (!strcmp(what, "authfile")) {
+        if (in_src && frame == 5) {
+            afe_pane *p = afe_active(a);
+            int idx = find_item(p, "authfile");
+            a->test.dump_after = 200;
+            if (idx >= 0) afe_open_item(a, idx);
+        }
+    } else if (!strcmp(what, "authfileretry")) {
+        static bool opened = false, retried = false, scheduled = false;
+        if (in_src && frame == 5) {
+            opened = retried = scheduled = false;
+            afe_pane *p = afe_active(a);
+            int idx = find_item(p, "authfile");
+            a->test.dump_after = 1000000000;
+            if (idx >= 0) { opened = true; afe_open_item(a, idx); }
+        }
+        if (opened && !retried && frame > 5 && a->dialogs.disk_auth_open) {
+            retried = true;
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/authfile", in);
+            chmod(path, 0644);
+            afe_disk_access_retry(a);
+        }
+        if (a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authmulti") || !strcmp(what, "authow")) {
+        if (in_src && frame == 5) {
+            afe_pane *p = afe_active(a);
+            int i1 = find_item(p, "auth1.txt");
+            int i2 = find_item(p, "b.txt");
+            a->test.dump_after = 220;
+            if (i1 >= 0 && i2 >= 0) {
+                afe_clear_selection(a);
+                afe_select_only(a, i1);
+                afe_select_toggle(a, i2);
+                if (!strcmp(what, "authmulti")) afe_open_selected(a);
+                else afe_open_with_targets(a, p, i1, NULL, "txt");
+            }
+        }
+    } else if (!strcmp(what, "authnormalize")) {
+        static bool requested = false, retried = false, scheduled = false;
+        if (in_src && frame == 5) {
+            requested = retried = scheduled = false;
+            a->test.dump_after = 1000000000;
+            char p1[AFE_PATH_MAX], raw[AFE_PATH_MAX];
+            snprintf(p1, sizeof p1, "%s/auth", in);
+            snprintf(raw, sizeof raw, "%s/auth2/../auth2/", in);
+            afe_disk_access_request(a, p1, EACCES, AFE_DISK_AUTH_DIR);
+            const char *list[] = { raw };
+            afe_open_paths_from_system(a, list, 1);
+            requested = true;
+        }
+        if (requested && !retried && frame > 5 && a->dialogs.disk_auth_open) {
+            retried = true;
+            char p2[AFE_PATH_MAX];
+            snprintf(p2, sizeof p2, "%s/auth2", in);
+            chmod(p2, 0755);
+            afe_disk_access_retry(a);
+        }
+        if (a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authgone")) {
+        static bool armed = false, retried = false, scheduled = false;
+        static char target[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = retried = scheduled = false;
+            snprintf(target, sizeof target, "%s/authgone", arg);
+        }
+        selftest_goto(ui, a, frame, target);
+        if (frame == 5) a->test.dump_after = 1000000000;
+        if (a->dialogs.disk_auth_open && !armed) {
+            armed = true;
+            chmod(target, 0755);
+            rmdir(target);
+            retried = true;
+            afe_disk_access_retry(a);
+        }
+        if (retried && a->dialogs.disk_auth == AFE_DISK_AUTH_DENIED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authlong")) {
+        static char target[AFE_PATH_MAX];
+        static int stage = 0;
+        static uint64_t click_at = 0;
+        if (in_src && frame == 5) {
+            snprintf(target, sizeof target, "%s/", in);
+            size_t n = strlen(target);
+            for (int i = 0; i < 230; i++) target[n + i] = 'a';
+            target[n + 230] = 0;
+            stage = 0;
+            click_at = 0;
+            a->test.dump_after = 1000000000;
+            afe_disk_access_request(a, target, EACCES, AFE_DISK_AUTH_DIR);
+        }
+        if (frame > 5) {
+            if (stage == 0 && a->test.disk_auth_copy.w > 0) {
+                stage = 1;
+                click_at = frame + 2;
+            }
+            if (stage == 1) {
+                selftest_click_rect(ui, a->test.disk_auth_copy, frame, click_at);
+                if (frame >= click_at + 4) {
+                    stage = 2;
+                    a->test.dump_after = (int)frame + 20;
+                }
+            }
+        }
     } else if (!strcmp(what, "pathmenu") || !strcmp(what, "pathmenulook") || !strcmp(what, "pathmenuback") ||
                !strcmp(what, "pathmenuhidden") || !strcmp(what, "pathmenuonly") || !strcmp(what, "pathmenukey") ||
                !strcmp(what, "pathmenuesc") || !strcmp(what, "pathmenuperm") || !strcmp(what, "pathmenuroot")) {

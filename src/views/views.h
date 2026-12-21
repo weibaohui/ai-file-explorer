@@ -137,6 +137,9 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
 void afe_disk_access_request(afe_app *a, const char *path, int error, afe_disk_auth_kind kind);
 void afe_disk_access_retry(afe_app *a);
 void afe_disk_access_granted(afe_app *a, const char *path);
+void afe_disk_access_failed(afe_app *a, const char *path, int error);
+int  afe_disk_access_probe(const char *path);
+bool afe_disk_access_check_file(afe_app *a, const char *path);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
 void afe_ui_note(cui_ctx *ui, afe_app *a);
 

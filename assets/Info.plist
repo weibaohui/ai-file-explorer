@@ -50,6 +50,16 @@
 	<string>11.0</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
+	<key>NSDesktopFolderUsageDescription</key>
+	<string>访问桌面文件夹以浏览和管理文件。</string>
+	<key>NSDocumentsFolderUsageDescription</key>
+	<string>访问文稿文件夹以浏览和管理文件。</string>
+	<key>NSDownloadsFolderUsageDescription</key>
+	<string>访问下载文件夹以浏览和管理文件。</string>
+	<key>NSRemovableVolumesUsageDescription</key>
+	<string>访问可移除卷以浏览和管理其中的文件。</string>
+	<key>NSNetworkVolumesUsageDescription</key>
+	<string>访问网络卷以浏览和管理其中的文件。</string>
 	<key>NSPrincipalClass</key>
 	<string>NSApplication</string>
 </dict>

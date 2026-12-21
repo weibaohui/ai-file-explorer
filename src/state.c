@@ -13,7 +13,6 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <errno.h>
-#include <unistd.h>
 
 void afe_app_init(afe_app *a, const char *start_path) {
     memset(a, 0, sizeof *a);
@@ -152,10 +151,7 @@ void afe_open_item(afe_app *a, int item) {
         else afe_go(a, full, true);
         return;
     }
-    if (access(full, R_OK) != 0 && (errno == EACCES || errno == EPERM)) {
-        afe_disk_access_request(a, full, errno, AFE_DISK_AUTH_FILE);
-        return;
-    }
+    if (afe_disk_access_check_file(a, full)) return;
     char ext[40];
     const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
     const char *path = full;
@@ -191,11 +187,24 @@ void afe_open_selected(afe_app *a) {
             skipped++;
         }
     }
+    char denied_path[AFE_PATH_MAX] = "";
+    int denied_error = 0;
+    for (int i = 0; i < nf; i++) {
+        int error = afe_disk_access_probe(files[i]);
+        if (error != EACCES && error != EPERM) continue;
+        done[i] = true;
+        if (!denied_path[0]) {
+            snprintf(denied_path, sizeof denied_path, "%s", files[i]);
+            denied_error = error;
+        }
+    }
+    if (denied_path[0]) afe_disk_access_request(a, denied_path, denied_error, AFE_DISK_AUTH_FILE);
     for (int i = 0; i < nf; i++) {                 /* 同一个应用的从前往后各合成一条命令 */
         if (done[i]) continue;
         const char *list[AFE_OPEN_MAX];
         int n = 0;
         for (int j = i; j < nf; j++) {
+            if (done[j]) continue;
             bool same = apps[j] == apps[i] || (apps[j] && apps[i] && !strcmp(apps[j], apps[i]));
             if (!same) continue;
             list[n++] = files[j];
@@ -265,10 +274,12 @@ static void goto_apply(afe_app *a, const goto_req *r) {
             afe_disk_access_request(a, path, r->error, r->kind);
             return;
         }
+        afe_disk_access_failed(a, path, r->error);
         if (r->error == ENOENT || r->error == ENOTDIR) snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "找不到这个路径：%s", path);
         else snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "打不开这个路径（%s）：%s", strerror(r->error), path);
         return;
     }
+    afe_disk_access_granted(a, path);
     bool dir = S_ISDIR(r->mode);
     if (!dir && !S_ISREG(r->mode)) {
         snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "它不是文件夹，也不是文件：%s", path);
@@ -317,9 +328,10 @@ void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n) {
                 if (lstat(path, &link_st) == 0)
                     kind = S_ISDIR(link_st.st_mode) ? AFE_DISK_AUTH_DIR : AFE_DISK_AUTH_FILE;
                 afe_disk_access_request(a, path, error, kind);
-            }
+            } else afe_disk_access_failed(a, path, error);
             continue;
         }
+        afe_disk_access_granted(a, path);
         if (a->browser.count >= AFE_MAX_TABS) { full = true; continue; }
         if (S_ISDIR(st.st_mode)) {
             afe_tab_open(a, path, NULL);

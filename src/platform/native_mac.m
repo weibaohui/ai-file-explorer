@@ -40,9 +40,11 @@
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
+#include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 @class AfeMenuTarget;
 @class AfeMenuDelegate;
@@ -841,19 +843,39 @@ bool afe_native_open_disk_access(void) {
     return true;
 }
 
+static int read_access_error(const char *path) {
+    if (!path || !*path) return EINVAL;
+    struct stat st;
+    char parent[AFE_PATH_MAX];
+    const char *probe = path;
+    if (stat(path, &st) == 0 &&
+        (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || S_ISSOCK(st.st_mode))) {
+        size_t n = strlen(path);
+        while (n > 1 && path[n - 1] == '/') n--;
+        while (n > 0 && path[n - 1] != '/') n--;
+        while (n > 1 && path[n - 1] == '/') n--;
+        if (n >= sizeof parent) return ENAMETOOLONG;
+        if (n == 0) { parent[0] = '/'; parent[1] = 0; }
+        else { memcpy(parent, path, n); parent[n] = 0; }
+        probe = parent;
+    }
+    int fd = open(probe, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int error = fd >= 0 ? 0 : errno;
+    if (fd >= 0) close(fd);
+    return error;
+}
+
+int afe_native_path_access_error(const char *path) {
+    return read_access_error(path);
+}
+
 bool afe_native_request_file_access(const char *path) {
     if (!path || !*path) return false;
     if (g_app && g_app->test.enabled) {
         g_app->test.disk_auth_calls++;
         snprintf(g_app->test.disk_auth_last, sizeof g_app->test.disk_auth_last, "%s", path);
-        return true;
     }
-    @autoreleasepool {
-        NSString *target = [NSString stringWithUTF8String:path];
-        int fd = open(target.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
-        if (fd >= 0) close(fd);
-        return true;
-    }
+    return read_access_error(path) == 0;
 }
 
 bool afe_native_init(cui_app *ca, afe_app *a) {

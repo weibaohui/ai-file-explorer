@@ -72,7 +72,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -2954,8 +2954,10 @@ check "$(echo "$out" | sed -n 's/^BMN 3 //p' | wc -c | tr -d ' ')" "511" "截短
 
 echo "前往文件夹（⌘⇧G）：输入一个路径，在新标签页里打开"
 make_src
-mkdir -p "$SRC/auth"
-chmod 000 "$SRC/auth"
+mkdir -p "$SRC/auth" "$SRC/auth2" "$DST/authgone"
+printf 'auth\n' > "$SRC/authfile"
+printf 'auth1\n' > "$SRC/auth1.txt"
+chmod 000 "$SRC/auth" "$SRC/auth2" "$SRC/authfile" "$SRC/auth1.txt" "$DST/authgone"
 mkdir -p "$SRC/.hid"                                         # 一个隐藏的文件夹，里面一个隐藏的文件
 printf 's\n' > "$SRC/.hid/.secret"
 out=$(run gotoabs "$SRC" 260)                                # 输入第二个文件夹的路径，带结尾的斜杠
@@ -2995,25 +2997,81 @@ out=$(run gotofull "$SRC" 260)                               # 标签页已经�
 check "$(setting "$out" goto_err)" "标签页已满（最多 8 个），先关掉一个再打开" "标签页开满了：在对话框里说，不关"
 
 out=$(run authdeny "$SRC" 260)
-check "$(setting "$out" disk_auth)" "1|0|1|$SRC/auth|0|13" "权限失败时打开磁盘文件访问授权窗口"
+check "$(setting "$out" disk_auth)" "1|0|1|$SRC/auth|0|13" "EACCES 时打开授权窗口并记下路径"
 check "$(setting "$out" disk_auth_native)" "0 -" "还没重试时不额外触发系统授权"
+check "$(setting "$out" disk_auth_buttons)" "1 0 1" "EACCES 不给系统设置入口，保留复制路径和重试"
 
 out=$(run authdenied "$SRC" 700)
-check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|1|13" "重试仍失败时窗口保留未授权说明"
-
-out=$(AFE_SELFTEST_AUTH="$SRC/auth" run authretry "$SRC" 420)
-authretry_state=$(setting "$out" disk_auth | cut -d'|' -f2)
-case "$authretry_state" in
-    2|3) ok "重试后回到目标目录，成功状态由截图核对" ;;
-    *) bad "授权重试状态不对（disk_auth=${authretry_state}）" ;;
-esac
+check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|1|13" "重试仍失败时保留未授权状态"
 check "$(setting "$out" disk_auth_native)" "1 $SRC/auth" "重试触发过一次文件访问"
-check "$(setting "$out" disk_auth_buttons)" "1 1 1" "授权窗口里有复制路径、系统设置和重试"
-chmod 000 "$SRC/auth"
+check "$(setting "$out" disk_auth_buttons)" "1 0 1" "EACCES 窗口没有系统设置入口"
 
-out=$(run authsettings "$SRC" 300)
-check "$(setting "$out" disk_auth_settings)" "1" "系统设置入口被点过"
+out=$(run authretry "$SRC" 420)
+check "$(setting "$out" disk_auth)" "1|2|1|$SRC/auth|1|13" "EACCES 重试成功后状态为已授权"
+check "$(setting "$out" disk_auth_native)" "1 $SRC/auth" "重试触发过一次文件访问"
+check "$(setting "$out" disk_auth_buttons)" "1 0 1" "EACCES 窗口里有复制路径和重试"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/auth " "重试后回到目标文件夹"
 chmod 755 "$SRC/auth"
+
+chmod 000 "$SRC/auth"
+out=$(run authsettings "$SRC" 400)
+check "$(setting "$out" disk_auth)" "1|2|1|$SRC/auth|1|1" "EPERM 重试成功后状态为已授权，错误码保持 EPERM"
+check "$(setting "$out" disk_auth_native)" "1 $SRC/auth" "重试触发过一次文件访问"
+check "$(setting "$out" disk_auth_settings)" "1" "系统设置入口被点过"
+check "$(setting "$out" disk_auth_buttons)" "1 1 1" "EPERM 窗口有复制路径、系统设置和重试"
+check "$(tabs "$out")" "TAB 0 1 0 0 $SRC/auth " "授权后回到目标文件夹"
+chmod 755 "$SRC/auth"
+
+out=$(run authfile "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|0|2|$SRC/authfile|0|13" "打开无读权限的文件：EACCES 弹窗，类型为文件"
+check "$(setting "$out" disk_auth_native)" "0 -" "还没重试时不触发系统授权"
+check "$(setting "$out" launches)" "0" "被拒的文件没有交给应用打开"
+check "$(setting "$out" disk_auth_buttons)" "1 0 1" "文件 EACCES 只给复制路径和重试"
+
+out=$(run authfileretry "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|2|2|$SRC/authfile|1|13" "文件重试成功后状态为已授权"
+check "$(setting "$out" disk_auth_native)" "1 $SRC/authfile" "文件重试触发过一次文件访问"
+check "$(setting "$out" launches)" "1" "文件重试成功后打开一次"
+check "$(setting "$out" args0)" "/usr/bin/open|$SRC/authfile" "文件重试打开的是目标文件"
+chmod 644 "$SRC/authfile"
+
+out=$(run authmulti "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|0|2|$SRC/auth1.txt|0|13" "多选打开时：无权限文件弹授权窗口"
+check "$(setting "$out" launches)" "1" "多选打开时只打开有权限的文件"
+check "$(setting "$out" args0)" "/usr/bin/open|$SRC/b.txt" "多选打开跳过无权限文件，打开其余文件"
+
+out=$(run authow "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|0|2|$SRC/auth1.txt|0|13" "右键打开方式：无权限文件弹授权窗口"
+check "$(setting "$out" launches)" "1" "右键打开方式只启动一次"
+check "$(setting "$out" args0)" "/usr/bin/open|$SRC/b.txt" "右键打开方式跳过无权限文件，打开同类的其余文件"
+chmod 644 "$SRC/auth1.txt"
+
+chmod 000 "$SRC/auth" "$SRC/auth2"
+out=$(run authnormalize "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|2|0|$SRC/auth2|1|13" "新路径归一化并复位类型，重试成功"
+check "$(setting "$out" disk_auth_native)" "1 $SRC/auth2" "重试使用归一化后的路径"
+check "$(setting "$out" sysopen)" "1 $SRC/auth2/../auth2/" "系统送来的原始路径被记录下来"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/auth2 " "归一化路径重试后打开目标文件夹"
+chmod 755 "$SRC/auth" "$SRC/auth2"
+
+out=$(run authgone "$SRC" 400)
+check "$(setting "$out" disk_auth)" "1|3|1|$DST/authgone|1|13" "重试遇到路径消失等非权限错误时复位 TRYING，保留原权限说明"
+check "$(setting "$out" disk_auth_native)" "1 $DST/authgone" "消失路径的重试也触发过访问检查"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST/authgone " "路径消失时标签页仍留在原目标路径"
+chmod 755 "$DST/authgone" 2>/dev/null
+rmdir "$DST/authgone" 2>/dev/null
+
+LONG="$SRC/$(awk 'BEGIN{for(i=0;i<230;i++) printf "a"}')"
+LONG_HEAD=$(printf '%s' "$LONG" | cut -c1-220)
+mkdir -p "$LONG"
+chmod 000 "$LONG"
+printf '' | pbcopy
+out=$(run authlong "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|0|1|$LONG|0|13" "超长路径完整保存在授权状态里"
+check "$(setting "$out" disk_auth_display)" "${LONG_HEAD}…" "界面上超长路径截到 220 个字节再加省略号"
+check "$(pbpaste)" "$LONG" "复制路径按钮复制完整路径，不是界面上截短的那一段"
+chmod 755 "$LONG"
+chmod 755 "$SRC/auth" "$SRC/auth2" 2>/dev/null
 
 echo "路径栏的分隔箭头：点开弹同级文件夹的菜单，点一项页签就过去（look 只开着看；menu/back/key/esc 各走一条真的跳转）"
 make_src

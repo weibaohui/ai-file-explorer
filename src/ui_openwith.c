@@ -23,6 +23,7 @@
 #include "app.h"
 
 #include <ctype.h>
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -168,10 +169,12 @@ static const char *draw_rows(ow_rows *d) {
 
 /* 用这个应用打开右键点的这一项。连别的项目一起选着的时候，同类的一起打开：
  * 文件看扩展名一样不一样（ext 是 NULL 就是右键点的那一项），文件夹都算一类 */
-static void open_targets(afe_app *a, afe_pane *p, int item, const char *app, const char *ext) {
+void afe_open_with_targets(afe_app *a, afe_pane *p, int item, const char *app, const char *ext) {
     static char paths[AFE_OPEN_MAX][AFE_PATH_MAX];    /* UI 线程上才会用到；afe_launch_argv 会把参数拷走 */
     const char *list[AFE_OPEN_MAX];
     int n = 0;
+    char denied_path[AFE_PATH_MAX] = "";
+    int denied_error = 0;
     bool many = p->sel.count > 1 && p->sel.flags[item];
     for (int r = 0; r < p->dir.view_count && n < AFE_OPEN_MAX; r++) {
         int i = p->dir.view[r];
@@ -182,11 +185,24 @@ static void open_targets(afe_app *a, afe_pane *p, int item, const char *app, con
             if (afe_open_ext(afe_entry_name(&p->dir, i), e2, sizeof e2) != (ext != NULL)) continue;
             if (ext && strcmp(e2, ext)) continue;
         }
-        afe_path_join(paths[n], AFE_PATH_MAX, p->dir.path, afe_entry_name(&p->dir, i));
+        char full[AFE_PATH_MAX];
+        afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, i));
+        if (!p->dir.items[item].is_dir) {
+            int error = afe_disk_access_probe(full);
+            if (error == EACCES || error == EPERM) {
+                if (!denied_path[0]) {
+                    snprintf(denied_path, sizeof denied_path, "%s", full);
+                    denied_error = error;
+                }
+                continue;
+            }
+        }
+        snprintf(paths[n], AFE_PATH_MAX, "%s", full);
         list[n] = paths[n];
         n++;
     }
-    afe_open_with(a, app, list, n);
+    if (denied_path[0]) afe_disk_access_request(a, denied_path, denied_error, AFE_DISK_AUTH_FILE);
+    if (n > 0) afe_open_with(a, app, list, n);
 }
 
 /* 规则里应用的名字。设置框里画的那几行（afe_openwith_refresh）里有现成的：画菜单的每帧不用再去问系统 */
@@ -321,7 +337,7 @@ void afe_ui_openwith_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
             snprintf(msg, sizeof msg, "以后 .%s 都用「%s」打开", ext, rule_label[0] ? rule_label : pick);
             afe_note(a, msg, CUI_TONE_SUCCESS);
         } else {
-            open_targets(a, p, item, pick, has_ext ? ext : NULL);
+            afe_open_with_targets(a, p, item, pick, has_ext ? ext : NULL);
         }
     }
 }
