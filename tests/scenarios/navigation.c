@@ -9,7 +9,9 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     if (!strcmp(what, "gotoabs") || !strcmp(what, "gotospace") || !strcmp(what, "gotoquote") ||
              !strcmp(what, "gotorel") || !strcmp(what, "gotorelname") || !strcmp(what, "gototilde") ||
              !strcmp(what, "gotodot") || !strcmp(what, "gotobad") || !strcmp(what, "gotoempty") || !strcmp(what, "gotofile") ||
-             !strcmp(what, "gotohidden") || !strcmp(what, "gotofull") || !strcmp(what, "gotokey")) {
+             !strcmp(what, "gotohidden") || !strcmp(what, "gotofull") || !strcmp(what, "gotokey") ||
+             !strcmp(what, "authdeny") || !strcmp(what, "authdenied") ||
+             !strcmp(what, "authretry") || !strcmp(what, "authsettings")) {
         static char text[AFE_PATH_MAX + 16];
         static bool armed = false;
         if (in_src && frame == 5) armed = true;      /* 开满标签页之后当前目录就不是起始文件夹了，先把许可记下来 */
@@ -25,6 +27,10 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             else if (!strcmp(what, "gotofile"))       snprintf(text, sizeof text, "%s/a.txt", in);
             else if (!strcmp(what, "gotohidden"))     snprintf(text, sizeof text, "%s/.hid/.secret", in);
             else if (!strcmp(what, "gotofull"))       snprintf(text, sizeof text, "%s", arg);
+            else if (!strcmp(what, "authdeny"))       snprintf(text, sizeof text, "%s/auth", in);
+            else if (!strcmp(what, "authdenied"))     snprintf(text, sizeof text, "%s/auth", in);
+            else if (!strcmp(what, "authretry"))      snprintf(text, sizeof text, "%s/auth", in);
+            else if (!strcmp(what, "authsettings"))   snprintf(text, sizeof text, "%s/auth", in);
             else                                     text[0] = 0;
         }
         if (in_src && frame == 5 && !strcmp(what, "gotofull"))
@@ -43,6 +49,31 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         } else {
             selftest_goto(ui, a, frame, armed ? text : "");
         }
+        if (in_src && frame == 5 &&
+            (!strcmp(what, "authretry") || !strcmp(what, "authsettings")))
+            a->test.dump_after = !strcmp(what, "authretry") ? 1000000000 : 400;
+        static bool auth_armed = false;
+        if (!strcmp(what, "authretry") || !strcmp(what, "authsettings")) {
+            if (frame == 5) auth_armed = false;
+            if (!auth_armed && a->dialogs.disk_auth_open) {
+                auth_armed = true;
+                if (!strcmp(what, "authretry")) {
+                    chmod(getenv("AFE_SELFTEST_AUTH"), 0755);
+                    afe_disk_access_retry(a);
+                } else afe_native_open_disk_access();
+            }
+        }
+        if (!strcmp(what, "authdenied")) {
+            if (frame == 5) { auth_armed = false; a->test.dump_after = 1000000000; }
+            if (!auth_armed && a->dialogs.disk_auth_open) {
+                auth_armed = true;
+                afe_disk_access_retry(a);
+            }
+            if (a->dialogs.disk_auth == AFE_DISK_AUTH_DENIED)
+                a->test.dump_after = (int)frame + 40;
+        }
+        if (!strcmp(what, "authretry") && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED)
+            a->test.dump_after = (int)frame + 40;
     } else if (!strcmp(what, "pathmenu") || !strcmp(what, "pathmenulook") || !strcmp(what, "pathmenuback") ||
                !strcmp(what, "pathmenuhidden") || !strcmp(what, "pathmenuonly") || !strcmp(what, "pathmenukey") ||
                !strcmp(what, "pathmenuesc") || !strcmp(what, "pathmenuperm") || !strcmp(what, "pathmenuroot")) {

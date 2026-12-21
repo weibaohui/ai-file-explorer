@@ -6,6 +6,7 @@
 #include "../monotonic.h"
 
 #include <math.h>
+#include <errno.h>
 #include <stdlib.h>
 
 /* ------------------------------------------------------------------ */
@@ -101,6 +102,10 @@ static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *selec
     if (rebuild) afe_pane_rebuild(a, p);
     afe_selection_restore_names(p, select);
     afe_pane_refresh_title(p, index);
+    if (p->dir.err && (p->dir.err == EACCES || p->dir.err == EPERM))
+        afe_disk_access_request(a, p->dir.path, p->dir.err, AFE_DISK_AUTH_DIR);
+    else
+        afe_disk_access_granted(a, p->dir.path);
     load_notes(a, p);
 }
 
@@ -121,10 +126,14 @@ static void load_done(afe_job *j) {
         p->column_target[0] = 0;
     }
     if (current && !afe_job_cancelled(j) && r->mode == LOAD_START && r->dir.err && strcmp(r->dir.path, "/")) {
+        if (r->dir.err == EACCES || r->dir.err == EPERM)
+            afe_disk_access_request(a, r->dir.path, r->dir.err, AFE_DISK_AUTH_DIR);
         load_async(a, p, "/", NULL, LOAD_ROOT);
     } else if (current && !afe_job_cancelled(j) && r->dir.err && p->dir.loaded &&
                (r->mode == LOAD_NAVIGATE || r->mode == LOAD_HISTORY)) {
         char msg[AFE_PATH_MAX + 64];
+        if (r->dir.err == EACCES || r->dir.err == EPERM)
+            afe_disk_access_request(a, r->dir.path, r->dir.err, AFE_DISK_AUTH_DIR);
         snprintf(msg, sizeof msg, "无法打开 %s：%s", r->dir.path, strerror(r->dir.err));
         afe_note(a, msg, CUI_TONE_WARNING);
         p->column_from = -1;

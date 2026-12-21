@@ -27,6 +27,11 @@ bool afe_native_clipboard_set(const char *text) {
     return false;
 }
 
+bool afe_native_request_file_access(const char *path) {
+    (void)path;
+    return false;
+}
+
 /* 别的平台没有 IOPS：按接电源算（同 native_mac.m 查不到时的保守做法）*/
 bool afe_native_on_power(void) { return true; }
 

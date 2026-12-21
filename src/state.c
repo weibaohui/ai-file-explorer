@@ -13,6 +13,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <errno.h>
+#include <unistd.h>
 
 void afe_app_init(afe_app *a, const char *start_path) {
     memset(a, 0, sizeof *a);
@@ -151,6 +152,10 @@ void afe_open_item(afe_app *a, int item) {
         else afe_go(a, full, true);
         return;
     }
+    if (access(full, R_OK) != 0 && (errno == EACCES || errno == EPERM)) {
+        afe_disk_access_request(a, full, errno, AFE_DISK_AUTH_FILE);
+        return;
+    }
     char ext[40];
     const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
     const char *path = full;
@@ -237,19 +242,29 @@ typedef struct {
     char path[AFE_PATH_MAX];
     int error;
     mode_t mode;
+    afe_disk_auth_kind kind;
 } goto_req;
 
 static void goto_work(afe_job *j) {
     goto_req *r = j->user;
     struct stat st;
     if (afe_job_cancelled(j)) return;
-    if (stat(r->path, &st)) r->error = errno;
+    if (stat(r->path, &st)) {
+        r->error = errno;
+        struct stat link_st;
+        if (lstat(r->path, &link_st) == 0)
+            r->kind = S_ISDIR(link_st.st_mode) ? AFE_DISK_AUTH_DIR : AFE_DISK_AUTH_FILE;
+    }
     else r->mode = st.st_mode;
 }
 
 static void goto_apply(afe_app *a, const goto_req *r) {
     const char *path = r->path;
     if (r->error) {
+        if (r->error == EACCES || r->error == EPERM) {
+            afe_disk_access_request(a, path, r->error, r->kind);
+            return;
+        }
         if (r->error == ENOENT || r->error == ENOTDIR) snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "找不到这个路径：%s", path);
         else snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "打不开这个路径（%s）：%s", strerror(r->error), path);
         return;
@@ -294,7 +309,17 @@ void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n) {
         const char *path = paths[i];
         if (!path || !*path) continue;
         struct stat st;
-        if (stat(path, &st) != 0) continue;     /* 系统给的一般都在；不在了（刚被删掉）就别开个空标签 */
+        if (stat(path, &st) != 0) {
+            int error = errno;
+            if (error == EACCES || error == EPERM) {
+                struct stat link_st;
+                afe_disk_auth_kind kind = AFE_DISK_AUTH_UNKNOWN;
+                if (lstat(path, &link_st) == 0)
+                    kind = S_ISDIR(link_st.st_mode) ? AFE_DISK_AUTH_DIR : AFE_DISK_AUTH_FILE;
+                afe_disk_access_request(a, path, error, kind);
+            }
+            continue;
+        }
         if (a->browser.count >= AFE_MAX_TABS) { full = true; continue; }
         if (S_ISDIR(st.st_mode)) {
             afe_tab_open(a, path, NULL);

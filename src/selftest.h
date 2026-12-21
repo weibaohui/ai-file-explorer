@@ -55,6 +55,9 @@ typedef struct {
     char defapp_last[8];
     int sysopen_calls;           /* 系统发来路径开标签（afe_open_paths_from_system）被调了几次 */
     char sysopen_last[1024];
+    int disk_auth_calls;
+    char disk_auth_last[1024];
+    int disk_settings_calls;
     int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
     cui_rect filter_type;             /* 筛选面板「类型」入口上一帧的矩形 */
     cui_rect filter_item[8];          /* 类型级联菜单里头几项上一帧的矩形 */
@@ -68,6 +71,7 @@ typedef struct {
     int launches;                /* 自测用：自测里一共让 afe_launch_argv 启动过几次（它不真的启动）*/
     char args[2][1024];          /* 自测用：头一次、最近一次 afe_launch_argv 的参数表，参数之间用 | 隔开 */
     cui_rect del_btn;            /* 自测用：「彻底删除」确认框里那个「删除」按钮上一帧的矩形 */
+    cui_rect disk_auth_retry, disk_auth_settings, disk_auth_copy;
     cui_rect thumb;              /* 自测用：缩略图视图里头一个画出来的格子上一帧的矩形 */
     cui_rect thumb_img;          /* 自测用：缩略图视图里头一个解出贴图的格子，图片画布上一帧的矩形
                                             * （画布只在贴图解出来后才画，w 为 0 就是还没就绪）*/

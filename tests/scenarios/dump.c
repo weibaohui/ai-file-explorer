@@ -129,6 +129,14 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET defapp=%s\n", afe_native_default_folder_app() ? "ours" : "finder");
     printf("SET defset=%d %s\n", a->test.defapp_calls, a->test.defapp_last[0] ? a->test.defapp_last : "-");
     printf("SET sysopen=%d %s\n", a->test.sysopen_calls, a->test.sysopen_last[0] ? a->test.sysopen_last : "-");
+    printf("SET disk_auth=%d|%d|%d|%s|%d|%d\n", a->dialogs.disk_auth_open, (int)a->dialogs.disk_auth,
+           (int)a->dialogs.disk_auth_kind, a->dialogs.disk_auth_path, a->dialogs.disk_auth_attempts,
+           a->dialogs.disk_auth_error);
+    printf("SET disk_auth_native=%d %s\n", a->test.disk_auth_calls,
+           a->test.disk_auth_last[0] ? a->test.disk_auth_last : "-");
+    printf("SET disk_auth_settings=%d\n", a->test.disk_settings_calls);
+    printf("SET disk_auth_buttons=%d %d %d\n", a->test.disk_auth_copy.h > 0,
+           a->test.disk_auth_settings.h > 0, a->test.disk_auth_retry.h > 0);
     printf("SET showreq=%d\n", a->test.show_calls);
     if (a->test.set_defaultbtn.w > 0) print_rect("dbg_defappbtn", a->test.set_defaultbtn);
     printf("SET pane_loading=%d\n", p->loading);

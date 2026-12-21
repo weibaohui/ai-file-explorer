@@ -2954,6 +2954,8 @@ check "$(echo "$out" | sed -n 's/^BMN 3 //p' | wc -c | tr -d ' ')" "511" "截短
 
 echo "前往文件夹（⌘⇧G）：输入一个路径，在新标签页里打开"
 make_src
+mkdir -p "$SRC/auth"
+chmod 000 "$SRC/auth"
 mkdir -p "$SRC/.hid"                                         # 一个隐藏的文件夹，里面一个隐藏的文件
 printf 's\n' > "$SRC/.hid/.secret"
 out=$(run gotoabs "$SRC" 260)                                # 输入第二个文件夹的路径，带结尾的斜杠
@@ -2991,6 +2993,27 @@ out=$(run gotoempty "$SRC" 260)
 check "$(setting "$out" goto_err)" "请输入一个路径" "什么都没输：说一声"
 out=$(run gotofull "$SRC" 260)                               # 标签页已经开满
 check "$(setting "$out" goto_err)" "标签页已满（最多 8 个），先关掉一个再打开" "标签页开满了：在对话框里说，不关"
+
+out=$(run authdeny "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|0|1|$SRC/auth|0|13" "权限失败时打开磁盘文件访问授权窗口"
+check "$(setting "$out" disk_auth_native)" "0 -" "还没重试时不额外触发系统授权"
+
+out=$(run authdenied "$SRC" 700)
+check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|1|13" "重试仍失败时窗口保留未授权说明"
+
+out=$(AFE_SELFTEST_AUTH="$SRC/auth" run authretry "$SRC" 420)
+authretry_state=$(setting "$out" disk_auth | cut -d'|' -f2)
+case "$authretry_state" in
+    2|3) ok "重试后回到目标目录，成功状态由截图核对" ;;
+    *) bad "授权重试状态不对（disk_auth=${authretry_state}）" ;;
+esac
+check "$(setting "$out" disk_auth_native)" "1 $SRC/auth" "重试触发过一次文件访问"
+check "$(setting "$out" disk_auth_buttons)" "1 1 1" "授权窗口里有复制路径、系统设置和重试"
+chmod 000 "$SRC/auth"
+
+out=$(run authsettings "$SRC" 300)
+check "$(setting "$out" disk_auth_settings)" "1" "系统设置入口被点过"
+chmod 755 "$SRC/auth"
 
 echo "路径栏的分隔箭头：点开弹同级文件夹的菜单，点一项页签就过去（look 只开着看；menu/back/key/esc 各走一条真的跳转）"
 make_src

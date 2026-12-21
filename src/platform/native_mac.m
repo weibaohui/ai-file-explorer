@@ -40,6 +40,7 @@
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -817,6 +818,10 @@ static void track_settings_window(void) {
 }
 
 bool afe_native_open_disk_access(void) {
+    if (g_app && g_app->test.enabled) {
+        g_app->test.disk_settings_calls++;
+        return true;
+    }
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     /* macOS 27.3 改用选择应用的授权流程，旧链接会打开「隐私与安全性」首页。 */
     bool can_drag = ![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 3, 0}];
@@ -834,6 +839,21 @@ bool afe_native_open_disk_access(void) {
     }
     track_settings_window();
     return true;
+}
+
+bool afe_native_request_file_access(const char *path) {
+    if (!path || !*path) return false;
+    if (g_app && g_app->test.enabled) {
+        g_app->test.disk_auth_calls++;
+        snprintf(g_app->test.disk_auth_last, sizeof g_app->test.disk_auth_last, "%s", path);
+        return true;
+    }
+    @autoreleasepool {
+        NSString *target = [NSString stringWithUTF8String:path];
+        int fd = open(target.fileSystemRepresentation, O_RDONLY | O_CLOEXEC);
+        if (fd >= 0) close(fd);
+        return true;
+    }
 }
 
 bool afe_native_init(cui_app *ca, afe_app *a) {
