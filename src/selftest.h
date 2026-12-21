@@ -59,6 +59,8 @@ typedef struct {
     char disk_auth_last[1024];
     int disk_settings_calls;
     char disk_auth_display[256];
+    char disk_auth_scope[256];
+    int fail_load_jobs;          /* 自测用：接下来这么多次目录读取不启动任务 */
     int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
     cui_rect filter_type;             /* 筛选面板「类型」入口上一帧的矩形 */
     cui_rect filter_item[8];          /* 类型级联菜单里头几项上一帧的矩形 */

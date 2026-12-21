@@ -86,19 +86,24 @@ static void disk_auth_normalize(const char *path, char *out, size_t cap) {
 }
 
 void afe_disk_access_request(afe_app *a, const char *path, int error, afe_disk_auth_kind kind) {
+    afe_disk_access_request_app(a, path, error, kind, NULL);
+}
+
+void afe_disk_access_request_app(afe_app *a, const char *path, int error, afe_disk_auth_kind kind,
+                                 const char *app) {
     if (!path || !*path || (error != EACCES && error != EPERM)) return;
     char norm[AFE_PATH_MAX];
     disk_auth_normalize(path, norm, sizeof norm);
     if (!a->dialogs.disk_auth_path[0] || strcmp(a->dialogs.disk_auth_path, norm) != 0) {
         snprintf(a->dialogs.disk_auth_path, sizeof a->dialogs.disk_auth_path, "%s", norm);
         a->dialogs.disk_auth_attempts = 0;
-        a->dialogs.disk_auth = AFE_DISK_AUTH_REQUIRED;
         a->dialogs.disk_auth_kind = kind;
-    } else {
-        if (a->dialogs.disk_auth_attempts > 0) a->dialogs.disk_auth = AFE_DISK_AUTH_DENIED;
-        if (kind != AFE_DISK_AUTH_UNKNOWN) a->dialogs.disk_auth_kind = kind;
-    }
+    } else if (kind != AFE_DISK_AUTH_UNKNOWN) a->dialogs.disk_auth_kind = kind;
+    a->dialogs.disk_auth = a->dialogs.disk_auth_attempts > 0
+                           ? AFE_DISK_AUTH_DENIED : AFE_DISK_AUTH_REQUIRED;
     a->dialogs.disk_auth_error = error;
+    snprintf(a->dialogs.disk_auth_app, sizeof a->dialogs.disk_auth_app, "%s", app ? app : "");
+    a->dialogs.disk_auth_after_load[0] = 0;
     a->dialogs.disk_auth_open = true;
     if (a->dialogs.disk_auth_kind == AFE_DISK_AUTH_DIR) a->dialogs.goto_open = false;
 }
@@ -109,26 +114,20 @@ void afe_disk_access_retry(afe_app *a) {
     if (!path[0] || a->dialogs.disk_auth == AFE_DISK_AUTH_TRYING) return;
     a->dialogs.disk_auth_attempts++;
     a->dialogs.disk_auth = AFE_DISK_AUTH_TRYING;
+    a->dialogs.disk_auth_after_load[0] = 0;
     bool accessible = afe_native_request_file_access(path);
     if (kind == AFE_DISK_AUTH_DIR) {
         a->dialogs.goto_open = false;
-        afe_pane *p = afe_active(a);
-        if (p->locked && strcmp(path, p->dir.path) != 0) {
-            if (a->browser.count >= AFE_MAX_TABS || afe_tab_insert(a, path, a->browser.active + 1) < 0) {
-                afe_disk_access_failed(a, path, 0);
-                return;
-            }
-            return;
-        }
-        afe_go(a, path, true);
+        if (!afe_go(a, path, true)) afe_disk_access_failed(a, path, 0);
         return;
     }
     if (kind == AFE_DISK_AUTH_FILE) {
         if (accessible) {
+            const char *app = a->dialogs.disk_auth_app[0] ? a->dialogs.disk_auth_app : NULL;
             char ext[40];
-            const char *rule = afe_open_ext(afe_path_last(path), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
+            if (!app && afe_open_ext(afe_path_last(path), ext, sizeof ext)) app = afe_open_rule(a, ext);
             const char *paths[] = {path};
-            afe_open_with(a, rule, paths, 1);
+            afe_open_with(a, app, paths, 1);
             a->dialogs.disk_auth = AFE_DISK_AUTH_GRANTED;
         } else {
             a->dialogs.disk_auth = AFE_DISK_AUTH_DENIED;
@@ -147,6 +146,7 @@ void afe_disk_access_granted(afe_app *a, const char *path) {
     disk_auth_normalize(path, norm, sizeof norm);
     if (strcmp(a->dialogs.disk_auth_path, norm) != 0) return;
     a->dialogs.disk_auth = AFE_DISK_AUTH_GRANTED;
+    a->dialogs.disk_auth_after_load[0] = 0;
 }
 
 void afe_disk_access_failed(afe_app *a, const char *path, int error) {
@@ -157,18 +157,22 @@ void afe_disk_access_failed(afe_app *a, const char *path, int error) {
     if (error && a->dialogs.disk_auth_error != EACCES && a->dialogs.disk_auth_error != EPERM)
         a->dialogs.disk_auth_error = error;
     a->dialogs.disk_auth = AFE_DISK_AUTH_DENIED;
+    a->dialogs.disk_auth_after_load[0] = 0;
 }
 
 int afe_disk_access_probe(const char *path) {
     return path && *path ? afe_native_path_access_error(path) : 0;
 }
 
-bool afe_disk_access_check_file(afe_app *a, const char *path) {
+bool afe_disk_access_check_file(afe_app *a, const char *path, const char *app) {
     int error = afe_disk_access_probe(path);
     if (error != EACCES && error != EPERM) return false;
-    afe_disk_access_request(a, path, error, AFE_DISK_AUTH_FILE);
+    afe_disk_access_request_app(a, path, error, AFE_DISK_AUTH_FILE, app);
     return true;
 }
+
+static const char *const disk_auth_scope_current = "当前目录/文件授权只影响此路径";
+static const char *const disk_auth_scope_whole = "整体磁盘访问授权在系统设置里，影响所有受保护位置";
 
 static void dialog_disk_auth(cui_ctx *ui, afe_app *a) {
     if (!a->dialogs.disk_auth_open) return;
@@ -183,12 +187,16 @@ static void dialog_disk_auth(cui_ctx *ui, afe_app *a) {
     snprintf(display, sizeof display, "%.*s%s", (int)shown, a->dialogs.disk_auth_path,
              truncated ? "…" : "");
     if (a->test.enabled) snprintf(a->test.disk_auth_display, sizeof a->test.disk_auth_display, "%s", display);
-    bool eacces = disk_auth_eacces(a);
     cui_dialog(ui, disk_auth_title(a), &a->dialogs.disk_auth_open, .width = 560,
                .persistent = a->dialogs.disk_auth != AFE_DISK_AUTH_GRANTED) {
         cui_label(ui, "目标路径");
         cui_text(ui, display, .nowrap = true);
         cui_secondary(ui, disk_auth_status(a));
+        cui_secondary(ui, disk_auth_scope_current);
+        cui_secondary(ui, disk_auth_scope_whole);
+        if (a->test.enabled)
+            snprintf(a->test.disk_auth_scope, sizeof a->test.disk_auth_scope,
+                     "%s|%s", disk_auth_scope_current, disk_auth_scope_whole);
         cui_row(ui, .gap = 8) {
             if (cui_button(ui, "复制路径", .icon = CUI_ICON_COPY)) {
                 if (!afe_native_clipboard_set(a->dialogs.disk_auth_path))
@@ -198,12 +206,10 @@ static void dialog_disk_auth(cui_ctx *ui, afe_app *a) {
         }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "关闭", .variant = CUI_BUTTON_GHOST)) a->dialogs.disk_auth_open = false;
-            if (!eacces) {
-                if (a->test.enabled) a->test.disk_auth_settings = cui_get_rect(ui, cui_make_id(ui, "打开磁盘访问设置"));
-                if (cui_button(ui, "打开磁盘访问设置", .variant = CUI_BUTTON_SECONDARY) &&
-                    !afe_native_open_disk_access())
-                    afe_note(a, "无法打开系统设置", CUI_TONE_WARNING);
-            }
+            if (a->test.enabled) a->test.disk_auth_settings = cui_get_rect(ui, cui_make_id(ui, "打开磁盘访问设置"));
+            if (cui_button(ui, "打开磁盘访问设置", .variant = CUI_BUTTON_SECONDARY) &&
+                !afe_native_open_disk_access())
+                afe_note(a, "无法打开系统设置", CUI_TONE_WARNING);
             if (a->test.enabled) a->test.disk_auth_retry = cui_get_rect(ui, cui_make_id(ui, "重试"));
             if (cui_button(ui, "重试", .variant = CUI_BUTTON_PRIMARY,
                            .loading = a->dialogs.disk_auth == AFE_DISK_AUTH_TRYING))

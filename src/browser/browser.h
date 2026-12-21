@@ -36,7 +36,7 @@ void afe_pane_free(afe_pane *p);
 
 /* 读目录时界面只显示占位内容，禁止对旧快照执行文件操作。 */
 bool afe_directory_ready(afe_app *a);
-void afe_go(afe_app *a, const char *path, bool push_history);
+bool afe_go(afe_app *a, const char *path, bool push_history);   /* 读取任务真的启动了吗 */
 void afe_back(afe_app *a);
 void afe_forward(afe_app *a);
 void afe_up(afe_app *a);
@@ -122,7 +122,7 @@ void afe_tabs_drop(afe_app *a, const afe_name_list *folders, int skipped, int af
 /* 只重建视图索引（排序/过滤/隐藏项变了但目录没变时用） */
 void afe_refresh_view(afe_app *a);
 
-void afe_tab_open(afe_app *a, const char *path, const char *select_name);   /* select_name：到了以后选中的那一项，NULL 不选 */
+bool afe_tab_open(afe_app *a, const char *path, const char *select_name);   /* select_name：到了以后选中的那一项，NULL 不选；返回读取任务是否启动 */
 
 /* 文件夹的自动刷新（watch.c）：盯住每个页签的目录，别的程序增删改了里面的东西就重扫。
  * update 每帧调：页签集合变了重建监听流；tick 每帧调：监听报过变动的页签重扫一遍 */

@@ -201,7 +201,8 @@ void afe_open_with_targets(afe_app *a, afe_pane *p, int item, const char *app, c
         list[n] = paths[n];
         n++;
     }
-    if (denied_path[0]) afe_disk_access_request(a, denied_path, denied_error, AFE_DISK_AUTH_FILE);
+    if (denied_path[0])
+        afe_disk_access_request_app(a, denied_path, denied_error, AFE_DISK_AUTH_FILE, app);
     if (n > 0) afe_open_with(a, app, list, n);
 }
 

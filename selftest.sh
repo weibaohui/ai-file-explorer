@@ -72,7 +72,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -2954,7 +2954,10 @@ check "$(echo "$out" | sed -n 's/^BMN 3 //p' | wc -c | tr -d ' ')" "511" "截短
 
 echo "前往文件夹（⌘⇧G）：输入一个路径，在新标签页里打开"
 make_src
-mkdir -p "$SRC/auth" "$SRC/auth2" "$DST/authgone"
+mkdir -p "$SRC/auth" "$SRC/auth/target" "$SRC/auth2" "$DST/authgone"
+ln -sfn auth/target "$SRC/linkdir"
+printf 'secret\n' > "$SRC/auth/secret.txt"
+ln -sfn auth/secret.txt "$SRC/linkfile"
 printf 'auth\n' > "$SRC/authfile"
 printf 'auth1\n' > "$SRC/auth1.txt"
 chmod 000 "$SRC/auth" "$SRC/auth2" "$SRC/authfile" "$SRC/auth1.txt" "$DST/authgone"
@@ -2999,17 +3002,18 @@ check "$(setting "$out" goto_err)" "标签页已满（最多 8 个），先关�
 out=$(run authdeny "$SRC" 260)
 check "$(setting "$out" disk_auth)" "1|0|1|$SRC/auth|0|13" "EACCES 时打开授权窗口并记下路径"
 check "$(setting "$out" disk_auth_native)" "0 -" "还没重试时不额外触发系统授权"
-check "$(setting "$out" disk_auth_buttons)" "1 0 1" "EACCES 不给系统设置入口，保留复制路径和重试"
+check "$(setting "$out" disk_auth_buttons)" "1 1 1" "EACCES 也保留复制路径、系统设置和重试"
+check "$(setting "$out" disk_auth_scope)" "当前目录/文件授权只影响此路径|整体磁盘访问授权在系统设置里，影响所有受保护位置" "授权窗口说明当前路径授权与整体磁盘授权的区别"
 
 out=$(run authdenied "$SRC" 700)
 check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|1|13" "重试仍失败时保留未授权状态"
 check "$(setting "$out" disk_auth_native)" "1 $SRC/auth" "重试触发过一次文件访问"
-check "$(setting "$out" disk_auth_buttons)" "1 0 1" "EACCES 窗口没有系统设置入口"
+check "$(setting "$out" disk_auth_buttons)" "1 1 1" "EACCES 窗口仍有系统设置入口"
 
 out=$(run authretry "$SRC" 420)
 check "$(setting "$out" disk_auth)" "1|2|1|$SRC/auth|1|13" "EACCES 重试成功后状态为已授权"
 check "$(setting "$out" disk_auth_native)" "1 $SRC/auth" "重试触发过一次文件访问"
-check "$(setting "$out" disk_auth_buttons)" "1 0 1" "EACCES 窗口里有复制路径和重试"
+check "$(setting "$out" disk_auth_buttons)" "1 1 1" "EACCES 窗口里有复制路径、系统设置和重试"
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/auth " "重试后回到目标文件夹"
 chmod 755 "$SRC/auth"
 
@@ -3026,7 +3030,7 @@ out=$(run authfile "$SRC" 260)
 check "$(setting "$out" disk_auth)" "1|0|2|$SRC/authfile|0|13" "打开无读权限的文件：EACCES 弹窗，类型为文件"
 check "$(setting "$out" disk_auth_native)" "0 -" "还没重试时不触发系统授权"
 check "$(setting "$out" launches)" "0" "被拒的文件没有交给应用打开"
-check "$(setting "$out" disk_auth_buttons)" "1 0 1" "文件 EACCES 只给复制路径和重试"
+check "$(setting "$out" disk_auth_buttons)" "1 1 1" "文件 EACCES 也给复制路径、系统设置和重试"
 
 out=$(run authfileretry "$SRC" 260)
 check "$(setting "$out" disk_auth)" "1|2|2|$SRC/authfile|1|13" "文件重试成功后状态为已授权"
@@ -3054,6 +3058,58 @@ check "$(setting "$out" sysopen)" "1 $SRC/auth2/../auth2/" "系统送来的原�
 check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/auth2 " "归一化路径重试后打开目标文件夹"
 chmod 755 "$SRC/auth" "$SRC/auth2"
 
+out=$(run authregrant "$SRC" 80)
+check "$(setting "$out" disk_auth)" "1|0|1|$SRC/auth|0|13" "同一路径再次被拒绝时清掉旧的成功状态"
+
+chmod 000 "$SRC/auth"
+out=$(run authlink "$SRC" 520)
+check "$(setting "$out" disk_auth)" "1|2|0|$SRC/linkdir|1|13" "stat 无法判定链接目标类型时保留 UNKNOWN，重试成功"
+check "$(setting "$out" disk_auth_native)" "1 $SRC/linkdir" "链接重试检查的是链接路径"
+check "$(setting "$out" launches)" "0" "UNKNOWN 不会按链接自身类型交给应用打开"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/linkdir " "UNKNOWN 重试保留原导航语义"
+
+chmod 000 "$SRC/auth"
+out=$(run authfilelink "$SRC" 520)
+check "$(setting "$out" disk_auth)" "1|2|0|$SRC/linkfile|1|13" "UNKNOWN 文件链接重试后等父目录读成功再授权"
+check "$(setting "$out" launches)" "0" "UNKNOWN 文件链接不会按链接自身类型交给应用打开"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC " "文件链接重试后打开父目录定位目标"
+
+chmod 000 "$SRC/auth"
+out=$(run authlinknofail "$SRC" 520)
+check "$(setting "$out" disk_auth)" "1|3|0|$SRC/linkdir|1|13" "UNKNOWN 重试时目录读取任务没启动也结束 TRYING"
+check "$(setting "$out" launches)" "0" "读取任务没启动时也不会错误交给应用"
+
+chmod 000 "$SRC/auth"
+out=$(run authsyslink "$SRC" 520)
+check "$(setting "$out" disk_auth)" "1|2|0|$SRC/linkdir|1|13" "系统路径链接同样保留 UNKNOWN 并重试成功"
+check "$(setting "$out" launches)" "0" "系统路径链接重试不会错误打开应用"
+check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $SRC/linkdir " "系统路径链接重试后打开目标文件夹"
+
+chmod 000 "$SRC/auth"
+out=$(run authcapacity "$SRC" 260)
+check "$(setting "$out" disk_auth)" "1|0|1|$SRC/auth|0|13" "系统路径容量不足、只 stat 成功时不算授权成功"
+
+chmod 000 "$SRC/auth"
+out=$(run authcapacitygoto "$SRC" 400)
+check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|0|13" "goto 容量不足时不标记授权成功"
+check "$(setting "$out" goto_err)" "标签页已满（最多 8 个），先关掉一个再打开" "goto 容量不足时说明原因并结束 TRYING"
+
+chmod 000 "$SRC/auth"
+out=$(run authnofail "$SRC" 140)
+check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|1|13" "目录读取任务没启动时结束 TRYING"
+
+chmod 000 "$SRC/auth"
+out=$(run authlocknofail "$SRC" 140)
+check "$(setting "$out" disk_auth)" "1|3|1|$SRC/auth|1|13" "锁定标签页新开页读取没启动时也结束 TRYING"
+
+chmod 000 "$SRC/auth1.txt"
+out=$(run authowretry "$SRC" 300)
+check "$(setting "$out" disk_auth)" "1|2|2|$SRC/auth1.txt|1|13" "打开方式里的文件重试成功"
+check "$(setting "$out" launches)" "2" "重试没有丢掉原应用：先打开有权限的同组文件，再打开重试文件"
+check "$(setting "$out" args0)" "/usr/bin/open|-a|TestEditor|$SRC/b.txt" "第一次打开用的是用户选的应用"
+check "$(setting "$out" args1)" "/usr/bin/open|-a|TestEditor|$SRC/auth1.txt" "重试沿用用户选的应用"
+chmod 644 "$SRC/auth1.txt"
+
 out=$(run authgone "$SRC" 400)
 check "$(setting "$out" disk_auth)" "1|3|1|$DST/authgone|1|13" "重试遇到路径消失等非权限错误时复位 TRYING，保留原权限说明"
 check "$(setting "$out" disk_auth_native)" "1 $DST/authgone" "消失路径的重试也触发过访问检查"
@@ -3061,16 +3117,18 @@ check "$(tabs "$out")" "TAB 0 0 0 0 $SRC TAB 1 1 0 0 $DST/authgone " "路径消�
 chmod 755 "$DST/authgone" 2>/dev/null
 rmdir "$DST/authgone" 2>/dev/null
 
-LONG="$SRC/$(awk 'BEGIN{for(i=0;i<230;i++) printf "a"}')"
-LONG_HEAD=$(printf '%s' "$LONG" | cut -c1-220)
-mkdir -p "$LONG"
-chmod 000 "$LONG"
-printf '' | pbcopy
-out=$(run authlong "$SRC" 260)
-check "$(setting "$out" disk_auth)" "1|0|1|$LONG|0|13" "超长路径完整保存在授权状态里"
-check "$(setting "$out" disk_auth_display)" "${LONG_HEAD}…" "界面上超长路径截到 220 个字节再加省略号"
-check "$(pbpaste)" "$LONG" "复制路径按钮复制完整路径，不是界面上截短的那一段"
-chmod 755 "$LONG"
+if only_on authlong; then
+    LONG="$SRC/$(awk 'BEGIN{for(i=0;i<230;i++) printf "a"}')"
+    LONG_HEAD=$(printf '%s' "$LONG" | cut -c1-220)
+    mkdir -p "$LONG"
+    chmod 000 "$LONG"
+    printf '' | pbcopy
+    out=$(run authlong "$SRC" 260)
+    check "$(setting "$out" disk_auth)" "1|0|1|$LONG|0|13" "超长路径完整保存在授权状态里"
+    check "$(setting "$out" disk_auth_display)" "${LONG_HEAD}…" "界面上超长路径截到 220 个字节再加省略号"
+    check "$(pbpaste)" "$LONG" "复制路径按钮复制完整路径，不是界面上截短的那一段"
+    chmod 755 "$LONG"
+fi
 chmod 755 "$SRC/auth" "$SRC/auth2" 2>/dev/null
 
 echo "路径栏的分隔箭头：点开弹同级文件夹的菜单，点一项页签就过去（look 只开着看；menu/back/key/esc 各走一条真的跳转）"

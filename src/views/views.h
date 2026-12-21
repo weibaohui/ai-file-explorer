@@ -90,6 +90,8 @@ typedef struct {
     char text[AFE_NAME_MAX];
     char target[AFE_PATH_MAX];
     char disk_auth_path[AFE_PATH_MAX];
+    char disk_auth_app[AFE_PATH_MAX];   /* 「打开方式」里选的应用；重试时沿用 */
+    char disk_auth_after_load[AFE_PATH_MAX];   /* 文件授权要等这个父目录真正读出来 */
     int disk_auth_error;
     afe_disk_auth_state disk_auth;
     afe_disk_auth_kind disk_auth_kind;
@@ -135,11 +137,12 @@ float afe_ui_sidebar_width(cui_ctx *ui, const afe_app *a);
 void afe_ui_file_area(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
 void afe_disk_access_request(afe_app *a, const char *path, int error, afe_disk_auth_kind kind);
+void afe_disk_access_request_app(afe_app *a, const char *path, int error, afe_disk_auth_kind kind, const char *app);
 void afe_disk_access_retry(afe_app *a);
 void afe_disk_access_granted(afe_app *a, const char *path);
 void afe_disk_access_failed(afe_app *a, const char *path, int error);
 int  afe_disk_access_probe(const char *path);
-bool afe_disk_access_check_file(afe_app *a, const char *path);
+bool afe_disk_access_check_file(afe_app *a, const char *path, const char *app);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
 void afe_ui_note(cui_ctx *ui, afe_app *a);
 

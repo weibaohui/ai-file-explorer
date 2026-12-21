@@ -151,9 +151,9 @@ void afe_open_item(afe_app *a, int item) {
         else afe_go(a, full, true);
         return;
     }
-    if (afe_disk_access_check_file(a, full)) return;
     char ext[40];
     const char *rule = afe_open_ext(afe_path_last(full), ext, sizeof ext) ? afe_open_rule(a, ext) : NULL;
+    if (afe_disk_access_check_file(a, full, rule)) return;
     const char *path = full;
     afe_open_with(a, rule, &path, 1);
 }
@@ -188,6 +188,7 @@ void afe_open_selected(afe_app *a) {
         }
     }
     char denied_path[AFE_PATH_MAX] = "";
+    const char *denied_app = NULL;
     int denied_error = 0;
     for (int i = 0; i < nf; i++) {
         int error = afe_disk_access_probe(files[i]);
@@ -195,10 +196,11 @@ void afe_open_selected(afe_app *a) {
         done[i] = true;
         if (!denied_path[0]) {
             snprintf(denied_path, sizeof denied_path, "%s", files[i]);
+            denied_app = apps[i];
             denied_error = error;
         }
     }
-    if (denied_path[0]) afe_disk_access_request(a, denied_path, denied_error, AFE_DISK_AUTH_FILE);
+    if (denied_path[0]) afe_disk_access_request_app(a, denied_path, denied_error, AFE_DISK_AUTH_FILE, denied_app);
     for (int i = 0; i < nf; i++) {                 /* 同一个应用的从前往后各合成一条命令 */
         if (done[i]) continue;
         const char *list[AFE_OPEN_MAX];
@@ -258,13 +260,14 @@ static void goto_work(afe_job *j) {
     goto_req *r = j->user;
     struct stat st;
     if (afe_job_cancelled(j)) return;
-    if (stat(r->path, &st)) {
-        r->error = errno;
-        struct stat link_st;
-        if (lstat(r->path, &link_st) == 0)
-            r->kind = S_ISDIR(link_st.st_mode) ? AFE_DISK_AUTH_DIR : AFE_DISK_AUTH_FILE;
-    }
+    if (stat(r->path, &st)) r->error = errno;
     else r->mode = st.st_mode;
+}
+
+static bool disk_auth_path_is(const afe_app *a, const char *path) {
+    char norm[AFE_PATH_MAX];
+    afe_path_normalize(path, norm, sizeof norm);
+    return a->dialogs.disk_auth_path[0] && !strcmp(a->dialogs.disk_auth_path, norm);
 }
 
 static void goto_apply(afe_app *a, const goto_req *r) {
@@ -279,25 +282,31 @@ static void goto_apply(afe_app *a, const goto_req *r) {
         else snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "打不开这个路径（%s）：%s", strerror(r->error), path);
         return;
     }
-    afe_disk_access_granted(a, path);
     bool dir = S_ISDIR(r->mode);
     if (!dir && !S_ISREG(r->mode)) {
+        afe_disk_access_failed(a, path, 0);
         snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "它不是文件夹，也不是文件：%s", path);
         return;
     }
     if (a->browser.count >= AFE_MAX_TABS) {
+        afe_disk_access_failed(a, path, 0);
         snprintf(a->dialogs.goto_err, sizeof a->dialogs.goto_err, "标签页已满（最多 %d 个），先关掉一个再打开", AFE_MAX_TABS);
         return;
     }
     a->dialogs.goto_open = false;
     if (dir) {
-        afe_defer_tab_open(a, path, NULL);
+        if (!afe_tab_open(a, path, NULL)) afe_disk_access_failed(a, path, 0);
         return;
     }
     /* 输入的是文件：打开它所在的文件夹，选中它（同访达）*/
     char parent[AFE_PATH_MAX];
     if (!afe_path_parent(path, parent, sizeof parent)) snprintf(parent, sizeof parent, "/");
-    afe_defer_tab_open(a, parent, afe_path_last(path));
+    if (disk_auth_path_is(a, path)) {
+        char norm[AFE_PATH_MAX];
+        afe_path_normalize(parent, norm, sizeof norm);
+        snprintf(a->dialogs.disk_auth_after_load, sizeof a->dialogs.disk_auth_after_load, "%s", norm);
+    }
+    if (!afe_tab_open(a, parent, afe_path_last(path))) afe_disk_access_failed(a, path, 0);
 }
 
 static void goto_done(afe_job *j) {
@@ -323,22 +332,24 @@ void afe_open_paths_from_system(afe_app *a, const char *const *paths, int n) {
         if (stat(path, &st) != 0) {
             int error = errno;
             if (error == EACCES || error == EPERM) {
-                struct stat link_st;
-                afe_disk_auth_kind kind = AFE_DISK_AUTH_UNKNOWN;
-                if (lstat(path, &link_st) == 0)
-                    kind = S_ISDIR(link_st.st_mode) ? AFE_DISK_AUTH_DIR : AFE_DISK_AUTH_FILE;
-                afe_disk_access_request(a, path, error, kind);
+                afe_disk_access_request(a, path, error, AFE_DISK_AUTH_UNKNOWN);
             } else afe_disk_access_failed(a, path, error);
             continue;
         }
-        afe_disk_access_granted(a, path);
         if (a->browser.count >= AFE_MAX_TABS) { full = true; continue; }
         if (S_ISDIR(st.st_mode)) {
-            afe_tab_open(a, path, NULL);
+            if (!afe_tab_open(a, path, NULL) && disk_auth_path_is(a, path))
+                afe_disk_access_failed(a, path, 0);
         } else {                                /* 是文件：开它所在的文件夹，选中它（同访达）*/
             char parent[AFE_PATH_MAX];
             if (!afe_path_parent(path, parent, sizeof parent)) snprintf(parent, sizeof parent, "/");
-            afe_tab_open(a, parent, afe_path_last(path));
+            if (disk_auth_path_is(a, path)) {
+                char norm[AFE_PATH_MAX];
+                afe_path_normalize(parent, norm, sizeof norm);
+                snprintf(a->dialogs.disk_auth_after_load, sizeof a->dialogs.disk_auth_after_load, "%s", norm);
+            }
+            if (!afe_tab_open(a, parent, afe_path_last(path)) && disk_auth_path_is(a, path))
+                afe_disk_access_failed(a, path, 0);
         }
     }
     if (full) {

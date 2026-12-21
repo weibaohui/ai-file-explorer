@@ -138,6 +138,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET disk_auth_buttons=%d %d %d\n", a->test.disk_auth_copy.h > 0,
            a->test.disk_auth_settings.h > 0, a->test.disk_auth_retry.h > 0);
     printf("SET disk_auth_display=%s\n", a->test.disk_auth_display);
+    printf("SET disk_auth_scope=%s\n", a->test.disk_auth_scope);
     printf("SET showreq=%d\n", a->test.show_calls);
     if (a->test.set_defaultbtn.w > 0) print_rect("dbg_defappbtn", a->test.set_defaultbtn);
     printf("SET pane_loading=%d\n", p->loading);

@@ -203,6 +203,162 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             scheduled = true;
             a->test.dump_after = (int)frame + 40;
         }
+    } else if (!strcmp(what, "authregrant")) {
+        if (in_src && frame == 5) {
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/auth", in);
+            afe_disk_access_request(a, path, EACCES, AFE_DISK_AUTH_DIR);
+            afe_disk_access_granted(a, path);
+            afe_disk_access_request(a, path, EACCES, AFE_DISK_AUTH_DIR);
+            a->test.dump_after = 40;
+        }
+    } else if (!strcmp(what, "authlink")) {
+        static bool armed = false, scheduled = false;
+        static char target[AFE_PATH_MAX], auth[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = scheduled = false;
+            snprintf(target, sizeof target, "%s/linkdir", in);
+            snprintf(auth, sizeof auth, "%s/auth", in);
+        }
+        selftest_goto(ui, a, frame, target);
+        if (frame == 5) a->test.dump_after = 1000000000;
+        if (a->dialogs.disk_auth_open && !armed) {
+            armed = true;
+            chmod(auth, 0755);
+            afe_disk_access_retry(a);
+        }
+        if (armed && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authsyslink")) {
+        static bool armed = false, scheduled = false;
+        static char target[AFE_PATH_MAX], auth[AFE_PATH_MAX];
+        if (in_src && frame == 5) {
+            armed = scheduled = false;
+            snprintf(target, sizeof target, "%s/linkdir", in);
+            snprintf(auth, sizeof auth, "%s/auth", in);
+            const char *list[] = { target };
+            afe_open_paths_from_system(a, list, 1);
+            a->test.dump_after = 1000000000;
+        }
+        if (a->dialogs.disk_auth_open && !armed) {
+            armed = true;
+            chmod(auth, 0755);
+            afe_disk_access_retry(a);
+        }
+        if (armed && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authlinknofail")) {
+        static bool armed = false, scheduled = false;
+        static char target[AFE_PATH_MAX], auth[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = scheduled = false;
+            snprintf(target, sizeof target, "%s/linkdir", in);
+            snprintf(auth, sizeof auth, "%s/auth", in);
+        }
+        selftest_goto(ui, a, frame, target);
+        if (frame == 5) a->test.dump_after = 1000000000;
+        if (a->dialogs.disk_auth_open && !armed) {
+            armed = true;
+            chmod(auth, 0755);
+            a->test.fail_load_jobs = 1;
+            afe_disk_access_retry(a);
+        }
+        if (armed && a->dialogs.disk_auth == AFE_DISK_AUTH_DENIED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
+    } else if (!strcmp(what, "authfilelink")) {
+        static bool armed = false, scheduled = false;
+        static char target[AFE_PATH_MAX], auth[AFE_PATH_MAX];
+        if (frame == 5) {
+            armed = scheduled = false;
+            snprintf(target, sizeof target, "%s/linkfile", in);
+            snprintf(auth, sizeof auth, "%s/auth", in);
+        }
+        selftest_goto(ui, a, frame, target);
+        if (frame == 5) a->test.dump_after = 1000000000;
+        if (a->dialogs.disk_auth_open && !armed) {
+            armed = true;
+            chmod(auth, 0755);
+            afe_disk_access_retry(a);
+        }
+        if (armed && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 60;
+        }
+    } else if (!strcmp(what, "authcapacity")) {
+        if (in_src && frame == 5) {
+            char target[AFE_PATH_MAX];
+            snprintf(target, sizeof target, "%s/auth", in);
+            afe_disk_access_request(a, target, EACCES, AFE_DISK_AUTH_DIR);
+            for (int i = 0; i < AFE_MAX_TABS - 1; i++) afe_tab_insert(a, in, -1);
+            const char *list[] = { target };
+            afe_open_paths_from_system(a, list, 1);
+            a->test.dump_after = 260;
+        }
+    } else if (!strcmp(what, "authcapacitygoto")) {
+        static char target[AFE_PATH_MAX];
+        if (in_src && frame == 5) {
+            snprintf(target, sizeof target, "%s/auth", in);
+            afe_disk_access_request(a, target, EACCES, AFE_DISK_AUTH_DIR);
+            for (int i = 0; i < AFE_MAX_TABS - 1; i++) afe_tab_insert(a, in, -1);
+        }
+        selftest_goto(ui, a, frame, target);
+        if (frame == 5) a->test.dump_after = 400;
+    } else if (!strcmp(what, "authnofail")) {
+        if (in_src && frame == 5) {
+            char target[AFE_PATH_MAX], auth[AFE_PATH_MAX];
+            snprintf(target, sizeof target, "%s/auth", in);
+            snprintf(auth, sizeof auth, "%s/auth", in);
+            afe_disk_access_request(a, target, EACCES, AFE_DISK_AUTH_DIR);
+            chmod(auth, 0755);
+            a->test.fail_load_jobs = 1;
+            afe_disk_access_retry(a);
+            a->test.dump_after = 100;
+        }
+    } else if (!strcmp(what, "authlocknofail")) {
+        if (in_src && frame == 5) {
+            char target[AFE_PATH_MAX], auth[AFE_PATH_MAX];
+            snprintf(target, sizeof target, "%s/auth", in);
+            snprintf(auth, sizeof auth, "%s/auth", in);
+            afe_disk_access_request(a, target, EACCES, AFE_DISK_AUTH_DIR);
+            afe_active(a)->locked = true;
+            chmod(auth, 0755);
+            a->test.fail_load_jobs = 1;
+            afe_disk_access_retry(a);
+            a->test.dump_after = 100;
+        }
+    } else if (!strcmp(what, "authowretry")) {
+        static bool opened = false, retried = false, scheduled = false;
+        if (in_src && frame == 5) {
+            opened = retried = scheduled = false;
+            afe_pane *p = afe_active(a);
+            int i1 = find_item(p, "auth1.txt");
+            int i2 = find_item(p, "b.txt");
+            a->test.dump_after = 1000000000;
+            if (i1 >= 0 && i2 >= 0) {
+                afe_clear_selection(a);
+                afe_select_only(a, i1);
+                afe_select_toggle(a, i2);
+                afe_open_with_targets(a, p, i1, "TestEditor", "txt");
+                opened = true;
+            }
+        }
+        if (opened && !retried && frame > 5 && a->dialogs.disk_auth_open) {
+            retried = true;
+            char path[AFE_PATH_MAX];
+            snprintf(path, sizeof path, "%s/auth1.txt", in);
+            chmod(path, 0644);
+            afe_disk_access_retry(a);
+        }
+        if (opened && a->dialogs.disk_auth == AFE_DISK_AUTH_GRANTED && !scheduled) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 40;
+        }
     } else if (!strcmp(what, "authlong")) {
         static char target[AFE_PATH_MAX];
         static int stage = 0;
