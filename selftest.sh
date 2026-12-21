@@ -752,6 +752,14 @@ out=$(run marqueegrid "$SRC" 240)                            # 图标视图：�
 check "$(selected "$out")" "sub a.txt * b.txt * link * script.sh * 报告.pdf * 文件 2.txt 文件 10.txt 照片.jpg " "图标视图：矩形碰到哪几个格子就是哪几个"
 out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
 check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
+# 大目录刚造完 40000 个文件，FSEvents 补发的新建事件会触发目录重读，框选按 gen/count 失效被 abort。
+# 这两个场景测的是框选自动滚动，和文件监听无关；只对它们关掉监听，用完恢复原值。
+# run 在命令替换里，前缀式临时变量传不进去：得像 renamemenu 那样显式导出。
+if only_on marqueescroll || only_on marqueescrollinstant; then
+    AFE_WATCH_SAVED_SET=${AFE_WATCH+x}
+    AFE_WATCH_SAVED=${AFE_WATCH-}
+    AFE_WATCH=0; export AFE_WATCH
+fi
 out=$(run marqueescroll "$BIG" 760)                          # 大目录：从左边的留白按下去，拖到文件区域下面
 set -- $(setting "$out" vis) 0
 [ "$1" -ge 10 ] && ok "拖到文件区域下面：列表自己往下滚（滚到了第 $1 行）" || bad "拖出可见范围没有自动滚动（还在第 $1 行）"
@@ -760,6 +768,14 @@ set -- $(setting "$out" sel) 0
 out=$(run marqueescrollinstant "$BIG" 760)                   # 减少动效：滚动是一步到位的
 set -- $(setting "$out" vis) 0
 [ "$1" -ge 10 ] && ok "系统设了「减少动效」时也会自动滚动（滚到了第 $1 行）" || bad "减少动效时拖出可见范围没有自动滚动（还在第 $1 行）"
+if [ -n "${AFE_WATCH_SAVED_SET+x}" ]; then
+    if [ "$AFE_WATCH_SAVED_SET" = x ]; then
+        AFE_WATCH=$AFE_WATCH_SAVED; export AFE_WATCH
+    else
+        unset AFE_WATCH
+    fi
+    unset AFE_WATCH_SAVED_SET AFE_WATCH_SAVED
+fi
 
 echo "多选以后右键：菜单里的动作作用在全部选中项上"
 make_src
