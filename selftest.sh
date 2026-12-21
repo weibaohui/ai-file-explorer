@@ -3582,7 +3582,9 @@ fi   # termfg
 echo "关于对话框：显示版本号（.app 读 Info.plist 的 CFBundleShortVersionString，裸二进制用构建版本兜底）"
 make_src
 ver=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
-out=$(run about "$SRC" 200)
+# 裸二进制的核对固定用当前构建产物：外部 APP 可能指向已经放进 .app 的二进制，不能拿它当兜底样本
+BARE_APP=build/FileExplorer
+out=$( (APP="$BARE_APP"; run about "$SRC" 200) )
 check "$(setting "$out" about_open)" "1" "关于对话框开着"
 check "$(setting "$out" about_version)" "$ver" "裸二进制读不到 bundle 信息：用构建期写入的版本号兜底"
 # 把同一个可执行文件放进临时 .app，Info.plist 写一个和构建版本不同的 CFBundleShortVersionString：
