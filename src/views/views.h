@@ -67,6 +67,14 @@ typedef struct {
     afe_fp source, target;
 } afe_rename_preflight;
 
+typedef enum {
+    AFE_DISK_AUTH_REQUIRED = 0, AFE_DISK_AUTH_TRYING, AFE_DISK_AUTH_GRANTED, AFE_DISK_AUTH_DENIED
+} afe_disk_auth_state;
+
+typedef enum {
+    AFE_DISK_AUTH_UNKNOWN = 0, AFE_DISK_AUTH_DIR, AFE_DISK_AUTH_FILE
+} afe_disk_auth_kind;
+
 typedef struct {
     /* 对话框 */
     bool new_folder, new_file, rename, delete, ql_delete, conflict, rename_conflict, shortcuts, about;
@@ -74,12 +82,20 @@ typedef struct {
     afe_job *entry_job;
     afe_job *goto_job;
     bool goto_open;                   /* 「前往文件夹」的对话框（ui_dialogs.c）*/
+    bool disk_auth_open;              /* 「磁盘文件访问授权」（ui_dialogs.c）*/
     bool props;                  /* 「属性」面板（ui_props.c）*/
     bool usage;                  /* 「空间分析」面板（ui_usage.c）*/
     char goto_text[AFE_PATH_MAX];    /* 里面正在输入的路径 */
     char goto_err[AFE_PATH_MAX + 64]; /* 上一次回车时的问题：显示在输入框下面，对话框不关 */
     char text[AFE_NAME_MAX];
     char target[AFE_PATH_MAX];
+    char disk_auth_path[AFE_PATH_MAX];
+    char disk_auth_app[AFE_PATH_MAX];   /* 「打开方式」里选的应用；重试时沿用 */
+    char disk_auth_after_load[AFE_PATH_MAX];   /* 文件授权要等这个父目录真正读出来 */
+    int disk_auth_error;
+    afe_disk_auth_state disk_auth;
+    afe_disk_auth_kind disk_auth_kind;
+    int disk_auth_attempts;
     afe_rename_preflight rename_check;
 } afe_dialogs_state;
 
@@ -120,6 +136,13 @@ void afe_ui_sidebar_splitter(cui_ctx *ui, afe_app *a);
 float afe_ui_sidebar_width(cui_ctx *ui, const afe_app *a);
 void afe_ui_file_area(cui_ctx *ui, afe_app *a, afe_pane *p);
 void afe_ui_dialogs(cui_ctx *ui, afe_app *a);
+void afe_disk_access_request(afe_app *a, const char *path, int error, afe_disk_auth_kind kind);
+void afe_disk_access_request_app(afe_app *a, const char *path, int error, afe_disk_auth_kind kind, const char *app);
+void afe_disk_access_retry(afe_app *a);
+void afe_disk_access_granted(afe_app *a, const char *path);
+void afe_disk_access_failed(afe_app *a, const char *path, int error);
+int  afe_disk_access_probe(const char *path);
+bool afe_disk_access_check_file(afe_app *a, const char *path, const char *app);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
 void afe_ui_note(cui_ctx *ui, afe_app *a);
 

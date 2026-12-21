@@ -38,6 +38,8 @@ void afe_native_test_status_show(void);                       /* 自测：照状
 void afe_native_test_hide_app(void);                          /* 自测：走系统菜单「隐藏」（⌘H）同一条 sendAction 入路藏应用 */
 void afe_native_test_unhide_app(void);                        /* 自测：再显示出来（unhide:）*/
 bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导 */
+bool afe_native_request_file_access(const char *path);        /* 触发一次真实访问，让 macOS 弹系统授权 */
+int  afe_native_path_access_error(const char *path);          /* 试读路径：能读返回 0，否则返回 errno */
 void afe_native_show_window(void);                            /* 把主窗口调出来（收着的、最小化的都算）：状态栏图标左键和系统发来路径时都用它 */
 
 /* 系统级的「打开文件夹」默认处理人（macOS 是 LaunchServices；别的平台一律不支持）。

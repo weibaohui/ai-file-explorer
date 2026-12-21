@@ -8,8 +8,10 @@
  */
 #include "native.h"
 #include "../quicklook.h"
+#include <errno.h>
 #include <stdio.h>
 #include <string.h>
+#include <unistd.h>
 
 static char g_app_version[64];
 
@@ -25,6 +27,19 @@ const char *afe_native_app_version(void) {
 bool afe_native_clipboard_set(const char *text) {
     (void)text;
     return false;
+}
+
+bool afe_native_open_disk_access(void) {
+    return false;
+}
+
+bool afe_native_request_file_access(const char *path) {
+    return afe_native_path_access_error(path) == 0;
+}
+
+int afe_native_path_access_error(const char *path) {
+    if (!path || !*path) return EINVAL;
+    return access(path, R_OK) == 0 ? 0 : errno;
 }
 
 /* 别的平台没有 IOPS：按接电源算（同 native_mac.m 查不到时的保守做法）*/

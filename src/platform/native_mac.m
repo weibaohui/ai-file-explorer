@@ -40,8 +40,11 @@
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <string.h>
+#include <sys/stat.h>
 
 @class AfeMenuTarget;
 @class AfeMenuDelegate;
@@ -817,6 +820,10 @@ static void track_settings_window(void) {
 }
 
 bool afe_native_open_disk_access(void) {
+    if (g_app && g_app->test.enabled) {
+        g_app->test.disk_settings_calls++;
+        return true;
+    }
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
     /* macOS 27.3 改用选择应用的授权流程，旧链接会打开「隐私与安全性」首页。 */
     bool can_drag = ![NSProcessInfo.processInfo isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){27, 3, 0}];
@@ -834,6 +841,41 @@ bool afe_native_open_disk_access(void) {
     }
     track_settings_window();
     return true;
+}
+
+static int read_access_error(const char *path) {
+    if (!path || !*path) return EINVAL;
+    struct stat st;
+    char parent[AFE_PATH_MAX];
+    const char *probe = path;
+    if (stat(path, &st) == 0 &&
+        (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || S_ISSOCK(st.st_mode))) {
+        size_t n = strlen(path);
+        while (n > 1 && path[n - 1] == '/') n--;
+        while (n > 0 && path[n - 1] != '/') n--;
+        while (n > 1 && path[n - 1] == '/') n--;
+        if (n >= sizeof parent) return ENAMETOOLONG;
+        if (n == 0) { parent[0] = '/'; parent[1] = 0; }
+        else { memcpy(parent, path, n); parent[n] = 0; }
+        probe = parent;
+    }
+    int fd = open(probe, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    int error = fd >= 0 ? 0 : errno;
+    if (fd >= 0) close(fd);
+    return error;
+}
+
+int afe_native_path_access_error(const char *path) {
+    return read_access_error(path);
+}
+
+bool afe_native_request_file_access(const char *path) {
+    if (!path || !*path) return false;
+    if (g_app && g_app->test.enabled) {
+        g_app->test.disk_auth_calls++;
+        snprintf(g_app->test.disk_auth_last, sizeof g_app->test.disk_auth_last, "%s", path);
+    }
+    return read_access_error(path) == 0;
 }
 
 bool afe_native_init(cui_app *ca, afe_app *a) {

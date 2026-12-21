@@ -202,8 +202,8 @@ void afe_tabs_drop(afe_app *a, const afe_name_list *folders, int skipped, int af
 
 /* 新开一个标签页显示 path，放在最后（同 ⌘T）。select_name 不为空时读完选中这一项；
  * 它是以点开头的隐藏文件，就给这个标签页打开「显示隐藏文件」，不然选中也看不见 */
-void afe_tab_open(afe_app *a, const char *path, const char *select_name) {
-    if (a->browser.count >= AFE_MAX_TABS) return;    /* 该说的 afe_goto_submit 已经说过了 */
+bool afe_tab_open(afe_app *a, const char *path, const char *select_name) {
+    if (a->browser.count >= AFE_MAX_TABS) return false;    /* 该说的 afe_goto_submit 已经说过了 */
     afe_name_list select;
     memset(&select, 0, sizeof select);
     bool pick = select_name && *select_name;
@@ -212,5 +212,6 @@ void afe_tab_open(afe_app *a, const char *path, const char *select_name) {
         afe_names_add(&select, select_name);
         select.cursor = xstrdup(select_name);
     }
-    tab_insert(a, path, a->browser.count, pick ? &select : NULL, pick && select_name[0] == '.');
+    int at = tab_insert(a, path, a->browser.count, pick ? &select : NULL, pick && select_name[0] == '.');
+    return at >= 0 && at < a->browser.count && a->browser.tabs[at].load_job != NULL;
 }

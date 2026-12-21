@@ -19,7 +19,8 @@ bool afe_any_dialog(const afe_app *a) {
            a->dialogs.ql_delete || a->dialogs.conflict || a->dialogs.rename_conflict ||
            a->dialogs.shortcuts || a->dialogs.about ||
            a->dialogs.settings ||
-           a->dialogs.goto_open || a->ql.open || a->dialogs.props || a->dialogs.usage || a->bookmarks.manager.open ||
+           a->dialogs.goto_open || a->dialogs.disk_auth_open ||
+           a->ql.open || a->dialogs.props || a->dialogs.usage || a->bookmarks.manager.open ||
            a->tasks.open || a->globalsearch.open;
 }
 

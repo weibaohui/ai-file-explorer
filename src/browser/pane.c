@@ -6,6 +6,7 @@
 #include "../monotonic.h"
 
 #include <math.h>
+#include <errno.h>
 #include <stdlib.h>
 
 /* ------------------------------------------------------------------ */
@@ -101,12 +102,27 @@ static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *selec
     if (rebuild) afe_pane_rebuild(a, p);
     afe_selection_restore_names(p, select);
     afe_pane_refresh_title(p, index);
+    if (p->dir.err) {
+        if (p->dir.err == EACCES || p->dir.err == EPERM)
+            afe_disk_access_request(a, p->dir.path, p->dir.err, AFE_DISK_AUTH_DIR);
+        else
+            afe_disk_access_failed(a, p->dir.path, p->dir.err);
+    } else {
+        char wait[AFE_PATH_MAX];
+        snprintf(wait, sizeof wait, "%s", a->dialogs.disk_auth_after_load);
+        afe_disk_access_granted(a, p->dir.path);
+        if (wait[0]) {
+            char norm[AFE_PATH_MAX];
+            afe_path_normalize(p->dir.path, norm, sizeof norm);
+            if (!strcmp(norm, wait)) afe_disk_access_granted(a, a->dialogs.disk_auth_path);
+        }
+    }
     load_notes(a, p);
 }
 
-static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+static bool load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                        load_mode mode);
-static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+static bool load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                           load_mode mode, int column_from, int column_item, bool columns_file);
 
 static void load_done(afe_job *j) {
@@ -121,10 +137,18 @@ static void load_done(afe_job *j) {
         p->column_target[0] = 0;
     }
     if (current && !afe_job_cancelled(j) && r->mode == LOAD_START && r->dir.err && strcmp(r->dir.path, "/")) {
+        if (r->dir.err == EACCES || r->dir.err == EPERM)
+            afe_disk_access_request(a, r->dir.path, r->dir.err, AFE_DISK_AUTH_DIR);
+        else
+            afe_disk_access_failed(a, r->dir.path, r->dir.err);
         load_async(a, p, "/", NULL, LOAD_ROOT);
     } else if (current && !afe_job_cancelled(j) && r->dir.err && p->dir.loaded &&
                (r->mode == LOAD_NAVIGATE || r->mode == LOAD_HISTORY)) {
         char msg[AFE_PATH_MAX + 64];
+        if (r->dir.err == EACCES || r->dir.err == EPERM)
+            afe_disk_access_request(a, r->dir.path, r->dir.err, AFE_DISK_AUTH_DIR);
+        else
+            afe_disk_access_failed(a, r->dir.path, r->dir.err);
         snprintf(msg, sizeof msg, "无法打开 %s：%s", r->dir.path, strerror(r->dir.err));
         afe_note(a, msg, CUI_TONE_WARNING);
         p->column_from = -1;
@@ -201,12 +225,12 @@ static void load_done(afe_job *j) {
 }
 
 /* 保留旧目录到结果提交，失败时用户仍可操作原目录。 */
-static void load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+static bool load_async(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                        load_mode mode) {
-    load_async_ex(a, p, path, select, mode, -2, -1, false);
+    return load_async_ex(a, p, path, select, mode, -2, -1, false);
 }
 
-static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
+static bool load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_list *select,
                           load_mode mode, int column_from, int column_item, bool columns_file) {
     afe_job_detach(&p->index_job);
     afe_job_detach(&p->patch_job);
@@ -247,6 +271,18 @@ static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_li
     p->loading = true;
     char title[AFE_NAME_MAX + 32];
     snprintf(title, sizeof title, "正在读取 %s", afe_path_last(path));
+    if (a->test.enabled && a->test.fail_load_jobs > 0) {
+        a->test.fail_load_jobs--;
+        p->loading = false;
+        p->columns_pending = false;
+        p->column_from = -1;
+        p->column_item = -1;
+        p->column_target[0] = 0;
+        afe_names_free(&r->select);
+        free(r);
+        afe_note(a, "无法启动目录读取任务", CUI_TONE_DANGER);
+        return false;
+    }
     p->load_job = afe_job_run(a, AFE_JOB_LOAD, load_work, load_done, r, title);
     if (!p->load_job) {
         p->loading = false;
@@ -257,9 +293,11 @@ static void load_async_ex(afe_app *a, afe_pane *p, const char *path, afe_name_li
         afe_names_free(&r->select);
         free(r);
         afe_note(a, "无法启动目录读取任务", CUI_TONE_DANGER);
+        return false;
     } else {
         afe_job_set_detail(p->load_job, path);
         afe_job_set_target(p->load_job, p->uid, path);
+        return true;
     }
 }
 
@@ -517,13 +555,16 @@ bool afe_directory_ready(afe_app *a) {
     return false;
 }
 
-void afe_go(afe_app *a, const char *path, bool push_history) {
+bool afe_go(afe_app *a, const char *path, bool push_history) {
     afe_pane *p = afe_active(a);
     char norm[AFE_PATH_MAX];
     afe_path_normalize(path, norm, sizeof norm);
     /* 锁定的标签页不离开自己的文件夹：要去的地方在它右边新开一个标签页 */
-    if (p->locked && strcmp(norm, p->dir.path) != 0) { afe_tab_insert(a, norm, a->browser.active + 1); return; }
-    load_async(a, p, norm, NULL, push_history ? LOAD_NAVIGATE : LOAD_HISTORY);
+    if (p->locked && strcmp(norm, p->dir.path) != 0) {
+        int at = afe_tab_insert(a, norm, a->browser.active + 1);
+        return at >= 0 && at < a->browser.count && a->browser.tabs[at].load_job != NULL;
+    }
+    return load_async(a, p, norm, NULL, push_history ? LOAD_NAVIGATE : LOAD_HISTORY);
 }
 
 void afe_back(afe_app *a) {
