@@ -1,5 +1,6 @@
 cmake_minimum_required(VERSION 3.14)
-project(FileExplorer VERSION 0.4.0 LANGUAGES C)
+# 发版时和 tag 对齐；tag 构建的 .app 以 PKG_REF 为准，其余构建和裸二进制用这里的版本兜底
+project(FileExplorer VERSION 0.4.1 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -32,6 +33,7 @@ endif()
 # AI 文件管理（右键菜单里的「AI 智能操作」）。关掉（cmake -DAFE_ENABLE_AI=OFF）就不编 AI 的代码，
 # 右键菜单、工具栏、设置框里都没有 AI 的入口；yyjson 还要给文件图标套餐读 manifest
 option(AFE_ENABLE_AI "带上 AI 文件管理功能（智能重命名）" ON)
+set(AFE_DEFS "AFE_VERSION=\"${PROJECT_VERSION}\"")   # 裸二进制读不到 bundle 时显示的版本兜底
 
 # 目录快照和排序筛选独立编译，不继承 CUI 的头文件和链接依赖。
 add_library(afe_fs STATIC src/fs.c)
@@ -203,7 +205,7 @@ if(AFE_ENABLE_AI)
     # 比较文件名用不用分大小写的写法（CoreFoundation）；系统自带的，不用另外装
     list(APPEND AFE_LIBS "-framework CoreFoundation")
   endif()
-  set(AFE_DEFS AFE_ENABLE_AI=1)          # 给 src 里自己的代码看：这一次构建带了 AI
+  list(APPEND AFE_DEFS AFE_ENABLE_AI=1)  # 给 src 里自己的代码看：这一次构建带了 AI
   # 自测用的假模型服务：只听本机回环地址，按请求里的模型名决定怎么回答（见文件头的说明）
   add_executable(afe-mock-llm tests/mock_llm.c)
   target_compile_options(afe-mock-llm PRIVATE -Wall -Wextra -Wno-unused-parameter)

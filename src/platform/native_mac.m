@@ -40,6 +40,7 @@
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
+#include <stdio.h>
 #include <string.h>
 
 @class AfeMenuTarget;
@@ -58,6 +59,25 @@ static NSStatusItem *g_status = nil;  /* 状态栏右上角的那个图标（常
 static AfeStatusTarget *g_status_target = nil;   /* 状态栏图标的点击目标（button.target 是弱引用，得自己持有）*/
 static NSPanel *g_access_panel = nil;
 static NSTimer *g_access_position_timer = nil;
+static char g_app_version[64];
+
+const char *afe_native_app_version(void) {
+    if (g_app_version[0]) return g_app_version;
+    CFBundleRef bundle = CFBundleGetMainBundle();
+    CFDictionaryRef info = bundle ? CFBundleGetInfoDictionary(bundle) : NULL;
+    CFStringRef version = info ? CFDictionaryGetValue(info, CFSTR("CFBundleShortVersionString")) : NULL;
+    if (version && CFGetTypeID(version) == CFStringGetTypeID())
+        (void)CFStringGetCString(version, g_app_version, sizeof g_app_version, kCFStringEncodingUTF8);
+    if (!g_app_version[0]) {
+#ifdef AFE_VERSION
+        snprintf(g_app_version, sizeof g_app_version, "%s", AFE_VERSION);
+#else
+        snprintf(g_app_version, sizeof g_app_version, "dev");
+#endif
+    }
+    if (!g_app_version[0]) snprintf(g_app_version, sizeof g_app_version, "dev");
+    return g_app_version;
+}
 
 static void set_menu_bar_visible(bool visible) {
     NSApplicationActivationPolicy policy = visible ? NSApplicationActivationPolicyRegular

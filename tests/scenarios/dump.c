@@ -278,6 +278,8 @@ void selftest_dump(afe_app *a, uint64_t frame) {
      * 最近这一次是不是被叫停的|它看了几项）；量的几个数（这一趟统计用了多久|期间界面出了多少帧|最慢的一帧|
      * 从叫停到工作线程收手隔了多久）*/
     printf("SET props=%d\n", a->dialogs.props);
+    printf("SET about_open=%d\n", a->dialogs.about);
+    printf("SET about_version=%s\n", afe_native_app_version());
     printf("SET prop_path=%s\n", a->props.path);
     printf("SET prop_info=%d|%o|%s|%s|%d|%d|%d|%lld|%lld|%d|%d|%s|%llu|%d\n", a->props.state, (unsigned)(a->props.info.mode & 07777),
            a->props.info.owner, a->props.info.group, a->props.info.direct, a->props.info.hidden ? 1 : 0,

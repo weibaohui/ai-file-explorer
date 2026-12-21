@@ -8,6 +8,9 @@
 
 /* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
 bool afe_native_init(cui_app *ca, afe_app *a);
+/* 当前版本：打包后的 .app 读 Info.plist 的 CFBundleShortVersionString；
+ * 裸二进制读不到 bundle 信息时用构建期注入的版本（AFE_VERSION），再不行就是 "dev" */
+const char *afe_native_app_version(void);
 void afe_native_wake(void);   /* 投一个合成事件把「取下一个事件」的等待打断：文件监听（watch.c）报了变动，叫醒主循环 */
 void afe_native_menu_dump(void);                               /* 自测 */
 bool afe_native_menu_click(const char *menu, const char *item); /* 自测 */

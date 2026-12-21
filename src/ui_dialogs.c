@@ -5,6 +5,7 @@
 
 #include "app.h"
 #include "ops.h"
+#include "platform/native.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,6 +191,9 @@ static void dialog_about(cui_ctx *ui, afe_app *a) {
         cui_column(ui, .width = CUI_FILL, .gap = 10) {
             cui_text(ui, "用 C 写的 macOS 文件管理器，界面由 CUI 驱动。",
                      .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
+            char version[96];
+            snprintf(version, sizeof version, "版本 %s", afe_native_app_version());
+            cui_text(ui, version, .size = 13, .color = CUI_COLOR_TEXT_SECONDARY);
         }
         cui_dialog_footer(ui) {
             if (cui_button(ui, "好", .variant = CUI_BUTTON_PRIMARY)) a->dialogs.about = false;

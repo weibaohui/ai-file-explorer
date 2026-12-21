@@ -11,6 +11,17 @@
 #include <stdio.h>
 #include <string.h>
 
+static char g_app_version[64];
+
+const char *afe_native_app_version(void) {
+    if (g_app_version[0]) return g_app_version;
+#ifdef AFE_VERSION
+    snprintf(g_app_version, sizeof g_app_version, "%s", AFE_VERSION);
+#endif
+    if (!g_app_version[0]) snprintf(g_app_version, sizeof g_app_version, "dev");
+    return g_app_version;
+}
+
 bool afe_native_clipboard_set(const char *text) {
     (void)text;
     return false;
