@@ -5,10 +5,10 @@
  *   stack
  *     ├ 选中底色（仅选中/光标行）
  *     ├ 隐形 ghost 按钮：整行可点、可右键，交给 CUI 做命中与弹层遮挡
- *     └ 内容行：图标 + 名称 + 大小 + 修改时间 + 种类（可执行文件带「可执行」徽标）+ 权限 + 所在子目录
+ *     └ 内容行：图标 + 名称，其余列按 list.columns 的顺序渲染
  *
  * 只有可见行会被构建（虚拟列表），所以十万级目录也只付可见行的代价。
- * 表头没有交互控件，用上一帧矩形手动命中（只在没有弹层时生效）。
+ * 表头可拖动换序（名称固定第一），用上一帧矩形手动命中（只在没有弹层时生效）。
  * 窗口窄了放不下六列：从最不要紧的那一列起收起来（见 list_cols），最后至少留下名称和修改时间。
  * 整个区域包在 afe_ui_file_area_begin / afe_ui_file_area_end 里：底下垫着空白处右键的落点，
  * 收尾时画那儿的右键菜单（file_area.c）。
@@ -181,10 +181,16 @@ static void list_header(cui_ctx *ui, afe_app *a, afe_pane *p, unsigned cols) {
         float dx = cui_mouse_pos(ui).x - a->list_columns.x0;
         float dy = cui_mouse_pos(ui).y - a->list_columns.y0;
         if (dx * dx + dy * dy >= AFE_HEADER_DRAG_THRESHOLD * AFE_HEADER_DRAG_THRESHOLD) {
-            a->list_columns.active = true;
-            if (a->pending.kind == AFE_PEND_SORT && a->pending.key == (afe_sort_key)a->list_columns.drag_key)
-                a->pending.kind = AFE_PEND_NONE;
-            a->list_columns.insert = display_of(a, (afe_sort_key)a->list_columns.drag_key);
+            if (a->list_columns.drag_key == AFE_SORT_NAME) {
+                a->list_columns.pending = false;
+                a->list_columns.insert = -1;
+                a->list_columns.drag_key = -1;
+            } else {
+                a->list_columns.active = true;
+                if (a->pending.kind == AFE_PEND_SORT && a->pending.key == (afe_sort_key)a->list_columns.drag_key)
+                    a->pending.kind = AFE_PEND_NONE;
+                a->list_columns.insert = display_of(a, (afe_sort_key)a->list_columns.drag_key);
+            }
         }
     }
     if (a->list_columns.active && a->list_columns.insert >= 1 && a->list_columns.insert < shown) {
