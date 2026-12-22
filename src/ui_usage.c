@@ -178,8 +178,9 @@ static void usage_menu_focus_test(cui_ctx *ui, afe_app *a, int count) {
     if (a->test.enabled) a->test.usage_menu_focus = usage_menu_focus_index(ui, count);
 }
 
-static bool usage_menu_item(cui_ctx *ui, int index, const char *icon, const char *label,
-                            bool checked, bool selected, bool disabled) {
+static bool usage_menu_item(cui_ctx *ui, afe_app *a, int index, const char *icon, const char *label,
+                            bool checked, bool selected, bool disabled,
+                            const char *popover_id, cui_id trigger_id) {
     cui_push_id_int(ui, index);
     if (disabled) cui_push_disabled(ui, true);
     usage_menu_row_paint paint = {
@@ -192,7 +193,13 @@ static bool usage_menu_item(cui_ctx *ui, int index, const char *icon, const char
                                         &(cui_canvas_opts){ .focusable = true });
     if (disabled) cui_pop_disabled(ui);
     cui_pop_id(ui);
-    return r.clicked && !disabled;
+    if (a->test.enabled && paint.focused) a->test.usage_menu_item_rect = cui_last_rect(ui);
+    bool activated = r.clicked && !disabled;
+    if (activated) {
+        cui_popover_close(ui, popover_id);
+        cui_focus_id(ui, trigger_id);
+    }
+    return activated;
 }
 
 static void usage_menu_key_nav(cui_ctx *ui, int count, cui_id trigger) {
@@ -1107,6 +1114,9 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
     bool busy = u->view_state == 1;
     cui_vec2 vp = cui_viewport_size(ui);
     bool compact_view = vp.x <= 720.0f;
+    if (a->test.enabled) a->test.usage_vol_popover = false;
+    if (a->test.enabled) a->test.usage_vol_trigger_focus =
+        a->test.usage_volume_trigger_id && cui_focused_id(ui) == a->test.usage_volume_trigger_id;
     cui_row(ui, .id = "usage-toolbar", .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
         char label[96];
         root_label(a, u, label, sizeof label);
@@ -1118,6 +1128,7 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
                                          .icon_right = CUI_ICON_CHEVRON_DOWN);
         cui_id volume_trigger = cui_last_id(ui);
         cui_pop_id(ui);
+        if (a->test.enabled) a->test.usage_volume_trigger_id = volume_trigger;
         if (volume_clicked) {
             if (cui_popover_is_open(ui, "usage-volume-menu"))
                 cui_popover_close(ui, "usage-volume-menu");
@@ -1134,11 +1145,15 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
             volume_focus = 0;
         }
         cui_popover(ui, "usage-volume-menu", .placement = CUI_PLACE_BOTTOM_START, .width = 220) {
+            if (a->test.enabled) a->test.usage_vol_popover = true;
             if (volume_focus < 0) usage_menu_key_nav(ui, volume_count, volume_trigger);
             usage_menu_focus_test(ui, a, volume_count);
+            if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) cui_focus_id(ui, volume_trigger);
             if (u->monitor_count > 0) {
-                if (usage_menu_item(ui, 0, CUI_ICON_BOOKMARK, "重点对象", u->level == 0,
-                                    u->level == 0, false)) {
+                if (usage_menu_item(ui, a, 0, CUI_ICON_BOOKMARK, "重点对象", u->level == 0,
+                                    u->level == 0, false,
+                                    "usage-volume-menu", volume_trigger)) {
+                    if (a->test.enabled) a->test.usage_vol_selected = 1;
                     u->level = 0;
                     snprintf(u->path, sizeof u->path, "%s", u->root);
                     u->sel = 0;
@@ -1148,18 +1163,24 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
             char def[AFE_PATH_MAX], def_label[96];
             afe_usage_root_path(a, def, sizeof def);
             display_root_label(a, def, def_label, sizeof def_label);
-            if (usage_menu_item(ui, u->monitor_count > 0 ? 1 : 0, CUI_ICON_DATABASE, def_label,
+            if (usage_menu_item(ui, a, u->monitor_count > 0 ? 1 : 0, CUI_ICON_DATABASE, def_label,
                                 !strcmp(u->root, def) && u->level > 0,
-                                !strcmp(u->root, def) && u->level > 0, false))
+                                !strcmp(u->root, def) && u->level > 0, false,
+                                "usage-volume-menu", volume_trigger))
+                if (a->test.enabled) a->test.usage_vol_selected = 1;
                 afe_usage_set_volume_root(a, def);
             int volume_item = (u->monitor_count > 0 ? 1 : 0) + 1;
             for (int i = 0; i < a->sidebar.place_count; i++) {
                 const afe_place *pl = &a->sidebar.places[i];
                 if (!pl->is_volume || !strcmp(pl->path, def)) continue;
-                if (usage_menu_item(ui, volume_item, CUI_ICON_SERVER, pl->label,
+                if (usage_menu_item(ui, a, volume_item, CUI_ICON_SERVER, pl->label,
                                     !strcmp(u->root, pl->path) && u->level > 0,
-                                    !strcmp(u->root, pl->path) && u->level > 0, false))
-                    afe_usage_set_volume_root(a, pl->path);
+                                    !strcmp(u->root, pl->path) && u->level > 0, false,
+                                    "usage-volume-menu", volume_trigger))
+                    {
+                        if (a->test.enabled) a->test.usage_vol_selected = 1;
+                        afe_usage_set_volume_root(a, pl->path);
+                    }
                 volume_item++;
             }
             if (volume_focus >= 0) cui_focus_id(ui, usage_menu_item_id(ui, volume_focus));
@@ -1233,6 +1254,9 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
     bool busy = u->view_state == 1;
     cui_vec2 vp = cui_viewport_size(ui);
     bool compact_view = vp.x <= 720.0f;
+    if (a->test.enabled) a->test.usage_cat_popover = false;
+    if (a->test.enabled) a->test.usage_cat_trigger_focus =
+        a->test.usage_category_trigger_id && cui_focused_id(ui) == a->test.usage_category_trigger_id;
     static const int cats[] = {
         AFE_USAGE_CAT_ALL, AFE_USAGE_CAT_MEDIA, AFE_USAGE_CAT_ARCHIVE,
         AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_SYSTEM, AFE_USAGE_CAT_DOCS,
@@ -1274,12 +1298,16 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
                 if (category_focus < 0)
                     usage_menu_key_nav(ui, category_count, category_trigger);
                 usage_menu_focus_test(ui, a, category_count);
+                if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) cui_focus_id(ui, category_trigger);
                 for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
                     int index = (int)i;
-                    if (usage_menu_item(ui, index, cat_icon(cats[i]), cat_name(cats[i]),
+                    if (usage_menu_item(ui, a, index, cat_icon(cats[i]), cat_name(cats[i]),
                                         u->filter == cats[i], u->filter == cats[i],
-                                        false))
+                                        false, "usage-category-menu", category_trigger))
+                    {
+                        if (a->test.enabled) a->test.usage_cat_selected = 1;
                         afe_usage_set_filter(a, cats[i]);
+                    }
                 }
                 if (category_focus >= 0)
                     cui_focus_id(ui, usage_menu_item_id(ui, category_focus));

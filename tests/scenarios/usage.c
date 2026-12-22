@@ -578,11 +578,101 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     } else if (ui_cat_stage == 7) {
                         if (a->usage.filter == cats[1]) {
                             a->test.usage_cat_keyboard = 1;
+                            ui_cat_stage = 8;
+                        }
+                    } else if (ui_cat_stage == 8) {
+                        /* 回车选中后：弹层关了、焦点回到触发按钮 */
+                        if (!a->test.usage_cat_popover && a->test.usage_cat_selected &&
+                            a->test.usage_category_trigger_id &&
+                            cui_focused_id(ui) == a->test.usage_category_trigger_id) {
+                            a->test.usage_cat_selected = 0;
+                            if (a->test.usage_category_button.w > 0) {
+                                selftest_click_rect(ui, a->test.usage_category_button,
+                                                    frame, frame + 3);
+                            }
+                            ui_cat_stage = 9;
+                        }
+                    } else if (ui_cat_stage == 9) {
+                        /* 等弹层渲染出来，拿到菜单项矩形后点击 */
+                        if (a->test.usage_cat_popover && a->test.usage_menu_item_rect.w > 0) {
+                            ui_cat_stage = 10;
+                        }
+                    } else if (ui_cat_stage == 10) {
+                        if (a->test.usage_cat_popover && a->test.usage_menu_item_rect.w > 0) {
+                            a->test.usage_cat_selected = 0;
+                            selftest_click_rect(ui, a->test.usage_menu_item_rect, frame, frame + 3);
+                            ui_cat_stage = 11;
+                        }
+                    } else if (ui_cat_stage == 11) {
+                        /* 鼠标选中后弹层也关了 */
+                        if (!a->test.usage_cat_popover && a->test.usage_cat_selected) {
+                            if (a->test.usage_category_button.w > 0) {
+                                selftest_click_rect(ui, a->test.usage_category_button,
+                                                    frame, frame + 3);
+                            }
+                            ui_cat_stage = 12;
+                        }
+                    } else if (ui_cat_stage == 12) {
+                        if (a->test.usage_cat_popover) {
+                            cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+                            ui_cat_stage = 13;
+                        }
+                    } else if (ui_cat_stage == 13) {
+                        cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+                        ui_cat_stage = 14;
+                    } else if (ui_cat_stage == 14) {
+                        /* Escape 关弹层后焦点交回触发按钮 */
+                        if (!a->test.usage_cat_popover &&
+                            a->test.usage_category_trigger_id &&
+                            cui_focused_id(ui) == a->test.usage_category_trigger_id) {
                             ui_phase = 3;
                         }
                     }
                 } else {
-                    ui_phase = 3;
+                    /* 1280px：卷菜单选中后关闭，焦点回触发按钮 */
+                    static int vol_stage;
+                    if (vol_stage == 0) {
+                        if (a->test.usage_volume_trigger_id &&
+                            a->test.usage_volume_trigger_id) {
+                            cui_focus_id(ui, a->test.usage_volume_trigger_id);
+                            vol_stage = 1;
+                        }
+                    } else if (vol_stage == 1) {
+                        if (cui_focused_id(ui) == a->test.usage_volume_trigger_id) {
+                            cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+                            vol_stage = 2;
+                        }
+                    } else if (vol_stage == 2) {
+                        cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+                        vol_stage = 3;
+                    } else if (vol_stage == 3) {
+                        if (a->test.usage_vol_popover && a->test.usage_menu_focus >= 0) {
+                            a->test.usage_vol_selected = 0;
+                            cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+                            vol_stage = 4;
+                        }
+                    } else if (vol_stage == 4) {
+                        cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+                        vol_stage = 5;
+                    } else if (vol_stage == 5) {
+                        if (!a->test.usage_vol_popover && a->test.usage_vol_selected &&
+                            a->test.usage_volume_trigger_id &&
+                            cui_focused_id(ui) == a->test.usage_volume_trigger_id) {
+                            a->test.usage_vol_selected = 0;
+                            /* 卷根选择会重置视图，重新下钻让面包屑断言继续成立 */
+                            char target[AFE_PATH_MAX];
+                            snprintf(target, sizeof target, "%s/level1", paths->in);
+                            int node = analyzer_node_path(a, target);
+                            if (node >= 0) afe_usage_drill_node(a, node);
+                            vol_stage = 6;
+                        }
+                    } else if (vol_stage == 6) {
+                        if (!a->usage.job && a->usage.view_state == 2 &&
+                            a->usage.tree_count > 0 && a->usage.path[0] &&
+                            strcmp(a->usage.path, paths->in)) {
+                            ui_phase = 3;
+                        }
+                    }
                 }
             } else if (ui_phase == 3) {
                 a->test.dump_after = frame + 2;

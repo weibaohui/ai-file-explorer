@@ -1568,12 +1568,15 @@ if any_on usageui; then
     check "$(urect "$out" toolbar 1)" "$(urect "$out" filter 1)" "两行左边缘对齐"
     [ $(( $(urect "$out" toolbar 2) + $(urect "$out" toolbar 4) )) -le "$(urect "$out" filter 2)" ] \
         && ok "宽窗口两行不重叠" || bad "宽窗口导航行和过滤行重叠"
+    check "$(usagef "$out" menu_close 6)" "1" "卷菜单回车选中后弹层关闭且焦点回触发按钮"
 
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
     out=$(AFE_TEST_SIZE=900x600 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-900)
     check "$(usagef "$out" ui 3)|$(usagef "$out" ui 9)" "1|1" \
           "900px 分类收进下拉，并且下拉能用键盘上下选中和回车确认"
     check "$(rectvalid "$(setting "$out" usage_category_button)")" "1" "900px 分类下拉按钮画出来"
+    check "$(usagef "$out" menu_close 1)|$(usagef "$out" menu_close 3)" "0|1" \
+          "900px 分类回车和鼠标选中后弹层都关闭（鼠标点击菜单项测试）"
 
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
     out=$(AFE_TEST_SIZE=720x480 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-720)

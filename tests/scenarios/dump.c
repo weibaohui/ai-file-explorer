@@ -405,11 +405,16 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     print_rect("usage_view_icon0", a->test.usage_view_icon[0]);
     print_rect("usage_view_icon1", a->test.usage_view_icon[1]);
     print_rect("usage_category_button", a->test.usage_category_button);
+    print_rect("usage_menu_item_rect", a->test.usage_menu_item_rect);
     printf("SET usage_ui=%d|%d|%d|%d|%d|%d|%d|%d|%d\n", a->test.usage_search_focus,
            a->test.usage_view_icons, a->test.usage_cat_compact,
            a->test.usage_status_compact, a->test.usage_crumbs,
            a->test.usage_search_click, a->test.usage_search_k,
            a->test.usage_search_f, a->test.usage_cat_keyboard);
+    printf("SET usage_menu_close=%d|%d|%d|%d|%d|%d\n", a->test.usage_cat_popover,
+           a->test.usage_vol_popover, a->test.usage_cat_selected,
+           a->test.usage_vol_selected,
+           a->test.usage_cat_trigger_focus, a->test.usage_vol_trigger_focus);
     {
         afe_global_search *g = &a->globalsearch;
         int entries = 0;
