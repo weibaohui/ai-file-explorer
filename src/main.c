@@ -160,6 +160,7 @@ int main(int argc, char **argv) {
     /* 自测用：AFE_TEST_SIZE=760x480 把窗口画成别的大小，看小窗口里的排布 */
     int win_w = 1280, win_h = 800;
     bool test_window = hidden || shot || getenv("AFE_SELFTEST");
+    if (!test_window && screenshot && *screenshot) test_window = true;
     int test_min_width = test_window ? 720 : 760;
     {
         const char *size = getenv("AFE_TEST_SIZE");

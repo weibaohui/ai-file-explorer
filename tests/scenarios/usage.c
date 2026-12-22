@@ -61,8 +61,11 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool tree_refresh = refresh_tree || refresh_many || refresh_compact;
     bool edges = !strcmp(what, "usageedges");
     bool cancel = !strcmp(what, "usagecancel");
+    bool ui_test = !strcmp(what, "usageui");
     static int phase;
     static bool trash_started;
+    static int ui_phase, ui_search_stage, ui_cat_stage;
+    static uint64_t ui_input_at;
     if (frame == 5) {
         a->test.dump_after = 1000000;
         if (firstrun) {
@@ -95,7 +98,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->usage.dbg_protected_blocked = 0;
                 afe_usage_reanalyze(a);
             }
-            if (panel || analyzer || volume || volume_scan || refresh) afe_usage_open(a);
+            if (panel || analyzer || volume || volume_scan || refresh || ui_test) afe_usage_open(a);
             if (volume || volume_scan) afe_usage_set_volume_root(a, paths->in);
             if (manual) {
                 a->usage.dbg_scans = 0;
@@ -124,7 +127,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (analyzer || volume)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
                     a->usage.tree_count > 0;
-        if (ready && frame > 10 && !analyzer && !view_only && !edges && !cancel && !volume_scan &&
+        if (ready && frame > 10 && !analyzer && !view_only && !edges && !cancel && !volume_scan && !ui_test &&
             (!refresh || (phase == 2 && !refresh_compact)))
             a->test.dump_after = frame + 2;
         if (ready && frame > 10 && analyzer && phase == 3)
@@ -449,6 +452,141 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             } else if (u->dbg_compacts == 0 && !u->dbg_delta_pending) {
                 phase = 3;
                 a->test.dump_after = frame + 2;
+            }
+        }
+        if (ui_test && !a->test.dumped) {
+            char target[AFE_PATH_MAX];
+            snprintf(target, sizeof target, "%s/level1", paths->in);
+            if (ui_phase == 0 && !a->usage.job && a->dialogs.usage &&
+                a->usage.view_state == 2 && a->usage.tree_count > 1) {
+                int node = analyzer_node_path(a, target);
+                if (node >= 0) afe_usage_drill_node(a, node);
+                ui_phase = 1;
+            } else if (ui_phase == 1 && !a->usage.job && a->dialogs.usage &&
+                       a->usage.view_state == 2 && a->usage.tree_count > 0 &&
+                       !strcmp(a->usage.path, target)) {
+                ui_phase = 2;
+                ui_search_stage = ui_cat_stage = 0;
+                ui_input_at = 0;
+            } else if (ui_phase == 2) {
+                cui_vec2 vp = cui_viewport_size(ui);
+                if (vp.x <= 720.0f) {
+                    if (ui_search_stage == 0) {
+                        a->usage.search_open = false;
+                        a->usage.search[0] = 0;
+                        cui_focus_id(ui, 0);
+                        ui_search_stage = 1;
+                    } else if (ui_search_stage == 1) {
+                        if (ui_input_at == 0 && !a->usage.search_open &&
+                            !a->test.usage_search_focus && a->test.usage_search_icon.w > 0) {
+                            ui_input_at = frame + 3;
+                        }
+                        if (ui_input_at > 0) {
+                            selftest_click_rect(ui, a->test.usage_search_icon, frame, ui_input_at);
+                            if (frame > ui_input_at + 2) {
+                                ui_input_at = 0;
+                                ui_search_stage = 2;
+                            }
+                        }
+                    } else if (ui_search_stage == 2) {
+                        if (frame >= ui_input_at + 5 && a->test.usage_search_focus) {
+                            a->test.usage_search_click = 1;
+                            a->usage.search_open = false;
+                            a->usage.search[0] = 0;
+                            cui_focus_id(ui, 0);
+                            a->test.usage_search_focus = 0;
+                            ui_search_stage = 3;
+                        }
+                    } else if (ui_search_stage == 3) {
+                        if (!a->usage.search_open && !a->test.usage_search_focus &&
+                            a->test.usage_search_icon.w > 0) {
+                            cui_input_key(ui, CUI_KEY_K, true, CUI_MOD_PRIMARY);
+                            ui_input_at = frame;
+                            ui_search_stage = 4;
+                        }
+                    } else if (ui_search_stage == 4) {
+                        if (frame > ui_input_at) {
+                            cui_input_key(ui, CUI_KEY_K, false, 0);
+                            ui_input_at = 0;
+                            ui_search_stage = 5;
+                        }
+                    } else if (ui_search_stage == 5) {
+                        if (frame > ui_input_at + 2 && a->test.usage_search_focus) {
+                            a->test.usage_search_k = 1;
+                            a->usage.search_open = false;
+                            a->usage.search[0] = 0;
+                            cui_focus_id(ui, 0);
+                            a->test.usage_search_focus = 0;
+                            ui_search_stage = 6;
+                        }
+                    } else if (ui_search_stage == 6) {
+                        if (!a->usage.search_open && !a->test.usage_search_focus &&
+                            a->test.usage_search_icon.w > 0) {
+                            cui_input_key(ui, CUI_KEY_F, true, CUI_MOD_PRIMARY);
+                            ui_input_at = frame;
+                            ui_search_stage = 7;
+                        }
+                    } else if (ui_search_stage == 7) {
+                        if (frame > ui_input_at) {
+                            cui_input_key(ui, CUI_KEY_F, false, 0);
+                            ui_input_at = 0;
+                            ui_search_stage = 8;
+                        }
+                    } else if (ui_search_stage == 8) {
+                        if (frame > ui_input_at + 2 && a->test.usage_search_focus) {
+                            a->test.usage_search_f = 1;
+                            ui_phase = 3;
+                        }
+                    }
+                } else if (vp.x <= 900.0f) {
+                    static const int cats[] = {
+                        AFE_USAGE_CAT_ALL, AFE_USAGE_CAT_MEDIA, AFE_USAGE_CAT_ARCHIVE,
+                        AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_SYSTEM, AFE_USAGE_CAT_DOCS,
+                        AFE_USAGE_CAT_OTHER,
+                    };
+                    if (ui_cat_stage == 0) {
+                        afe_usage_set_filter(a, cats[0]);
+                        if (a->test.usage_category_trigger_id)
+                            cui_focus_id(ui, a->test.usage_category_trigger_id);
+                        ui_cat_stage = 1;
+                    } else if (ui_cat_stage == 1) {
+                        if (cui_focused_id(ui) == a->test.usage_category_trigger_id) {
+                            cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+                            ui_cat_stage = 2;
+                        }
+                    } else if (ui_cat_stage == 2) {
+                        cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+                        ui_cat_stage = 3;
+                    } else if (ui_cat_stage == 3) {
+                        if (a->test.usage_cat_popover &&
+                            a->test.usage_menu_focus == 0) {
+                            cui_input_key(ui, CUI_KEY_DOWN, true, 0);
+                            ui_cat_stage = 4;
+                        }
+                    } else if (ui_cat_stage == 4) {
+                        cui_input_key(ui, CUI_KEY_DOWN, false, 0);
+                        ui_cat_stage = 5;
+                    } else if (ui_cat_stage == 5) {
+                        if (a->test.usage_cat_popover &&
+                            a->test.usage_menu_focus == 1) {
+                            cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+                            ui_cat_stage = 6;
+                        }
+                    } else if (ui_cat_stage == 6) {
+                        cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+                        ui_cat_stage = 7;
+                    } else if (ui_cat_stage == 7) {
+                        if (a->usage.filter == cats[1]) {
+                            a->test.usage_cat_keyboard = 1;
+                            ui_phase = 3;
+                        }
+                    }
+                } else {
+                    ui_phase = 3;
+                }
+            } else if (ui_phase == 3) {
+                a->test.dump_after = frame + 2;
+                ui_phase = 4;
             }
         }
     }

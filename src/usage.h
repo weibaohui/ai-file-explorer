@@ -203,6 +203,7 @@ typedef struct {
     int dbg_start_disabled;       /* 自测：底部「现在开始 / 重新分析」按钮最近一帧的禁用状态（-1 没画出来） */
     int dbg_workspace_checks;
     uint64_t space_total, space_free;
+    char space_root[AFE_PATH_MAX];   /* 这份容量快照对应的卷根，防止切卷时旧读数盖在新卷上 */
 } afe_usage;
 
 void afe_usage_init(afe_app *a);                  /* 启动时：读监控对象和默认根的 meta */
