@@ -478,6 +478,38 @@ out=$(run sortmodedesc "$EXE")
 check "$(setting "$out" sort)|$(selected "$out")" \
       "4 1|sticky dir alias-dir suid run.sh binary alias-run mine open noexec.sh alias-no locked none broken " \
       "再点一次：权限大的在前（文件夹还是在前）"
+check "$(setting "$out" list_order)" "0,2,1,3,4,5" "默认列序是名称、修改时间、大小、种类、权限、所在子目录"
+out=$(run listcolclick "$EXE" 320)
+check "$(setting "$out" list_order)|$(setting "$out" list_drag)|$(setting "$out" sort)" \
+      "0,2,1,3,4,5|-1|1 0" "没过拖动阈值的表头按下/松开仍是点击排序"
+out=$(run listcolindicator "$EXE" 700)
+check "$(setting "$out" list_drag)|$(setting "$out" list_insert)|$(setting "$out" list_order)" \
+      "1|4|0,2,1,3,4,5" "拖过阈值后显示插入缝隙，列序还没生效"
+out=$(run listcolreorder "$EXE" 320)
+check "$(setting "$out" list_order)|$(setting "$out" list_insert)" "0,2,3,1,4,5|-1" "拖过大/小到种类右边：松手换序"
+grep -q '^list\.columns = name,mtime,kind,size,mode,subdir$' "$SANDBOX/settings.conf" && \
+    ok "拖完列序写进 list.columns" || bad "拖完列序写进 list.columns"
+out=$(run none "$EXE")
+check "$(setting "$out" list_order)" "0,2,3,1,4,5" "重启后恢复列序"
+printf 'list.columns = name,kind,size,mtime,mode,subdir\n' > "$SANDBOX/settings.conf"
+out=$(run none "$EXE")
+check "$(setting "$out" list_order)" "0,3,1,2,4,5" "合法的自定义列序原样加载"
+printf 'list.columns = name,unknown,mtime,size,kind,mode,subdir\n' > "$SANDBOX/settings.conf"
+out=$(run none "$EXE")
+check "$(setting "$out" list_order)" "0,2,1,3,4,5" "未知列回退默认列序"
+printf 'list.columns = size,mtime,kind,mode,subdir\n' > "$SANDBOX/settings.conf"
+out=$(run none "$EXE")
+check "$(setting "$out" list_order)" "0,2,1,3,4,5" "缺列回退默认列序"
+printf 'list.columns = name,size,mtime,subdir,kind,mode\n' > "$SANDBOX/settings.conf"
+out=$(run none "$EXE")
+check "$(setting "$out" list_order)" "0,1,2,5,3,4" "拖乱后的列序先加载"
+out=$(AFE_TEST_SIZE=900x600 run none "$EXE")
+check "$(setting "$out" cols)" "15" "窗口变窄仍先收所在子目录和权限，和列序无关"
+out=$(AFE_TEST_SIZE=760x480 run none "$EXE")
+check "$(setting "$out" cols)" "5" "最窄时固定收放优先级最后留名称和修改时间"
+rm -f "$SANDBOX/settings.conf"
+out=$(run none "$EXE")
+check "$(setting "$out" list_order)" "0,2,1,3,4,5" "删掉 list.columns 后回到默认"
 out=$(AFE_TEST_SIZE=760x480 run none "$EXE")
 check "$(setting "$out" cols)" "5" "最小的窗口里放不下六列：收起所在子目录、权限、种类和大小，只留名称和修改时间"
 out=$(AFE_TEST_SIZE=900x600 run none "$EXE")

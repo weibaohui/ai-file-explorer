@@ -69,6 +69,15 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("\n");
     printf("SET execbadge=%d\n", a->test.exec.h > 0 ? 1 : 0);
     printf("SET cols=%u\n", a->test.list_cols);
+    printf("SET list_order=");
+    for (int i = 0; i < AFE_SORT_COUNT; i++) printf("%s%d", i ? "," : "", a->test.list_order[i]);
+    printf("\nSET list_insert=%d\n", a->test.list_insert);
+    printf("SET list_drag=%d\n", a->test.list_drag);
+    printf("SET list_hdrs=");
+    for (int i = 0; i < AFE_SORT_COUNT; i++)
+        printf("%s%.0f,%.0f,%.0f,%.0f", i ? "|" : "", a->test.list_hdr[i].x,
+               a->test.list_hdr[i].y, a->test.list_hdr[i].w, a->test.list_hdr[i].h);
+    printf("\n");
     printf("SET sort=%d %d\n", (int)p->sort, p->sort_desc ? 1 : 0);
     /* 所在子目录：视图里每一项的「名字:相对路径:层数」。路径是读目录时就算好的，界面只读指针 */
     printf("SET subdirs=");

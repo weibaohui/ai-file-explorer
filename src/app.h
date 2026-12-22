@@ -68,6 +68,7 @@ struct afe_app {
     afe_test_state test;
     afe_filter_state filter;
     afe_tabbar_state tabbar;
+    afe_list_columns list_columns;
     afe_dialogs_state dialogs;
     afe_notice_state notice;
     afe_task_state tasks;             /* 任务管理器：历史、面板开没开 */

@@ -22,6 +22,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
     afe_user_data_upgrade();          /* 存放的位置换过：先把旧位置的文件挪过来，再去读 */
     afe_settings_load(a);             /* 上次的设置；没有的那几项按默认值 */
+    afe_list_columns_load(a);         /* 列表列序跟着设置走；没存过或存坏了用新默认 */
     afe_global_search_init(a);        /* 可选全局文件名索引：默认关闭，读授权根目录 */
     afe_thumbs_init(a);               /* 缩略图磁盘缓存：容量/过期读设置，第一次用时才扫目录 */
     afe_theme_palette_load(a);

@@ -24,6 +24,7 @@
 #define AFE_COLUMN_W_MAX    100000.0f  /* 设置里能接受的宽度上限：挡住 inf 和不能安全转成整数的值 */
 #define AFE_COLUMN_HANDLE_W     7.0f   /* 栏间分隔条的布局宽度，也是拖动命中区宽度 */
 #define AFE_COLUMN_W_KEY       "column_w" /* 多栏视图各栏宽度（按栏序号，逗号分隔；和 sidebar_w 一样存设置）*/
+#define AFE_LIST_COLUMNS_KEY   "list.columns" /* 列表视图列序，逗号分隔；空值或非法值都用默认 */
 
 /* 三个非列表视图共用的外边距：对齐访达图标 / 分栏 / 画廊视图约 16–18pt 的留白。
  * 格子之间的缝隙用 AFE_GRID_GAP（照片视图用 AFE_PHOTO_GAP），不再让两张卡片
@@ -60,6 +61,16 @@ typedef struct {
     int jump_wait;                /* 鼠标挪到右键菜单的别的项上连续了几帧：满两帧才收起级联菜单，斜着往里走时不会擦着就关 */
     bool fav_btn;                     /* 上一帧左键按着没有：用来认出「在「跳转到」那一项上松开了左键」*/
 } afe_tabbar_state;
+
+/* 列表视图列序是全局设置；拖动状态只属于当前窗口的表头。 */
+typedef struct {
+    int order[AFE_SORT_COUNT];       /* 显示顺序，order[0] 固定是名称 */
+    bool pending;                    /* 表头上按下了左键，还没拖过阈值 */
+    bool active;                     /* 已拖过阈值：松手按插入位置换序，不再当点击 */
+    int drag_key;                    /* 按下的那一列 */
+    int insert;                      /* 当前显示的插入缝隙（显示序号，0..AFE_SORT_COUNT）*/
+    float x0, y0;                    /* 按下位置 */
+} afe_list_columns;
 
 typedef struct {
     afe_check_kind kind;
@@ -145,5 +156,9 @@ int  afe_disk_access_probe(const char *path);
 bool afe_disk_access_check_file(afe_app *a, const char *path, const char *app);
 void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a);   /* ui_settings.c，由 afe_ui_dialogs 调用 */
 void afe_ui_note(cui_ctx *ui, afe_app *a);
+
+/* list.columns 的加载、保存和恢复默认；实现在 settings.c。 */
+void afe_list_columns_load(afe_app *a);
+void afe_list_columns_save(afe_app *a);
 
 #endif /* AFE_VIEWS_VIEWS_H */
