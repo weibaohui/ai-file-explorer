@@ -2057,16 +2057,17 @@ check "$(setting "$out" perm_cancel_at)" "1|error|89" "取消后台检测后不�
 check "$(setting "$out" perm_cancel)|$(setting "$out" perm_probe)" "1|1|granted|0|2|1" \
       "取消后点「重新检测」能重新检测成功"
 
-echo "权限：完全磁盘访问候选路径的检测失败不会被误报成未检测到"
+echo "权限：完全磁盘访问候选路径：前面的错误不遮蔽后面的成功，全部失败保留错误"
 PERMHOME=$SANDBOX/perm-home
 if only_on permfdaloop; then
     rm -rf "$PERMHOME"
     mkdir -p "$PERMHOME"
-    ln -s Library "$PERMHOME/Library"       # ~/Library 指向自己：~/Library/Safari 等候选的 stat 返回 ELOOP
+    mkdir -p "$PERMHOME/Library/Mail"       # Safari 不存在，Mail 是真的目录：可读的结果应该盖过 ELOOP
+    ln -s Safari "$PERMHOME/Library/Safari" # 第一个候选自己成环，Home/Library 本身仍是目录
 fi
 out=$(HOME="$PERMHOME" run permfdaloop "$SRC" 120)
 check "$(setting "$out" perm_status | cut -d'|' -f1)|$(setting "$out" perm_errors | cut -d'|' -f1)" \
-      "error|62" "循环符号链接这类非缺失错误明确显示检测失败"
+      "granted|0" "首个候选的循环符号链接不遮蔽后续可读候选"
 if only_on permfdaloop; then rm -rf "$PERMHOME"; fi
 
 out=$(run permstale "$SRC" 240)

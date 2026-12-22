@@ -92,6 +92,7 @@ static int home_folder_probe(const char *name) {
 int afe_permissions_fda_probe(void) {
     const char *home = getenv("HOME");
     if (!home || !*home) return ENOENT;
+    int first_error = ENOENT;
     for (size_t i = 0; i < sizeof k_fda_paths / sizeof k_fda_paths[0]; i++) {
         char path[AFE_PATH_MAX];
         int n = snprintf(path, sizeof path, "%s/%s", home, k_fda_paths[i]);
@@ -99,10 +100,11 @@ int afe_permissions_fda_probe(void) {
         if ((size_t)n >= sizeof path) return ENAMETOOLONG;
         struct stat st;
         int error = stat(path, &st) == 0 ? afe_disk_access_probe(path) : errno;
+        if (error == 0) return 0;
         if (error == ENOENT) continue;                         /* 候选确实没有：继续看下一个 */
-        return error;                                          /* 存在但出错，不装作没有这个候选 */
+        if (first_error == ENOENT) first_error = error;
     }
-    return ENOENT;
+    return first_error;
 }
 
 static int mounted_volume_probe(afe_native_volume_kind kind) {

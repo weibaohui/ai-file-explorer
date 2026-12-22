@@ -57,7 +57,7 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             cui_rect r = a->test.set_tab[k];
             afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h * 0.5f, frame == 100, false);
         }
-    } else if (!strcmp(what, "permfdaloop")) {   /* 假 HOME/Library 是循环链接：保留检测失败，不说未检测到 */
+    } else if (!strcmp(what, "permfdaloop")) {   /* Safari 前面挡一个 ELOOP，后面放可读的 Mail：不能被前者遮蔽 */
         if (frame == 5) {
             a->dialogs.settings = true;
             a->settings.tab = AFE_SET_TAB_PERMISSIONS;
