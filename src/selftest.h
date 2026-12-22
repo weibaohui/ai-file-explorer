@@ -125,6 +125,10 @@ typedef struct {
     cui_rect exec;               /* 自测用：看得见的头一个可执行文件，它那个「可执行」徽标上一帧的矩形
                                         * （列表视图里徽标在名称列末尾，图标视图里在名字底下。高为 0 就是这一帧没画出来）*/
     unsigned list_cols;              /* 自测用：列表视图这一帧画了哪几列（位号同 afe_sort_key，view_list.c 每帧写）*/
+    cui_rect list_hdr[AFE_SORT_COUNT]; /* 自测用：列表表头矩形，下标同 afe_sort_key（高 0 是没画）*/
+    int list_order[AFE_SORT_COUNT];  /* 自测用：列表列序，下标是显示位置 */
+    int list_insert;                 /* 自测用：列拖动的插入缝隙，-1 没有指示 */
+    int list_drag;                   /* 自测用：正在拖的列（同 afe_sort_key），-1 没有 */
     cui_rect theme_seg;          /* 自测用：设置框「外观」里那一段选择器上一帧的矩形（ui_settings.c 每帧重写）*/
     cui_rect accent[CUI_ACCENT_COUNT];   /* 自测用：主题色的色块上一帧的矩形，下标同 cui_accent */
     cui_rect palette_preset;

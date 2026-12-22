@@ -193,3 +193,57 @@ void afe_settings_save_photo_size(afe_app *a, float size) {
     snprintf(buf, sizeof buf, "%d", (int)(size + 0.5f));
     afe_settings_set(a, "photo_size", buf);
 }
+
+static const char *const list_column_names[] = { "name", "size", "mtime", "kind", "mode", "subdir" };
+
+/* 列表列序。设置里只认完整的一遍六列，且名称必须第一：别的值（老数据、手改错了、半截值）
+ * 都回默认，而不是拿一列都不全的布局硬撑。 */
+static int list_column_token(const char *token, size_t n) {
+    for (int k = 0; k < AFE_SORT_COUNT; k++)
+        if (strlen(list_column_names[k]) == n && !strncmp(token, list_column_names[k], n)) return k;
+    return -1;
+}
+
+static void list_columns_default(int *order) {
+    const int fallback[] = { AFE_SORT_NAME, AFE_SORT_MTIME, AFE_SORT_SIZE,
+                             AFE_SORT_KIND, AFE_SORT_MODE, AFE_SORT_SUBDIR };
+    memcpy(order, fallback, sizeof fallback);
+}
+
+void afe_list_columns_load(afe_app *a) {
+    list_columns_default(a->list_columns.order);
+    const char *v = afe_settings_get(a, AFE_LIST_COLUMNS_KEY);
+    if (!v[0]) return;
+
+    int seen[AFE_SORT_COUNT] = {0};
+    int order[AFE_SORT_COUNT];
+    int at = 0;
+    const char *p = v;
+    while (*p) {
+        const char *end = strchr(p, ',');
+        size_t n = end ? (size_t)(end - p) : strlen(p);
+        if (at >= AFE_SORT_COUNT) return;
+        int k = list_column_token(p, n);
+        if (k < 0 || seen[k]) return;
+        seen[k] = 1;
+        order[at++] = k;
+        if (!end) break;
+        p = end + 1;
+    }
+    if (at != AFE_SORT_COUNT || order[0] != AFE_SORT_NAME) return;
+    memcpy(a->list_columns.order, order, sizeof order);
+}
+
+void afe_list_columns_save(afe_app *a) {
+    char value[AFE_SET_VALUE_MAX];
+    size_t used = 0;
+    value[0] = 0;
+    for (int i = 0; i < AFE_SORT_COUNT; i++) {
+        int k = a->list_columns.order[i];
+        if (k < 0 || k >= AFE_SORT_COUNT) return;
+        int n = snprintf(value + used, sizeof value - used, "%s%s", i ? "," : "", list_column_names[k]);
+        if (n < 0 || (size_t)n >= sizeof value - used) return;
+        used += (size_t)n;
+    }
+    afe_settings_set(a, AFE_LIST_COLUMNS_KEY, value);
+}

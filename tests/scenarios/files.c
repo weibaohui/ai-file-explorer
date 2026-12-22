@@ -74,6 +74,43 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             cui_rect hdr = cui_get_rect(ui, cui_make_id(ui, "hdr5"));
             selftest_click_rect(ui, hdr, frame, 40);
         }
+    } else if (!strncmp(what, "listcol", 7)) {
+        /* 列表列序和表头拖动。矩形是上一帧的，所以第 100 帧先挪、101 按下；
+         * indicator 在拖过阈值后松手前转储，reorder/save 要等松手换序以后再转储。 */
+        cui_rect size = a->test.list_hdr[AFE_SORT_SIZE];
+        cui_rect kind = a->test.list_hdr[AFE_SORT_KIND];
+        cui_rect subdir = a->test.list_hdr[AFE_SORT_SUBDIR];
+        cui_rect hdr_name = a->test.list_hdr[AFE_SORT_NAME];
+        bool press = !strcmp(what, "listcolindicator") || !strcmp(what, "listcolreorder") ||
+                     !strcmp(what, "listcolsave");
+        bool name_drag = !strcmp(what, "listcolnamedrag");
+        if (frame == 5 && !strcmp(what, "listcolindicator")) a->test.dump_after = 1000000000;
+        if (press) {
+            if (frame == 100) cui_input_mouse_move(ui, size.x + size.w * 0.5f, size.y + size.h * 0.5f);
+            if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == 102) cui_input_mouse_move(ui, kind.x + kind.w * 0.5f, kind.y + kind.h * 0.5f);
+            (void)subdir;
+            if (!strcmp(what, "listcolindicator")) {
+                if (frame == 102) a->test.dump_after = (int)frame + 2;
+                if (frame == 600) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+            } else {
+                if (frame == 220) {
+                    cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+                    a->test.dump_after = 260;
+                }
+            }
+        } else if (!strcmp(what, "listcolclick")) {
+            selftest_click_rect(ui, size, frame, 40);
+            if (frame == 5) a->test.dump_after = 100;
+        } else if (name_drag) {
+            if (frame == 5) a->test.dump_after = 160;
+            if (frame == 100) cui_input_mouse_move(ui, hdr_name.x + hdr_name.w * 0.5f,
+                                                   hdr_name.y + hdr_name.h * 0.5f);
+            if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == 103) cui_input_mouse_move(ui, hdr_name.x + hdr_name.w + 12.0f,
+                                                   hdr_name.y + hdr_name.h * 0.5f);
+            if (frame == 120) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
+        }
     } else if (!strcmp(what, "execgrid") || !strcmp(what, "execnonegrid")) {
         /* 图标视图里可执行文件的徽标（execnonegrid 换到一个没有可执行文件的文件夹：不该有徽标）*/
         if (frame == 5) afe_set_view(a, AFE_VIEW_GRID);
