@@ -8,6 +8,7 @@
 #include "transfer.h"
 #include "bookmarks.h"
 #include "settings.h"
+#include "permissions.h"
 #include "theme.h"
 #include "icons.h"
 #include "terminal.h"
@@ -58,6 +59,7 @@ struct afe_app {
     afe_transfers_state transfers;
     afe_bookmarks_state bookmarks;
     afe_settings_state settings;
+    afe_permissions_state permissions;
     afe_theme_state theme;
     afe_terminal_state terminal;
     afe_pending_state pending;

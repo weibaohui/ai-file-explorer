@@ -33,6 +33,18 @@ bool afe_native_open_disk_access(void) {
     return false;
 }
 
+bool afe_native_open_privacy_pane(afe_native_privacy_pane pane) {
+    (void)pane;
+    return false;
+}
+
+int afe_native_mounted_volumes(afe_native_volume_kind kind, char out[][AFE_PATH_MAX], int max) {
+    (void)kind;
+    (void)out;
+    (void)max;
+    return 0;
+}
+
 bool afe_native_request_file_access(const char *path) {
     return afe_native_path_access_error(path) == 0;
 }

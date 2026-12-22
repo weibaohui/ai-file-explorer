@@ -57,6 +57,8 @@ void afe_selftest_step(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     /* 放在最后：场景代码还要用上一帧记下的矩形，清早了就读到 0 */
     memset(a->test.fav, 0, sizeof a->test.fav);   /* 这几格只说明"上一帧画没画"，每帧重新记 */
     memset(a->test.menu, 0, sizeof a->test.menu);
+    memset(a->test.perm_btn, 0, sizeof a->test.perm_btn);
+    a->test.perm_recheck = (cui_rect){ 0, 0, 0, 0 };
 }
 
 

@@ -130,6 +130,7 @@ set(AFE_SOURCES
   src/tasks.c
   src/bookmarks.c
   src/settings.c
+  src/permissions.c
   src/user_data.c
   src/save_retry.c
   src/theme.c

@@ -37,9 +37,20 @@ int  afe_native_activation_policy(void);                      /* 自测：应用
 void afe_native_test_status_show(void);                       /* 自测：照状态栏「打开」的真实开窗步骤把窗口亮出来（不走自测接管的 show_main_window）*/
 void afe_native_test_hide_app(void);                          /* 自测：走系统菜单「隐藏」（⌘H）同一条 sendAction 入路藏应用 */
 void afe_native_test_unhide_app(void);                        /* 自测：再显示出来（unhide:）*/
-bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导 */
+typedef enum {
+    AFE_NATIVE_PRIVACY_ALL_FILES = 0,          /* 完全磁盘访问 */
+    AFE_NATIVE_PRIVACY_FILES_AND_FOLDERS       /* 文件与文件夹 */
+} afe_native_privacy_pane;
+typedef enum {
+    AFE_NATIVE_VOLUME_REMOVABLE = 0,           /* 可移除卷 */
+    AFE_NATIVE_VOLUME_NETWORK                  /* 网络卷 */
+} afe_native_volume_kind;
+bool afe_native_open_disk_access(void);                       /* 打开系统隐私设置和授权引导（完全磁盘访问）*/
+bool afe_native_open_privacy_pane(afe_native_privacy_pane pane); /* 打开系统隐私设置的指定页面 */
+/* 当前挂载的指定类型卷的根路径（最多 max 条），返回写入条数；后台线程可调用 */
+int  afe_native_mounted_volumes(afe_native_volume_kind kind, char out[][AFE_PATH_MAX], int max);
 bool afe_native_request_file_access(const char *path);        /* 触发一次真实访问，让 macOS 弹系统授权 */
-int  afe_native_path_access_error(const char *path);          /* 试读路径：能读返回 0，否则返回 errno */
+int  afe_native_path_access_error(const char *path);          /* 试读路径（目录会真正读目录项）：能读返回 0，否则返回 errno */
 void afe_native_show_window(void);                            /* 把主窗口调出来（收着的、最小化的都算）：状态栏图标左键和系统发来路径时都用它 */
 
 /* 系统级的「打开文件夹」默认处理人（macOS 是 LaunchServices；别的平台一律不支持）。

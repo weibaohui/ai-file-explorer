@@ -58,6 +58,7 @@ void afe_app_free(afe_app *a) {
     afe_job_detach(&a->dialogs.goto_job);
     afe_job_detach(&a->dialogs.entry_job);
     afe_job_detach(&a->sidebar.scan_job);
+    afe_permissions_release(a);
     afe_watch_release(a);            /* 文件监听先停：别在收尾的时候还回调进来 */
     afe_save_tick(a, true);          /* 退出之前把开着的标签页记下来 */
     for (int i = 0; i < a->browser.count; i++) afe_pane_free(&a->browser.tabs[i]);
@@ -539,6 +540,7 @@ void afe_settings_open_tab(afe_app *a, afe_settings_tab tab) {
     afe_terminal_scan(a);            /* 现在装了哪些终端，查完对话框里自动多出来 */
     afe_openwith_refresh(a);         /* 打开方式的规则各用哪个应用、还在不在 */
     afe_ai_settings_open(a);         /* AI 那一栏：把存着的值抄进输入框 */
+    if (tab == AFE_SET_TAB_PERMISSIONS) afe_permissions_probe(a);
 }
 
 void afe_note(afe_app *a, const char *msg, cui_tone tone) {
