@@ -81,6 +81,22 @@ typedef struct {
     int fail_load_jobs;          /* 自测用：接下来这么多次目录读取不启动任务 */
     int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
     cui_rect filter_type;             /* 筛选面板「类型」入口上一帧的矩形 */
+    /* 自测用：空间分析顶栏、过滤行、状态栏和搜索/视图控件的上一帧矩形。高为 0 是这一帧没画 */
+    cui_rect usage_toolbar, usage_filter, usage_status, usage_capacity;
+    cui_rect usage_search, usage_search_icon;
+    cui_rect usage_view_icon[2], usage_category_button;
+    cui_rect usage_menu_item_rect;   /* 打开的 usage 菜单里聚焦项的矩形，用于自测点击 */
+    int usage_search_focus, usage_view_icons, usage_cat_compact, usage_status_compact,
+        usage_crumbs;
+    int usage_search_click, usage_search_k, usage_search_f, usage_cat_keyboard;
+    int usage_cat_full;              /* 分类键盘→鼠标→Escape 全链路交互完成 */
+    int usage_menu_focus;            /* 打开的 usage 菜单里聚焦项序号，-1 是没聚焦 */
+    int usage_cat_popover;           /* 分类 popover 在上一帧渲染时是否打开 */
+    int usage_vol_popover;           /* 卷 popover 在上一帧渲染时是否打开 */
+    int usage_cat_selected, usage_vol_selected; /* 菜单里选中过一项（回车或点击） */
+    int usage_cat_trigger_focus, usage_vol_trigger_focus; /* 触发按钮有焦点 */
+    cui_id usage_search_id, usage_search_icon_id, usage_category_trigger_id,
+           usage_volume_trigger_id;
     cui_rect filter_item[8];          /* 类型级联菜单里头几项上一帧的矩形 */
     bool filter_menu;                 /* 类型级联菜单这次运行里展开过 */
     int filter_picked;                /* 最近一次从级联菜单里选中的枚举值 */

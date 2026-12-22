@@ -405,6 +405,26 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET usage_cols=%d|%d|%d\n", a->usage.col_count, a->usage.col_stack[0],
            a->usage.col_stack[1]);
     printf("SET usage_checks=%d\n", a->usage.dbg_workspace_checks);
+    print_rect("usage_toolbar", a->test.usage_toolbar);
+    print_rect("usage_filter", a->test.usage_filter);
+    print_rect("usage_status", a->test.usage_status);
+    print_rect("usage_capacity", a->test.usage_capacity);
+    print_rect("usage_search", a->test.usage_search);
+    print_rect("usage_search_icon", a->test.usage_search_icon);
+    print_rect("usage_view_icon0", a->test.usage_view_icon[0]);
+    print_rect("usage_view_icon1", a->test.usage_view_icon[1]);
+    print_rect("usage_category_button", a->test.usage_category_button);
+    print_rect("usage_menu_item_rect", a->test.usage_menu_item_rect);
+    printf("SET usage_ui=%d|%d|%d|%d|%d|%d|%d|%d|%d\n", a->test.usage_search_focus,
+           a->test.usage_view_icons, a->test.usage_cat_compact,
+           a->test.usage_status_compact, a->test.usage_crumbs,
+           a->test.usage_search_click, a->test.usage_search_k,
+           a->test.usage_search_f, a->test.usage_cat_keyboard);
+    printf("SET usage_cat_full=%d\n", a->test.usage_cat_full);
+    printf("SET usage_menu_close=%d|%d|%d|%d|%d|%d\n", a->test.usage_cat_popover,
+           a->test.usage_vol_popover, a->test.usage_cat_selected,
+           a->test.usage_vol_selected,
+           a->test.usage_cat_trigger_focus, a->test.usage_vol_trigger_focus);
     {
         afe_global_search *g = &a->globalsearch;
         int entries = 0;

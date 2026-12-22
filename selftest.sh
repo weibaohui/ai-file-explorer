@@ -181,6 +181,7 @@ owrule()  { echo "$1" | sed -n "s/^OWRULE $2 //p"; }          # 设置里的规�
 propf()   { echo "$1" | sed -n "s/^SET $2=//p" | cut -d'|' -f "$3"; }   # 属性面板的几行都是竖线隔开的：取第几栏
 usagef()  { echo "$1" | sed -n "s/^SET usage_$2=//p" | cut -d'|' -f "${3:-1}"; }   # 空间分析那几行
 rectvalid() { echo "$1" | awk '{ print (($1 > 0) && ($2 > 0) && ($3 > 0) && ($4 > 0)) ? 1 : 0 }'; }   # 选择器上一帧确实摆出来了
+urect()   { setting "$1" "usage_$2" | cut -d' ' -f "${3:-1}"; }   # usage 顶部矩形的一个分量：1=x 2=y 3=w 4=h
 one()     { echo "$1" | tr ' ' '\n' | sed -n "s/^$2://p"; }             # SET modes 那一行里的一项：名字后面的「权限:ls -l 那一串:可不可执行」
 # 一项在 SET modes 里应该是什么样子，按系统的说法算出来（$1 路径，$2 名字）：权限写成 chmod 的样子（至少三位），
 # 后面跟 ls -l 那一串（带开头表示类型的字母）和带不带执行位。替身算它指向的东西（stat -L）；指向的东西已经不在了的读不到权限，是「—」；
@@ -1580,6 +1581,53 @@ check "$(usagef "$out" checks 1)" "3072" \
 check "$(usagef "$out" root)" "$USAGE_VOLUME" "切卷后根路径就是所选卷"
 check "$(usagef "$out" missing)" "1" "所选卷没有索引"
 check "$(usagef "$out" tree 1)" "1" "没有索引时不伪造实时近似树"
+
+# 空间分析顶栏排布和降级：1280 两行布局、900 分类收下拉、720 视图纯图标且搜索能从图标/快捷键展开。
+if any_on usageui; then
+    USAGE_UI=$USAGE_ROOT
+    rm -rf "$USAGE_UI" "$SANDBOX/usage-idx" "$SANDBOX/usage.txt"
+    mkdir -p "$USAGE_UI/level1/level2"
+    head -c 4096 /dev/zero > "$USAGE_UI/level1/level2/data.bin"
+    head -c 2048 /dev/zero > "$USAGE_UI/level1/other.bin"
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(AFE_TEST_SIZE=1280x800 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-wide)
+    check "$(usagef "$out" ui 2)|$(usagef "$out" ui 3)|$(usagef "$out" ui 4)" "0|0|0" \
+          "宽窗口视图是完整 segmented、分类胶囊和状态栏按钮"
+    [ "$(usagef "$out" ui 5)" -ge 2 ] && ok "宽窗口面包屑至少两级" \
+        || bad "宽窗口面包屑少于两级"
+    check "$(rectvalid "$(setting "$out" usage_search)")|$(rectvalid "$(setting "$out" usage_capacity)")" "1|1" \
+          "宽窗口搜索框和容量读数都画出来"
+    [ "$(urect "$out" toolbar 2)" -lt "$(urect "$out" filter 2)" ] \
+        && ok "导航行在过滤行上方" || bad "导航行没有和过滤行分成两行"
+    check "$(urect "$out" toolbar 1)" "$(urect "$out" filter 1)" "两行左边缘对齐"
+    [ $(( $(urect "$out" toolbar 2) + $(urect "$out" toolbar 4) )) -le "$(urect "$out" filter 2)" ] \
+        && ok "宽窗口两行不重叠" || bad "宽窗口导航行和过滤行重叠"
+    check "$(usagef "$out" menu_close 2)|$(usagef "$out" menu_close 6)" "0|1" \
+          "卷菜单回车选中后弹层关闭且焦点回触发按钮"
+
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(AFE_TEST_SIZE=900x600 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-900)
+    check "$(usagef "$out" ui 3)|$(usagef "$out" ui 9)" "1|1" \
+          "900px 分类收进下拉，并且下拉能用键盘上下选中和回车确认"
+    check "$(rectvalid "$(setting "$out" usage_category_button)")" "1" "900px 分类下拉按钮画出来"
+    check "$(usagef "$out" menu_close 1)|$(usagef "$out" menu_close 3)" "0|1" \
+          "900px 分类回车和鼠标选中后弹层都关闭（鼠标点击菜单项测试）"
+    check "$(usagef "$out" cat_full)" "1" \
+          "900px 分类完整交互（键盘选中→鼠标选中→Escape 焦点恢复）全部完成"
+
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(AFE_TEST_SIZE=720x480 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-720)
+    check "$(usagef "$out" ui 2)|$(usagef "$out" ui 4)" "2|1" \
+          "720px 视图收成两个图标，状态栏操作收成图标"
+    check "$(usagef "$out" ui 6)|$(usagef "$out" ui 7)|$(usagef "$out" ui 8)" "1|1|1" \
+          "720px 搜索从点击图标、⌘K 和 ⌘F 三种入口展开并聚焦"
+    check "$(rectvalid "$(setting "$out" usage_search_icon)")|$(rectvalid "$(setting "$out" usage_capacity)")" "1|1" \
+          "720px 搜索收成图标、容量读数仍在状态栏"
+    [ $(( $(urect "$out" toolbar 2) + $(urect "$out" toolbar 4) )) -le "$(urect "$out" filter 2)" ] \
+        && ok "720px 导航行和过滤行不重叠" || bad "720px 导航行和过滤行重叠"
+    [ $(( $(urect "$out" capacity 2) + $(urect "$out" capacity 4) )) -le $(( $(urect "$out" status 2) + $(urect "$out" status 4) )) ] \
+        && ok "720px 容量读数在状态栏内不越界" || bad "720px 容量读数越出状态栏"
+fi
 
 usage_refresh_seed() {
     local saved_only=$ONLY

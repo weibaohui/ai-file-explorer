@@ -155,6 +155,7 @@ typedef struct {
     int tree_count, tree_depth;
     bool tree_incomplete, tree_truncated, tree_index_missing;
     uint64_t space_total, space_free;
+    char space_root[AFE_PATH_MAX];
 } usage_req;
 
 typedef struct {
@@ -2491,10 +2492,12 @@ static void view_run(usage_req *r, afe_job *j) {
                      now_sec() - r->meta.last_complete > (int64_t)r->stale_days * 86400);
     {
         struct statvfs sv;
-        const char *vp = r->path[0] ? r->path : r->root;
+        /* 容量标签是卷根，测量也用卷根，保证标签和测量属于同一个文件系统 */
+        const char *vp = r->root;
         if (statvfs(vp, &sv) == 0) {
             r->space_total = (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize;
             r->space_free = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;
+            snprintf(r->space_root, sizeof r->space_root, "%s", r->root);
         }
     }
     if (r->level == 0) {
@@ -2790,6 +2793,7 @@ static void usage_done(afe_job *j) {
             a->usage.dbg_treemap_tiles = 0;
             a->usage.space_total = r->space_total;
             a->usage.space_free = r->space_free;
+            snprintf(a->usage.space_root, sizeof a->usage.space_root, "%s", r->space_root);
             snprintf(a->usage.tree_root, sizeof a->usage.tree_root, "%s", r->path);
             snprintf(a->usage.tree_index_root, sizeof a->usage.tree_index_root, "%s", r->root);
             a->usage.tree_seq++;
@@ -3062,6 +3066,7 @@ void afe_usage_init(afe_app *a) {
     a->usage.view_mode = AFE_USAGE_VIEW_TREEMAP;
     a->usage.split_ratio = 0.38f;
     a->usage.space_total = a->usage.space_free = 0;
+    a->usage.space_root[0] = 0;
     a->usage.dbg_tree_nodes = a->usage.dbg_tree_depth = 0;
     a->usage.dbg_tree_match = a->usage.dbg_filter_match = a->usage.dbg_search_match = 0;
     a->usage.dbg_protected_blocked = 0;
@@ -3334,8 +3339,11 @@ void afe_usage_open(afe_app *a) {
         a->dialogs.usage = true;
         a->usage.pick_list_open = false;
         a->usage.pick_confirm_open = false;
+        a->usage.space_total = a->usage.space_free = 0;
+        a->usage.space_root[0] = 0;
         a->usage.filter = AFE_USAGE_CAT_ALL;
         a->usage.search[0] = 0;
+        a->usage.search_open = false;
         a->usage.ctx_node = -1;
         a->usage.last_click_node = -1;
         a->usage.last_click_time = 0;
@@ -3739,6 +3747,7 @@ static void usage_begin_root(afe_app *a, const char *path, bool force_root) {
     }
     if (force_root || !within) snprintf(u->root, sizeof u->root, "%s", norm);
     u->space_total = u->space_free = 0;
+    u->space_root[0] = 0;
     snprintf(u->path, sizeof u->path, "%s", norm);
     u->level = 1;
     u->sel = 0;

@@ -177,6 +177,7 @@ typedef struct {
     int view_mode;                /* AFE_USAGE_VIEW_TREEMAP / AFE_USAGE_VIEW_COLUMNS */
     int filter;                   /* afe_usage_cat */
     char search[128];             /* 按名字过滤当前树 */
+    bool search_open;             /* 窄窗口里搜索框收成图标后的展开状态 */
     float split_ratio;            /* 树表占左边的比例 */
     int col_stack[AFE_USAGE_COL_MAX];   /* 分栏视图每一列的目录节点 */
     int col_count;
@@ -202,6 +203,7 @@ typedef struct {
     int dbg_start_disabled;       /* 自测：底部「现在开始 / 重新分析」按钮最近一帧的禁用状态（-1 没画出来） */
     int dbg_workspace_checks;
     uint64_t space_total, space_free;
+    char space_root[AFE_PATH_MAX];   /* 这份容量快照对应的卷根，防止切卷时旧读数盖在新卷上 */
 } afe_usage;
 
 void afe_usage_init(afe_app *a);                  /* 启动时：读监控对象和默认根的 meta */
