@@ -72,7 +72,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=permnoprobe,=permstates,=permpanes,=permrefresh,=permdedupe,=permstartfail,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -2009,6 +2009,48 @@ check "$(setting "$out" self)" "-10" "内存占用量关着的时候不去问系
 printf 'whatever = keep me\n' >> "$SANDBOX/settings.conf"
 run setterm "$SRC" >/dev/null
 check "$(sed -n 's/^whatever = //p' "$SANDBOX/settings.conf")" "keep me" "不认识的键存盘时原样留着"
+
+echo "设置 →「权限」：六项磁盘访问权限的状态、系统设置入口和重新检测"
+out=$(run permnoprobe "$SRC" 160)
+check "$(setting "$out" set_tab)|$(setting "$out" perm_probe)|$(setting "$out" perm_status)" \
+      "1|0|0|unknown|unknown|unknown|unknown|unknown|unknown" \
+      "启动和打开设置其他页都不探测权限"
+
+out=$(run permstates "$SRC" 160)
+check "$(setting "$out" set_tab)|$(setting "$out" perm_probe)" "9|1|1" \
+      "打开权限页才在后台探测一次"
+check "$(setting "$out" perm_status)" \
+      "granted|denied|not_detected|error|denied|not_detected" \
+      "六项状态：已授权、未授权、未检测到、检测失败分别判定"
+check "$(setting "$out" perm_text)" \
+      "已授权|未授权|未检测到|检测失败|未授权|未检测到" \
+      "状态用明确文字表达"
+check "$(setting "$out" perm_errors)" "0|13|2|5|1|2" \
+      "原始错误码保留：EACCES/EPERM 是未授权，ENOENT 是未检测到，EIO 是检测失败"
+check "$(setting "$out" perm_buttons)|$(rectvalid "$(setting "$out" permrecheck)")" \
+      "0 1 0 0 1 0|1" "只有未授权的项带「打开设置」按钮，另有「重新检测」按钮"
+
+out=$(run permpanes "$SRC" 260)
+check "$(setting "$out" perm_buttons)" "1 1 0 0 1 1" "四类未授权项都有按钮"
+check "$(setting "$out" disk_settings_log)|$(setting "$out" disk_settings_last)" \
+      "Privacy_AllFiles,Privacy_FilesAndFolders,Privacy_FilesAndFolders,Privacy_FilesAndFolders|Privacy_FilesAndFolders" \
+      "完全磁盘访问打开 Privacy_AllFiles，文件夹/可移除卷/网络卷打开 Privacy_FilesAndFolders"
+check "$(setting "$out" disk_auth_settings)" "4" "点击按钮都走原生层的设置页入口"
+
+out=$(run permrefresh "$SRC" 200)
+check "$(setting "$out" perm_probe)|$(setting "$out" perm_status)|$(setting "$out" perm_buttons)" \
+      "2|2|granted|granted|granted|granted|granted|granted|0 0 0 0 0 0" \
+      "点「重新检测」后无需重启就刷新为已授权"
+
+out=$(run permdedupe "$SRC" 120)
+check "$(setting "$out" perm_probe)|$(setting "$out" perm_status)" \
+      "1|1|granted|granted|granted|granted|granted|granted" \
+      "已在检测时重复触发不会另起后台任务"
+
+out=$(run permstartfail "$SRC" 220)
+check "$(setting "$out" perm_start_fail)|$(setting "$out" perm_probe)|$(setting "$out" perm_status)" \
+      "1|1|1|granted|granted|granted|granted|granted|granted" \
+      "检测任务没启动时不卡在检测中，再点「重新检测」可以恢复"
 
 echo "状态栏右下角只放内存占用量；点它弹出「运行状态」：CPU 占用、读盘耗时、帧耗时、可用空间都在里面"
 make_src

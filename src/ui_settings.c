@@ -417,6 +417,53 @@ static void index_section(cui_ctx *ui, afe_app *a) {
     if (cui_button(ui, "全局搜索…", .size = CUI_SIZE_SM)) afe_global_search_open(a);
 }
 
+static const char *perm_status_icon(afe_perm_status status) {
+    switch (status) {
+    case AFE_PERM_GRANTED:      return CUI_ICON_CIRCLE_CHECK;
+    case AFE_PERM_DENIED:       return CUI_ICON_CIRCLE_X;
+    case AFE_PERM_NOT_DETECTED: return CUI_ICON_MINUS;
+    case AFE_PERM_ERROR:        return CUI_ICON_CIRCLE_ALERT;
+    default:                    return CUI_ICON_CIRCLE_DOT;
+    }
+}
+
+static cui_color perm_status_color(cui_ctx *ui, afe_perm_status status) {
+    switch (status) {
+    case AFE_PERM_GRANTED:      return cui_color_of(ui, CUI_COLOR_SUCCESS);
+    case AFE_PERM_DENIED:       return cui_color_of(ui, CUI_COLOR_WARNING);
+    case AFE_PERM_ERROR:        return cui_color_of(ui, CUI_COLOR_DANGER);
+    case AFE_PERM_NOT_DETECTED: return cui_color_of(ui, CUI_COLOR_TEXT_MUTED);
+    default:                    return cui_color_of(ui, CUI_COLOR_TEXT_SECONDARY);
+    }
+}
+
+static void permissions_section(cui_ctx *ui, afe_app *a) {
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        cui_label(ui, "权限");
+        cui_spacer(ui);
+        if (cui_button(ui, "重新检测", .icon = CUI_ICON_REFRESH_CW, .size = CUI_SIZE_SM,
+                       .loading = a->permissions.job != NULL))
+            afe_permissions_probe(a);
+        if (a->test.enabled) a->test.perm_recheck = cui_get_rect(ui, cui_last_id(ui));
+    }
+    for (int i = 0; i < AFE_PERM_COUNT; i++) {
+        afe_perm_status status = a->permissions.status[i];
+        cui_push_id_int(ui, i);
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+            cui_icon(ui, perm_status_icon(status), 14, perm_status_color(ui, status));
+            cui_text(ui, afe_perm_label(i), .size = 13, .width = CUI_FILL, .nowrap = true);
+            cui_text(ui, afe_perm_status_label(status), .size = 12,
+                     .color = perm_status_color(ui, status), .nowrap = true);
+            if (status == AFE_PERM_DENIED) {
+                if (cui_button(ui, "打开设置", .size = CUI_SIZE_SM))
+                    afe_permissions_open_settings(a, (afe_perm_kind)i);
+                if (a->test.enabled) a->test.perm_btn[i] = cui_get_rect(ui, cui_last_id(ui));
+            }
+        }
+        cui_pop_id(ui);
+    }
+}
+
 static void nav_tab(cui_ctx *ui, afe_app *a, int *next_tab, int tab, const char *label, const char *icon) {
     if (cui_list_item(ui, label, .icon = icon, .selected = a->settings.tab == tab))
         *next_tab = tab;
@@ -443,6 +490,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_TERMINAL,   "终端",     CUI_ICON_TERMINAL);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_OPENWITH,   "打开方式", CUI_ICON_EXTERNAL_LINK);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_SIDEBAR,    "侧栏",     CUI_ICON_PANEL_LEFT);
+                nav_tab(ui, a, &next_tab, AFE_SET_TAB_PERMISSIONS,"权限",     CUI_ICON_SHIELD);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_INDEX,      "全局搜索", CUI_ICON_SEARCH);
                 nav_tab(ui, a, &next_tab, AFE_SET_TAB_USAGE,      "空间分析", CUI_ICON_CHART_BAR);
                 if (a->ai) {
@@ -470,6 +518,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
                     case AFE_SET_TAB_TERMINAL:   terminal_section(ui, a, p); break;
                     case AFE_SET_TAB_OPENWITH:   afe_ui_openwith_settings(ui, a); break;
                     case AFE_SET_TAB_SIDEBAR:    sidebar_section(ui, a); break;
+                    case AFE_SET_TAB_PERMISSIONS:permissions_section(ui, a); break;
                     case AFE_SET_TAB_INDEX:      index_section(ui, a); break;
                     case AFE_SET_TAB_USAGE:      usage_section(ui, a); break;
                     case AFE_SET_TAB_AI:         afe_ai_settings(ui, a); break;
@@ -487,6 +536,7 @@ void afe_ui_settings_dialog(cui_ctx *ui, afe_app *a) {
     /* 当前帧的导航和内容共用同一个页签，点击结果留给下一帧。 */
     if (next_tab != a->settings.tab) {
         a->settings.tab = next_tab;
+        if (next_tab == AFE_SET_TAB_PERMISSIONS) afe_permissions_probe(a);
         cui_request_redraw(ui);
     }
 }

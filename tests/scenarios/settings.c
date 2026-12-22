@@ -1,4 +1,12 @@
 #include "internal.h"
+#include <errno.h>
+
+static void perm_set_errors(afe_app *a, int fda, int desktop, int documents, int downloads,
+                            int removable, int network) {
+    int errors[AFE_PERM_COUNT] = { fda, desktop, documents, downloads, removable, network };
+    a->test.perm_inject = true;
+    memcpy(a->test.perm_errors, errors, sizeof errors);
+}
 
 bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     const char *in = paths->in;
@@ -191,6 +199,109 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (in_src && frame == 5) {
             afe_settings_set(a, "terminal", "open -b com.example.no-such-terminal {path}");
             afe_terminal_open(a, in);
+        }
+    } else if (!strcmp(what, "permnoprobe")) {   /* 启动、打开设置其他页都不探测权限 */
+        if (frame == 5) { afe_settings_open(a); a->test.dump_after = 130; }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_APPEARANCE], frame, 60);
+    } else if (!strcmp(what, "permstates")) {    /* 六项状态：已授权 / 未授权 / 未检测到 / 检测失败 */
+        static bool scheduled;
+        if (frame == 5) {
+            scheduled = false;
+            perm_set_errors(a, 0, EACCES, ENOENT, EIO, EPERM, ENOENT);
+            afe_settings_open(a);
+            a->test.dump_after = 1000000000;
+        }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_PERMISSIONS], frame, 60);
+        if (!scheduled && a->permissions.runs >= 1) {
+            scheduled = true;
+            a->test.dump_after = (int)frame + 2;
+        }
+    } else if (!strcmp(what, "permpanes")) {     /* 未授权项按钮分别打开 FDA 和文件与文件夹页 */
+        static int which, denied[AFE_PERM_COUNT], denied_count, done;
+        static uint64_t click_at;
+        if (frame == 5) {
+            which = 0; denied_count = 0; done = 0; click_at = 0;
+            perm_set_errors(a, EPERM, EACCES, 0, 0, EPERM, EACCES);
+            for (int i = 0; i < AFE_PERM_COUNT; i++)
+                if (a->test.perm_errors[i] == EACCES || a->test.perm_errors[i] == EPERM)
+                    denied[denied_count++] = i;
+            afe_settings_open(a);
+            a->test.dump_after = 1000000000;
+        }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_PERMISSIONS], frame, 60);
+        if (!done && a->permissions.runs >= 1) {
+            if (click_at == 0) click_at = frame + 2;
+            if (which < denied_count) {
+                selftest_click_rect(ui, a->test.perm_btn[denied[which]], frame, click_at);
+                if (frame >= click_at + 4) {
+                    which++;
+                    click_at = frame + 2;
+                }
+            } else {
+                done = 1;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else if (!strcmp(what, "permrefresh")) {   /* 点「重新检测」后状态刷新 */
+        static bool rechecking, done;
+        static uint64_t recheck_at;
+        if (frame == 5) {
+            rechecking = done = false;
+            recheck_at = 0;
+            perm_set_errors(a, EPERM, EACCES, ENOENT, 0, EPERM, ENOENT);
+            afe_settings_open(a);
+            a->test.dump_after = 1000000000;
+        }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_PERMISSIONS], frame, 60);
+        if (!done && !rechecking && a->permissions.runs >= 1 && frame > 60) {
+            rechecking = true;
+            perm_set_errors(a, 0, 0, 0, 0, 0, 0);
+            recheck_at = frame + 2;
+        }
+        if (rechecking && !done) {
+            selftest_click_rect(ui, a->test.perm_recheck, frame, recheck_at);
+            if (a->permissions.runs >= 2) {
+                done = true;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else if (!strcmp(what, "permdedupe")) {    /* 已在检测时重复触发不另起任务 */
+        static bool done;
+        if (frame == 5) {
+            done = false;
+            perm_set_errors(a, 0, 0, 0, 0, 0, 0);
+            afe_settings_open_tab(a, AFE_SET_TAB_PERMISSIONS);
+            afe_permissions_probe(a);
+            afe_permissions_probe(a);
+            a->test.dump_after = 1000000000;
+        }
+        if (!done && a->permissions.runs >= 1) {
+            done = true;
+            a->test.dump_after = (int)frame + 2;
+        }
+    } else if (!strcmp(what, "permstartfail")) { /* 检测任务没启动也不卡在检测中，能再点重试 */
+        static bool saw_fail, done;
+        static uint64_t retry_at;
+        if (frame == 5) {
+            saw_fail = done = false;
+            retry_at = 0;
+            perm_set_errors(a, 0, 0, 0, 0, 0, 0);
+            a->test.perm_fail_jobs = 1;
+            afe_settings_open(a);
+            a->test.dump_after = 1000000000;
+        }
+        selftest_click_rect(ui, a->test.set_tab[AFE_SET_TAB_PERMISSIONS], frame, 60);
+        if (!saw_fail && a->permissions.job == NULL && a->permissions.status[0] == AFE_PERM_ERROR) {
+            saw_fail = true;
+            a->test.perm_start_fail_seen = 1;
+            retry_at = frame + 2;
+        }
+        if (saw_fail && !done) {
+            selftest_click_rect(ui, a->test.perm_recheck, frame, retry_at);
+            if (a->permissions.runs >= 1) {
+                done = true;
+                a->test.dump_after = (int)frame + 2;
+            }
         }
     } else return false;
     return true;

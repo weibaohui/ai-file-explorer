@@ -135,10 +135,33 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET disk_auth_native=%d %s\n", a->test.disk_auth_calls,
            a->test.disk_auth_last[0] ? a->test.disk_auth_last : "-");
     printf("SET disk_auth_settings=%d\n", a->test.disk_settings_calls);
+    printf("SET disk_settings_last=%s\n", a->test.disk_settings_last[0] ? a->test.disk_settings_last : "-");
+    printf("SET disk_settings_log=%s\n", a->test.disk_settings_log[0] ? a->test.disk_settings_log : "-");
     printf("SET disk_auth_buttons=%d %d %d\n", a->test.disk_auth_copy.h > 0,
            a->test.disk_auth_settings.h > 0, a->test.disk_auth_retry.h > 0);
     printf("SET disk_auth_display=%s\n", a->test.disk_auth_display);
     printf("SET disk_auth_scope=%s\n", a->test.disk_auth_scope);
+    /* 设置 →「权限」：六项状态（自测键名和界面文字）、原始错误码、未授权按钮上一帧的位置、
+     * 「重新检测」按钮、探测任务启动/完成次数、启动失败有没有被观察到 */
+    printf("SET perm_status=");
+    for (int i = 0; i < AFE_PERM_COUNT; i++)
+        printf("%s%s", i ? "|" : "", afe_perm_status_key(a->permissions.status[i]));
+    printf("\n");
+    printf("SET perm_text=");
+    for (int i = 0; i < AFE_PERM_COUNT; i++)
+        printf("%s%s", i ? "|" : "", afe_perm_status_label(a->permissions.status[i]));
+    printf("\n");
+    printf("SET perm_errors=");
+    for (int i = 0; i < AFE_PERM_COUNT; i++)
+        printf("%s%d", i ? "|" : "", a->permissions.error[i]);
+    printf("\n");
+    printf("SET perm_buttons=");
+    for (int i = 0; i < AFE_PERM_COUNT; i++)
+        printf("%s%d", i ? " " : "", a->test.perm_btn[i].h > 0 ? 1 : 0);
+    printf("\n");
+    print_rect("permrecheck", a->test.perm_recheck);
+    printf("SET perm_probe=%d|%d\n", a->test.perm_probe_starts, a->test.perm_probe_runs);
+    printf("SET perm_start_fail=%d\n", a->test.perm_start_fail_seen);
     printf("SET showreq=%d\n", a->test.show_calls);
     if (a->test.set_defaultbtn.w > 0) print_rect("dbg_defappbtn", a->test.set_defaultbtn);
     printf("SET pane_loading=%d\n", p->loading);

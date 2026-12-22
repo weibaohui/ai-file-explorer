@@ -40,6 +40,7 @@
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -819,9 +820,25 @@ static void track_settings_window(void) {
     [g_access_position_timer fire];
 }
 
+static void record_test_settings_pane(const char *pane) {
+    if (!g_app || !g_app->test.enabled) return;
+    afe_test_state *t = &g_app->test;
+    t->disk_settings_calls++;
+    snprintf(t->disk_settings_last, sizeof t->disk_settings_last, "%s", pane);
+    size_t n = strlen(t->disk_settings_log);
+    if (n < sizeof t->disk_settings_log)
+        snprintf(t->disk_settings_log + n, sizeof t->disk_settings_log - n, "%s%s", n ? "," : "", pane);
+}
+
 bool afe_native_open_disk_access(void) {
+    return afe_native_open_privacy_pane(AFE_NATIVE_PRIVACY_ALL_FILES);
+}
+
+bool afe_native_open_privacy_pane(afe_native_privacy_pane target) {
+    const char *anchor = target == AFE_NATIVE_PRIVACY_FILES_AND_FOLDERS
+                         ? "Privacy_FilesAndFolders" : "Privacy_AllFiles";
     if (g_app && g_app->test.enabled) {
-        g_app->test.disk_settings_calls++;
+        record_test_settings_pane(anchor);
         return true;
     }
     NSWorkspace *workspace = NSWorkspace.sharedWorkspace;
@@ -830,10 +847,13 @@ bool afe_native_open_disk_access(void) {
     NSString *pane = @"x-apple.systempreferences:com.apple.preference.security";
     if (@available(macOS 13.0, *)) pane = @"x-apple.systempreferences:com.apple.settings.PrivacySecurity.extension";
     NSURL *privacy = [NSURL URLWithString:pane];
-    NSURL *settings = [NSURL URLWithString:[pane stringByAppendingString:@"?Privacy_AllFiles"]];
+    NSString *link = [NSString stringWithFormat:@"%@?%s", pane, anchor];
+    NSURL *settings = [NSURL URLWithString:link];
     bool opened = can_drag && [workspace openURL:settings];
     if (!opened && ![workspace openURL:privacy]) return false;
 
+    /* 拖到列表里的引导只针对完全磁盘访问；文件与文件夹页直接在系统设置里勾选即可。 */
+    if (target != AFE_NATIVE_PRIVACY_ALL_FILES) return true;
     if (!g_access_panel) {
         NSURL *bundle = NSBundle.mainBundle.bundleURL;
         NSURL *appURL = [bundle.pathExtension.lowercaseString isEqualToString:@"app"] ? bundle : nil;
@@ -846,10 +866,20 @@ bool afe_native_open_disk_access(void) {
 static int read_access_error(const char *path) {
     if (!path || !*path) return EINVAL;
     struct stat st;
+    if (stat(path, &st) != 0) return errno;
+    if (S_ISDIR(st.st_mode)) {
+        /* TCC 可能允许 stat/open 一个文件夹却拒绝列目录，真正读一次目录项才算能访问。 */
+        DIR *dp = opendir(path);
+        if (!dp) return errno;
+        errno = 0;
+        struct dirent *de = readdir(dp);
+        int error = de || errno == 0 ? 0 : errno;
+        closedir(dp);
+        return error;
+    }
     char parent[AFE_PATH_MAX];
     const char *probe = path;
-    if (stat(path, &st) == 0 &&
-        (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || S_ISSOCK(st.st_mode))) {
+    if (S_ISFIFO(st.st_mode) || S_ISCHR(st.st_mode) || S_ISBLK(st.st_mode) || S_ISSOCK(st.st_mode)) {
         size_t n = strlen(path);
         while (n > 1 && path[n - 1] == '/') n--;
         while (n > 0 && path[n - 1] != '/') n--;
@@ -867,6 +897,39 @@ static int read_access_error(const char *path) {
 
 int afe_native_path_access_error(const char *path) {
     return read_access_error(path);
+}
+
+int afe_native_mounted_volumes(afe_native_volume_kind kind, char out[][AFE_PATH_MAX], int max) {
+    if (!out || max <= 0) return 0;
+    int n = 0;
+    @autoreleasepool {
+        NSArray<NSURL *> *urls = [[NSFileManager defaultManager]
+            mountedVolumeURLsIncludingResourceValuesForKeys:@[NSURLVolumeIsRemovableKey, NSURLVolumeIsLocalKey,
+                                                              NSURLVolumeURLForRemountingKey]
+                                                     options:NSVolumeEnumerationSkipHiddenVolumes];
+        for (NSURL *url in urls) {
+            if (n >= max) break;
+            NSNumber *removable = nil, *local = nil;
+            [url getResourceValue:&removable forKey:NSURLVolumeIsRemovableKey error:NULL];
+            [url getResourceValue:&local forKey:NSURLVolumeIsLocalKey error:NULL];
+            bool match;
+            if (kind == AFE_NATIVE_VOLUME_REMOVABLE) {
+                match = removable.boolValue;
+            } else if (local) {
+                match = !local.boolValue;          /* 网络卷不是本地卷 */
+            } else {
+                NSURL *remount = nil;
+                [url getResourceValue:&remount forKey:NSURLVolumeURLForRemountingKey error:NULL];
+                match = remount != nil;
+            }
+            if (!match) continue;
+            const char *path = url.path.fileSystemRepresentation;
+            if (!path || !*path) continue;
+            snprintf(out[n], AFE_PATH_MAX, "%s", path);
+            n++;
+        }
+    }
+    return n;
 }
 
 bool afe_native_request_file_access(const char *path) {
