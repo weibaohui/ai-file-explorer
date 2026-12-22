@@ -177,6 +177,7 @@ typedef struct {
     int view_mode;                /* AFE_USAGE_VIEW_TREEMAP / AFE_USAGE_VIEW_COLUMNS */
     int filter;                   /* afe_usage_cat */
     char search[128];             /* 按名字过滤当前树 */
+    bool search_open;             /* 窄窗口里搜索框收成图标后的展开状态 */
     float split_ratio;            /* 树表占左边的比例 */
     int col_stack[AFE_USAGE_COL_MAX];   /* 分栏视图每一列的目录节点 */
     int col_count;

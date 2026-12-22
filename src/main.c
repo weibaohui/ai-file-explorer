@@ -159,10 +159,14 @@ int main(int argc, char **argv) {
 
     /* 自测用：AFE_TEST_SIZE=760x480 把窗口画成别的大小，看小窗口里的排布 */
     int win_w = 1280, win_h = 800;
+    bool test_window = hidden || shot || getenv("AFE_SELFTEST");
+    int test_min_width = test_window ? 720 : 760;
     {
         const char *size = getenv("AFE_TEST_SIZE");
         int w, h;
-        if (size && sscanf(size, "%dx%d", &w, &h) == 2 && w >= 760 && h >= 480) { win_w = w; win_h = h; }
+        if (size && sscanf(size, "%dx%d", &w, &h) == 2 && w >= test_min_width && h >= 480) {
+            win_w = w; win_h = h;
+        }
     }
     /* 一开窗就是设置里选的外观：明暗和主题色在建窗口的时候就交给 CUI（建好再换，CUI 会放一段从旧到新的过渡）。
      * 自测、截图用的 AFE_THEME=light|dark 比设置优先 */
@@ -171,7 +175,7 @@ int main(int argc, char **argv) {
     cui_app *ca = cui_app_create(&(cui_app_desc){
         .title = "FileExplorer",
         .width = win_w, .height = win_h,
-        .min_width = 760, .min_height = 480,
+        .min_width = test_min_width, .min_height = 480,
         .theme = theme, .accent = afe_theme_accent(&app),
         .follow_system_theme = follow_system,
         .hidden = hidden,

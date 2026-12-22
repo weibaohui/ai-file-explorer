@@ -998,11 +998,14 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
     afe_usage *u = &a->usage;
     bool busy = u->view_state == 1;
     cui_vec2 vp = cui_viewport_size(ui);
-    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
-        char label[96], menu_label[128];
+    bool compact_view = vp.x <= 720.0f;
+    cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
+        char label[96];
         root_label(a, u, label, sizeof label);
-        snprintf(menu_label, sizeof menu_label, "%s###usage-volume", label);
-        cui_menu(ui, menu_label, .icon = CUI_ICON_DATABASE, .variant = CUI_BUTTON_GHOST) {
+        if (cui_button(ui, label, .size = CUI_SIZE_SM, .icon = CUI_ICON_DATABASE,
+                       .variant = CUI_BUTTON_GHOST, .icon_right = CUI_ICON_CHEVRON_DOWN))
+            cui_popover_toggle(ui, "usage-volume-menu");
+        cui_popover(ui, "usage-volume-menu", .placement = CUI_PLACE_BOTTOM_START, .width = 220) {
             if (u->monitor_count > 0) {
                 if (cui_menu_item(ui, "重点对象", .icon = CUI_ICON_BOOKMARK,
                                   .checked = u->level == 0)) {
@@ -1027,16 +1030,6 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
                     afe_usage_set_volume_root(a, pl->path);
             }
         }
-        if (vp.x > 900 && !busy && u->space_total > 0) {
-            char used[32], total[32], cap[96];
-            uint64_t freeb = AFE_MIN(u->space_free, u->space_total);
-            afe_fmt_size(u->space_total - freeb, used, sizeof used);
-            afe_fmt_size(u->space_total, total, sizeof total);
-            snprintf(cap, sizeof cap, "已用 %s / %s", used, total);
-            cui_text(ui, cap, .size = 10, .color = CUI_COLOR_TEXT_MUTED, .tabular = true, .nowrap = true);
-            float frac = u->space_total ? (float)((double)(u->space_total - freeb) / (double)u->space_total) : 0;
-            cui_progress(ui, frac, .width = CUI_PX(54), .height = 4, .tone = CUI_TONE_ACCENT);
-        }
 
         char segs[USAGE_CRUMB_MAX][128];
         char targets[USAGE_CRUMB_MAX][AFE_PATH_MAX];
@@ -1048,22 +1041,32 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
         if (pb.clicked >= 0 && pb.clicked < n - 1 && targets[pb.clicked][0])
             afe_usage_set_root(a, targets[pb.clicked]);
 
-        static const char *const view_items[] = { "树图", "分栏" };
-        static const char *const view_icons[] = { CUI_ICON_GRID_3X3, CUI_ICON_LIST };
-        int mode = u->view_mode;
-        if (cui_segmented(ui, "usage-view-mode", view_items, 2, &mode,
-                          .size = CUI_SIZE_SM, .icons = view_icons))
-            afe_usage_set_view_mode(a, mode);
-
         cui_id search_id = cui_make_id(ui, "usage-search");
+        bool search_disabled = u->level == 0 || busy;
+        bool search_focused = !search_disabled && cui_focused_id(ui) == search_id;
+        int sf = 0;
+        u->search_open = !search_disabled && (vp.x > 720.0f || u->search_open || search_focused);
         if (u->level > 0 && !busy &&
             (cui_shortcut(ui, CUI_MOD_PRIMARY, CUI_KEY_K) ||
              cui_shortcut(ui, CUI_MOD_CTRL, CUI_KEY_K)))
             cui_focus_id(ui, search_id);
-        int sf = cui_search(ui, "usage-search", u->search, sizeof u->search,
+
+        if (compact_view && !u->search_open) {
+            if (cui_icon_button(ui, CUI_ICON_SEARCH, .size = CUI_SIZE_SM,
+                                .tooltip = "搜索", .disabled = search_disabled,
+                                .selected = u->search[0] != 0))
+                cui_focus_id(ui, search_id);
+        } else {
+            float search_w = 120.0f + 120.0f *
+                AFE_MIN(1.0f, AFE_MAX(0.0f, (vp.x - 900.0f) / 220.0f));
+            if (search_focused) search_w += 24.0f;
+            sf = cui_search(ui, "usage-search", u->search, sizeof u->search,
                             .placeholder = "搜索", .size = CUI_SIZE_SM,
-                            .width = CUI_PX(168), .clearable = true,
-                            .disabled = u->level == 0 || busy);
+                            .width = CUI_PX(search_w), .clearable = true,
+                            .disabled = search_disabled);
+            if (sf & CUI_BLURRED) u->search_open = false;
+        }
+        if (search_disabled) u->search_open = false;
         if ((sf & CUI_CHANGED) && u->level > 0) afe_usage_recompute_filter(a);
     }
 }
@@ -1071,24 +1074,66 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
 static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
     afe_usage *u = &a->usage;
     bool busy = u->view_state == 1;
+    cui_vec2 vp = cui_viewport_size(ui);
+    bool compact_view = vp.x <= 720.0f;
     static const int cats[] = {
         AFE_USAGE_CAT_ALL, AFE_USAGE_CAT_MEDIA, AFE_USAGE_CAT_ARCHIVE,
         AFE_USAGE_CAT_CACHE, AFE_USAGE_CAT_SYSTEM, AFE_USAGE_CAT_DOCS,
         AFE_USAGE_CAT_OTHER,
     };
-    cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-        for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
-            bool sel = u->filter == cats[i];
-            if (cui_chip(ui, cat_name(cats[i]), &sel, .icon = cat_icon(cats[i]),
-                         .disabled = busy || u->level == 0))
-                afe_usage_set_filter(a, cats[i]);
+    bool compact_cats = vp.x <= 900.0f;
+    bool filter_disabled = busy || u->level == 0;
+    cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+        if (compact_cats) {
+            cui_push_disabled(ui, filter_disabled);
+            if (cui_button(ui, cat_name(u->filter), .size = CUI_SIZE_SM,
+                           .icon = cat_icon(u->filter), .icon_right = CUI_ICON_CHEVRON_DOWN))
+                cui_popover_toggle(ui, "usage-category-menu");
+            cui_popover(ui, "usage-category-menu", .placement = CUI_PLACE_BOTTOM_START,
+                        .width = 180) {
+                for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
+                    if (cui_menu_item(ui, cat_name(cats[i]), .icon = cat_icon(cats[i]),
+                                      .checked = u->filter == cats[i]))
+                        afe_usage_set_filter(a, cats[i]);
+                }
+            }
+            cui_pop_disabled(ui);
+        } else {
+            cui_row(ui, .gap = 4, .align = CUI_ALIGN_CENTER) {
+                for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
+                    bool sel = u->filter == cats[i];
+                    if (cui_chip(ui, cat_name(cats[i]), &sel, .icon = cat_icon(cats[i]),
+                                 .disabled = filter_disabled))
+                        afe_usage_set_filter(a, cats[i]);
+                }
+            }
         }
         cui_spacer(ui);
-        static const char *const metric_items[] = { "磁盘占用", "逻辑大小" };
-        int metric = u->by_bytes ? 1 : 0;
-        if (cui_segmented(ui, "usage-metric", metric_items, 2, &metric,
-                          .size = CUI_SIZE_SM))
-            u->by_bytes = metric == 1;
+        cui_row(ui, .gap = 6, .align = CUI_ALIGN_CENTER) {
+            static const char *const metric_items[] = { "磁盘占用", "逻辑大小" };
+            int metric = u->by_bytes ? 1 : 0;
+            if (cui_segmented(ui, "usage-metric", metric_items, 2, &metric,
+                              .size = CUI_SIZE_SM))
+                u->by_bytes = metric == 1;
+            cui_box(ui, .width = CUI_PX(1), .height = CUI_PX(18),
+                    .bg = CUI_COLOR_BORDER_SUBTLE) { }
+            static const char *const view_items[] = { "树图", "分栏" };
+            static const char *const view_icons[] = { CUI_ICON_GRID_3X3, CUI_ICON_LIST };
+            int mode = u->view_mode;
+            if (compact_view) {
+                cui_row(ui, .gap = 2, .align = CUI_ALIGN_CENTER) {
+                    static const char *const labels[] = { "树图", "分栏" };
+                    for (int view = 0; view < 2; view++) {
+                        if (cui_icon_button(ui, view_icons[view], .size = CUI_SIZE_SM,
+                                            .tooltip = labels[view], .selected = mode == view))
+                            mode = view;
+                    }
+                }
+            } else if (cui_segmented(ui, "usage-view-mode", view_items, 2, &mode,
+                                     .size = CUI_SIZE_SM, .icons = view_icons))
+                afe_usage_set_view_mode(a, mode);
+            if (mode != u->view_mode) afe_usage_set_view_mode(a, mode);
+        }
     }
 }
 
@@ -1150,6 +1195,17 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
                 cui_icon(ui, CUI_ICON_CIRCLE_ALERT, 12, CUI_COLOR_WARNING);
                 cui_text(ui, "数据已过期", .size = 11, .color = CUI_COLOR_WARNING, .nowrap = true);
             }
+        }
+        if (u->space_total > 0) {
+            char used[32], total[32], cap[96];
+            uint64_t freeb = AFE_MIN(u->space_free, u->space_total);
+            afe_fmt_size(u->space_total - freeb, used, sizeof used);
+            afe_fmt_size(u->space_total, total, sizeof total);
+            snprintf(cap, sizeof cap, "已用 %s / %s", used, total);
+            cui_text(ui, cap, .size = 10, .color = CUI_COLOR_TEXT_MUTED, .tabular = true,
+                     .nowrap = true);
+            float frac = u->space_total ? (float)((double)(u->space_total - freeb) / (double)u->space_total) : 0;
+            cui_progress(ui, frac, .width = CUI_PX(54), .height = 4, .tone = CUI_TONE_ACCENT);
         }
         cui_spacer(ui);
         if (u->trashing) {

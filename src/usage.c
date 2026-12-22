@@ -3336,6 +3336,7 @@ void afe_usage_open(afe_app *a) {
         a->usage.pick_confirm_open = false;
         a->usage.filter = AFE_USAGE_CAT_ALL;
         a->usage.search[0] = 0;
+        a->usage.search_open = false;
         a->usage.ctx_node = -1;
         a->usage.last_click_node = -1;
         a->usage.last_click_time = 0;
