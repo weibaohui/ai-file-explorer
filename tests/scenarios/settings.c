@@ -8,24 +8,21 @@ static void perm_set_errors(afe_app *a, int fda, int desktop, int documents, int
     memcpy(a->test.perm_errors, errors, sizeof errors);
 }
 
-static afe_job *perm_held_job;
+static afe_job *perm_fda_job;
 
-static afe_job *perm_datarun_job;
-
-typedef struct { afe_app *a; int result; } fda_probe_request;
+typedef struct { int result; } fda_probe_request;
 
 static void fda_probe_work(afe_job *j) {
     fda_probe_request *request = calloc(1, sizeof *request);
     if (!request) { afe_job_fail(j); return; }
-    request->a = j->app;
-    request->result = afe_permissions_fda_probe(j->app);
+    request->result = afe_permissions_fda_probe();
     j->user = request;
 }
 
 static void fda_probe_done(afe_job *j) {
     fda_probe_request *request = j->user;
     if (!request) return;
-    afe_app *a = request->a;
+    afe_app *a = j->app;
     if (afe_job_cancelled(j)) { free(request); return; }
     a->permissions.error[0] = request->result;
     a->permissions.status[0] = afe_permissions_classify(request->result);
@@ -62,12 +59,14 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         }
     } else if (!strcmp(what, "permfdaloop")) {   /* 假 HOME/Library 是循环链接：保留检测失败，不说未检测到 */
         if (frame == 5) {
-            perm_datarun_job = afe_job_run(a, AFE_JOB_SCAN, fda_probe_work, fda_probe_done, a, "探测完全磁盘访问");
-            afe_settings_open_tab(a, AFE_SET_TAB_PERMISSIONS);
-            if (!perm_datarun_job) a->test.dump_after = (int)frame + 2;
+            a->dialogs.settings = true;
+            a->settings.tab = AFE_SET_TAB_PERMISSIONS;
+            a->settings.scroll_tab = -1;
+            perm_fda_job = afe_job_run(a, AFE_JOB_SCAN, fda_probe_work, fda_probe_done, NULL, "探测完全磁盘访问");
+            if (!perm_fda_job) a->test.dump_after = (int)frame + 2;
         }
-        if (perm_datarun_job && a->permissions.runs >= 1) {
-            perm_datarun_job = NULL;
+        if (perm_fda_job && a->permissions.runs >= 1) {
+            perm_fda_job = NULL;
             a->test.dump_after = (int)frame + 2;
         }
     } else if (!strcmp(what, "termscan")) {      /* 装了哪些终端 */
@@ -338,23 +337,55 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 a->test.dump_after = (int)frame + 2;
             }
         }
-    } else if (!strcmp(what, "permcancel")) {    /* 取消完成后不再停留在「检测中」 */
-        static bool cancelled, done;
+    } else if (!strcmp(what, "permcancel")) {    /* 取消完成后不留在「检测中」，再点「重新检测」能恢复 */
+        static bool cancelled, cancel_done, done;
+        static uint64_t retry_at;
         if (frame == 5) {
-            cancelled = done = false;
+            cancelled = cancel_done = done = false;
+            retry_at = 0;
+            a->test.perm_delay_ms = 200;         /* 保证取消时任务还在跑，不和完成回调抢时序 */
             perm_set_errors(a, 0, 0, 0, 0, 0, 0);
             afe_settings_open_tab(a, AFE_SET_TAB_PERMISSIONS);
             a->test.dump_after = 1000000000;
         }
         if (!cancelled && a->permissions.job) {
             cancelled = true;
-            perm_held_job = a->permissions.job;
-            afe_job_cancel(perm_held_job);
+            a->test.perm_delay_ms = 0;
+            afe_job_cancel(a->permissions.job);
         }
-        if (cancelled && !done && a->permissions.job == NULL && a->permissions.runs == 0 &&
+        if (cancelled && !cancel_done && a->permissions.job == NULL && a->permissions.runs == 0 &&
             a->permissions.status[0] == AFE_PERM_ERROR && a->permissions.error[0] == ECANCELED) {
-            done = true;
-            perm_held_job = NULL;
+            cancel_done = true;
+            a->test.perm_cancel_seen = 1;
+            a->test.perm_cancel_status = a->permissions.status[0];
+            a->test.perm_cancel_error = a->permissions.error[0];
+            retry_at = frame + 2;
+        }
+        if (cancel_done && !done) {
+            selftest_click_rect(ui, a->test.perm_recheck, frame, retry_at);
+            if (a->permissions.runs >= 1 && a->permissions.job == NULL) {
+                done = true;
+                a->test.dump_after = (int)frame + 2;
+            }
+        }
+    } else if (!strcmp(what, "permstale")) {     /* 旧任务晚到不覆盖新任务的结果 */
+        static int phase;
+        if (frame == 5) {
+            phase = 0;
+            a->test.perm_delay_ms = 300;         /* 旧任务慢，确保新任务先完成 */
+            perm_set_errors(a, EPERM, EPERM, EPERM, EPERM, EPERM, EPERM);
+            afe_permissions_probe(a);
+            a->test.dump_after = 1000000000;
+        } else if (frame == 6 && phase == 0) {
+            phase = 1;
+            a->test.perm_delay_ms = 0;
+            afe_permissions_release(a);          /* 放弃旧任务：槽位清空，旧任务会被取消 */
+            perm_set_errors(a, 0, 0, 0, 0, 0, 0);
+            afe_permissions_probe(a);            /* 新任务：全已授权 */
+        }
+        if (phase == 1 && a->permissions.job == NULL && a->permissions.runs >= 1 &&
+            a->test.perm_done_calls >= 2) {
+            phase = 2;
             a->test.dump_after = (int)frame + 2;
         }
     } else return false;

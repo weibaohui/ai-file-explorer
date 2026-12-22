@@ -164,8 +164,9 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET perm_start_fail=%d\n", a->test.perm_start_fail_seen);
     printf("SET perm_cancel=%d|%d|%s|%d\n", a->permissions.job == NULL, a->permissions.runs,
            afe_perm_status_key(a->permissions.status[0]), a->permissions.error[0]);
-    printf("SET perm_fda=%d|%s\n", a->test.perm_fda_probe,
-           afe_perm_status_key(afe_permissions_classify(a->test.perm_fda_probe)));
+    printf("SET perm_cancel_at=%d|%s|%d\n", a->test.perm_cancel_seen,
+           afe_perm_status_key(a->test.perm_cancel_status), a->test.perm_cancel_error);
+    printf("SET perm_done=%d\n", a->test.perm_done_calls);
     printf("SET showreq=%d\n", a->test.show_calls);
     if (a->test.set_defaultbtn.w > 0) print_rect("dbg_defappbtn", a->test.set_defaultbtn);
     printf("SET pane_loading=%d\n", p->loading);

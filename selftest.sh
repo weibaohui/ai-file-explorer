@@ -72,7 +72,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=permnoprobe,=permstates,=permpanes,=permrefresh,=permdedupe,=permstartfail,=permcancel,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=permnoprobe,=permstates,=permpanes,=permrefresh,=permdedupe,=permstartfail,=permcancel,=permfdaloop,=permstale,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -2053,7 +2053,26 @@ check "$(setting "$out" perm_start_fail)|$(setting "$out" perm_probe)|$(setting 
       "检测任务没启动时不卡在检测中，再点「重新检测」可以恢复"
 
 out=$(run permcancel "$SRC" 180)
-check "$(setting "$out" perm_cancel)" "1|0|error|89" "取消后台检测后不停留在检测中"
+check "$(setting "$out" perm_cancel_at)" "1|error|89" "取消后台检测后不停留在检测中"
+check "$(setting "$out" perm_cancel)|$(setting "$out" perm_probe)" "1|1|granted|0|2|1" \
+      "取消后点「重新检测」能重新检测成功"
+
+echo "权限：完全磁盘访问候选路径的检测失败不会被误报成未检测到"
+PERMHOME=$SANDBOX/perm-home
+if only_on permfdaloop; then
+    rm -rf "$PERMHOME"
+    mkdir -p "$PERMHOME"
+    ln -s Library "$PERMHOME/Library"       # ~/Library 指向自己：~/Library/Safari 等候选的 stat 返回 ELOOP
+fi
+out=$(HOME="$PERMHOME" run permfdaloop "$SRC" 120)
+check "$(setting "$out" perm_status | cut -d'|' -f1)|$(setting "$out" perm_errors | cut -d'|' -f1)" \
+      "error|62" "循环符号链接这类非缺失错误明确显示检测失败"
+if only_on permfdaloop; then rm -rf "$PERMHOME"; fi
+
+out=$(run permstale "$SRC" 240)
+check "$(setting "$out" perm_probe)|$(setting "$out" perm_done)|$(setting "$out" perm_status)|$(setting "$out" perm_errors)" \
+      "2|1|2|granted|granted|granted|granted|granted|granted|0|0|0|0|0|0" \
+      "旧任务晚到时身份对不上：不覆盖新任务的结果"
 
 echo "状态栏右下角只放内存占用量；点它弹出「运行状态」：CPU 占用、读盘耗时、帧耗时、可用空间都在里面"
 make_src
@@ -2667,7 +2686,7 @@ seed_old() {                                              # 更早的位置上�
 }
 lsnames() { ls -A "$1" 2>/dev/null | LC_ALL=C sort | tr '\n' ' '; }   # 一个目录里有哪些文件（名字），没有这个目录就是空的
 # 同 run，只是家目录换成上面那个假的，三个文件不给环境变量（给的是空的）：程序就按默认的位置去找。
-# 不指定文件夹启动，为的是看上次的标签页恢复得对不对。定义放在权限场景前面，那边也要用假家目录。
+# 不指定文件夹启动，为的是看上次的标签页恢复得对不对
 datarun() {
     if ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
     rm -f "$SKIPF"
@@ -2734,19 +2753,6 @@ check "$(setting "$(run none "$SRC")" fav)" "$(fav_list)" "默认都在侧栏里
 out=$(run placesall "$SRC")
 check "$(setting "$out" fav)" "" "可以全都关掉（截图 placesall.png：连标题也不显示）"
 make_src                                                   # 上一步把设置留在了"全都关掉"，从头来
-
-echo "权限：完全磁盘访问候选路径的检测失败不会被误报成未检测到"
-FAKEHOME=$SANDBOX/home
-rm -rf "$FAKEHOME"
-mkdir -p "$FAKEHOME/Library"
-ln -s "$FAKEHOME/Library" "$FAKEHOME/Library"
-out=$(HOME=$FAKEHOME AFE_SELFTEST=permfdaloop AFE_SELFTEST_IN=$SRC AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 \
-      AFE_DUMP_VIEW=1 AFE_BOOKMARKS_FILE= AFE_SETTINGS_FILE= AFE_SESSION_FILE= \
-      AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_USAGE_LIST=$SANDBOX/usage.txt \
-      AFE_USAGE_DIR=$SANDBOX/usage-idx AFE_USAGE_ROOT=$SANDBOX/usage-root \
-      CUI_SCREENSHOT_FRAMES=120 "$APP" --hidden --shot "$SHOTS/permfdaloop.png" 2>/dev/null | sed -n '/^VIEW/,$p')
-check "$(setting "$out" perm_fda)" "62|error" "循环符号链接这类非缺失错误明确显示检测失败"
-rm -rf "$FAKEHOME"
 if [ -d "$HOME/Downloads" ]; then
     out=$(run setplace "$SRC" 260)                            # 在设置框里点掉「下载」
     check "$(setting "$out" fav)" "$(fav_list downloads)" "点掉的马上从侧栏里消失"

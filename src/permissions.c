@@ -26,6 +26,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static const char *const k_perm_labels[AFE_PERM_COUNT] = {
     "完全磁盘访问", "桌面", "文稿", "下载", "可移除卷", "网络卷",
@@ -56,6 +57,7 @@ typedef struct {
     bool injected;
     int errors[AFE_PERM_COUNT];      /* 自测注入的原始错误码 */
     int results[AFE_PERM_COUNT];
+    int delay_ms;                    /* 自测：让旧任务晚点完成，便于验证取消和过期的结果 */
 } perm_request;
 
 /* 受完全磁盘访问保护的常见目录；按存在性挑第一个。没有存在的目录时返回 ENOENT（未检测到），
@@ -87,7 +89,7 @@ static int home_folder_probe(const char *name) {
     return folder_probe(path);
 }
 
-int afe_permissions_fda_probe(afe_app *a) {
+int afe_permissions_fda_probe(void) {
     const char *home = getenv("HOME");
     if (!home || !*home) return ENOENT;
     for (size_t i = 0; i < sizeof k_fda_paths / sizeof k_fda_paths[0]; i++) {
@@ -97,7 +99,6 @@ int afe_permissions_fda_probe(afe_app *a) {
         if ((size_t)n >= sizeof path) return ENAMETOOLONG;
         struct stat st;
         int error = stat(path, &st) == 0 ? afe_disk_access_probe(path) : errno;
-        if (a && a->test.enabled) a->test.perm_fda_probe = error;
         if (error == ENOENT) continue;                         /* 候选确实没有：继续看下一个 */
         return error;                                          /* 存在但出错，不装作没有这个候选 */
     }
@@ -127,11 +128,13 @@ static int mounted_volume_probe(afe_native_volume_kind kind) {
 
 static void perm_work(afe_job *j) {
     perm_request *r = j->user;
+    if (r->delay_ms > 0) usleep((useconds_t)r->delay_ms * 1000);
+    if (afe_job_cancelled(j)) return;
     if (r->injected) {
         memcpy(r->results, r->errors, sizeof r->results);
         return;
     }
-    r->results[AFE_PERM_FULL_DISK_ACCESS] = afe_permissions_fda_probe(r->a);
+    r->results[AFE_PERM_FULL_DISK_ACCESS] = afe_permissions_fda_probe();
     if (afe_job_cancelled(j)) return;
     r->results[AFE_PERM_DESKTOP] = home_folder_probe("Desktop");
     r->results[AFE_PERM_DOCUMENTS] = home_folder_probe("Documents");
@@ -160,6 +163,7 @@ static void probe_start_failed(afe_app *a) {
 static void perm_done(afe_job *j) {
     perm_request *r = j->user;
     afe_app *a = r->a;
+    if (a->test.enabled) a->test.perm_done_calls++;
     if (a->permissions.job == j) {
         a->permissions.job = NULL;
         if (afe_job_cancelled(j)) {
@@ -192,6 +196,7 @@ void afe_permissions_probe(afe_app *a) {
         r->injected = true;
         memcpy(r->errors, a->test.perm_errors, sizeof r->errors);
     }
+    if (a->test.enabled) r->delay_ms = a->test.perm_delay_ms;
     if (a->test.enabled && a->test.perm_fail_jobs > 0) {
         a->test.perm_fail_jobs--;
         free(r);

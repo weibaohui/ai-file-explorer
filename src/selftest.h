@@ -71,7 +71,11 @@ typedef struct {
     int perm_probe_starts;
     int perm_probe_runs;
     int perm_start_fail_seen;
-    int perm_fda_probe;
+    int perm_done_calls;         /* 自测：权限任务完成回调一共跑了几次（包括晚到的旧任务）*/
+    int perm_delay_ms;           /* 自测：权限任务在后台先等这么久，便于在它完成前取消或换新任务 */
+    int perm_cancel_seen;        /* 自测：观察到取消后的终态（AFE_PERM_ERROR / ECANCELED）*/
+    afe_perm_status perm_cancel_status;
+    int perm_cancel_error;
     cui_rect perm_btn[AFE_PERM_COUNT];
     cui_rect perm_recheck;
     int fail_load_jobs;          /* 自测用：接下来这么多次目录读取不启动任务 */

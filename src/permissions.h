@@ -35,7 +35,7 @@ const char *afe_perm_status_key(afe_perm_status status);
 
 void afe_permissions_probe(afe_app *a);     /* 打开权限页或点「重新检测」；已在检测就不重复启动 */
 bool afe_permissions_open_settings(afe_app *a, afe_perm_kind kind);
-int afe_permissions_fda_probe(afe_app *a);  /* 自测：完全磁盘访问候选路径的错误保留 */
+int afe_permissions_fda_probe(void);        /* 自测：完全磁盘访问候选路径的错误保留 */
 afe_perm_status afe_permissions_classify(int error); /* 自测：错误码分类 */
 void afe_permissions_release(afe_app *a);
 
