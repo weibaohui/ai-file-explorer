@@ -605,8 +605,10 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                         if (ui_cat_input_at > 0) {
                             selftest_click_rect(ui, a->test.usage_category_button,
                                                 frame, ui_cat_input_at);
-                            ui_cat_input_at = 0;
-                            ui_cat_stage = 10;
+                            if (frame > ui_cat_input_at + 2) {
+                                ui_cat_input_at = 0;
+                                ui_cat_stage = 10;
+                            }
                         } else if (a->test.usage_cat_popover && a->test.usage_menu_item_rect.w > 0) {
                             ui_cat_stage = 10;
                         }

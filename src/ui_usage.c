@@ -1129,13 +1129,15 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
     if (a->test.enabled) a->test.usage_vol_trigger_focus =
         a->test.usage_volume_trigger_id && cui_focused_id(ui) == a->test.usage_volume_trigger_id;
     cui_row(ui, .id = "usage-toolbar", .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
-        char label[96];
+        char label[96], volume_label[96];
         root_label(a, u, label, sizeof label);
         int volume_count = usage_volume_item_count(a);
         int volume_focus = -1;
         cui_push_id(ui, "usage-volume-trigger");
-        strlcat(label, "###usage-volume-trigger", sizeof label);
-        bool volume_clicked = cui_button(ui, label, .size = CUI_SIZE_SM,
+        /* ### 后缀固定 ID；预留 24 字节给后缀，超长卷名截断显示但不影响 ID */
+        snprintf(volume_label, sizeof volume_label, "%.*s###usage-volume-trigger",
+                 (int)(sizeof volume_label - 24), label);
+        bool volume_clicked = cui_button(ui, volume_label, .size = CUI_SIZE_SM,
                                          .icon = CUI_ICON_DATABASE, .variant = CUI_BUTTON_GHOST,
                                          .icon_right = CUI_ICON_CHEVRON_DOWN);
         cui_id volume_trigger = cui_last_id(ui);
