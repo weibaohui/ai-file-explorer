@@ -87,16 +87,19 @@ static int home_folder_probe(const char *name) {
     return folder_probe(path);
 }
 
-static int full_disk_access_probe(void) {
+int afe_permissions_fda_probe(afe_app *a) {
     const char *home = getenv("HOME");
     if (!home || !*home) return ENOENT;
     for (size_t i = 0; i < sizeof k_fda_paths / sizeof k_fda_paths[0]; i++) {
         char path[AFE_PATH_MAX];
         int n = snprintf(path, sizeof path, "%s/%s", home, k_fda_paths[i]);
-        if (n < 0 || (size_t)n >= sizeof path) continue;
+        if (n < 0) return errno ? errno : EIO;
+        if ((size_t)n >= sizeof path) return ENAMETOOLONG;
         struct stat st;
-        if (stat(path, &st) == 0) return afe_disk_access_probe(path);
-        if (errno == EACCES || errno == EPERM) return errno;   /* 存在但连 stat 都被拒 */
+        int error = stat(path, &st) == 0 ? afe_disk_access_probe(path) : errno;
+        if (a && a->test.enabled) a->test.perm_fda_probe = error;
+        if (error == ENOENT) continue;                         /* 候选确实没有：继续看下一个 */
+        return error;                                          /* 存在但出错，不装作没有这个候选 */
     }
     return ENOENT;
 }
@@ -128,7 +131,7 @@ static void perm_work(afe_job *j) {
         memcpy(r->results, r->errors, sizeof r->results);
         return;
     }
-    r->results[AFE_PERM_FULL_DISK_ACCESS] = full_disk_access_probe();
+    r->results[AFE_PERM_FULL_DISK_ACCESS] = afe_permissions_fda_probe(r->a);
     if (afe_job_cancelled(j)) return;
     r->results[AFE_PERM_DESKTOP] = home_folder_probe("Desktop");
     r->results[AFE_PERM_DOCUMENTS] = home_folder_probe("Documents");
@@ -138,7 +141,7 @@ static void perm_work(afe_job *j) {
     r->results[AFE_PERM_NETWORK] = mounted_volume_probe(AFE_NATIVE_VOLUME_NETWORK);
 }
 
-static afe_perm_status classify(int error) {
+afe_perm_status afe_permissions_classify(int error) {
     if (error == 0) return AFE_PERM_GRANTED;
     if (error == EACCES || error == EPERM) return AFE_PERM_DENIED;
     if (error == ENOENT) return AFE_PERM_NOT_DETECTED;
@@ -159,10 +162,15 @@ static void perm_done(afe_job *j) {
     afe_app *a = r->a;
     if (a->permissions.job == j) {
         a->permissions.job = NULL;
-        if (!afe_job_cancelled(j)) {
+        if (afe_job_cancelled(j)) {
+            for (int i = 0; i < AFE_PERM_COUNT; i++) {
+                a->permissions.status[i] = AFE_PERM_ERROR;
+                a->permissions.error[i] = ECANCELED;
+            }
+        } else {
             for (int i = 0; i < AFE_PERM_COUNT; i++) {
                 a->permissions.error[i] = r->results[i];
-                a->permissions.status[i] = classify(r->results[i]);
+                a->permissions.status[i] = afe_permissions_classify(r->results[i]);
             }
             a->permissions.runs++;
             if (a->test.enabled) a->test.perm_probe_runs++;

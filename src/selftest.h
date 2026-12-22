@@ -71,6 +71,7 @@ typedef struct {
     int perm_probe_starts;
     int perm_probe_runs;
     int perm_start_fail_seen;
+    int perm_fda_probe;
     cui_rect perm_btn[AFE_PERM_COUNT];
     cui_rect perm_recheck;
     int fail_load_jobs;          /* 自测用：接下来这么多次目录读取不启动任务 */

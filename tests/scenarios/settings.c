@@ -8,6 +8,31 @@ static void perm_set_errors(afe_app *a, int fda, int desktop, int documents, int
     memcpy(a->test.perm_errors, errors, sizeof errors);
 }
 
+static afe_job *perm_held_job;
+
+static afe_job *perm_datarun_job;
+
+typedef struct { afe_app *a; int result; } fda_probe_request;
+
+static void fda_probe_work(afe_job *j) {
+    fda_probe_request *request = calloc(1, sizeof *request);
+    if (!request) { afe_job_fail(j); return; }
+    request->a = j->app;
+    request->result = afe_permissions_fda_probe(j->app);
+    j->user = request;
+}
+
+static void fda_probe_done(afe_job *j) {
+    fda_probe_request *request = j->user;
+    if (!request) return;
+    afe_app *a = request->a;
+    if (afe_job_cancelled(j)) { free(request); return; }
+    a->permissions.error[0] = request->result;
+    a->permissions.status[0] = afe_permissions_classify(request->result);
+    a->permissions.runs++;
+    free(request);
+}
+
 bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     const char *in = paths->in;
     bool in_src = paths->in_src;
@@ -34,6 +59,16 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         if (frame == 100 || frame == 103) {
             cui_rect r = a->test.set_tab[k];
             afe_native_test_ctrl_click(r.x + r.w * 0.5f, r.y + r.h * 0.5f, frame == 100, false);
+        }
+    } else if (!strcmp(what, "permfdaloop")) {   /* 假 HOME/Library 是循环链接：保留检测失败，不说未检测到 */
+        if (frame == 5) {
+            perm_datarun_job = afe_job_run(a, AFE_JOB_SCAN, fda_probe_work, fda_probe_done, a, "探测完全磁盘访问");
+            afe_settings_open_tab(a, AFE_SET_TAB_PERMISSIONS);
+            if (!perm_datarun_job) a->test.dump_after = (int)frame + 2;
+        }
+        if (perm_datarun_job && a->permissions.runs >= 1) {
+            perm_datarun_job = NULL;
+            a->test.dump_after = (int)frame + 2;
         }
     } else if (!strcmp(what, "termscan")) {      /* 装了哪些终端 */
         if (frame == 5) afe_terminal_scan(a);
@@ -302,6 +337,25 @@ bool selftest_settings(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
                 done = true;
                 a->test.dump_after = (int)frame + 2;
             }
+        }
+    } else if (!strcmp(what, "permcancel")) {    /* 取消完成后不再停留在「检测中」 */
+        static bool cancelled, done;
+        if (frame == 5) {
+            cancelled = done = false;
+            perm_set_errors(a, 0, 0, 0, 0, 0, 0);
+            afe_settings_open_tab(a, AFE_SET_TAB_PERMISSIONS);
+            a->test.dump_after = 1000000000;
+        }
+        if (!cancelled && a->permissions.job) {
+            cancelled = true;
+            perm_held_job = a->permissions.job;
+            afe_job_cancel(perm_held_job);
+        }
+        if (cancelled && !done && a->permissions.job == NULL && a->permissions.runs == 0 &&
+            a->permissions.status[0] == AFE_PERM_ERROR && a->permissions.error[0] == ECANCELED) {
+            done = true;
+            perm_held_job = NULL;
+            a->test.dump_after = (int)frame + 2;
         }
     } else return false;
     return true;
