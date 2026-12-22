@@ -89,6 +89,7 @@ typedef struct {
     int usage_search_focus, usage_view_icons, usage_cat_compact, usage_status_compact,
         usage_crumbs;
     int usage_search_click, usage_search_k, usage_search_f, usage_cat_keyboard;
+    int usage_cat_full;              /* 分类键盘→鼠标→Escape 全链路交互完成 */
     int usage_menu_focus;            /* 打开的 usage 菜单里聚焦项序号，-1 是没聚焦 */
     int usage_cat_popover;           /* 分类 popover 在上一帧渲染时是否打开 */
     int usage_vol_popover;           /* 卷 popover 在上一帧渲染时是否打开 */

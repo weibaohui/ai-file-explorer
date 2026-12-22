@@ -2492,7 +2492,8 @@ static void view_run(usage_req *r, afe_job *j) {
                      now_sec() - r->meta.last_complete > (int64_t)r->stale_days * 86400);
     {
         struct statvfs sv;
-        const char *vp = r->path[0] ? r->path : r->root;
+        /* 容量标签是卷根，测量也用卷根，保证标签和测量属于同一个文件系统 */
+        const char *vp = r->root;
         if (statvfs(vp, &sv) == 0) {
             r->space_total = (uint64_t)sv.f_blocks * (uint64_t)sv.f_frsize;
             r->space_free = (uint64_t)sv.f_bavail * (uint64_t)sv.f_frsize;

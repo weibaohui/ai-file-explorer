@@ -411,6 +411,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
            a->test.usage_status_compact, a->test.usage_crumbs,
            a->test.usage_search_click, a->test.usage_search_k,
            a->test.usage_search_f, a->test.usage_cat_keyboard);
+    printf("SET usage_cat_full=%d\n", a->test.usage_cat_full);
     printf("SET usage_menu_close=%d|%d|%d|%d|%d|%d\n", a->test.usage_cat_popover,
            a->test.usage_vol_popover, a->test.usage_cat_selected,
            a->test.usage_vol_selected,

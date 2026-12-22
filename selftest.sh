@@ -1578,6 +1578,8 @@ if any_on usageui; then
     check "$(rectvalid "$(setting "$out" usage_category_button)")" "1" "900px 分类下拉按钮画出来"
     check "$(usagef "$out" menu_close 1)|$(usagef "$out" menu_close 3)" "0|1" \
           "900px 分类回车和鼠标选中后弹层都关闭（鼠标点击菜单项测试）"
+    check "$(usagef "$out" cat_full)" "1" \
+          "900px 分类完整交互（键盘选中→鼠标选中→Escape 焦点恢复）全部完成"
 
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
     out=$(AFE_TEST_SIZE=720x480 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-720)

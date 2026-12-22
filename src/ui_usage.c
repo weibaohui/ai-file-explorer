@@ -161,16 +161,18 @@ static void usage_menu_row_paint_fn(cui_ctx *ui, cui_rect rect, void *data) {
 }
 
 static cui_id usage_menu_item_id(cui_ctx *ui, int index) {
-    cui_push_id_int(ui, index);
     cui_id id = cui_make_id(ui, "item");
-    cui_pop_id(ui);
     return id;
 }
 
 static int usage_menu_focus_index(cui_ctx *ui, int count) {
     cui_id focus = cui_focused_id(ui);
-    for (int i = 0; i < count; i++)
-        if (focus == usage_menu_item_id(ui, i)) return i;
+    for (int i = 0; i < count; i++) {
+        cui_push_id_int(ui, i);
+        cui_id id = usage_menu_item_id(ui, i);
+        cui_pop_id(ui);
+        if (focus == id) return i;
+    }
     return -1;
 }
 
@@ -210,9 +212,13 @@ static void usage_menu_key_nav(cui_ctx *ui, int count, cui_id trigger) {
         if (cui_key_pressed(ui, CUI_KEY_DOWN)) next = (focus + 1) % count;
         else if (cui_key_pressed(ui, CUI_KEY_UP)) next = (focus + count - 1) % count;
         else return;
+        cui_push_id_int(ui, next);
         cui_focus_id(ui, usage_menu_item_id(ui, next));
+        cui_pop_id(ui);
     } else if (trigger && cui_focused_id(ui) == trigger && cui_key_pressed(ui, CUI_KEY_DOWN)) {
+        cui_push_id_int(ui, 0);
         cui_focus_id(ui, usage_menu_item_id(ui, 0));
+        cui_pop_id(ui);
     }
 }
 
@@ -1114,6 +1120,11 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
     bool busy = u->view_state == 1;
     cui_vec2 vp = cui_viewport_size(ui);
     bool compact_view = vp.x <= 720.0f;
+    static bool vol_menu_rendered_last;
+    bool vol_menu_now_open = cui_popover_is_open(ui, "usage-volume-menu");
+    if (vol_menu_rendered_last && !vol_menu_now_open && a->test.usage_volume_trigger_id)
+        cui_focus_id(ui, a->test.usage_volume_trigger_id);
+    vol_menu_rendered_last = vol_menu_now_open;
     if (a->test.enabled) a->test.usage_vol_popover = false;
     if (a->test.enabled) a->test.usage_vol_trigger_focus =
         a->test.usage_volume_trigger_id && cui_focused_id(ui) == a->test.usage_volume_trigger_id;
@@ -1123,6 +1134,7 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
         int volume_count = usage_volume_item_count(a);
         int volume_focus = -1;
         cui_push_id(ui, "usage-volume-trigger");
+        strlcat(label, "###usage-volume-trigger", sizeof label);
         bool volume_clicked = cui_button(ui, label, .size = CUI_SIZE_SM,
                                          .icon = CUI_ICON_DATABASE, .variant = CUI_BUTTON_GHOST,
                                          .icon_right = CUI_ICON_CHEVRON_DOWN);
@@ -1148,7 +1160,6 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
             if (a->test.enabled) a->test.usage_vol_popover = true;
             if (volume_focus < 0) usage_menu_key_nav(ui, volume_count, volume_trigger);
             usage_menu_focus_test(ui, a, volume_count);
-            if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) cui_focus_id(ui, volume_trigger);
             if (u->monitor_count > 0) {
                 if (usage_menu_item(ui, a, 0, CUI_ICON_BOOKMARK, "重点对象", u->level == 0,
                                     u->level == 0, false,
@@ -1185,7 +1196,11 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
                     }
                 volume_item++;
             }
-            if (volume_focus >= 0) cui_focus_id(ui, usage_menu_item_id(ui, volume_focus));
+            if (volume_focus >= 0) {
+                cui_push_id_int(ui, volume_focus);
+                cui_focus_id(ui, usage_menu_item_id(ui, volume_focus));
+                cui_pop_id(ui);
+            }
         }
 
         char segs[USAGE_CRUMB_MAX][128];
@@ -1242,6 +1257,8 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
                 u->search_open = false;
             if (a->test.enabled) {
                 a->test.usage_search = cui_last_rect(ui);
+                a->test.usage_search_icon = (cui_rect){0};
+                a->test.usage_search_icon_id = 0;
                 a->test.usage_search_focus = !search_disabled && cui_focused_id(ui) == search_id;
             }
         }
@@ -1256,6 +1273,11 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
     bool busy = u->view_state == 1;
     cui_vec2 vp = cui_viewport_size(ui);
     bool compact_view = vp.x <= 720.0f;
+    static bool cat_menu_rendered_last;
+    bool cat_menu_now_open = cui_popover_is_open(ui, "usage-category-menu");
+    if (cat_menu_rendered_last && !cat_menu_now_open && a->test.usage_category_trigger_id)
+        cui_focus_id(ui, a->test.usage_category_trigger_id);
+    cat_menu_rendered_last = cat_menu_now_open;
     if (a->test.enabled) a->test.usage_cat_popover = false;
     if (a->test.enabled) a->test.usage_cat_trigger_focus =
         a->test.usage_category_trigger_id && cui_focused_id(ui) == a->test.usage_category_trigger_id;
@@ -1272,7 +1294,9 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
             int category_count = (int)(sizeof cats / sizeof cats[0]);
             int category_focus = -1;
             cui_push_id(ui, "usage-category-trigger");
-            bool category_clicked = cui_button(ui, cat_name(u->filter), .size = CUI_SIZE_SM,
+            char cat_label[96];
+            snprintf(cat_label, sizeof cat_label, "%s###usage-category-trigger", cat_name(u->filter));
+            bool category_clicked = cui_button(ui, cat_label, .size = CUI_SIZE_SM,
                                                .icon = cat_icon(u->filter),
                                                .icon_right = CUI_ICON_CHEVRON_DOWN);
             cui_id category_trigger = cui_last_id(ui);
@@ -1300,7 +1324,6 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
                 if (category_focus < 0)
                     usage_menu_key_nav(ui, category_count, category_trigger);
                 usage_menu_focus_test(ui, a, category_count);
-                if (cui_key_pressed(ui, CUI_KEY_ESCAPE)) cui_focus_id(ui, category_trigger);
                 for (size_t i = 0; i < sizeof cats / sizeof cats[0]; i++) {
                     int index = (int)i;
                     if (usage_menu_item(ui, a, index, cat_icon(cats[i]), cat_name(cats[i]),
@@ -1311,8 +1334,11 @@ static void usage_filter_bar(cui_ctx *ui, afe_app *a) {
                         afe_usage_set_filter(a, cats[i]);
                     }
                 }
-                if (category_focus >= 0)
+                if (category_focus >= 0) {
+                    cui_push_id_int(ui, category_focus);
                     cui_focus_id(ui, usage_menu_item_id(ui, category_focus));
+                    cui_pop_id(ui);
+                }
             }
             cui_pop_disabled(ui);
         } else {

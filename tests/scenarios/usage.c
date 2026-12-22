@@ -65,6 +65,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     static int phase;
     static bool trash_started;
     static int ui_phase, ui_search_stage, ui_cat_stage;
+    static uint64_t ui_cat_input_at;
     static uint64_t ui_input_at;
     if (frame == 5) {
         a->test.dump_after = 1000000;
@@ -467,6 +468,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                        !strcmp(a->usage.path, target)) {
                 ui_phase = 2;
                 ui_search_stage = ui_cat_stage = 0;
+                ui_cat_input_at = 0;
                 ui_input_at = 0;
             } else if (ui_phase == 2) {
                 cui_vec2 vp = cui_viewport_size(ui);
@@ -535,6 +537,16 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     } else if (ui_search_stage == 8) {
                         if (frame > ui_input_at + 2 && a->test.usage_search_focus) {
                             a->test.usage_search_f = 1;
+                            a->usage.search_open = false;
+                            a->usage.search[0] = 0;
+                            cui_focus_id(ui, 0);
+                            a->test.usage_search_focus = 0;
+                            ui_search_stage = 9;
+                        }
+                    } else if (ui_search_stage == 9) {
+                        /* 等搜索图标重新渲染出来再转储 */
+                        if (!a->usage.search_open && !a->test.usage_search_focus &&
+                            a->test.usage_search_icon.w > 0) {
                             ui_phase = 3;
                         }
                     }
@@ -586,45 +598,61 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                             a->test.usage_category_trigger_id &&
                             cui_focused_id(ui) == a->test.usage_category_trigger_id) {
                             a->test.usage_cat_selected = 0;
-                            if (a->test.usage_category_button.w > 0) {
-                                selftest_click_rect(ui, a->test.usage_category_button,
-                                                    frame, frame + 3);
-                            }
+                            ui_cat_input_at = frame + 3;
                             ui_cat_stage = 9;
                         }
                     } else if (ui_cat_stage == 9) {
-                        /* 等弹层渲染出来，拿到菜单项矩形后点击 */
-                        if (a->test.usage_cat_popover && a->test.usage_menu_item_rect.w > 0) {
+                        if (ui_cat_input_at > 0) {
+                            selftest_click_rect(ui, a->test.usage_category_button,
+                                                frame, ui_cat_input_at);
+                            ui_cat_input_at = 0;
+                            ui_cat_stage = 10;
+                        } else if (a->test.usage_cat_popover && a->test.usage_menu_item_rect.w > 0) {
                             ui_cat_stage = 10;
                         }
                     } else if (ui_cat_stage == 10) {
                         if (a->test.usage_cat_popover && a->test.usage_menu_item_rect.w > 0) {
                             a->test.usage_cat_selected = 0;
-                            selftest_click_rect(ui, a->test.usage_menu_item_rect, frame, frame + 3);
+                            ui_cat_input_at = frame + 3;
                             ui_cat_stage = 11;
                         }
                     } else if (ui_cat_stage == 11) {
-                        /* 鼠标选中后弹层也关了 */
-                        if (!a->test.usage_cat_popover && a->test.usage_cat_selected) {
-                            if (a->test.usage_category_button.w > 0) {
-                                selftest_click_rect(ui, a->test.usage_category_button,
-                                                    frame, frame + 3);
+                        if (ui_cat_input_at > 0) {
+                            selftest_click_rect(ui, a->test.usage_menu_item_rect,
+                                                frame, ui_cat_input_at);
+                            if (frame > ui_cat_input_at + 2) {
+                                ui_cat_input_at = 0;
+                                ui_cat_stage = 12;
                             }
+                        } else if (!a->test.usage_cat_popover && a->test.usage_cat_selected) {
+                            ui_cat_input_at = frame + 3;
                             ui_cat_stage = 12;
                         }
                     } else if (ui_cat_stage == 12) {
-                        if (a->test.usage_cat_popover) {
-                            cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
-                            ui_cat_stage = 13;
+                        if (ui_cat_input_at > 0) {
+                            selftest_click_rect(ui, a->test.usage_category_button,
+                                                frame, ui_cat_input_at);
+                            if (frame > ui_cat_input_at + 2) {
+                                ui_cat_input_at = 0;
+                                ui_cat_stage = 13;
+                            }
+                        } else {
+                            ui_cat_input_at = frame + 3;
                         }
                     } else if (ui_cat_stage == 13) {
-                        cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
-                        ui_cat_stage = 14;
+                        if (a->test.usage_cat_popover) {
+                            cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
+                            ui_cat_stage = 14;
+                        }
                     } else if (ui_cat_stage == 14) {
+                        cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);
+                        ui_cat_stage = 15;
+                    } else if (ui_cat_stage == 15) {
                         /* Escape 关弹层后焦点交回触发按钮 */
                         if (!a->test.usage_cat_popover &&
                             a->test.usage_category_trigger_id &&
                             cui_focused_id(ui) == a->test.usage_category_trigger_id) {
+                            a->test.usage_cat_full = 1;
                             ui_phase = 3;
                         }
                     }
