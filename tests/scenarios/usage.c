@@ -647,6 +647,12 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                         vol_stage = 3;
                     } else if (vol_stage == 3) {
                         if (a->test.usage_vol_popover && a->test.usage_menu_focus >= 0) {
+                            /* 弹层开着时路径不能被无条件重置回默认根（回归守卫） */
+                            if (a->test.usage_crumbs < 2) {
+                                a->test.usage_vol_selected = -1;
+                                ui_phase = 3;
+                                vol_stage = 99;
+                            }
                             a->test.usage_vol_selected = 0;
                             cui_input_key(ui, CUI_KEY_ENTER, true, 0);
                             vol_stage = 4;

@@ -1568,7 +1568,8 @@ if any_on usageui; then
     check "$(urect "$out" toolbar 1)" "$(urect "$out" filter 1)" "两行左边缘对齐"
     [ $(( $(urect "$out" toolbar 2) + $(urect "$out" toolbar 4) )) -le "$(urect "$out" filter 2)" ] \
         && ok "宽窗口两行不重叠" || bad "宽窗口导航行和过滤行重叠"
-    check "$(usagef "$out" menu_close 6)" "1" "卷菜单回车选中后弹层关闭且焦点回触发按钮"
+    check "$(usagef "$out" menu_close 2)|$(usagef "$out" menu_close 6)" "0|1" \
+          "卷菜单回车选中后弹层关闭且焦点回触发按钮"
 
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
     out=$(AFE_TEST_SIZE=900x600 run usageui "$USAGE_UI" 300 "$USAGE_UI" usageui-900)

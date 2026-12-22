@@ -1167,8 +1167,10 @@ static void usage_toolbar(cui_ctx *ui, afe_app *a) {
                                 !strcmp(u->root, def) && u->level > 0,
                                 !strcmp(u->root, def) && u->level > 0, false,
                                 "usage-volume-menu", volume_trigger))
+            {
                 if (a->test.enabled) a->test.usage_vol_selected = 1;
                 afe_usage_set_volume_root(a, def);
+            }
             int volume_item = (u->monitor_count > 0 ? 1 : 0) + 1;
             for (int i = 0; i < a->sidebar.place_count; i++) {
                 const afe_place *pl = &a->sidebar.places[i];
