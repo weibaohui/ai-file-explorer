@@ -3303,6 +3303,7 @@ chmod 111 "$SRC/noperm"                                     # 只许穿过、不
 MNU=$SRC/menu
 out=$(run pathmenulook "$MNU/bravo" 200)                     # 点开「menu」段后面的箭头：菜单开着的时候转储和截图
 check "$(setting "$out" pathmenu)" "1 3 2" "同级菜单开着，列了 3 个文件夹，当前所在的 bravo（第 3 项）打着勾"
+check "$(setting "$out" pathmenu_rect | awk '{ print ($4 == 108) ? "y" : "n" }')" "y" "3 项短菜单还是按内容高度（108pt），外观不变"
 echo "    $SHOTS/pathmenulook.png"
 out=$(run pathmenu "$MNU/bravo" 200)                         # 点菜单里的 alpha
 check "$(tabs "$out")" "TAB 0 1 0 0 $MNU/alpha " "点菜单里另一个文件夹：这个页签直接过去"
@@ -3326,6 +3327,35 @@ check "$(echo "$rpm" | awk '{print ($1==1 && $2>=3 && $3>=0) ? "y" : "n"}')" "y"
       "根卷的箭头列根目录下的文件夹（$(echo "$rpm" | awk '{print $2}') 个），当前所在的 Users 打着勾"
 (AFE_THEME=light run pathmenulook "$MNU/bravo" 200 "$MNU/bravo" pathmenulook-light >/dev/null)
 echo "    $SHOTS/pathmenulook-light.png"
+
+echo "路径栏菜单放不下时在面板里滚动（look 停着；key 从末尾滚到 long28 再回车；keylook 看键盘滚；wheel 看滚轮；clip 点面板外）"
+LONG_MNU=$SRC/longmenu
+for i in $(seq -w 1 28); do mkdir -p "$LONG_MNU/long$i"; done
+out=$(run pathmenulonglook "$LONG_MNU/long12" 200)
+check "$(setting "$out" pathmenu)" "1 28 11" "28 个同级文件夹都列着，当前所在的 long12（第 12 项）打着勾"
+lmr=$(setting "$out" pathmenu_rect)
+check "$(echo "$lmr" | awk '{ print ($4 > 420 && $4 <= 816.5 && $2 >= 7.5 && $2 + $4 <= 824.5) ? "y" : "n" }')" "y" \
+      "长菜单长到窗口边距以内，不再卡在旧的 420（面板 $(echo "$lmr" | awk '{ printf "%gx%g@%g,%g", $3, $4, $1, $2 }')）"
+pml=$(setting "$out" pathmenu_last)
+check "$(echo "$pml" | awk '{ print ($2 > 824.5) ? "y" : "n" }')" "y" "没滚动时最后一项 long28 还在面板外（y=$(echo "$pml" | awk '{ printf "%.0f", $2 }')）"
+echo "    $SHOTS/pathmenulonglook.png"
+out=$(run pathmenulongkey "$LONG_MNU/long12" 200)
+check "$(tabs "$out")" "TAB 0 1 0 0 $LONG_MNU/long28 " "↑ 从末尾把 long28 滚进视野，回车跳过去"
+out=$(run pathmenulongkeylook "$LONG_MNU/long12" 200)
+lmr=$(setting "$out" pathmenu_rect)
+pml=$(setting "$out" pathmenu_last)
+check "$(echo "$pml $lmr" | awk '{ print ($2 >= $6 + 5.5 && $2 + $4 <= $6 + $8 - 5.5) ? "y" : "n" }')" "y" \
+      "键盘 ↑ 把 long28 滚进面板（$(echo "$pml" | awk '{ printf "%.0f..%.0f", $2, $2 + $4 }') 在面板 $(echo "$lmr" | awk '{ printf "%.0f..%.0f", $2, $2 + $4 }') 里）"
+out=$(run pathmenulongwheel "$LONG_MNU/long12" 200)
+lmr=$(setting "$out" pathmenu_rect)
+pml=$(setting "$out" pathmenu_last)
+pmf=$(setting "$out" pathmenu_first)
+check "$(echo "$pml $lmr" | awk '{ print ($2 >= $6 + 5.5 && $2 + $4 <= $6 + $8 - 5.5) ? "y" : "n" }')" "y" \
+      "滚轮滚到底把 long28 滚进面板（$(echo "$pml" | awk '{ printf "%.0f..%.0f", $2, $2 + $4 }') 在面板 $(echo "$lmr" | awk '{ printf "%.0f..%.0f", $2, $2 + $4 }') 里）"
+check "$(echo "$pmf $lmr" | awk '{ print ($2 < $6) ? "y" : "n" }')" "y" "滚轮滚动后第一项已经滚出面板上沿"
+out=$(run pathmenulongclip "$LONG_MNU/long12" 200)
+check "$(tabs "$out")" "TAB 0 1 0 0 $LONG_MNU/long12 " "点面板下沿外（窗口内）不会选中滚出面板的行，还停在 long12"
+check "$(setting "$out" pathmenu)" "0 0 -1" "点面板外把菜单收起来"
 
 echo "文件区域空白处的右键菜单（新建文件夹……）"
 make_src

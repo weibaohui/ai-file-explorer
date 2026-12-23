@@ -46,11 +46,13 @@ jobs:
         run: python3 tests/check_architecture.py
 
       # 界面库 CUI 不在这个仓库里，按本地构建的同样布局（-DCUI_DIR）拉一份。
-      # 钉在 commit 上保证构建可复现；要跟进 CUI 的新改动就更新这个 SHA
+      # CUI 由 weibaohui/CUI 的 afe/main 维护；这里硬钉 commit 保证可复现。
+      # 要跟进 CUI 的改动按 docs/cui-maintenance.md 跑完验证后单独提 PR 更新这个 SHA，
+      # 绝不改成跟踪分支
       - uses: actions/checkout@v5
         with:
-          repository: yappologistic/CUI
-          ref: 5f1f2f0439cbe31f2b42175553859ded51610ac4
+          repository: weibaohui/CUI
+          ref: 148cdd97792a4fc16a07fa00b6579afcf7502e1b
           path: CUI
 
       # PR 的 ref_name 长得像 "17/merge"，带斜杠进不了文件名，先捋平
@@ -135,6 +137,13 @@ jobs:
           ./dist/FileExplorer.app/Contents/MacOS/FileExplorer \
             --hidden --shot smoke.png
           test -s smoke.png
+
+      - name: Check bundled licenses
+        run: |
+          for f in THIRD_PARTY.md CUI-LICENSE.txt CUI-THIRD_PARTY.md LICENSE-Inter.txt LICENSE-Geist.txt \
+                   LICENSE-Lucide.txt LICENSE-Unicode.txt LICENSE-NotoSansCJK.txt LICENSE-yyjson.txt; do
+            test -s "dist/FileExplorer.app/Contents/Resources/licenses/$f"
+          done
 
       - name: Upload workflow artifact
         uses: actions/upload-artifact@v4

@@ -388,7 +388,10 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         }
     } else if (!strcmp(what, "pathmenu") || !strcmp(what, "pathmenulook") || !strcmp(what, "pathmenuback") ||
                !strcmp(what, "pathmenuhidden") || !strcmp(what, "pathmenuonly") || !strcmp(what, "pathmenukey") ||
-               !strcmp(what, "pathmenuesc") || !strcmp(what, "pathmenuperm") || !strcmp(what, "pathmenuroot")) {
+               !strcmp(what, "pathmenuesc") || !strcmp(what, "pathmenuperm") || !strcmp(what, "pathmenuroot") ||
+               !strcmp(what, "pathmenulonglook") || !strcmp(what, "pathmenulongkey") ||
+               !strcmp(what, "pathmenulongkeylook") || !strcmp(what, "pathmenulongwheel") ||
+               !strcmp(what, "pathmenulongclip")) {
         /* 路径栏分隔箭头的同级菜单。夹具由 selftest.sh 造好，起点和看点：
          *   pathmenu、look、back、key 从 $SRC/menu/bravo 起步，先开「显示隐藏文件」：
          *     点开「menu」段后面那枚箭头，菜单里 .secret、alpha、bravo 三项，bravo（第 3 项）打着勾
@@ -396,11 +399,15 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
          *   pathmenuonly 从 $SRC/solo/inside 起步：上一级里只有一个文件夹和一个文件，菜单只列前者
          *   pathmenuperm 从 $SRC/noperm/x 起步：上一级没有读权限，菜单给空态
          *   pathmenuroot 从 /Users 起步：根卷那枚箭头列根目录下的文件夹，谁也不打勾
+         *   pathmenulonglook、key、keylook、wheel、clip 从 $SRC/longmenu/long12 起步：28 项放不进窗口，
+         *     菜单长到窗口边距以内并在面板里滚动；key 从末尾把 long28 滚进视野再回车跳过去，
+         *     keylook 只看键盘滚到 long28，wheel 用滚轮滚到底，clip 点面板下沿外不选中溢出的行
          * look 只开着看（转储在菜单开着的时候打，截图给肉眼核勾）；menu/…/key 各走一条真的跳转 */
         static int sep_seg = -2;                 /* 要点开的箭头在第几段后面（夹具段名在路径里只出现一次） */
         const char *want = !strcmp(what, "pathmenuperm") ? "noperm"
                          : !strcmp(what, "pathmenuonly") ? "solo"
-                         : !strcmp(what, "pathmenuroot") ? "Macintosh HD" : "menu";
+                         : !strcmp(what, "pathmenuroot") ? "Macintosh HD"
+                         : !strncmp(what, "pathmenulong", 12) ? "longmenu" : "menu";
         bool show_all = !strcmp(what, "pathmenu") || !strcmp(what, "pathmenulook") ||
                         !strcmp(what, "pathmenuback") || !strcmp(what, "pathmenukey");
         if (frame == 5) {
@@ -427,6 +434,27 @@ bool selftest_navigation(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             if (frame == 121 || frame == 123) cui_input_key(ui, CUI_KEY_DOWN, false, 0);
             if (frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
             if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+        }
+        if (!strcmp(what, "pathmenulongkey") || !strcmp(what, "pathmenulongkeylook")) {
+            /* 指针起初停在 long03 附近：↑↑↑ 绕到最后一项 long28，并把它滚进视野 */
+            if (frame == 120 || frame == 122 || frame == 124) cui_input_key(ui, CUI_KEY_UP, true, 0);
+            if (frame == 121 || frame == 123 || frame == 125) cui_input_key(ui, CUI_KEY_UP, false, 0);
+        }
+        if (!strcmp(what, "pathmenulongkey")) {
+            if (frame == 130) cui_input_key(ui, CUI_KEY_ENTER, true, 0);
+            if (frame == 131) cui_input_key(ui, CUI_KEY_ENTER, false, 0);
+        }
+        if (!strcmp(what, "pathmenulongwheel")) {
+            if (frame == 120 && a->test.pathmenu_panel.w > 0)
+                cui_input_mouse_move(ui, a->test.pathmenu_panel.x + 40, a->test.pathmenu_panel.y + 100);
+            if (frame == 125) cui_input_scroll(ui, 0, -10000);   /* 滚轮一直滚到菜单底 */
+        }
+        if (!strcmp(what, "pathmenulongclip") && frame >= 130 && frame <= 132 && a->test.pathmenu_panel.w > 0) {
+            float x = a->test.pathmenu_panel.x + 40;
+            float y = a->test.pathmenu_panel.y + a->test.pathmenu_panel.h + 4;   /* 面板下沿外、窗口内 */
+            if (frame == 130) cui_input_mouse_move(ui, x, y);
+            if (frame == 131) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
+            if (frame == 132) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, false);
         }
         if (!strcmp(what, "pathmenuesc") && frame == 140) cui_input_key(ui, CUI_KEY_ESCAPE, true, 0);
         if (!strcmp(what, "pathmenuesc") && frame == 141) cui_input_key(ui, CUI_KEY_ESCAPE, false, 0);

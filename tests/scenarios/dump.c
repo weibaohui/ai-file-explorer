@@ -213,6 +213,9 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET jump=%d\n", a->test.fav[1].h > 0);
     /* 路径栏的分隔箭头菜单（pathmenu* 场景）：开没开（收起的淡出也算）、画了几项、哪一项标着当前（-1 没有） */
     printf("SET pathmenu=%d %d %d\n", a->test.pathmenu_open ? 1 : 0, a->test.pathitem_n, a->test.pathitem_checked);
+    print_rect("pathmenu_rect", a->test.pathmenu_panel);
+    print_rect("pathmenu_first", a->test.pathitem[0]);
+    print_rect("pathmenu_last", a->test.pathitem_last);
     for (int i = 0; i < a->bookmarks.count; i++) {
         char label[AFE_NAME_MAX + 96];
         afe_bookmark_label(a, i, label, sizeof label);

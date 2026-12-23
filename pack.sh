@@ -52,6 +52,17 @@ cp "$BIN" "$APP/Contents/MacOS/FileExplorer"
 strip "$APP/Contents/MacOS/FileExplorer" 2>/dev/null || true
 cp fonts/NotoSansSC-Regular.otf "$APP/Contents/Resources/fonts/"
 cp assets/icon.icns "$APP/Contents/Resources/AppIcon.icns"
+
+# 随包分发第三方许可证和声明：CUI 的 MIT 许可证与内嵌字体/图标/Unicode/stb 清单、
+# 中文字体的 OFL、yyjson 的 MIT。源文件在 assets/licenses/ 和 third_party/yyjson/
+mkdir -p "$APP/Contents/Resources/licenses"
+cp assets/licenses/* "$APP/Contents/Resources/licenses/"
+cp third_party/yyjson/LICENSE "$APP/Contents/Resources/licenses/LICENSE-yyjson.txt"
+for f in THIRD_PARTY.md CUI-LICENSE.txt CUI-THIRD_PARTY.md LICENSE-Inter.txt LICENSE-Geist.txt \
+         LICENSE-Lucide.txt LICENSE-Unicode.txt LICENSE-NotoSansCJK.txt LICENSE-yyjson.txt; do
+  test -s "$APP/Contents/Resources/licenses/$f" || { echo "缺少许可证文件：$f" >&2; exit 1; }
+done
+
 sed "s/__VERSION__/$VER/" assets/Info.plist > "$APP/Contents/Info.plist"
 
 # ad-hoc 签名：不是公证过的正式签名，本地双击能跑；发给别人时第一次打开
