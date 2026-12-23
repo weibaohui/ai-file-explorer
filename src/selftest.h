@@ -41,10 +41,13 @@ typedef struct {
                                   * 以及清空后两次 Shift+→ 的选中数和光标行 */
     /* 自测用：路径栏的分隔箭头和点开它的同级菜单（ui_shell.c 每帧重写）。
      *   pathsep[k] 第 k 段后面那枚分隔箭头上一帧的矩形（高 0 是没画：路径太短、或那段折叠进「…」了）
-     *   pathitem[i] 同级菜单里头几项上一帧的矩形；pathmenu_open 菜单开没开（收起时的淡出也算开着） */
+     *   pathitem[i] 同级菜单里头几项上一帧的矩形；pathitem_last 是最后一项上一帧的矩形
+     *   pathmenu_panel 菜单面板本身的矩形；pathmenu_open 菜单开没开（收起时的淡出也算开着） */
     cui_rect pathsep[8];
     int pathsep_n;
     cui_rect pathitem[8];
+    cui_rect pathitem_last;
+    cui_rect pathmenu_panel;
     int pathitem_n, pathitem_checked;    /* 菜单画了几项、哪一项标着当前所在的文件夹（-1 没有） */
     bool pathmenu_open;
     int cmdh_mid[2];             /* 自测用：cmdhshow 场景在 unhide 之前那一刻记下的 policy 和 winshown——

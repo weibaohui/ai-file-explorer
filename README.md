@@ -125,17 +125,20 @@ xattr -cr /Applications/FileExplorer.app
 
 ## 构建
 
-需要 macOS、CMake，以及 [CUI](https://github.com/yappologistic/CUI) 的源码。CUI 默认放在和本目录同级的地方，也可以用 `CUI_DIR=` 指定：
+需要 macOS、CMake，以及 CUI 的源码。CUI 用我们维护的 fork [weibaohui/CUI](https://github.com/weibaohui/CUI)（稳定分支 `afe/main`），本地构建必须检出和 `.github/workflows/build.yml` 里相同的精确 commit，不要用分支最新提交。CUI 默认放在和本目录同级的地方，也可以用 `CUI_DIR=` 指定：
 
 ```sh
-git clone https://github.com/yappologistic/CUI.git ../CUI
+git clone https://github.com/weibaohui/CUI.git ../CUI
+git -C ../CUI checkout 148cdd97792a4fc16a07fa00b6579afcf7502e1b
 ./build.sh
 build/FileExplorer [要打开的文件夹]
 ```
 
+当前 pin 是 `148cdd97792a4fc16a07fa00b6579afcf7502e1b`。CUI 的上游同步、验证和更新 pin 的流程见 [docs/cui-maintenance.md](docs/cui-maintenance.md)，更新 pin 始终单独提 PR。
+
 - 系统里没有可用的中文字体时，`build.sh` 会把 Noto Sans SC（约 16 MB）下载到 `fonts/`
 - AI 那一块不用另外装什么（JSON 用 [yyjson](https://github.com/ibireme/yyjson)，源码在 `third_party/yyjson/`；联网用系统自带的 NSURLSession）。不想要 AI 就 `AFE_ENABLE_AI=OFF ./build.sh`，编出来的程序在 `build-noai/`，里里外外都没有 AI
-- 想要能双击运行的 .app，用 `./pack.sh` 把编译产物装进 bundle（带图标、字体，ad-hoc 签名）：`open dist/FileExplorer.app`
+- 想要能双击运行的 .app，用 `./pack.sh` 把编译产物装进 bundle（带图标、字体、第三方许可证和声明，ad-hoc 签名）：`open dist/FileExplorer.app`；许可证在 `Contents/Resources/licenses/`
 
 ## 数据存在哪
 

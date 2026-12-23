@@ -176,8 +176,11 @@ static void path_bar_siblings(cui_ctx *ui, afe_app *a, afe_pane *p, const char (
                 afe_path_join(target, sizeof target, parent, name);
                 afe_defer_go(a, target);
             }
-            if (a->test.enabled && drawn < (int)(sizeof a->test.pathitem / sizeof a->test.pathitem[0])) {
-                a->test.pathitem[drawn] = cui_get_rect(ui, cui_make_id(ui, name));
+            if (a->test.enabled) {
+                cui_rect r = cui_get_rect(ui, cui_make_id(ui, name));
+                if (drawn < (int)(sizeof a->test.pathitem / sizeof a->test.pathitem[0]))
+                    a->test.pathitem[drawn] = r;
+                a->test.pathitem_last = r;
                 if (here) a->test.pathitem_checked = drawn;
             }
             cui_pop_id(ui);
@@ -202,6 +205,8 @@ void afe_ui_path_bar(cui_ctx *ui, afe_app *a) {
     if (a->test.enabled) {      /* 矩形说的是「上一帧画没画」，每帧开头清掉，场景代码下一帧才用 */
         memset(a->test.pathsep, 0, sizeof a->test.pathsep);
         memset(a->test.pathitem, 0, sizeof a->test.pathitem);
+        a->test.pathitem_last = (cui_rect){ 0, 0, 0, 0 };
+        a->test.pathmenu_panel = (cui_rect){ 0, 0, 0, 0 };
         a->test.pathsep_n = a->test.pathitem_n = 0;
         a->test.pathitem_checked = -1;
         a->test.pathmenu_open = false;
@@ -233,6 +238,8 @@ void afe_ui_path_bar(cui_ctx *ui, afe_app *a) {
             if (a->test.enabled) a->test.pathmenu_open = true;
             path_bar_siblings(ui, a, p, segs, n, seg);
             cui_path_bar_menu_end(ui);
+            if (a->test.enabled)    /* 面板 id 是 CUI 的 cui_path_bar_menu_begin 建的：cui_make_id("path") ^ 0x5E9A0u */
+                a->test.pathmenu_panel = cui_get_rect(ui, cui_make_id(ui, "path") ^ 0x5E9A0u);
         } else {
             sib.fresh = false;          /* 菜单关了：下次点开重读一遍，里面可能多了少了东西 */
         }
