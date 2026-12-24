@@ -2256,7 +2256,7 @@ check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" 
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
 echo "字体：内嵌 JetBrainsMono Nerd Font 默认、本机字体选择、持久化和回退"
-if any_on fontdefault fontpick fontrestore fontnoicon fontnerd fontmissing fontbroken fontmalformed fontlong fontbrokenembed; then
+if any_on fontdefault fontpick fontrestore fontnoicon fontnerd fontmissing fontbroken fontmalformed fontlong fontmaxglyph fontbrokenembed; then
 FONTS=$SANDBOX/fonts
 mkdir -p "$FONTS"
 cp tests/fixtures/fonts/TestAsciiOnly.ttf "$FONTS/TestAsciiOnly.ttf"
@@ -2265,9 +2265,11 @@ cp tests/fixtures/fonts/Broken.ttf "$FONTS/Broken.ttf"
 cp tests/fixtures/fonts/TestCff.otf "$FONTS/TestCff.otf"
 cp tests/fixtures/fonts/LongNameA.ttf "$FONTS/LongNameA.ttf"
 cp tests/fixtures/fonts/LongNameB.ttf "$FONTS/LongNameB.ttf"
+cp tests/fixtures/fonts/MaxGlyphs.ttf "$FONTS/MaxGlyphs.ttf"
 cp assets/fonts/JetBrainsMonoNerdFont-Regular.ttf "$FONTS/Nerd.ttf"
-printf 'A Test Local\t%s/TestAsciiOnly.ttf\nB Nerd Local\t%s/Nerd.ttf\nC Malformed Cmap Local\t%s/MalformedCmap.ttf\nD Broken Local\t%s/Broken.ttf\nE Cff Local\t%s/TestCff.otf\nF Missing Local\t%s/NoSuch.ttf\nG Long Name A\t%s/LongNameA.ttf\nH Long Name B\t%s/LongNameB.ttf\n' \
-    "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" > "$FONTS/list"
+printf 'A Test Local\t%s/TestAsciiOnly.ttf\nB Nerd Local\t%s/Nerd.ttf\nC Malformed Cmap Local\t%s/MalformedCmap.ttf\nD Broken Local\t%s/Broken.ttf\nE Cff Local\t%s/TestCff.otf\nF Missing Local\t%s/NoSuch.ttf\nG Long Name A\t%s/LongNameA.ttf\nH Long Name B\t%s/LongNameB.ttf\n\t%s/LongNameA.ttf\n\t%s/LongNameB.ttf\n' \
+    "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" > "$FONTS/list"
+printf 'I Max Glyphs\t%s/MaxGlyphs.ttf\n' "$FONTS" > "$FONTS/listmax"
 font_run() { export AFE_FONT_LIST_FILE="$FONTS/list"; run "$@"; }
 make_src
 printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
@@ -2292,19 +2294,25 @@ printf 'statusbar=0\nfont = Missing Font\n' > "$SANDBOX/settings.conf"
 out=$(font_run fontmissing "$SRC" 120)
 check "$(setting "$out" font)" "Missing Font|embedded|fallback-missing|3|0|0|1|0" "设置里的本机字体不在了：回退内嵌字体"
 check "$(setting "$out" fontglyph)" "111|111" "回退内嵌后 Nerd 图标、中文和 ASCII 仍正常"
-printf 'statusbar=0\nfont = C Broken Local\n' > "$SANDBOX/settings.conf"
+printf 'statusbar=0\nfont = D Broken Local\n' > "$SANDBOX/settings.conf"
 out=$(font_run fontbroken "$SRC" 120)
-check "$(setting "$out" font)" "C Broken Local|embedded|fallback-missing|3|0|0|1|0" "必需表残缺的字体不在列表里：按缺失回退内嵌"
+check "$(setting "$out" font)" "D Broken Local|embedded|fallback-missing|3|0|0|1|0" "必需表残缺的字体不在列表里：按缺失回退内嵌"
 check "$(setting "$out" fontglyph)" "111|111" "按缺失回退后 Nerd 图标、中文和 ASCII 仍正常"
 printf 'statusbar=0\nfont = C Malformed Cmap Local\n' > "$SANDBOX/settings.conf"
 out=$(font_run fontmalformed "$SRC" 120)
 check "$(setting "$out" font)" "C Malformed Cmap Local|C Malformed Cmap Local|local|3|1|0|0|0" "cmap 记录越界的可用字体：仍能选中且不崩"
 check "$(setting "$out" fontglyph)" "111|111" "畸形 cmap 不造成越界：缺字形继续回退"
-printf 'statusbar=0\nfont = Long Name A\n' > "$SANDBOX/settings.conf"
+printf 'statusbar=0\nfont = G Long Name A\n' > "$SANDBOX/settings.conf"
 out=$(font_run fontlong "$SRC" 120)
-check "$(setting "$out" font)" "Long Name A|embedded|fallback-missing|3|0|0|1|0" "超长 family 不截断后冒充可用字体"
-check "$(setting "$out" fontinstalled)" "3" "同前缀的两个超长 family 都不会挤掉可用字体"
+check "$(setting "$out" font)" "G Long Name A|embedded|fallback-missing|3|0|0|1|0" "超长 family 被拒绝，不截断后冒充可用字体"
+check "$(setting "$out" fontinstalled)" "3" "同前缀的超长 family（含按 family 去重的空别名条目）都不进列表"
 check "$(setting "$out" fontglyph)" "111|111" "超长 family 缺失时回退内嵌后仍能显示"
+printf 'statusbar=0\nfont = Missing Max\n' > "$SANDBOX/settings.conf"
+export AFE_FONT_LIST_FILE="$FONTS/listmax"
+out=$(run fontmaxglyph "$SRC" 120)
+export AFE_FONT_LIST_FILE="$FONTS/list"
+check "$(setting "$out" fontinstalled)" "1" "65535 个字形、末尾 loca 非零：计数器不回绕误判为损坏"
+check "$(setting "$out" font)" "Missing Max|embedded|fallback-missing|3|0|0|1|0" "只列出 CUI 能读的字体，缺失选择回退内嵌"
 mkdir -p "$FONTS/empty"
 missing_font_run() { export AFE_FONT_DIR="$FONTS/empty"; run "$@"; }
 printf 'statusbar=0\n' > "$SANDBOX/settings.conf"

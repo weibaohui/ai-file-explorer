@@ -182,10 +182,15 @@ static bool read_name(FILE *fp, const sfnt_tables *t, char *family, size_t cap) 
         if (family && cap) {
             if (best[slot].platform == 3 || best[slot].platform == 0) {
                 bool complete = false;
-                if (!utf16be_to_utf8(buf, best[slot].length, family, cap, &complete) || !complete)
+                if (!utf16be_to_utf8(buf, best[slot].length, family, cap, &complete) || !complete) {
+                    free(buf);
                     return false;
+                }
             } else {
-                if (best[slot].length >= cap) return false;
+                if (best[slot].length >= cap) {
+                    free(buf);
+                    return false;
+                }
                 memcpy(family, buf, best[slot].length);
                 family[best[slot].length] = 0;
             }
@@ -252,7 +257,7 @@ static bool table_valid(FILE *fp, const sfnt_tables *t, long file_size) {
               fread(loca, 1, (size_t)loca_size, fp) == loca_size;
     if (ok) {
         uint64_t previous = 0;
-        for (uint16_t i = 0; i <= num_glyphs && ok; i++) {
+        for (uint32_t i = 0; i <= num_glyphs && ok; i++) {
             uint64_t at = units == 0 ? (uint64_t)be16(loca + (size_t)i * 2) * 2
                                      : ((uint64_t)loca[(size_t)i * 4] << 24) |
                                            ((uint64_t)loca[(size_t)i * 4 + 1] << 16) |
