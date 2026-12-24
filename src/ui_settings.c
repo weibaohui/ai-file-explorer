@@ -240,6 +240,21 @@ static void appearance_section_body(cui_ctx *ui, afe_app *a) {
     accent_section(ui, a, preset);
     palette_editor(ui, a, preset);
 
+    {
+        int font_index = afe_fonts_selected_index(a);
+        int font_count = afe_fonts_installed_count(a) + 1;
+        const char *font_labels[font_count];
+        font_labels[0] = "JetBrainsMono Nerd Font（内嵌）";
+        for (int i = 1; i < font_count; i++) font_labels[i] = afe_fonts_installed_name(a, i - 1);
+        cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
+            cui_label(ui, "字体");
+            if (cui_select(ui, "font-select", font_labels, font_count, &font_index,
+                           .width = CUI_PX(220), .searchable = true))
+                afe_fonts_set(a, font_index);
+            if (a->test.enabled) a->test.font_select = cui_get_rect(ui, cui_make_id(ui, "font-select"));
+        }
+    }
+
     int icons = afe_icons_selected(a) + 1;
     cui_row(ui, .width = CUI_FILL, .gap = 8, .align = CUI_ALIGN_CENTER) {
         int count = afe_icons_count(a) + 1;

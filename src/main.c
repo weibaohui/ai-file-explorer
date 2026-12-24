@@ -19,55 +19,6 @@
 #include <time.h>
 #include <unistd.h>
 
-#if defined(__APPLE__)
-#include <mach-o/dyld.h>                  /* _NSGetExecutablePath：找 .app 里的字体用 */
-#endif
-
-/* ------------------------------------------------------------------ */
-/* 字体：给四个字体角色都挂上 CJK fallback，否则中文是豆腐块             */
-/* ------------------------------------------------------------------ */
-
-static void load_cjk_font(cui_ctx *ui) {
-    const char *env = getenv("AFE_FONT");
-    /* 从 .app 里双击启动时工作目录不是仓库根，相对路径的 fonts/ 找不到；
-       按"可执行文件自己的位置"算出 Contents/Resources/fonts 里的那份 */
-    char bundle_path[PATH_MAX];
-    const char *bundle_font = NULL;
-#if defined(__APPLE__)
-    uint32_t len = sizeof bundle_path;
-    if (_NSGetExecutablePath(bundle_path, &len) == 0) {
-        char *slash = strrchr(bundle_path, '/');
-        if (slash) {
-            snprintf(slash, sizeof bundle_path - (size_t)(slash - bundle_path),
-                     "/../Resources/fonts/NotoSansSC-Regular.otf");
-            bundle_font = bundle_path;
-        }
-    }
-#endif
-    const char *candidates[] = {
-        env,
-        bundle_font,
-        "fonts/NotoSansSC-Regular.otf",
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/Library/Fonts/Arial Unicode.ttf",
-        NULL,
-    };
-    for (int i = 0; i < (int)(sizeof candidates / sizeof *candidates); i++) {
-        const char *path = candidates[i];
-        if (!path || !*path || access(path, R_OK) != 0) continue;
-        cui_font f = cui_font_load_file(ui, path);
-        if (f <= 0) continue;                      /* 失败返回 -1 */
-        cui_font_add_fallback(ui, CUI_FONT_BODY, f);
-        cui_font_add_fallback(ui, CUI_FONT_MEDIUM, f);
-        cui_font_add_fallback(ui, CUI_FONT_DISPLAY, f);
-        cui_font_add_fallback(ui, CUI_FONT_MONO, f);
-        fprintf(stderr, "afe: 中文字体 = %s\n", path);
-        return;
-    }
-    fprintf(stderr, "afe: 没找到可用的中文字体，中文会显示成方块。\n"
-                    "     放一份 fonts/NotoSansSC-Regular.otf，或设 AFE_FONT 指向一个 TrueType 字体。\n");
-}
-
 /* ------------------------------------------------------------------ */
 /* 性能统计                                                            */
 /* ------------------------------------------------------------------ */
@@ -97,6 +48,8 @@ static void usage(const char *argv0) {
            "  --help            显示这段说明\n"
            "环境变量:\n"
            "  AFE_FONT          中文字体路径（TrueType；CFF 的 .ttc 读不了）\n"
+           "  AFE_FONT_DIR      内嵌 JetBrainsMono Nerd Font 所在目录（默认按可执行文件位置找）\n"
+           "  AFE_FONT_LIST_FILE  自测用：本机字体清单（name<TAB>path），代替 CoreText 枚举\n"
            "  AFE_SELFTEST      自测场景名，配合 --shot 使用\n"
            "  AFE_SELFTEST_ARG  自测用的第二个文件夹（粘贴、移动的目标）\n"
            "  AFE_TEST_SIZE     自测用的窗口大小，比如 760x480（看小窗口里的排布）\n"
@@ -208,7 +161,7 @@ int main(int argc, char **argv) {
         /* 自测按帧点控件：统一走 reduced motion，免得过渡动画把固定帧的点击带偏。 */
         cui_set_reduced_motion(ui, (selftest && *selftest) || !afe_anim_on(&app) ||
                                    afe_native_reduce_motion());
-        if (!fonts_done) { load_cjk_font(ui); fonts_done = true; }
+        if (!fonts_done) { afe_fonts_apply(ui, &app); fonts_done = true; }
         cui_color base_palette[CUI_TOKEN_COUNT];
         bool custom_palette = afe_theme_begin_palette(&app, base_palette);
 

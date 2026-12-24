@@ -20,6 +20,8 @@
 !/tests/
 # 已知失败与偶发抖动：给跑自测的人看的公开说明
 !/docs/
+# 字体子集化脚本和图标名单
+!/tools/
 # docs/ 里只放要进仓库的；issue 评审稿是本地材料，先不进
 /docs/issue-36-usage-review.md
 # 带进仓库的第三方库：现在只有 yyjson（JSON 读写，MIT）

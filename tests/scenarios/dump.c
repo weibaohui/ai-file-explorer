@@ -123,6 +123,24 @@ void selftest_dump(afe_app *a, uint64_t frame) {
             printf("SET iconentry=%d|%d\n", afe_entry_pack_texture(a, entry) ? 1 : 0, entry->kind);
         }
     }
+    {
+        afe_fonts_state *f = &a->fonts;
+        printf("SET font=%s|%s|%s|%d|%d|%d|%d|%d\n", f->selected, f->effective, f->source,
+               f->embedded_loaded, f->local_active ? 1 : 0, f->local_has_icon ? 1 : 0,
+               f->local_fallback_missing ? 1 : 0, f->local_fallback_load ? 1 : 0);
+        printf("SET fontinstalled=%d\n", f->installed_count);
+        printf("SET fontbodyfb=%d\n", f->body_fallbacks_attached ? 1 : 0);
+        if (a->ui) {
+            printf("SET fontglyph=%d%d%d|%d%d%d\n",
+                   afe_fonts_glyph_visible(a, CUI_FONT_BODY, "\xee\x82\xa0"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_BODY, "\xe4\xb8\xad"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_BODY, "A"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_MONO, "\xee\x82\xa0"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_MONO, "\xe4\xb8\xad"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_MONO, "A"));
+            print_rect("fontselect", a->test.font_select);
+        }
+    }
     printf("SET terminal=%s\n", afe_terminal_command(a));   /* 实际生效的命令 */
     printf("SET show_perf=%d\n", a->status.show_perf);
     printf("SET resident=%d\n", afe_resident_on(a));        /* 常驻状态栏开着没有 */

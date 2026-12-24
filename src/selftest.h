@@ -160,6 +160,7 @@ typedef struct {
     cui_rect theme_confirm;
     cui_rect theme_cancel;
     cui_rect icon_pack;
+    cui_rect font_select;        /* 自测用：设置 → 外观里字体下拉框上一帧的矩形 */
     cui_rect ai_skills_open;
     cui_rect ai_skills_rescan;
     cui_rect ai_skills_download;

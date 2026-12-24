@@ -10,6 +10,7 @@
 | Unicode 数据 | CUI 的双向文本、字形连接、emoji 数据 | Unicode License V3 | `LICENSE-Unicode.txt` |
 | stb | CUI 的字体栅格化、图片解码、PNG 输出 | Public domain / MIT | 见 `CUI-THIRD_PARTY.md` |
 | Noto Sans CJK SC | 中文字体 `Contents/Resources/fonts/NotoSansSC-Regular.otf` | SIL Open Font License 1.1 | `LICENSE-NotoSansCJK.txt` |
+| JetBrainsMono Nerd Font | 内嵌等宽字体 | SIL Open Font License 1.1 | `LICENSE-JetBrainsMonoNerdFont.txt` |
 | yyjson | AI 功能的 JSON 读写，静态链接进可执行文件 | MIT | `LICENSE-yyjson.txt` |
 
 CUI 自己的第三方清单见 `CUI-THIRD_PARTY.md`。

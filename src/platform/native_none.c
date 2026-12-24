@@ -15,6 +15,12 @@
 
 static char g_app_version[64];
 
+int afe_native_fonts_installed(afe_native_font *out, int max) {
+    (void)out;
+    (void)max;
+    return 0;
+}
+
 const char *afe_native_app_version(void) {
     if (g_app_version[0]) return g_app_version;
 #ifdef AFE_VERSION

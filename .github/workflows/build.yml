@@ -141,8 +141,12 @@ jobs:
       - name: Check bundled licenses
         run: |
           for f in THIRD_PARTY.md CUI-LICENSE.txt CUI-THIRD_PARTY.md LICENSE-Inter.txt LICENSE-Geist.txt \
-                   LICENSE-Lucide.txt LICENSE-Unicode.txt LICENSE-NotoSansCJK.txt LICENSE-yyjson.txt; do
+                   LICENSE-Lucide.txt LICENSE-Unicode.txt LICENSE-NotoSansCJK.txt LICENSE-yyjson.txt \
+                   LICENSE-JetBrainsMonoNerdFont.txt; do
             test -s "dist/FileExplorer.app/Contents/Resources/licenses/$f"
+          done
+          for f in JetBrainsMonoNerdFont-Regular.ttf JetBrainsMonoNerdFont-Medium.ttf JetBrainsMonoNerdFont-Bold.ttf; do
+            test -s "dist/FileExplorer.app/Contents/Resources/fonts/$f"
           done
 
       - name: Upload workflow artifact

@@ -56,6 +56,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
 
 void afe_app_free(afe_app *a) {
     afe_jobs_cancel_all(a);          /* 暂停中的工作线程也醒来收手，退出不会被它卡住 */
+    afe_fonts_free(a);
     afe_job_detach(&a->dialogs.goto_job);
     afe_job_detach(&a->dialogs.entry_job);
     afe_job_detach(&a->sidebar.scan_job);

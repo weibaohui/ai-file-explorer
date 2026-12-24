@@ -137,6 +137,7 @@ build/FileExplorer [要打开的文件夹]
 当前 pin 是 `148cdd97792a4fc16a07fa00b6579afcf7502e1b`。CUI 的上游同步、验证和更新 pin 的流程见 [docs/cui-maintenance.md](docs/cui-maintenance.md)，更新 pin 始终单独提 PR。
 
 - 系统里没有可用的中文字体时，`build.sh` 会把 Noto Sans SC（约 16 MB）下载到 `fonts/`
+- 内嵌等宽字体 JetBrainsMono Nerd Font 的 Regular / Medium / Bold 三个子集（合计约 1.5 MiB）在 `assets/fonts/`，打包后进 `Contents/Resources/fonts/`；默认作为等宽字体并给正文、标题和列表挂上 Nerd 图标回退，中文由中文字体补。设置 →「外观」也可以选本机已安装的 TrueType 字体（CoreText 枚举，只列 stb_truetype 能读的），选中的字体缺字时逐字回退内嵌字体和中文字体；不可用或加载失败时回退内嵌默认。子集怎么生成、保留哪些字和取舍见 [tools/fonts/README.md](tools/fonts/README.md)，许可证在 `assets/licenses/LICENSE-JetBrainsMonoNerdFont.txt`
 - AI 那一块不用另外装什么（JSON 用 [yyjson](https://github.com/ibireme/yyjson)，源码在 `third_party/yyjson/`；联网用系统自带的 NSURLSession）。不想要 AI 就 `AFE_ENABLE_AI=OFF ./build.sh`，编出来的程序在 `build-noai/`，里里外外都没有 AI
 - 想要能双击运行的 .app，用 `./pack.sh` 把编译产物装进 bundle（带图标、字体、第三方许可证和声明，ad-hoc 签名）：`open dist/FileExplorer.app`；许可证在 `Contents/Resources/licenses/`
 
