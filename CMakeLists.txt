@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.14)
 # 发版时和 tag 对齐；tag 构建的 .app 以 PKG_REF 为准，其余构建和裸二进制用这里的版本兜底
-project(FileExplorer VERSION 0.5.0 LANGUAGES C)
+project(FileExplorer VERSION 0.5.4 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 99)
 set(CMAKE_C_STANDARD_REQUIRED ON)
