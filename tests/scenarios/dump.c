@@ -130,14 +130,13 @@ void selftest_dump(afe_app *a, uint64_t frame) {
                f->local_fallback_missing ? 1 : 0, f->local_fallback_load ? 1 : 0);
         printf("SET fontinstalled=%d\n", f->installed_count);
         if (a->ui) {
-            cui_ctx *ui = a->ui;
             printf("SET fontglyph=%d%d%d|%d%d%d\n",
-                   afe_fonts_glyph_visible(ui, CUI_FONT_BODY, "\xee\x82\xa0"),
-                   afe_fonts_glyph_visible(ui, CUI_FONT_BODY, "\xe4\xb8\xad"),
-                   afe_fonts_glyph_visible(ui, CUI_FONT_BODY, "A"),
-                   afe_fonts_glyph_visible(ui, CUI_FONT_MONO, "\xee\x82\xa0"),
-                   afe_fonts_glyph_visible(ui, CUI_FONT_MONO, "\xe4\xb8\xad"),
-                   afe_fonts_glyph_visible(ui, CUI_FONT_MONO, "A"));
+                   afe_fonts_glyph_visible(a, CUI_FONT_BODY, "\xee\x82\xa0"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_BODY, "\xe4\xb8\xad"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_BODY, "A"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_MONO, "\xee\x82\xa0"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_MONO, "\xe4\xb8\xad"),
+                   afe_fonts_glyph_visible(a, CUI_FONT_MONO, "A"));
             print_rect("fontselect", a->test.font_select);
         }
     }

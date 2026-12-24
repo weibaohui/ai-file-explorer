@@ -66,7 +66,8 @@ static bool embedded_path(const char *weight, char *out, size_t cap) {
     return access(out, R_OK) == 0;
 }
 
-static cui_font load_cjk_font(cui_ctx *ui) {
+static cui_font load_cjk_font(cui_ctx *ui, afe_app *a) {
+    afe_fonts_state *f = &a->fonts;
     const char *env = getenv("AFE_FONT");
     char bundle_path[PATH_MAX];
     const char *bundle_font = NULL;
@@ -83,10 +84,11 @@ static cui_font load_cjk_font(cui_ctx *ui) {
     for (int i = 0; i < (int)(sizeof candidates / sizeof *candidates); i++) {
         const char *path = candidates[i];
         if (!path || !*path || access(path, R_OK) != 0) continue;
-        cui_font f = cui_font_load_file(ui, path);
-        if (f <= 0) continue;
+        cui_font loaded = cui_font_load_file(ui, path);
+        if (loaded <= 0) continue;
+        snprintf(f->cjk_path, sizeof f->cjk_path, "%s", path);
         fprintf(stderr, "afe: 中文字体 = %s\n", path);
-        return f;
+        return loaded;
     }
     fprintf(stderr, "afe: 没找到可用的中文字体，中文会显示成方块。\n"
                     "     放一份 fonts/NotoSansSC-Regular.otf，或设 AFE_FONT 指向一个 TrueType 字体。\n");
@@ -110,15 +112,21 @@ static void load_embedded(cui_ctx *ui, afe_app *a) {
     }
     if (embedded_path("Medium", path, sizeof path)) {
         f->embedded_medium = cui_font_load_file(ui, path);
-        if (f->embedded_medium > 0) f->embedded_loaded++;
+        if (f->embedded_medium > 0) {
+            f->embedded_loaded++;
+            snprintf(f->embedded_medium_path, sizeof f->embedded_medium_path, "%s", path);
+        }
     }
     if (embedded_path("Bold", path, sizeof path)) {
         f->embedded_bold = cui_font_load_file(ui, path);
-        if (f->embedded_bold > 0) f->embedded_loaded++;
+        if (f->embedded_bold > 0) {
+            f->embedded_loaded++;
+            snprintf(f->embedded_bold_path, sizeof f->embedded_bold_path, "%s", path);
+        }
     }
     if (f->embedded_loaded == 0)
         fprintf(stderr, "afe: 内嵌 JetBrainsMono Nerd Font 加载失败，沿用现有字体。\n");
-    f->cjk = load_cjk_font(ui);
+    f->cjk = load_cjk_font(ui, a);
     f->cjk_ok = f->cjk > 0;
 
     /* 内置角色上的回退只挂一次；切走再切回来时它们还在 */
@@ -130,6 +138,7 @@ static void load_embedded(cui_ctx *ui, afe_app *a) {
     add_fb(ui, CUI_FONT_MEDIUM, f->cjk);
     add_fb(ui, CUI_FONT_DISPLAY, f->cjk);
     if (f->embedded_regular <= 0) add_fb(ui, CUI_FONT_MONO, f->cjk);
+    f->default_fallbacks_attached = true;
 }
 
 static void restore_builtin_roles(cui_ctx *ui, afe_app *a) {
@@ -162,6 +171,7 @@ static void attach_local_fallbacks(cui_ctx *ui, afe_app *a, cui_font font) {
     add_fb(ui, font, a->fonts.embedded_medium);
     add_fb(ui, font, a->fonts.embedded_bold);
     add_fb(ui, font, a->fonts.cjk);
+    a->fonts.local_fallbacks_attached = true;
 }
 
 static void apply_local(cui_ctx *ui, afe_app *a, const afe_font_entry *entry, cui_font font) {
@@ -223,7 +233,7 @@ static void scan_installed(afe_app *a) {
                 char *name = line, *path = tab + 1;
                 bool glyf = false;
                 char family[AFE_FONT_NAME_MAX] = "";
-                if (!afe_fontfile_inspect(path, family, sizeof family, &glyf) || !glyf) continue;
+                if (!afe_fontfile_loadable(path, family, sizeof family, &glyf) || !glyf) continue;
                 add_entry(a, *name ? name : family, path);
             }
             fclose(fp);
@@ -332,9 +342,53 @@ bool afe_fonts_set(afe_app *a, int index) {
     return true;
 }
 
-bool afe_fonts_glyph_visible(cui_ctx *ui, cui_font role, const char *utf8) {
-    if (!ui || !utf8) return false;
-    return cui_measure_text(ui, role, 12.0f, utf8, -1).width > 2.0f;
+static bool path_has_codepoint(const char *path, uint32_t cp) {
+    return path && *path && afe_fontfile_has_codepoint(path, cp);
+}
+
+static bool chain_visible(const afe_app *a, cui_font role, uint32_t cp) {
+    const afe_fonts_state *f = &a->fonts;
+    bool local = f->local_active;
+    const char *weight = role == CUI_FONT_MEDIUM ? f->embedded_medium_path :
+                         role == CUI_FONT_DISPLAY ? f->embedded_bold_path : f->embedded_regular_path;
+    if (local) {
+        const afe_font_entry *entry = NULL;
+        for (int i = 0; i < f->installed_count; i++)
+            if (!strcmp(f->installed[i].name, f->effective)) { entry = &f->installed[i]; break; }
+        if (entry && path_has_codepoint(entry->path, cp)) return true;
+        if (f->local_fallbacks_attached) {
+            if (path_has_codepoint(weight, cp)) return true;
+            if (cp != 0xE0A0 && path_has_codepoint(f->cjk_path, cp)) return true;
+        }
+        return cp < 0x80;
+    }
+    if (path_has_codepoint(weight, cp)) return true;
+    if (f->default_fallbacks_attached) {
+        if (role == CUI_FONT_BODY && path_has_codepoint(f->embedded_regular_path, cp)) return true;
+        if (role == CUI_FONT_MEDIUM && path_has_codepoint(f->embedded_medium_path, cp)) return true;
+        if (role == CUI_FONT_DISPLAY && path_has_codepoint(f->embedded_bold_path, cp)) return true;
+        if (path_has_codepoint(f->cjk_path, cp)) return true;
+    }
+    return cp < 0x80;
+}
+
+bool afe_fonts_glyph_visible(const afe_app *a, cui_font role, const char *utf8) {
+    if (!a || !a->ui || !utf8) return false;
+    uint32_t cp = 0;
+    const unsigned char *bytes = (const unsigned char *)utf8;
+    uint8_t first = bytes[0];
+    int len = first < 0x80 ? 1 : first < 0xE0 ? 2 : first < 0xF0 ? 3 : 4;
+    if (len == 1) cp = first;
+    else {
+        if (len == 2) cp = (uint32_t)(first & 0x1f) << 6;
+        else if (len == 3) cp = (uint32_t)(first & 0x0f) << 12;
+        else cp = (uint32_t)(first & 0x07) << 18;
+        for (int i = 1; i < len; i++) {
+            if ((bytes[i] & 0xc0) != 0x80 || !bytes[i]) return false;
+            cp |= (uint32_t)(bytes[i] & 0x3f) << (6 * (len - 1 - i));
+        }
+    }
+    return chain_visible(a, role, cp);
 }
 
 void afe_fonts_free(afe_app *a) {

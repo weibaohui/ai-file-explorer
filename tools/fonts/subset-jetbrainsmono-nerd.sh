@@ -2,7 +2,7 @@
 # subset-jetbrainsmono-nerd.sh —— 生成随 app 分发的 JetBrainsMono Nerd Font 子集
 #
 # 需要 fonttools（pyftsubset）和本机的 Nerd Fonts 补丁版源字体：
-#   python3 -m pip install fonttools
+#   python3 -m pip install "fonttools==4.69.1"
 #   ls ~/Library/Fonts/JetBrainsMonoNerdFont-{Regular,Medium,Bold}.ttf
 #
 # 用法：

@@ -33,6 +33,11 @@ typedef struct {
     char effective[AFE_FONT_NAME_MAX];   /* 实际生效的字体名：embedded / builtin / 本机名 */
     char source[24];                     /* embedded / local / builtin / fallback-missing / fallback-load */
     char embedded_regular_path[AFE_FONT_PATH_MAX];
+    char embedded_medium_path[AFE_FONT_PATH_MAX];
+    char embedded_bold_path[AFE_FONT_PATH_MAX];
+    char cjk_path[AFE_FONT_PATH_MAX];
+    bool default_fallbacks_attached;
+    bool local_fallbacks_attached;
     cui_font embedded_regular, embedded_medium, embedded_bold;
     cui_font cjk;
     afe_font_entry *installed;
@@ -59,7 +64,7 @@ int afe_fonts_selected_index(const afe_app *a);
 /* 选第 index 项（0 = 内嵌）。存盘失败时保持原样并返回 false */
 bool afe_fonts_set(afe_app *a, int index);
 
-/* 自测转储用：某个字体角色里这个字符能不能画出来（宽度大于 0）*/
-bool afe_fonts_glyph_visible(cui_ctx *ui, cui_font role, const char *utf8);
+/* 自测转储用：按当前字体链检查这个 Unicode 码点有没有真实字形 */
+bool afe_fonts_glyph_visible(const struct afe_app *a, cui_font role, const char *utf8);
 
 #endif /* AFE_FONTS_H */

@@ -15,12 +15,12 @@
 #include <string.h>
 
 typedef struct {
-    bool has_glyf;
-    bool has_cff;
-    bool has_cmap;
-    bool has_name;
+    bool has_glyf, has_cff, has_cmap, has_name;
+    bool has_head, has_hhea, has_hmtx, has_maxp, has_loca;
     uint32_t cmap_offset, cmap_length;
     uint32_t name_offset, name_length;
+    uint32_t head_offset, hhea_offset, maxp_offset;
+    uint32_t hmtx_offset, hmtx_length, loca_offset, loca_length, glyf_offset, glyf_length;
 } sfnt_tables;
 
 static uint16_t be16(const unsigned char *p) {
@@ -58,9 +58,30 @@ static bool read_tables(FILE *fp, sfnt_tables *out, long file_size) {
         unsigned char rec[16];
         if (fread(rec, 1, 16, fp) != 16) return false;
         uint32_t offset = be32(rec + 8), length = be32(rec + 12);
-        if (!memcmp(rec, "glyf", 4)) out->has_glyf = true;
-        else if (!memcmp(rec, "CFF ", 4) || !memcmp(rec, "CFF2", 4)) out->has_cff = true;
-        else if (!memcmp(rec, "name", 4) && in_file(offset, length, file_size)) {
+        if (!memcmp(rec, "glyf", 4) && in_file(offset, length, file_size)) {
+            out->has_glyf = true;
+            out->glyf_offset = offset;
+            out->glyf_length = length;
+        } else if (!memcmp(rec, "CFF ", 4) || !memcmp(rec, "CFF2", 4)) {
+            out->has_cff = true;
+        } else if (!memcmp(rec, "head", 4) && in_file(offset, length, file_size)) {
+            out->has_head = true;
+            out->head_offset = offset;
+        } else if (!memcmp(rec, "hhea", 4) && in_file(offset, length, file_size)) {
+            out->has_hhea = true;
+            out->hhea_offset = offset;
+        } else if (!memcmp(rec, "hmtx", 4) && in_file(offset, length, file_size)) {
+            out->has_hmtx = true;
+            out->hmtx_offset = offset;
+            out->hmtx_length = length;
+        } else if (!memcmp(rec, "maxp", 4) && in_file(offset, length, file_size)) {
+            out->has_maxp = true;
+            out->maxp_offset = offset;
+        } else if (!memcmp(rec, "loca", 4) && in_file(offset, length, file_size)) {
+            out->has_loca = true;
+            out->loca_offset = offset;
+            out->loca_length = length;
+        } else if (!memcmp(rec, "name", 4) && in_file(offset, length, file_size)) {
             out->has_name = true;
             out->name_offset = offset;
             out->name_length = length;
@@ -196,6 +217,64 @@ bool afe_fontfile_inspect(const char *path, char *family, size_t cap, bool *glyf
     return true;
 }
 
+static uint16_t table_u16(FILE *fp, uint32_t offset, uint32_t at) {
+    unsigned char b[2];
+    if (fseek(fp, (long)(offset + at), SEEK_SET) != 0 || fread(b, 1, 2, fp) != 2) return 0;
+    return be16(b);
+}
+
+static bool table_valid(FILE *fp, const sfnt_tables *t, long file_size) {
+    if (!t->has_cmap || t->cmap_length < 4 || !t->has_head || t->head_offset > (uint32_t)file_size ||
+        file_size - (long)t->head_offset < 54 || !t->has_hhea ||
+        t->hhea_offset > (uint32_t)file_size || file_size - (long)t->hhea_offset < 36 ||
+        !t->has_hmtx || !t->has_maxp || t->maxp_offset > (uint32_t)file_size ||
+        file_size - (long)t->maxp_offset < 6 || !t->has_loca || !t->has_glyf)
+        return false;
+
+    uint16_t units = table_u16(fp, t->head_offset, 50);
+    uint16_t num_glyphs = table_u16(fp, t->maxp_offset, 4);
+    uint16_t h_metrics = table_u16(fp, t->hhea_offset, 34);
+    if (units != 0 && units != 1) return false;
+    if (num_glyphs == 0 || h_metrics == 0 || h_metrics > num_glyphs) return false;
+    uint64_t loca_size = units == 0 ? (uint64_t)(num_glyphs + 1) * 2 : (uint64_t)(num_glyphs + 1) * 4;
+    if (loca_size > t->loca_length) return false;
+    uint64_t hmtx_size = (uint64_t)h_metrics * 4 + (uint64_t)(num_glyphs - h_metrics) * 2;
+    if (hmtx_size > t->hmtx_length) return false;
+
+    unsigned char *loca = malloc((size_t)loca_size);
+    if (!loca) return false;
+    bool ok = fseek(fp, (long)t->loca_offset, SEEK_SET) == 0 &&
+              fread(loca, 1, (size_t)loca_size, fp) == loca_size;
+    if (ok) {
+        uint64_t previous = 0;
+        for (uint16_t i = 0; i <= num_glyphs && ok; i++) {
+            uint64_t at = units == 0 ? (uint64_t)be16(loca + (size_t)i * 2) * 2
+                                     : ((uint64_t)loca[(size_t)i * 4] << 24) |
+                                           ((uint64_t)loca[(size_t)i * 4 + 1] << 16) |
+                                           ((uint64_t)loca[(size_t)i * 4 + 2] << 8) |
+                                           loca[(size_t)i * 4 + 3];
+            if (at < previous || at > t->glyf_length) ok = false;
+            else previous = at;
+        }
+    }
+    free(loca);
+    return ok;
+}
+
+bool afe_fontfile_loadable(const char *path, char *family, size_t cap, bool *glyf) {
+    if (family && cap) family[0] = 0;
+    if (glyf) *glyf = false;
+    FILE *fp = NULL;
+    sfnt_tables t;
+    long size = 0;
+    if (!open_font(path, &fp, &t, &size)) return false;
+    bool loadable = t.has_glyf && !t.has_cff && table_valid(fp, &t, size);
+    if (loadable) (void)read_name(fp, &t, family, cap);
+    fclose(fp);
+    if (glyf) *glyf = loadable;
+    return loadable;
+}
+
 static bool cmap_format4(const unsigned char *sub, size_t len, uint32_t cp) {
     if (cp > 0xFFFF || len < 16) return false;
     uint16_t seg2 = be16(sub + 6);
@@ -214,8 +293,8 @@ static bool cmap_format4(const unsigned char *sub, size_t len, uint32_t cp) {
         if (!r) {
             gid = (uint16_t)((cp + d) & 0xFFFFu);
         } else {
-            size_t at = (size_t)(16 + segs * 6 + i * 2) + r + 2 * (cp - s);
-            if (at + 2 > len) return false;
+            uint64_t at = (uint64_t)(16 + segs * 6 + i * 2) + r + 2ull * (cp - s);
+            if (at + 2 > (uint64_t)len) return false;
             gid = be16(sub + at);
             if (gid) gid = (uint16_t)((gid + d) & 0xFFFFu);
         }
@@ -260,7 +339,7 @@ bool afe_fontfile_has_codepoint(const char *path, uint32_t codepoint) {
         const unsigned char *rec = cmap + 4 + (size_t)i * 8;
         uint16_t platform = be16(rec), encoding = be16(rec + 2);
         uint32_t offset = be32(rec + 4);
-        if (offset + 2 > t.cmap_length) continue;
+        if (offset > t.cmap_length || t.cmap_length - offset < 4) continue;
         uint16_t format = be16(cmap + offset);
         int score = 99;
         if (format == 12 && platform == 3 && encoding == 10) score = 0;
@@ -276,7 +355,10 @@ bool afe_fontfile_has_codepoint(const char *path, uint32_t codepoint) {
         uint16_t format = be16(sub);
         size_t sublen = remaining;
         if (format == 4 && remaining >= 4) sublen = be16(sub + 2) <= remaining ? be16(sub + 2) : remaining;
-        else if (format == 12 && remaining >= 8) sublen = be32(sub + 4) <= remaining ? be32(sub + 4) : remaining;
+        else if (format == 12 && remaining >= 8) {
+            uint32_t declared = be32(sub + 4);
+            sublen = declared && declared <= remaining ? declared : remaining;
+        }
         if (format == 12) found = cmap_format12(sub, sublen, codepoint);
         else if (format == 4) found = cmap_format4(sub, sublen, codepoint);
     }

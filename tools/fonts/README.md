@@ -11,7 +11,7 @@ CUI 的 stb_truetype 可以直接加载。
 
 ```sh
 ls ~/Library/Fonts/JetBrainsMonoNerdFont-{Regular,Medium,Bold}.ttf
-python3 -m pip install fonttools
+python3 -m pip install "fonttools==4.69.1"
 ./tools/fonts/subset-jetbrainsmono-nerd.sh
 ```
 
@@ -20,6 +20,8 @@ python3 -m pip install fonttools
 ```sh
 PYFTSUBSET=/path/to/venv/bin/pyftsubset ./tools/fonts/subset-jetbrainsmono-nerd.sh
 ```
+
+已用 fontTools 4.69.1 复现生成；版本不同时先核对产物大小和保留范围。
 
 脚本会检查三个产物合计不超过 1,572,864 字节（1.5 MiB），并核对 `glyf` 表和
 name 表里的版权 / OFL 字段。

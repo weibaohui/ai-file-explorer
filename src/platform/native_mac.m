@@ -89,7 +89,7 @@ int afe_native_fonts_installed(afe_native_font *out, int max) {
         if (path.length >= AFE_NATIVE_FONT_PATH_MAX) continue;
         char family_name[AFE_NATIVE_FONT_NAME_MAX] = "";
         bool glyf = false;
-        if (!afe_fontfile_inspect(path.UTF8String, family_name, sizeof family_name, &glyf) ||
+        if (!afe_fontfile_loadable(path.UTF8String, family_name, sizeof family_name, &glyf) ||
             !glyf || !family_name[0])
             continue;
         bool dup = false;

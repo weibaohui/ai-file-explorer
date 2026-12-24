@@ -2256,15 +2256,16 @@ check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" 
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
 echo "字体：内嵌 JetBrainsMono Nerd Font 默认、本机字体选择、持久化和回退"
-if any_on fontdefault fontpick fontrestore fontnoicon fontnerd fontmissing fontbroken fontbrokenembed; then
+if any_on fontdefault fontpick fontrestore fontnoicon fontnerd fontmissing fontbroken fontmalformed fontbrokenembed; then
 FONTS=$SANDBOX/fonts
 mkdir -p "$FONTS"
 cp tests/fixtures/fonts/TestAsciiOnly.ttf "$FONTS/TestAsciiOnly.ttf"
+cp tests/fixtures/fonts/MalformedCmap.ttf "$FONTS/MalformedCmap.ttf"
 cp tests/fixtures/fonts/Broken.ttf "$FONTS/Broken.ttf"
 cp tests/fixtures/fonts/TestCff.otf "$FONTS/TestCff.otf"
 cp assets/fonts/JetBrainsMonoNerdFont-Regular.ttf "$FONTS/Nerd.ttf"
-printf 'A Test Local\t%s/TestAsciiOnly.ttf\nB Nerd Local\t%s/Nerd.ttf\nC Broken Local\t%s/Broken.ttf\nD Cff Local\t%s/TestCff.otf\nE Missing Local\t%s/NoSuch.ttf\n' \
-    "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" > "$FONTS/list"
+printf 'A Test Local\t%s/TestAsciiOnly.ttf\nB Nerd Local\t%s/Nerd.ttf\nC Malformed Cmap Local\t%s/MalformedCmap.ttf\nD Broken Local\t%s/Broken.ttf\nE Cff Local\t%s/TestCff.otf\nF Missing Local\t%s/NoSuch.ttf\n' \
+    "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" > "$FONTS/list"
 font_run() { export AFE_FONT_LIST_FILE="$FONTS/list"; run "$@"; }
 make_src
 printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
@@ -2290,8 +2291,12 @@ check "$(setting "$out" font)" "Missing Font|embedded|fallback-missing|3|0|0|1|0
 check "$(setting "$out" fontglyph)" "111|111" "回退内嵌后 Nerd 图标、中文和 ASCII 仍正常"
 printf 'statusbar=0\nfont = C Broken Local\n' > "$SANDBOX/settings.conf"
 out=$(font_run fontbroken "$SRC" 120)
-check "$(setting "$out" font)" "C Broken Local|embedded|fallback-load|3|0|0|0|1" "本机字体加载失败：回退内嵌字体，不崩"
-check "$(setting "$out" fontglyph)" "111|111" "加载失败回退后 Nerd 图标、中文和 ASCII 仍正常"
+check "$(setting "$out" font)" "C Broken Local|embedded|fallback-missing|3|0|0|1|0" "必需表残缺的字体不在列表里：按缺失回退内嵌"
+check "$(setting "$out" fontglyph)" "111|111" "按缺失回退后 Nerd 图标、中文和 ASCII 仍正常"
+printf 'statusbar=0\nfont = C Malformed Cmap Local\n' > "$SANDBOX/settings.conf"
+out=$(font_run fontmalformed "$SRC" 120)
+check "$(setting "$out" font)" "C Malformed Cmap Local|C Malformed Cmap Local|local|3|1|0|0|0" "cmap 记录越界的可用字体：仍能选中且不崩"
+check "$(setting "$out" fontglyph)" "111|111" "畸形 cmap 不造成越界：缺字形继续回退"
 mkdir -p "$FONTS/empty"
 missing_font_run() { export AFE_FONT_DIR="$FONTS/empty"; run "$@"; }
 printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
