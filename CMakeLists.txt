@@ -137,6 +137,8 @@ set(AFE_SOURCES
   src/extensions.c
   src/ai/core/ext_http.c
   src/icons.c
+  src/fontfile.c
+  src/fonts.c
   src/terminal.c
   src/openwith.c
   src/props.c
@@ -254,6 +256,7 @@ target_compile_options(FileExplorer PRIVATE -Wall -Wextra -Wno-unused-parameter)
 if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreServices" "-framework ImageIO" "-framework CoreGraphics")
   target_link_libraries(FileExplorer PRIVATE "-framework CoreFoundation")
+  target_link_libraries(FileExplorer PRIVATE "-framework CoreText")
   target_link_libraries(FileExplorer PRIVATE "-framework IOKit")
   target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
   if(AFE_ENABLE_AI)

@@ -6,6 +6,16 @@
 #include "media.h"
 #include <cui/cui_app.h>
 
+#define AFE_NATIVE_FONT_NAME_MAX 128
+#define AFE_NATIVE_FONT_PATH_MAX 1024
+typedef struct {
+    char name[AFE_NATIVE_FONT_NAME_MAX];
+    char path[AFE_NATIVE_FONT_PATH_MAX];
+} afe_native_font;
+/* 本机装了哪些字体（macOS 用 CoreText 查，拿到文件路径）。只返回 face 0 是
+ * TrueType（glyf）轮廓、CUI 能加载的字体，名字取文件里的 family 名。返回写入条数 */
+int afe_native_fonts_installed(afe_native_font *out, int max);
+
 /* native_mac.m：建系统菜单栏，去掉标题栏。标了「自测」的只有自测用 */
 bool afe_native_init(cui_app *ca, afe_app *a);
 /* 当前版本：打包后的 .app 读 Info.plist 的 CFBundleShortVersionString；

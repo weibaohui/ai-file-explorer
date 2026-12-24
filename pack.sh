@@ -29,6 +29,17 @@ if [ ! -s fonts/NotoSansSC-Regular.otf ]; then
     || { rm -f fonts/NotoSansSC-Regular.otf; echo "字体下载失败" >&2; exit 1; }
 fi
 
+# 内嵌等宽字体：JetBrainsMono Nerd Font 的三个子集字重（tools/fonts/ 生成）。
+# 合计必须控制在 1.5 MiB 内；少一个或超了都不打包
+FONT_BYTES=0
+for weight in Regular Medium Bold; do
+  font="assets/fonts/JetBrainsMonoNerdFont-$weight.ttf"
+  test -s "$font" || { echo "缺少内嵌字体：$font" >&2; exit 1; }
+  size=$(wc -c < "$font" | tr -d ' ')
+  FONT_BYTES=$((FONT_BYTES + size))
+done
+[ "$FONT_BYTES" -le 1572864 ] || { echo "内嵌字体合计 ${FONT_BYTES} 字节，超过 1.5 MiB" >&2; exit 1; }
+
 # 版本号：tag 构建用 tag（去掉开头的 v），其余用 CMakeLists 里的
 VER=$(sed -n 's/^project(FileExplorer VERSION \([0-9.]*\).*/\1/p' CMakeLists.txt)
 case "${PKG_REF:-}" in
@@ -51,15 +62,20 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources/fonts"
 cp "$BIN" "$APP/Contents/MacOS/FileExplorer"
 strip "$APP/Contents/MacOS/FileExplorer" 2>/dev/null || true
 cp fonts/NotoSansSC-Regular.otf "$APP/Contents/Resources/fonts/"
+cp assets/fonts/JetBrainsMonoNerdFont-Regular.ttf \
+   assets/fonts/JetBrainsMonoNerdFont-Medium.ttf \
+   assets/fonts/JetBrainsMonoNerdFont-Bold.ttf \
+   "$APP/Contents/Resources/fonts/"
 cp assets/icon.icns "$APP/Contents/Resources/AppIcon.icns"
 
 # 随包分发第三方许可证和声明：CUI 的 MIT 许可证与内嵌字体/图标/Unicode/stb 清单、
-# 中文字体的 OFL、yyjson 的 MIT。源文件在 assets/licenses/ 和 third_party/yyjson/
+# 中文字体和 JetBrainsMono Nerd Font 的 OFL、yyjson 的 MIT。源文件在 assets/licenses/ 和 third_party/yyjson/
 mkdir -p "$APP/Contents/Resources/licenses"
 cp assets/licenses/* "$APP/Contents/Resources/licenses/"
 cp third_party/yyjson/LICENSE "$APP/Contents/Resources/licenses/LICENSE-yyjson.txt"
 for f in THIRD_PARTY.md CUI-LICENSE.txt CUI-THIRD_PARTY.md LICENSE-Inter.txt LICENSE-Geist.txt \
-         LICENSE-Lucide.txt LICENSE-Unicode.txt LICENSE-NotoSansCJK.txt LICENSE-yyjson.txt; do
+         LICENSE-Lucide.txt LICENSE-Unicode.txt LICENSE-NotoSansCJK.txt LICENSE-yyjson.txt \
+         LICENSE-JetBrainsMonoNerdFont.txt; do
   test -s "$APP/Contents/Resources/licenses/$f" || { echo "缺少许可证文件：$f" >&2; exit 1; }
 done
 

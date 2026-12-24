@@ -2255,6 +2255,52 @@ out=$(run themesystem "$SRC" 160)
 check "$(setting "$out" theme)|$(grep -c '^theme = ' "$SANDBOX/settings.conf")" "${sys}|0" "也照常能删"
 make_src                                                   # 外观回到默认，下面从没有设置的开始
 
+echo "字体：内嵌 JetBrainsMono Nerd Font 默认、本机字体选择、持久化和回退"
+if any_on fontdefault fontpick fontrestore fontnoicon fontnerd fontmissing fontbroken fontbrokenembed; then
+FONTS=$SANDBOX/fonts
+mkdir -p "$FONTS"
+cp tests/fixtures/fonts/TestAsciiOnly.ttf "$FONTS/TestAsciiOnly.ttf"
+cp tests/fixtures/fonts/Broken.ttf "$FONTS/Broken.ttf"
+cp tests/fixtures/fonts/TestCff.otf "$FONTS/TestCff.otf"
+cp assets/fonts/JetBrainsMonoNerdFont-Regular.ttf "$FONTS/Nerd.ttf"
+printf 'A Test Local\t%s/TestAsciiOnly.ttf\nB Nerd Local\t%s/Nerd.ttf\nC Broken Local\t%s/Broken.ttf\nD Cff Local\t%s/TestCff.otf\nE Missing Local\t%s/NoSuch.ttf\n' \
+    "$FONTS" "$FONTS" "$FONTS" "$FONTS" "$FONTS" > "$FONTS/list"
+font_run() { export AFE_FONT_LIST_FILE="$FONTS/list"; run "$@"; }
+make_src
+printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+out=$(font_run fontdefault "$SRC" 120)
+check "$(setting "$out" font)" "embedded|embedded|embedded|3|0|0|0|0" "默认用内嵌 JetBrainsMono Nerd Font（三个字重都加载）"
+check "$(setting "$out" fontglyph)" "111|111" "默认字体下 Nerd 图标、中文和 ASCII 在正文与等宽角色里都能显示"
+out=$(font_run fontpick "$SRC" 260)
+check "$(setting "$out" font)" "A Test Local|A Test Local|local|3|1|0|0|0" "在设置 → 外观选本机字体：立即生效"
+check "$(setting "$out" fontinstalled)" "3" "只列出 CUI 能读的 TrueType 字体（CFF 和不存在的被过滤）"
+check "$(setting "$out" settings_open)|$(rectvalid "$(setting "$out" fontselect)")" "1|1" "设置 → 外观显示字体下拉框"
+check "$(sed -n 's/^font = //p' "$SANDBOX/settings.conf")" "A Test Local" "字体选择存进设置文件"
+out=$(font_run fontrestore "$SRC" 120)
+check "$(setting "$out" font)" "A Test Local|A Test Local|local|3|1|0|0|0" "重启后仍用上次选的本机字体"
+out=$(font_run fontnoicon "$SRC" 120)
+check "$(setting "$out" font)" "A Test Local|A Test Local|local|3|1|0|0|0" "本机字体没有 Nerd 图标字形时仍然作为主字体"
+check "$(setting "$out" fontglyph)" "111|111" "缺的 Nerd 图标和中文由内嵌字体与中文字体逐字补上，不出豆腐块"
+printf 'statusbar=0\nfont = B Nerd Local\n' > "$SANDBOX/settings.conf"
+out=$(font_run fontnerd "$SRC" 120)
+check "$(setting "$out" font)" "B Nerd Local|B Nerd Local|local|3|1|1|0|0" "选了自带 Nerd 图标的本机字体：图标字形由它提供"
+printf 'statusbar=0\nfont = Missing Font\n' > "$SANDBOX/settings.conf"
+out=$(font_run fontmissing "$SRC" 120)
+check "$(setting "$out" font)" "Missing Font|embedded|fallback-missing|3|0|0|1|0" "设置里的本机字体不在了：回退内嵌字体"
+check "$(setting "$out" fontglyph)" "111|111" "回退内嵌后 Nerd 图标、中文和 ASCII 仍正常"
+printf 'statusbar=0\nfont = C Broken Local\n' > "$SANDBOX/settings.conf"
+out=$(font_run fontbroken "$SRC" 120)
+check "$(setting "$out" font)" "C Broken Local|embedded|fallback-load|3|0|0|0|1" "本机字体加载失败：回退内嵌字体，不崩"
+check "$(setting "$out" fontglyph)" "111|111" "加载失败回退后 Nerd 图标、中文和 ASCII 仍正常"
+mkdir -p "$FONTS/empty"
+missing_font_run() { export AFE_FONT_DIR="$FONTS/empty"; run "$@"; }
+printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+out=$(missing_font_run fontbrokenembed "$SRC" 120)
+check "$(setting "$out" font)" "embedded|builtin|builtin|0|0|0|0|0" "内嵌字体加载失败：沿用 CUI 原有字体，不崩"
+check "$(setting "$out" fontglyph | cut -d'|' -f1 | cut -c2-3)" "11" "内嵌字体缺失时中文和 ASCII 仍能显示"
+make_src
+fi
+
 echo "文件图标套餐：内置默认、用户目录扫描、明暗变体、缺失回退和无效设置回退"
 make_src
 rm -rf "$SANDBOX/icons"

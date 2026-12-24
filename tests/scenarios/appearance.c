@@ -115,6 +115,19 @@ bool selftest_appearance(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
         }
         if (strstr(what, "click") && (frame == 151 || frame == 152))
             cui_input_mouse_button(ui, CUI_MOUSE_LEFT, frame == 151);
+    } else if (!strncmp(what, "font", 4)) {
+        /* 字体（fonts.c）：fontpick 在设置 → 外观里点开字体下拉框，选第 1 个本机字体；
+         * 其余名字只看启动后的状态（设置文件里预先写好 font = …） */
+        bool pick = !strcmp(what, "fontpick");
+        if (frame == 5) {
+            if (pick) afe_settings_open_tab(a, AFE_SET_TAB_APPEARANCE);
+            a->test.dump_after = pick ? 240 : 90;
+        }
+        if (pick) {
+            selftest_click_rect(ui, a->test.font_select, frame, 100);
+            if (frame == 125 || frame == 126) cui_input_key(ui, CUI_KEY_DOWN, frame == 125, 0);
+            if (frame == 128 || frame == 129) cui_input_key(ui, CUI_KEY_ENTER, frame == 128, 0);
+        }
     } else if (!strcmp(what, "restore")) {       /* 什么都不做：看启动时恢复了哪些标签页 */
     } else if (!strcmp(what, "session")) {       /* 三个标签页，锁一个、涂两个颜色：存盘，下次原样恢复 */
         if (frame == 5) {

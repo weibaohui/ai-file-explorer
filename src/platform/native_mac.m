@@ -34,11 +34,13 @@
  * 用 -fobjc-arc 编译（CMakeLists.txt 里设的）。
  */
 #import <Cocoa/Cocoa.h>
+#import <CoreText/CoreText.h>     /* 枚举本机已安装字体，拿到文件路径（设置里的字体选择）*/
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>   /* UTType：查/设「打开文件夹」的默认处理人（macOS 11 起自带这个框架） */
 #import <IOKit/ps/IOPowerSources.h>
 #import <IOKit/ps/IOPSKeys.h>
 #import <objc/runtime.h>    /* objc_setAssociatedObject：把菜单的代理挂在菜单上 */
 #include "../afe.h"
+#include "../fontfile.h"
 #include <dlfcn.h>          /* dlopen：Quartz 不进链接，第一次用快速预览的面板才加载 */
 #include <dirent.h>
 #include <errno.h>
@@ -64,6 +66,44 @@ static AfeStatusTarget *g_status_target = nil;   /* 状态栏图标的点击目�
 static NSPanel *g_access_panel = nil;
 static NSTimer *g_access_position_timer = nil;
 static char g_app_version[64];
+
+int afe_native_fonts_installed(afe_native_font *out, int max) {
+    if (!out || max <= 0) return 0;
+    CFArrayRef families = CTFontManagerCopyAvailableFontFamilyNames();
+    if (!families) return 0;
+    NSMutableSet<NSString *> *seen_paths = [NSMutableSet set];
+    int count = 0;
+    CFIndex n = CFArrayGetCount(families);
+    for (CFIndex i = 0; i < n && count < max; i++) {
+        NSString *family = (__bridge NSString *)CFArrayGetValueAtIndex(families, i);
+        if (!family.length) continue;
+        CTFontRef font = CTFontCreateWithName((__bridge CFStringRef)family, 12, NULL);
+        if (!font) continue;
+        CFURLRef url = CTFontCopyAttribute(font, kCTFontURLAttribute);
+        CFRelease(font);
+        if (!url) continue;
+        NSString *path = (__bridge_transfer NSString *)CFURLCopyFileSystemPath(url, kCFURLPOSIXPathStyle);
+        CFRelease(url);
+        if (!path.length || [seen_paths containsObject:path]) continue;
+        [seen_paths addObject:path];
+        if (path.length >= AFE_NATIVE_FONT_PATH_MAX) continue;
+        char family_name[AFE_NATIVE_FONT_NAME_MAX] = "";
+        bool glyf = false;
+        if (!afe_fontfile_inspect(path.UTF8String, family_name, sizeof family_name, &glyf) ||
+            !glyf || !family_name[0])
+            continue;
+        bool dup = false;
+        for (int k = 0; k < count; k++) {
+            if (!strcmp(out[k].name, family_name)) { dup = true; break; }
+        }
+        if (dup) continue;
+        snprintf(out[count].name, sizeof out[count].name, "%s", family_name);
+        snprintf(out[count].path, sizeof out[count].path, "%s", path.UTF8String);
+        count++;
+    }
+    CFRelease(families);
+    return count;
+}
 
 const char *afe_native_app_version(void) {
     if (g_app_version[0]) return g_app_version;
