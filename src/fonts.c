@@ -95,8 +95,10 @@ static cui_font load_cjk_font(cui_ctx *ui, afe_app *a) {
     return -1;
 }
 
-static void add_fb(cui_ctx *ui, cui_font font, cui_font fallback) {
-    if (font > 0 && fallback > 0) cui_font_add_fallback(ui, font, fallback);
+static bool add_fb(cui_ctx *ui, cui_font font, cui_font fallback) {
+    if (font < 0 || fallback <= 0) return false;
+    cui_font_add_fallback(ui, font, fallback);
+    return true;
 }
 
 static void load_embedded(cui_ctx *ui, afe_app *a) {
@@ -130,11 +132,12 @@ static void load_embedded(cui_ctx *ui, afe_app *a) {
     f->cjk_ok = f->cjk > 0;
 
     /* 内置角色上的回退只挂一次；切走再切回来时它们还在 */
-    add_fb(ui, CUI_FONT_BODY, f->embedded_regular);
+    bool body_embedded = add_fb(ui, CUI_FONT_BODY, f->embedded_regular);
     add_fb(ui, CUI_FONT_MEDIUM, f->embedded_medium);
     add_fb(ui, CUI_FONT_DISPLAY, f->embedded_bold);
     add_fb(ui, f->embedded_regular, f->cjk);
-    add_fb(ui, CUI_FONT_BODY, f->cjk);
+    bool body_cjk = add_fb(ui, CUI_FONT_BODY, f->cjk);
+    f->body_fallbacks_attached = body_embedded || body_cjk;
     add_fb(ui, CUI_FONT_MEDIUM, f->cjk);
     add_fb(ui, CUI_FONT_DISPLAY, f->cjk);
     if (f->embedded_regular <= 0) add_fb(ui, CUI_FONT_MONO, f->cjk);

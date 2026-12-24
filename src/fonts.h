@@ -37,6 +37,7 @@ typedef struct {
     char embedded_bold_path[AFE_FONT_PATH_MAX];
     char cjk_path[AFE_FONT_PATH_MAX];
     bool default_fallbacks_attached;
+    bool body_fallbacks_attached;
     bool local_fallbacks_attached;
     cui_font embedded_regular, embedded_medium, embedded_bold;
     cui_font cjk;

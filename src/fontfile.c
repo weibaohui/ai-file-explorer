@@ -108,8 +108,9 @@ typedef struct {
     uint16_t platform, encoding, language, length, offset;
 } name_choice;
 
-static void utf16be_to_utf8(const unsigned char *src, size_t n, char *out, size_t cap) {
+static bool utf16be_to_utf8(const unsigned char *src, size_t n, char *out, size_t cap, bool *complete) {
     size_t used = 0;
+    *complete = false;
     for (size_t i = 0; i + 1 < n;) {
         uint32_t cp = be16(src + i);
         i += 2;
@@ -139,16 +140,18 @@ static void utf16be_to_utf8(const unsigned char *src, size_t n, char *out, size_
             buf[3] = (unsigned char)(0x80 | (cp & 0x3F));
             len = 4;
         }
-        if (used + len >= cap) break;
+        if (used + len >= cap) return false;
         memcpy(out + used, buf, len);
         used += len;
     }
     out[used] = 0;
+    *complete = true;
+    return true;
 }
 
 static bool read_name(FILE *fp, const sfnt_tables *t, char *family, size_t cap) {
     if (family && cap) family[0] = 0;
-    if (!t->has_name || t->name_length < 6) return false;
+    if (!t->has_name || t->name_length < 6 || !family || cap == 0) return false;
     unsigned char hdr[6];
     if (fseek(fp, (long)t->name_offset, SEEK_SET) != 0 || fread(hdr, 1, 6, fp) != 6) return false;
     uint16_t count = be16(hdr + 2), storage = be16(hdr + 4);
@@ -177,12 +180,14 @@ static bool read_name(FILE *fp, const sfnt_tables *t, char *family, size_t cap) 
             return false;
         }
         if (family && cap) {
-            if (best[slot].platform == 3 || best[slot].platform == 0)
-                utf16be_to_utf8(buf, best[slot].length, family, cap);
-            else {
-                size_t n = best[slot].length < cap - 1 ? best[slot].length : cap - 1;
-                memcpy(family, buf, n);
-                family[n] = 0;
+            if (best[slot].platform == 3 || best[slot].platform == 0) {
+                bool complete = false;
+                if (!utf16be_to_utf8(buf, best[slot].length, family, cap, &complete) || !complete)
+                    return false;
+            } else {
+                if (best[slot].length >= cap) return false;
+                memcpy(family, buf, best[slot].length);
+                family[best[slot].length] = 0;
             }
         }
         free(buf);
@@ -269,7 +274,7 @@ bool afe_fontfile_loadable(const char *path, char *family, size_t cap, bool *gly
     long size = 0;
     if (!open_font(path, &fp, &t, &size)) return false;
     bool loadable = t.has_glyf && !t.has_cff && table_valid(fp, &t, size);
-    if (loadable) (void)read_name(fp, &t, family, cap);
+    if (loadable) loadable = read_name(fp, &t, family, cap) && family[0] != 0;
     fclose(fp);
     if (glyf) *glyf = loadable;
     return loadable;

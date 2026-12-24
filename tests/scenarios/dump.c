@@ -129,6 +129,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
                f->embedded_loaded, f->local_active ? 1 : 0, f->local_has_icon ? 1 : 0,
                f->local_fallback_missing ? 1 : 0, f->local_fallback_load ? 1 : 0);
         printf("SET fontinstalled=%d\n", f->installed_count);
+        printf("SET fontbodyfb=%d\n", f->body_fallbacks_attached ? 1 : 0);
         if (a->ui) {
             printf("SET fontglyph=%d%d%d|%d%d%d\n",
                    afe_fonts_glyph_visible(a, CUI_FONT_BODY, "\xee\x82\xa0"),
