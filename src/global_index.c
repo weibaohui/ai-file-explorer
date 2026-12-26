@@ -1168,13 +1168,11 @@ static void header_read_meta(const uint8_t *h, afe_index_meta *m) {
     m->records = rd64(h + 48);
     m->entries = rd64(h + 56);
     m->incomplete = h[66] != 0;
-    uint16_t root_len = rd16(h + 64);
-    if (root_len >= AFE_PATH_MAX) root_len = AFE_PATH_MAX - 1;
-    m->root[0] = 0;
 }
 
 static afe_index_status read_header_file(FILE *fp, afe_index_meta *meta, uint8_t *header) {
-    if (fread(header, 1, IDX_FIXED_HEADER, fp) != IDX_FIXED_HEADER) return AFE_INDEX_ERR_CORRUPT;
+    if (fread(header, 1, IDX_FIXED_HEADER, fp) != IDX_FIXED_HEADER)
+        return ferror(fp) ? AFE_INDEX_ERR_IO : AFE_INDEX_ERR_CORRUPT;
     if (rd32(header) != IDX_MAGIC) return AFE_INDEX_ERR_CORRUPT;
     if (rd32(header + 4) != AFE_INDEX_VERSION) return AFE_INDEX_ERR_VERSION;
     if (rd32(header + 8) < IDX_FIXED_HEADER || rd32(header + 8) > IDX_FIXED_HEADER + AFE_PATH_MAX)
@@ -1187,7 +1185,9 @@ static afe_index_status read_header_file(FILE *fp, afe_index_meta *meta, uint8_t
     if (rd32(header + 8) != IDX_FIXED_HEADER + root_len) return AFE_INDEX_ERR_CORRUPT;
     header_read_meta(header, meta);
     /* 根路径在固定头之后；meta 已经按固定布局读不到真正的根，补读一次。 */
-    if (root_len && fread(meta->root, 1, root_len, fp) != root_len) return AFE_INDEX_ERR_CORRUPT;
+    if (fread(meta->root, 1, root_len, fp) != root_len)
+        return ferror(fp) ? AFE_INDEX_ERR_IO : AFE_INDEX_ERR_CORRUPT;
+    if (!root_len || memchr(meta->root, 0, root_len)) return AFE_INDEX_ERR_CORRUPT;
     meta->root[root_len] = 0;
     return AFE_INDEX_OK;
 }
@@ -1274,22 +1274,7 @@ static bool parse_record(afe_index_db *db, const uint8_t *body, uint32_t len, bo
     return add_record(db, rel, mtime, flags, children, remaining, child_count);
 }
 
-afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_meta *meta) {
-    if (!db) return AFE_INDEX_ERR_IO;
-    afe_index_meta local;
-    if (!meta) meta = &local;
-    reset_db(db);
-    FILE *fp = fopen(file, "rb");
-    if (!fp) return errno == ENOENT ? AFE_INDEX_ERR_MISSING : AFE_INDEX_ERR_IO;
-    uint8_t header[IDX_FIXED_HEADER];
-    afe_index_status st = read_header_file(fp, meta, header);
-    if (st != AFE_INDEX_OK) {
-        fclose(fp);
-        if (st == AFE_INDEX_ERR_CORRUPT) meta->corrupt = true;
-        if (st == AFE_INDEX_ERR_VERSION) meta->version_mismatch = true;
-        return st;
-    }
-    snprintf(db->root, sizeof db->root, "%s", meta->root);
+static afe_index_status load_records(afe_index_db *db, FILE *fp, afe_index_meta *meta) {
     db->root_dev = meta->root_dev;
     db->root_ino = meta->root_ino;
     db->last_full_sec = meta->last_full_sec;
@@ -1307,8 +1292,6 @@ afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_me
         if (rr < 0) {
             /* 头之后已经读到过记录才断：这是尾部残缺，标记不完整并整份重写。 */
             if (rr == -2 || db->rec_count == 0) {
-                fclose(fp);
-                reset_db(db);
                 return AFE_INDEX_ERR_CORRUPT;
             }
             tail = true;
@@ -1322,14 +1305,11 @@ afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_me
         }
         if (!parse_record(db, body, len, false)) {
             free(body);
-            fclose(fp);
-            reset_db(db);
             return AFE_INDEX_ERR_CORRUPT;
         }
         parsed++;
         free(body);
     }
-    fclose(fp);
     bool missing = parsed < declared;
     bool entries_mismatch = db->live_entries != meta->entries;
     bool needs_rebuild = missing || entries_mismatch || tail;
@@ -1345,6 +1325,29 @@ afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_me
     meta->records = parsed;
     meta->entries = db->live_entries;
     return AFE_INDEX_OK;
+}
+
+afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_meta *meta) {
+    if (!db || !file) return AFE_INDEX_ERR_IO;
+    afe_index_meta local;
+    if (!meta) meta = &local;
+    memset(meta, 0, sizeof *meta);
+    FILE *fp = fopen(file, "rb");
+    if (!fp) return errno == ENOENT ? AFE_INDEX_ERR_MISSING : AFE_INDEX_ERR_IO;
+    uint8_t header[IDX_FIXED_HEADER];
+    afe_index_status st = read_header_file(fp, meta, header);
+    if (st == AFE_INDEX_OK && strcmp(db->root, meta->root)) st = AFE_INDEX_ERR_CORRUPT;
+    afe_index_db *next = NULL;
+    if (st == AFE_INDEX_OK) {
+        next = afe_index_new(db->root);
+        st = next ? load_records(next, fp, meta) : AFE_INDEX_ERR_NOMEM;
+    }
+    if (fclose(fp) && st == AFE_INDEX_OK) st = AFE_INDEX_ERR_IO;
+    if (st == AFE_INDEX_OK) replace_db(db, next);
+    else afe_index_free(next);
+    meta->corrupt = st == AFE_INDEX_ERR_CORRUPT;
+    meta->version_mismatch = st == AFE_INDEX_ERR_VERSION;
+    return st;
 }
 
 static bool write_record(FILE *fp, const afe_index_db *db, const idx_rec *r) {

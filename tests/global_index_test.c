@@ -272,6 +272,14 @@ int main(void) {
     afe_index_db *loaded = afe_index_new(root);
     CHECK(loaded != NULL);
     CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    afe_index_db *other = afe_index_new("/another-root");
+    CHECK(other && afe_index_load(other, file, &meta) == AFE_INDEX_ERR_CORRUPT);
+    CHECK(meta.corrupt && !strcmp(afe_index_db_root(other), "/another-root"));
+    afe_index_free(other);
+    snprintf(p, sizeof p, "%s/missing.idx", root);
+    CHECK(afe_index_load(loaded, p, &meta) == AFE_INDEX_ERR_MISSING);
+    CHECK(!meta.present && afe_index_entry_count(loaded) == afe_index_entry_count(db));
+    CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
     CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
     CHECK(afe_index_entry_count(loaded) == afe_index_entry_count(db));
     n = run_search(loaded, "deep", out, 512);
@@ -369,6 +377,7 @@ int main(void) {
     CHECK(fputc(original ^ 0x5a, fp) != EOF);
     CHECK(fclose(fp) == 0);
     CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_ERR_CORRUPT);
+    CHECK(meta.corrupt && run_search(loaded, "deep2", out, 512) == 1);
 
     /* 头部声明的记录多于实际记录（恰好在两条记录之间截断）也必须标不完整并要求重写。 */
     CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
