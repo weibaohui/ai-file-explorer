@@ -45,6 +45,16 @@ static job_queue navigation = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
 static job_queue models = { .ready = PTHREAD_COND_INITIALIZER, .limit = 2 };
 static job_queue usage = { .ready = PTHREAD_COND_INITIALIZER, .limit = 1 };
 
+static job_queue *queue_for(afe_job_kind kind) {
+    switch (afe_job_describe(kind).queue) {
+    case AFE_QUEUE_NAV: return &navigation;
+    case AFE_QUEUE_MODELS: return &models;
+    case AFE_QUEUE_USAGE: return &usage;
+    case AFE_QUEUE_DISK: return &disk;
+    }
+    return &disk;
+}
+
 static void *thread_main(void *arg) {
     job_queue *q = arg;
     pthread_mutex_lock(&g_lock);
@@ -99,9 +109,7 @@ afe_job *afe_job_run_ex(afe_app *a, afe_job_kind kind, afe_job_work work, afe_jo
     snprintf(j->title, sizeof j->title, "%s", title ? title : "");
     snprintf(j->detail, sizeof j->detail, "%s", detail ? detail : "");
 
-    job_queue *q = (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) ? &navigation
-                  : kind == AFE_JOB_AI ? &models
-                  : kind == AFE_JOB_USAGE ? &usage : &disk;
+    job_queue *q = queue_for(kind);
     pthread_mutex_lock(&g_lock);
     if (q->pending >= 64) {
         pthread_mutex_unlock(&g_lock);
@@ -317,10 +325,7 @@ void afe_jobs_cancel_all(afe_app *a) {
 }
 
 int afe_job_queue_limit(afe_job_kind kind) {
-    if (kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX) return navigation.limit;
-    if (kind == AFE_JOB_AI) return models.limit;
-    if (kind == AFE_JOB_USAGE) return usage.limit;
-    return disk.limit;
+    return queue_for(kind)->limit;
 }
 
 /* ------------------------------------------------------------------ */

@@ -160,6 +160,18 @@ static void parallel_task(void *ctx, int index) {
 }
 
 int main(void) {
+    static const char *names[] = { "LOAD", "TRANSFER", "DELETE", "LAUNCH", "QUICKLOOK",
+        "PROPS", "AI", "PREFLIGHT", "INDEX", "DUPE", "SCAN", "USAGE" };
+    _Static_assert(sizeof names / sizeof *names == AFE_JOB_KIND_COUNT, "check new job kinds");
+    for (int i = 0; i < AFE_JOB_KIND_COUNT; i++) {
+        afe_job_info info = afe_job_describe(i);
+        CHECK(info.name && !strcmp(info.name, names[i]));
+        afe_queue_kind q = i == AFE_JOB_LOAD || i == AFE_JOB_INDEX ? AFE_QUEUE_NAV :
+                           i == AFE_JOB_AI ? AFE_QUEUE_MODELS : i == AFE_JOB_USAGE ? AFE_QUEUE_USAGE : AFE_QUEUE_DISK;
+        CHECK(info.queue == q);
+        CHECK(afe_job_queue_limit(i) == (q == AFE_QUEUE_DISK ? 4 : q == AFE_QUEUE_USAGE ? 1 : 2));
+    }
+    CHECK(!afe_job_describe(-1).name && !afe_job_describe(AFE_JOB_KIND_COUNT).name);
     main_thread = pthread_self();
     fail_start = true;
     CHECK(!afe_job_run(&app, AFE_JOB_TRANSFER, work, done, NULL, "no worker"));
