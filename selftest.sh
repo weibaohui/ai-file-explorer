@@ -683,20 +683,24 @@ check "$(setting "$out" transfer_total)|$(find "$DST" -type f | wc -l | tr -d ' 
 
 echo "超长 APFS 文件名不截断，保留两者时扩展名完整"
 rm -rf "$SRC" "$DST"; mkdir -p "$SRC" "$DST"
-python3 - "$SRC" "$DST" <<'PY'
+python3 - "$SRC" <<'PY'
 import os, sys
 stem = "a" + "文" * 180 + ".txt"
-for root in sys.argv[1:]:
-    with open(os.path.join(root, stem), "wb") as f:
-        f.write(root.encode())
+with open(os.path.join(sys.argv[1], stem), "wb") as f:
+    f.write(b"moved")
 PY
 out=$(run xferlongmove "$SRC" 400)
+long="a$(printf '文%.0s' $(seq 1 180)).txt"
 if python3 - "$DST" <<'PY'
 import os, sys
 name = "a" + "文" * 180 + ".txt"
-raise SystemExit(0 if os.path.isfile(os.path.join(sys.argv[1], name)) else 1)
+root = sys.argv[1]
+ok = os.path.isfile(os.path.join(root, name)) and os.path.getsize(os.path.join(root, name)) == 5
+raise SystemExit(0 if ok else 1)
 PY
-then ok "普通移动完整保留 545 字节的长名和扩展名"; else bad "长名普通移动被截断或丢失"; fi
+then ok "普通移动完整保留 545 字节的长名、扩展名和内容"; else bad "长名普通移动被截断或丢失"; fi
+if [ -e "$DST/$long" ] && [ ! -e "$SRC/$long" ]; then ok "长名移动后源项消失，目标名完整"
+else bad "长名移动没有真正完成（源：$([ -e "$SRC/$long" ] && echo 还在 || echo 不在)，目标：$([ -e "$DST/$long" ] && echo 完整 || echo 缺失)）"; fi
 rm -rf "$SRC" "$DST"; mkdir -p "$SRC" "$DST"
 python3 - "$SRC" "$DST" <<'PY'
 import os, sys
@@ -3753,6 +3757,12 @@ out=$(HOME=$SANDBOX/home AFE_QL_NAME=only.txt run qldeletelast "$SANDBOX/qlone" 
 check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这一项：删完面板收起来"
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
+mkdir -p "$SANDBOX/qltwice"; printf 'twice\n' > "$SANDBOX/qltwice/twice.txt"
+rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=twice.txt run qldeletetwice "$SANDBOX/qltwice" 300)
+check "$(ql "$out")|$(note_of "$out")" "0 closed twice.txt 0 0 0 0 0 0 0 0|已移到废纸篓：twice.txt" \
+      "删除收尾前再按一次：同一个预览不会提交第二个任务"
+check "$(ls "$SANDBOX/home/.Trash" 2>/dev/null | wc -l | tr -d ' ')" "1" "废纸篓里只有第一次删除的那一项"
 mkdir -p "$SANDBOX/qlprefix"
 python3 - "$SANDBOX/qlprefix" <<'PY'
 import os, sys
@@ -3875,12 +3885,12 @@ check "$(tcf "$out" entries)/$(tcf "$out" bytes)/$(tcf "$out" corrupt)" "6/${col
       "命中不新增条目，占用字节数不变"
 check "$(setting "$out" thumb)" "6 0 0" "磁盘命中后内存缓存同样有 6 张"
 
-# APFS 的时间精度足够高：只换纳秒，秒保持不变，正好打在旧缓存只按秒判断的缝上。
+# APFS 的时间精度足够高：跨一整秒并保留同样的秒内纳秒，秒级或纳秒级单键都会漏掉这次改写。
 python3 - "$SRC/seq0.bmp" <<'PY'
 import os, stat, sys
 p = sys.argv[1]
 st = os.stat(p)
-ns = st.st_mtime_ns - st.st_mtime_ns % 1_000_000_000 + 100_000_000
+ns = st.st_mtime_ns - st.st_mtime_ns % 1_000_000_000 + 1_100_000_000
 os.utime(p, ns=(st.st_atime_ns, ns))
 PY
 out=$(run thumbcacheprobe "$SRC" 400)
@@ -5506,6 +5516,11 @@ EOF
     check "$(sorted "$AISRC")" "AI-a.txt README b.txt data.csv notes.md " "只改了头一个"
     check "$(aiop "$out" 1)" "action=rename from=b.txt to=AI-b.txt sel=1 conflict=none status=3 err=叫停了 why=-" "没轮到的那几条是「跳过」"
     check "$(echo "$(aimsg "$out")" | grep -c '叫停')" "1" "面板上说叫停了"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(export AFE_TEST_AI_EXEC_DELAY=1500; export AFE_TEST_AI_FAIL_FINAL_SAVE=1; airun 'airename-sel+begin+start+confirm+stop')
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" skipped)" "partial 1 4" "日志收尾写不出来：任务仍是部分完成"
+    check "$(aimsg "$out")" "改了 1 项，4 项没改（叫停）；操作记录没有收尾（自测注入的收尾失败）" "面板明说操作记录没有收尾"
+    check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "executing" "磁盘上的记录没有假装已经收尾"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+stop+undo')
     check "$(aist "$out" state) $(aist "$out" ok)" "done 0" "叫停以后还能撤销：改过的那一个也改回去了"

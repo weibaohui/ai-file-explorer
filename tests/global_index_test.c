@@ -48,6 +48,8 @@ int main(void) {
     CHECK(touch(p));
     snprintf(p, sizeof p, "%s/Beta.MD", root);
     CHECK(touch(p));
+    snprintf(p, sizeof p, "%s/foo", root);
+    CHECK(touch(p));
     snprintf(p, sizeof p, "%s/sub", root);
     CHECK(mkdir(p, 0755) == 0);
     snprintf(p, sizeof p, "%s/sub/deep.txt", root);
@@ -105,14 +107,18 @@ int main(void) {
     n = run_search(db, "secret", out, 512);
     CHECK(find_name(out, n, "secret.txt") == (can_deny ? 0 : 1));
     /* 查询 foo 时精确命中必须排在前缀命中前面，即使前缀名字先进入目录。 */
+    memset(out, 0, sizeof out);
+    snprintf(out[0].name, sizeof out[0].name, "stale");
     n = run_search(db, "foo", out, 1);
     CHECK(n == 1);
     CHECK(!strcmp(out[0].name, "foo"));
     CHECK(out[0].match == 0);
-    n = run_search(db, "foo", out, 2);
-    CHECK(n == 2);
+    CHECK(strstr(out[0].path, "/foo") != NULL);
+    n = run_search(db, "foo", out, 3);
+    CHECK(n == 3);
     CHECK(!strcmp(out[0].name, "foo") && out[0].match == 0);
-    CHECK(!strcmp(out[1].name, "foobar.txt") && out[1].match == 1);
+    CHECK(!strcmp(out[1].name, "foo") && out[1].match == 0 && strcmp(out[0].path, out[1].path) != 0);
+    CHECK(!strcmp(out[2].name, "foobar.txt") && out[2].match == 1);
 
     CHECK(afe_index_save(db, file, false) == AFE_INDEX_OK);
     afe_index_meta meta;

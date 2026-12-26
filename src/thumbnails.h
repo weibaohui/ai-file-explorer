@@ -23,7 +23,7 @@
 #define AFE_THUMB_WORKERS 2         /* 最多两个 worker；电池/取不到电源时退到一个 */
 typedef struct afe_thumb {
     char path[AFE_PATH_MAX];
-    int64_t mtime;                /* 目录条目上的纳秒时间：同秒改写也换缓存 */
+    int64_t mtime;                /* 目录条目的完整 mtime 纳秒时间：改写就换缓存 */
     uint64_t size;
     cui_texture tex;              /* 解码好的贴图；0 还没有 */
     int w, h;
@@ -33,7 +33,7 @@ typedef struct afe_thumb {
 
 typedef struct {
     char path[AFE_PATH_MAX];
-    int64_t mtime;
+    int64_t mtime;                /* 同上：完整纳秒时间 */
     uint64_t size;
     uint8_t kind;
 } afe_thumb_input;

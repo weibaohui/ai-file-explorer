@@ -12,7 +12,7 @@
 #include <unistd.h>
 
 int afe_ai_test_delay_ms = 0;    /* 自测用，见 ai_internal.h */
-int afe_ai_journal_save_calls = 0;
+_Atomic int afe_ai_journal_save_calls = 0;
 /* ------------------------------------------------------------------ */
 /* 执行、撤销                                                          */
 /* ------------------------------------------------------------------ */
@@ -39,6 +39,8 @@ typedef struct afe_ai_ex {
     int *conflict;  char (*why)[128];   /* 动手以前核对时新查出来的问题 */
     volatile int done;
     int ok, failed, skipped, review, recovery, stopped;
+    int unsealed;
+    char unsealed_reason[256];
     char error[256];
     char journal[AFE_PATH_MAX];
 } afe_ai_ex;
@@ -59,6 +61,12 @@ static void res_set(afe_ai_ex *x, int i, int status, const char *msg) {
 
 /* 把这一趟的现状写成操作记录 */
 static bool journal_write(afe_ai_ex *x, const char *state) {
+    /* 自测只让收尾写失败：前面的「操作先行」仍按真路径走，专门盯最后的失败要不要报出来 */
+    const char *fail_final = getenv("AFE_TEST_AI_FAIL_FINAL_SAVE");
+    if (fail_final && *fail_final && strcmp(state, "executing") != 0) {
+        snprintf(x->error, sizeof x->error, "自测注入的收尾失败");
+        return false;
+    }
     /* 行数按这一趟实际的条数来。整理方案能有「项数 + 建的文件夹数」条，比一次能选的项数多；
      * 定长的行数组会把多出来的悄悄漏掉——记不全的操作记录等于没有 */
     afe_ai_row *rows = calloc((size_t)x->n + 1, sizeof *rows);
@@ -215,7 +223,12 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             break;
         }
     }
-    if (!x->recovery) (void)journal_write(x, (x->failed || x->skipped) ? "partial" : "done");
+    if (!x->recovery && !journal_write(x, (x->failed || x->skipped) ? "partial" : "done")) {
+        x->unsealed = 1;
+        char e[256];
+        snprintf(e, sizeof e, "操作记录没有收尾（%.160s）", x->error);
+        snprintf(x->unsealed_reason, sizeof x->unsealed_reason, "%s", e);
+    }
 }
 
 static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
@@ -419,7 +432,11 @@ static void ex_done(afe_job *j) {
             } else {
                 t->state = (x->failed || x->skipped) ? AFE_AI_PARTIAL : AFE_AI_DONE;
                 const char *verb = t->kind == AFE_AI_TASK_ORGANIZE ? "整理" : "改";
-                if (x->ok == x->n) snprintf(t->message, sizeof t->message, "%s好了 %d 项", verb, x->ok);
+                if (x->unsealed) {
+                    t->state = AFE_AI_PARTIAL;
+                    snprintf(t->message, sizeof t->message, "%s了 %d 项，%d 项没改%s；%s", verb,
+                             x->ok, x->n - x->ok, x->stopped ? "（叫停）" : "", x->unsealed_reason);
+                } else if (x->ok == x->n) snprintf(t->message, sizeof t->message, "%s好了 %d 项", verb, x->ok);
                 else snprintf(t->message, sizeof t->message, "%s了 %d 项，%d 项没改%s", verb, x->ok, x->n - x->ok,
                               x->stopped ? "（叫停）" : "");
             }

@@ -88,7 +88,7 @@ static void thumb_prio_end(thumb_prio_save *s) {
 typedef struct {
     afe_app *a;
     char path[AFE_PATH_MAX];
-    int64_t mtime;                /* 纳秒 */
+    int64_t mtime;                /* 完整的 mtime 纳秒时间 */
     uint64_t size;
     uint8_t kind;                 /* 发起时目录条目上的种类：IMAGE 解图，PDF 解第一页 */
     afe_bitmap bitmap;
@@ -225,11 +225,15 @@ static int thumb_slot_of(const afe_app *a, const char *path) {
     return -1;
 }
 
+static int64_t entry_mtime_ns(const afe_entry *e) {
+    return e->mtime * 1000000000LL + e->mtime_nsec;
+}
+
 static afe_thumb *thumb_lookup(afe_app *a, const char *path, const afe_entry *e) {
     for (int link = a->images.buckets[thumb_hash(path)]; link; link = a->images.thumbs[link - 1].hash_next) {
         afe_thumb *t = &a->images.thumbs[link - 1];
         /* tex == 0 是"解失败过的记号"：也在缓存里，免得每帧重排、白解一遍 */
-        if (t->mtime == e->mtime_nsec && t->size == e->size && !strcmp(t->path, path)) return t;
+        if (t->mtime == entry_mtime_ns(e) && t->size == e->size && !strcmp(t->path, path)) return t;
     }
     return NULL;
 }
@@ -306,7 +310,7 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
     if (a->images.queued == AFE_THUMB_QUEUE_MAX) return 0;
     afe_thumb_input *in = &a->images.queue[a->images.queued++];
     snprintf(in->path, sizeof in->path, "%s", path);
-    in->mtime = e->mtime_nsec;
+    in->mtime = entry_mtime_ns(e);
     in->size = e->size;
     in->kind = e->kind;
     cui_request_wakeup(a->ui, WAKE_STEP);

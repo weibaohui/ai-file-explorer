@@ -216,7 +216,7 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     } else if (!strcmp(what, "movesamevol") || !strcmp(what, "movesameskip") ||
                !strcmp(what, "copyrecursive") || !strcmp(what, "xferlongmove") ||
                !strcmp(what, "xferlongkeep")) {
-        bool move = !strncmp(what, "move", 4) || !strcmp(what, "xferlongkeep");
+        bool move = !strncmp(what, "move", 4) || !strcmp(what, "xferlongmove") || !strcmp(what, "xferlongkeep");
         if (in_src && frame == 5) afe_select_all(a), afe_clip_copy(a, move);
         if (in_src && frame == 8) afe_go(a, arg, true);
         if (in_dst && frame == 12) afe_paste(a);

@@ -176,7 +176,7 @@ static void remove_preview(afe_app *a, bool trash) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
     a->dialogs.ql_delete = false;
-    if (!q->open || !p || !q->path[0]) return;
+    if (!q->open || !p || p->loading || q->removing || q->resync || !q->path[0]) return;
 
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);

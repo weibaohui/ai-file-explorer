@@ -1,5 +1,9 @@
 #include "internal.h"
+#include <stdatomic.h>
+
+#ifdef AFE_ENABLE_AI
 #include "../../src/ai/ai_internal.h"
+#endif
 
 /* 自测打印用：矩形写成 "x y w h" */
 static void print_rect(const char *name, cui_rect r) { printf("SET %s=%.0f %.0f %.0f %.0f\n", name, r.x, r.y, r.w, r.h); }
@@ -219,7 +223,9 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET internal_clip=%d %d %s\n", a->transfers.clip.cut, a->transfers.clip.count,
            a->transfers.clip.count ? a->transfers.clip.names[0] : "-");
     printf("SET transfer_total=%d\n", a->test.transfer_total_items);
-    printf("SET ai.journalwrites=%d\n", afe_ai_journal_save_calls);
+#ifdef AFE_ENABLE_AI
+    printf("SET ai.journalwrites=%d\n", atomic_load(&afe_ai_journal_save_calls));
+#endif
     printf("SET settings_open=%d\n", a->dialogs.settings);
     printf("SET set_tab=%d\n", a->settings.tab);
     printf("SET pick=%d\n", a->test.pick > 0 ? a->test.pick - 1 : 0);

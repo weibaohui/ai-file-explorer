@@ -111,6 +111,9 @@ int main(void) {
     (void)snprintf(apfs_expect + want, sizeof apfs_expect - want, " 2.txt");
     want += 6;
     CHECK(want == 547 && !strcmp(apfs_unique, apfs_expect));
+    memcpy(apfs_unique, apfs_name, used + 1);
+    CHECK(afe_op_unique_name(".", apfs_unique, apfs_unique, sizeof apfs_unique));
+    CHECK(!strcmp(apfs_unique, apfs_expect));
     char joined[8];
     CHECK(!afe_path_join_checked(joined, sizeof joined, "/tmp/abc", "def"));
     CHECK(afe_path_join_checked(joined, sizeof joined, "/tmp", "ab") && !strcmp(joined, "/tmp/ab"));

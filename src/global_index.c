@@ -1494,6 +1494,7 @@ int afe_index_search(const afe_index_db *db, const char *query,
     fold_copy(needle, sizeof needle, query, strlen(query));
     size_t nl = strlen(needle);
     int ne = 0, np = 0, ns = 0;
+    bool exact_filled = false;
     for (int i = 0; i < db->rec_count; i++) {
         const idx_rec *r = &db->rec[i];
         if (rec_inactive(r)) continue;
@@ -1515,11 +1516,8 @@ int afe_index_search(const afe_index_db *db, const char *query,
             if (!hit) continue;
             int score = (size_t)(hit - folded) != 0 ? 2 : (nlen == nl ? 0 : 1);
             if (score == 0 && ne >= max) {
-                int filled = max;
-                free(exact);
-                free(prefix);
-                free(substr);
-                return filled;
+                exact_filled = true;
+                break;
             }
             if (score == 1 && np >= max) continue;
             if (score == 2 && ns >= max) continue;
@@ -1554,6 +1552,7 @@ int afe_index_search(const afe_index_db *db, const char *query,
             }
             if (ne >= max && np >= max && ns >= max) break;
         }
+        if (exact_filled) break;
         if (ne >= max && np >= max && ns >= max) break;
     }
     int out = 0;

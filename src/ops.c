@@ -139,8 +139,11 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
 
 bool afe_op_unique_name_ex(const char *dir, const char *base, afe_name_reserved_fn reserved, void *ctx,
                            char *out, size_t cap) {
-    char path[AFE_PATH_MAX];
-    /* base 和 out 经常是同一块缓冲（就地改名）：先把两半拆下来，再往 out 里写 */
+    char path[AFE_PATH_MAX], original[AFE_PATH_MAX];
+    /* base 和 out 经常是同一块缓冲（就地改名）：先留原名快照，再往 out 里写 */
+    int original_len = snprintf(original, sizeof original, "%s", base);
+    if (original_len < 0 || (size_t)original_len >= sizeof original) return false;
+    base = original;
     const char *dot = afe_name_ext(base);
     size_t stem = dot ? (size_t)(dot - base) : strlen(base);
 
