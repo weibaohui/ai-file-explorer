@@ -317,7 +317,7 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
 #define DIM_BATCH 128
 typedef struct {
     int item;
-    char name[AFE_NAME_MAX];
+    char name[AFE_UTF8_NAME_CAP];
     uint32_t w, h;
 } dim_entry;
 
@@ -334,7 +334,7 @@ static void dim_work(afe_job *j) {
     for (int i = 0; i < r->count && !afe_job_cancelled(j); i++) {
         dim_entry *e = &r->entries[i];
         char path[AFE_PATH_MAX];
-        afe_path_join(path, sizeof path, r->dir, e->name);
+        if (!e->name[0] || !afe_path_join_checked(path, sizeof path, r->dir, e->name)) continue;
         afe_image_dimensions(path, &e->w, &e->h);
     }
 }
@@ -367,7 +367,9 @@ static void dim_add(afe_dim_req *r, const afe_pane *p, int item) {
     for (int i = 0; i < r->count; i++) if (r->entries[i].item == item) return;
     dim_entry *e = &r->entries[r->count++];
     e->item = item;
-    snprintf(e->name, sizeof e->name, "%s", afe_entry_name(&p->dir, item));
+    const char *name = afe_entry_name(&p->dir, item);
+    size_t len = strlen(name);
+    if (len < sizeof e->name) memcpy(e->name, name, len + 1);
 }
 
 void afe_dim_tick(afe_app *a) {

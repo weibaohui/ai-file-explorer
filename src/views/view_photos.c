@@ -67,7 +67,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
     bool dim = cut || e->is_hidden;
 
     char path[AFE_PATH_MAX];
-    afe_path_join(path, sizeof path, p->dir.path, name);
+    bool have_path = afe_path_join_checked(path, sizeof path, p->dir.path, name);
 
     cui_push_id_int(ui, view_row);
     float cw = image ? photo_aspect(p, view_row) * h : h * 0.8f;
@@ -79,7 +79,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
         cui_column(ui, .id = "photoimgarea", .width = CUI_PX(cw), .height = CUI_PX(h),
                    .align = CUI_ALIGN_CENTER) {
             int tw = 0, th = 0;
-            cui_texture tex = image ? afe_thumb_find(a, e, path, &tw, &th) : 0;
+            cui_texture tex = image && have_path ? afe_thumb_find(a, e, path, &tw, &th) : 0;
             if (tex) {
                 afe_thumb_pic pic = { tex, tw, th, dim, 10.0f };   /* 格子就是按图的比排的：贴图铺满格子 */
                 img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
