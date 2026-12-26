@@ -256,7 +256,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET col_widths=");
     for (int i = 0; i < p->col_count; i++) printf("%s%d", i ? "|" : "", (int)(p->cols[i].width + 0.5f));
     printf("\n");
-    printf("SET thumb=%d %d %d\n", a->images.count, a->images.queued, afe_thumb_active(a));   /* 缓存里几张、还排着几张、正在解几张 */
+    printf("SET thumb=%d %d %d\n", a->images.count, a->images.queue.count, afe_thumb_active(a));   /* 缓存里几张、还排着几张、正在解几张 */
     {
         afe_thumb_cache_stats tc;
         afe_thumb_cache_snapshot(&a->images.disk_cache, &tc);

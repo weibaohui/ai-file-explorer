@@ -36,7 +36,6 @@
 #include <pthread/qos.h>
 #endif
 
-#define AFE_THUMB_QUEUE_MAX 24     /* 排队解码的最多这么多个：可见的格子一屏也就二三十个 */
 #define WAKE_STEP           (1.0f / 60.0f)   /* 解码链每一环隔多久续一次唤醒（一帧） */
 
 typedef struct {
@@ -180,7 +179,7 @@ int afe_thumb_active(const afe_app *a) {
 }
 
 bool afe_thumb_busy(const afe_app *a) {
-    return a && (a->images.queued > 0 || afe_thumb_active(a) > 0);
+    return a && (a->images.queue.count > 0 || afe_thumb_active(a) > 0);
 }
 
 static int thumb_worker_limit(void) {
@@ -304,11 +303,8 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
         const afe_thumb_req *running = j->user;
         if (running && !strcmp(running->path, path)) return 0;
     }
-    for (int i = 0; i < a->images.queued; i++)
-        if (!strcmp(a->images.queue[i].path, path)) return 0;
-    if (a->images.queued == AFE_THUMB_QUEUE_MAX) return 0;
-    afe_thumb_input *in = &a->images.queue[a->images.queued++];
-    snprintf(in->path, sizeof in->path, "%s", path);
+    afe_thumb_input *in = afe_thumb_enqueue(&a->images.queue, path);
+    if (!in) return 0;
     in->mtime = e->mtime;
     in->mtime_nsec = e->mtime_nsec;
     in->size = e->size;
@@ -402,7 +398,7 @@ void afe_dim_tick(afe_app *a) {
 }
 
 void afe_thumb_queue_clear(afe_app *a) {
-    a->images.queued = 0;
+    a->images.queue.count = 0;
     for (int i = 0; i < AFE_THUMB_WORKERS; i++)
         if (a->images.thumb_jobs[i]) afe_job_cancel(a->images.thumb_jobs[i]);
 }
@@ -446,21 +442,20 @@ void afe_thumb_tick(afe_app *a) {
     for (int slot = 0; slot < AFE_THUMB_WORKERS; slot++) {
         if (a->images.thumb_jobs[slot]) continue;
         if (afe_thumb_active(a) >= limit) break;
-        while (a->images.queued > 0 && !thumb_path_visible(a, a->images.queue[0].path)) {
-            const afe_thumb_input *in = &a->images.queue[0];
-            memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
-        }
-        if (a->images.queued == 0) break;
+        afe_thumb_queue *q = &a->images.queue;
+        const afe_thumb_input *in;
+        while ((in = afe_thumb_front(q)) && !thumb_path_visible(a, in->path))
+            afe_thumb_pop(q);
+        if (!in) break;
         afe_thumb_req *r = calloc(1, sizeof *r);
         if (!r) return;
         r->a = a;
-        const afe_thumb_input *in = &a->images.queue[0];
         snprintf(r->path, sizeof r->path, "%s", in->path);
         r->mtime = in->mtime;
         r->mtime_nsec = in->mtime_nsec;
         r->size = in->size;
         r->kind = in->kind;
-        memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
+        afe_thumb_pop(q);
         afe_job *j = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
         if (!j) { free(r); return; }
         a->images.thumb_jobs[slot] = j;
@@ -475,7 +470,7 @@ static void thumb_done(afe_job *j) {
         if (a->images.thumb_jobs[i] == j) a->images.thumb_jobs[i] = NULL;
     if (afe_job_cancelled(j)) {
         free(r->bitmap.pixels);
-        if (a->images.queued > 0) cui_request_wakeup(a->ui, WAKE_STEP);
+        if (a->images.queue.count > 0) cui_request_wakeup(a->ui, WAKE_STEP);
         free(r);
         return;
     }
@@ -487,7 +482,7 @@ static void thumb_done(afe_job *j) {
         thumb_put(a, r, 0, 0, 0);              /* 解不出来的也记一笔（tex == 0），5 秒内不重试 */
     }
     /* 队列里还有排着的：约一次唤醒接着解码——不然界面睡下去，没人点就再也不动了 */
-    if (a->images.queued > 0) cui_request_wakeup(a->ui, WAKE_STEP);
+    if (a->images.queue.count > 0) cui_request_wakeup(a->ui, WAKE_STEP);
     free(r);
 }
 
@@ -506,5 +501,5 @@ void afe_thumbs_release(afe_app *a) {
     afe_thumb_queue_clear(a);
     memset(a->images.thumb_jobs, 0, sizeof a->images.thumb_jobs);
     while (a->images.count) thumb_remove(a, a->images.count - 1);
-    a->images.queued = 0;
+    a->images.queue.count = 0;
 }

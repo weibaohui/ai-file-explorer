@@ -8,6 +8,7 @@
 #endif
 
 #include "../src/thumb_cache.h"
+#include "../src/thumb_queue.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -782,7 +783,33 @@ static int test_cancel_before_publish(const char *root) {
     return 0;
 }
 
+static int test_queue(void) {
+    afe_thumb_queue q = {0};
+    char name[32];
+    for (int i = 0; i < AFE_THUMB_QUEUE_MAX * 3; i++) {
+        snprintf(name, sizeof name, "file-%d", i);
+        afe_thumb_input *in = afe_thumb_enqueue(&q, name);
+        CHECK(in);
+        in->size = i;
+        CHECK(!afe_thumb_enqueue(&q, name));
+        if (q.count == AFE_THUMB_QUEUE_MAX) {
+            CHECK(!afe_thumb_enqueue(&q, "overflow"));
+            CHECK(afe_thumb_front(&q)->size == (uint64_t)(i + 1 - q.count));
+            afe_thumb_pop(&q);
+            CHECK(!afe_thumb_enqueue(&q, name));
+        }
+    }
+    q.count = 0;
+    CHECK(!afe_thumb_front(&q));
+    CHECK(afe_thumb_enqueue(&q, name));
+    CHECK(!strcmp(afe_thumb_front(&q)->path, name));
+    afe_thumb_pop(&q);
+    CHECK(!afe_thumb_front(&q));
+    return 0;
+}
+
 int main(void) {
+    CHECK(!test_queue());
     char root[AFE_PATH_MAX];
     make_temp_root(root, sizeof root);
     int failed = 0;

@@ -3,6 +3,7 @@
 
 #include "base.h"
 #include "thumb_cache.h"
+#include "thumb_queue.h"
 #include <cui/cui.h>
 
 /* 照片视图（view_photos.c）：图片按原本的长宽比排成一行行贴满宽度的「瀑布」，行高可调。
@@ -32,14 +33,6 @@ typedef struct afe_thumb {
     int hash_next;                /* 同一个哈希桶里下一张的槽位 + 1，0 表示没有 */
 } afe_thumb;
 
-typedef struct {
-    char path[AFE_PATH_MAX];
-    int64_t mtime;
-    uint64_t size;
-    uint32_t mtime_nsec;
-    uint8_t kind;
-} afe_thumb_input;
-
 #define AFE_THUMB_BUCKETS 1024    /* 路径哈希的桶数（缓存条数上限 400 的四倍多，冲突很短）*/
 
 typedef struct {
@@ -48,8 +41,7 @@ typedef struct {
     int count;
     size_t bytes;
     uint64_t hits, misses, evictions;
-    afe_thumb_input queue[24];   /* 等着解码的路径：可见的格子每帧来要，没有就排队 */
-    int queued;
+    afe_thumb_queue queue;
     afe_job *thumb_jobs[AFE_THUMB_WORKERS]; /* 正在解码的槽位：最多两个，NULL 空着 */
     afe_thumb_cache disk_cache;       /* 应用缓存目录里的 RGBA 缩略图（和内存缓存分开记账） */
     float thumb_size;                 /* 缩略图格子的边长（设置里的 thumb_size，64–256） */
