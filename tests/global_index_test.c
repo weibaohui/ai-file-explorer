@@ -54,6 +54,12 @@ static int test_merge(void) {
     return 0;
 }
 
+static void stop_after_dir(void *user, uint64_t dirs, uint64_t files, bool incomplete) {
+    (void)files;
+    (void)incomplete;
+    if (dirs) __atomic_store_n((int *)user, 1, __ATOMIC_RELAXED);
+}
+
 int main(void) {
     CHECK(test_merge() == 0);
     char tmp[] = "/tmp/afe-index-test.XXXXXX";
@@ -400,12 +406,22 @@ int main(void) {
     CHECK(meta.incomplete);
     CHECK(meta.needs_rebuild);
 
-    /* 取消：一个目录都不发布。 */
+    /* 提前取消和中途取消都不能替换已有的完整快照。 */
+    CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    afe_index_set_times(loaded, 123, 456);
     volatile int cancel = 1;
     afe_index_opts opts = { .cancel = &cancel };
     bool changed2 = false;
     CHECK(afe_index_build(loaded, &opts) == AFE_INDEX_ERR_CANCELLED);
-    (void)afe_index_root_available(loaded, &changed2);
+    CHECK(afe_index_entry_count(loaded) == meta.entries);
+    cancel = 0;
+    opts.progress = stop_after_dir;
+    opts.progress_user = (void *)&cancel;
+    CHECK(afe_index_build(loaded, &opts) == AFE_INDEX_ERR_CANCELLED);
+    CHECK(afe_index_entry_count(loaded) == meta.entries);
+    CHECK(afe_index_last_full_sec(loaded) == 123 && afe_index_last_update_sec(loaded) == 456);
+    CHECK(afe_index_root_available(loaded, &changed2) && !changed2);
+    CHECK(run_search(loaded, "deep2", out, 512) == 1);
 
     /* 根级子树删除：空 rel 必须匹配所有后代。 */
     afe_index_db *rmdb = afe_index_new(root);

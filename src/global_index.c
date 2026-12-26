@@ -311,31 +311,6 @@ static bool add_record(afe_index_db *db, const char *rel, uint64_t mtime_ns, uin
     return true;
 }
 
-static afe_index_db *clone_live(const afe_index_db *src) {
-    if (!src || !src->live_dirs) return NULL;
-    afe_index_db *dst = afe_index_new(src->root);
-    if (!dst) return NULL;
-    dst->root_dev = src->root_dev;
-    dst->root_ino = src->root_ino;
-    dst->last_full_sec = src->last_full_sec;
-    dst->last_update_sec = src->last_update_sec;
-    dst->incomplete = src->incomplete;
-    for (int i = 0; i < src->rec_count; i++) {
-        const idx_rec *r = &src->rec[i];
-        if (rec_inactive(r)) continue;
-        char rel[AFE_PATH_MAX];
-        if (r->rel_len >= sizeof rel) continue;
-        memcpy(rel, src->arena + r->rel_off, r->rel_len);
-        rel[r->rel_len] = 0;
-        const char *children = src->arena + r->child_off;
-        if (!add_record(dst, rel, r->mtime_ns, r->flags, children, r->child_bytes, r->child_count)) {
-            afe_index_free(dst);
-            return NULL;
-        }
-    }
-    return dst;
-}
-
 static bool record_matches_refresh(const idx_rec *r, const char *arena,
                                    const char *const *rels, const bool *subtrees, int count) {
     for (int i = 0; i < count; i++) {
@@ -1000,8 +975,16 @@ static afe_index_status walk_dir(walk_ctx *w, const char *rel, int depth) {
 
 static bool remove_subtree_records(afe_index_db *db, const char *rel_dir);
 
+/* 仅成功时交接所有权，失败时调用者仍能查询原来的快照。 */
+static void replace_db(afe_index_db *db, afe_index_db *next) {
+    reset_db(db);
+    *db = *next;
+    free(next);
+}
+
 afe_index_status afe_index_build(afe_index_db *db, const afe_index_opts *opts) {
     if (!db) return AFE_INDEX_ERR_IO;
+    if (cancelled(opts)) return AFE_INDEX_ERR_CANCELLED;
     struct stat st;
     if (lstat(db->root, &st) != 0) {
         int e = errno;
@@ -1016,28 +999,29 @@ afe_index_status afe_index_build(afe_index_db *db, const afe_index_opts *opts) {
     if (!S_ISDIR(st.st_mode)) return AFE_INDEX_ERR_IO;
     bool same_root = !db->root_dev || (db->root_dev == (uint64_t)st.st_dev &&
                                        db->root_ino == (uint64_t)st.st_ino);
-    afe_index_db *fallback = same_root ? clone_live(db) : NULL;
-    if (same_root && db->live_dirs && !fallback) return AFE_INDEX_ERR_NOMEM;
-    reset_db(db);
-    db->root_dev = (uint64_t)st.st_dev;
-    db->root_ino = (uint64_t)st.st_ino;
+    afe_index_db *next = afe_index_new(db->root);
+    if (!next) return AFE_INDEX_ERR_NOMEM;
+    next->root_dev = (uint64_t)st.st_dev;
+    next->root_ino = (uint64_t)st.st_ino;
     walk_ctx w = {
-        .db = db, .fallback = fallback, .opts = opts, .status = AFE_INDEX_OK,
-        .max_entries = opts && opts->max_entries ? opts->max_entries : 0,
+        .db = next, .fallback = same_root && db->live_dirs ? db : NULL, .opts = opts,
+        .max_entries = opts ? opts->max_entries : 0,
     };
-    afe_index_status s = walk_dir(&w, "", 0);
-    db->incomplete = w.incomplete || s == AFE_INDEX_ERR_DENIED;
-    int64_t now = (int64_t)time(NULL);
-    /* 不完整的重建不算一次“完整扫描”：保留原来的 last_full_sec（从未完整过就是 0），
-     * 让重启和 stale 检查仍会再试，而不是把权限拒绝/预算截断当成已完成。 */
-    if (!db->incomplete) db->last_full_sec = now;
-    db->last_update_sec = now;
-    db->watermark = db->rec_count;
-    db->file_records = 0;
+    afe_index_status status = walk_dir(&w, "", 0);
     progress(&w);
-    afe_index_free(fallback);
-    if (s != AFE_INDEX_OK) return s;
-    return db->live_dirs ? AFE_INDEX_OK : AFE_INDEX_ERR_DENIED;
+    if (cancelled(opts)) status = AFE_INDEX_ERR_CANCELLED;
+    if (status == AFE_INDEX_OK && !next->live_dirs) status = AFE_INDEX_ERR_DENIED;
+    if (status != AFE_INDEX_OK) {
+        afe_index_free(next);
+        return status;
+    }
+    next->incomplete = w.incomplete;
+    next->last_update_sec = (int64_t)time(NULL);
+    /* 不完整的重建只继承同一根的最近完整扫描时间。 */
+    next->last_full_sec = !w.incomplete ? next->last_update_sec : (same_root ? db->last_full_sec : 0);
+    next->watermark = next->rec_count;
+    replace_db(db, next);
+    return AFE_INDEX_OK;
 }
 
 afe_index_status afe_index_refresh(afe_index_db *db, const char *const *rel_dirs,
