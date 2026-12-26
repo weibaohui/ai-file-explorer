@@ -142,7 +142,8 @@ set(AFE_SOURCES
   src/terminal.c
   src/openwith.c
   src/props.c
-  src/usage.c
+  src/usage/usage.c
+  src/usage/jobs.c
   src/ui_usage.c
   src/res.c
   src/session.c

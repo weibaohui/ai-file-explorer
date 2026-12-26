@@ -1397,7 +1397,7 @@ static void usage_status_bar(cui_ctx *ui, afe_app *a) {
             .align = CUI_ALIGN_CENTER, .bg = CUI_COLOR_SURFACE_MUTED,
             .border = 1, .border_color = CUI_COLOR_BORDER_SUBTLE, .radius = 7,
             .clip = true) {
-        if (u->job && u->job_kind == 1) {
+        if (u->job && u->job_kind == AFE_USAGE_JOB_SCAN) {
             uint64_t bytes = 0;
             int items = 0;
             afe_job_read(u->job, &bytes, NULL, &items, NULL, NULL);
@@ -1522,7 +1522,7 @@ static void usage_footer(cui_ctx *ui, afe_app *a) {
                 afe_usage_open_node(a, u->sel_node);
         }
         cui_spacer(ui);
-        if (u->job && u->job_kind == 1) {
+        if (u->job && u->job_kind == AFE_USAGE_JOB_SCAN) {
             u->dbg_start_disabled = -1;
             if (cui_button(ui, "停止", .variant = CUI_BUTTON_SECONDARY)) afe_usage_stop(a);
         } else {

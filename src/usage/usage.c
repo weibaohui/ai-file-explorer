@@ -17,12 +17,12 @@
 #define _DARWIN_C_SOURCE
 #endif
 
-#include "app.h"
-#include "monotonic.h"
-#include "nav.h"
-#include "ops.h"
-#include "platform/native.h"
-#include "platform/idle.h"
+#include "internal.h"
+#include "../monotonic.h"
+#include "../nav.h"
+#include "../ops.h"
+#include "../platform/native.h"
+#include "../platform/idle.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -102,61 +102,6 @@ typedef struct usage_task {
     bool aborted;
     char path[];
 } usage_task;
-
-typedef struct {
-    afe_app *a;
-    int kind;                     /* 1 扫描，2 视图 */
-    uint32_t gen;
-    bool manual, force_full, fast, partial;
-    int stale_days;
-    int start_min, end_min;
-    int idle_sec;
-    char root[AFE_PATH_MAX];
-    char path[AFE_PATH_MAX];
-    int level;
-    int monitor_count;
-    afe_usage_monitor monitors[AFE_USAGE_MONITORS_MAX];
-    afe_usage_db *db;
-    bool db_owned;
-    afe_usage_meta meta;
-
-    bool finished, stopped, failed, too_big;
-    bool too_big_done;
-    bool worker_done;
-    bool orphaned;
-    int err;
-    uint64_t bytes, disk;
-    uint32_t files, dirs, unreadable;
-    int open_calls, skip_calls, records;
-    double scan_ms;
-    char why[64];
-    uint64_t old_bytes, old_disk;
-    uint32_t old_files, old_dirs;
-    bool index_updated;
-    double partial_scan_ms, partial_merge_ms, partial_compact_ms, partial_load_ms, partial_total_ms;
-    double partial_write_ms, partial_read_ms;
-    int partial_scanned, partial_records;
-    uint64_t partial_write_bytes, partial_read_bytes;
-    int partial_updated;
-    double full_scan_ms, full_load_ms, full_write_ms, full_compact_ms, full_total_ms;
-    int full_records;
-    uint64_t full_load_bytes, full_write_bytes, full_compact_bytes;
-    bool full_updated;
-    char keep_sel[AFE_PATH_MAX];
-    char keep_expand[AFE_PATH_MAX];
-    bool keep_expand_on;
-
-    int view_state;
-    int row_count;
-    afe_usage_row rows[AFE_USAGE_ROWS_MAX];
-    uint64_t total_bytes, total_disk;
-    bool recon_stale;
-    afe_usage_node *tree;
-    int tree_count, tree_depth;
-    bool tree_incomplete, tree_truncated, tree_index_missing;
-    uint64_t space_total, space_free;
-    char space_root[AFE_PATH_MAX];
-} usage_req;
 
 typedef struct {
     usage_req *r;
@@ -434,7 +379,7 @@ static afe_usage_db *db_new(void) {
     return db;
 }
 
-static void db_free(afe_usage_db *db) {
+void usage_db_free(afe_usage_db *db) {
     if (!db) return;
     free(db->arena);
     free(db->rec);
@@ -1736,11 +1681,11 @@ out:
             db_reload_root(r->db, r->root);
         }
     }
-    db_free(sub);
+    usage_db_free(sub);
     pthread_mutex_destroy(&c.lock);
 }
 
-static void scan_run(usage_req *r, afe_job *j) {
+void usage_scan_run(usage_req *r, afe_job *j) {
     if (r->partial) {
         partial_scan(r, j);
         return;
@@ -2497,7 +2442,7 @@ static bool view_reconcile(usage_req *r) {
     return diff * 100 > base * 5;
 }
 
-static void view_run(usage_req *r, afe_job *j) {
+void usage_view_run(usage_req *r, afe_job *j) {
     if (!afe_job_pause_point(j)) { r->view_state = 3; r->err = ECANCELED; return; }
     if (!r->db) { r->db = db_new(); r->db_owned = true; }
     if (!r->db) { r->view_state = 3; r->err = ENOMEM; return; }
@@ -2548,7 +2493,7 @@ static bool db_compact_root(afe_usage_db *db, const char *root, uint64_t *out_by
     return true;
 }
 
-static void compact_run(usage_req *r, afe_job *j) {
+void usage_compact_run(usage_req *r, afe_job *j) {
     double t0 = now_ms();
     const bool diag = afe_diagnostics();
     r->full_updated = false;
@@ -2581,14 +2526,6 @@ static void compact_run(usage_req *r, afe_job *j) {
                 r->full_write_ms, (unsigned long long)r->full_write_bytes, r->full_total_ms,
                 r->full_records, r->full_updated ? 1 : 0);
     }
-}
-
-static void usage_job_work(afe_job *j) {
-    usage_req *r = j->user;
-    if (r->kind == 1) scan_run(r, j);
-    else if (r->kind == 3) compact_run(r, j);
-    else view_run(r, j);
-    __atomic_store_n(&r->worker_done, true, __ATOMIC_RELEASE);
 }
 
 static void usage_start_view(afe_app *a, int level, const char *path);
@@ -2642,220 +2579,208 @@ static int usage_find_node_path(afe_app *a, const char *path) {
     return -1;
 }
 
-static void usage_done(afe_job *j) {
-    usage_req *r = j->user;
-    afe_app *a = r->a;
-    if (a->usage.job == j) a->usage.job = NULL;
-    a->usage.job_kind = 0;
-    if (r->db_owned && r->db && r->orphaned) {
-        db_free(r->db);
-        r->db = NULL;
-    } else if (r->db_owned && r->db) {
-        db_free(a->usage.db);
-        a->usage.db = r->db;
+static void finish_compact(afe_app *a, usage_req *r) {
+    afe_usage *u = &a->usage;
+    if (r->failed) u->compact_retry_at = now_ms() + 60000.0;
+    else if (r->stopped) u->compact_retry_at = now_ms() + 1000.0;
+    else {
+        u->compact_retry_at = 0;
+        u->dbg_compacts++;
     }
-    a->usage.dbg_delta_pending = a->usage.db && a->usage.db->delta_pending ? 1 : 0;
-    if (r->orphaned) {
-        free(r->tree);
-        free(r);
-        return;
-    }
-    if (r->kind == 3) {
-        afe_usage *u = &a->usage;
-        if (r->failed) u->compact_retry_at = now_ms() + 60000.0;
-        else if (r->stopped) u->compact_retry_at = now_ms() + 1000.0;
-        else {
-            u->compact_retry_at = 0;
-            u->dbg_compacts++;
-        }
-        free(r);
-        return;
-    }
-    if (r->kind == 1 && r->partial) {
-        afe_usage *u = &a->usage;
-        bool dialog_open = a->dialogs.usage;
-        u->refreshing = false;
-        u->dbg_refresh_open_calls = r->open_calls;
-        u->dbg_finished = r->finished ? 1 : 0;
-        u->dbg_partial_updated = r->partial_updated;
-        u->dbg_partial_scanned = r->partial_scanned;
-        u->dbg_partial_records = r->partial_records;
-        u->dbg_partial_scan_ms = r->partial_scan_ms;
-        u->dbg_partial_merge_ms = r->partial_merge_ms;
-        u->dbg_partial_compact_ms = r->partial_compact_ms;
-        u->dbg_partial_load_ms = r->partial_load_ms;
-        u->dbg_partial_write_ms = r->partial_write_ms;
-        u->dbg_partial_read_ms = r->partial_read_ms;
-        u->dbg_partial_total_ms = r->partial_total_ms;
-        u->dbg_partial_bytes = r->partial_write_bytes;
-        u->dbg_partial_load_bytes = r->partial_read_bytes;
-        if (u->refresh_node < 0) u->dbg_refresh_open_calls = -1;
-        bool cancelled = afe_job_cancelled(j) || r->stopped;
-        int node = u->refresh_node;
-        bool found = node >= 0 && node < u->tree_count && !u->tree[node].removed;
-        if (r->index_updated) {
-            char def[AFE_PATH_MAX];
-            usage_root(a, def, sizeof def);
-            if (!strcmp(def, r->root)) u->meta = r->meta;
-            if (dialog_open) {
-                char sel_path[AFE_PATH_MAX] = "";
-                if (u->sel_node >= 0 && u->sel_node < u->tree_count)
-                    node_path_in(u->tree_root, u->tree, u->sel_node, sel_path, sizeof sel_path);
-                bool keep_expanded = false;
-                if (found) {
-                    afe_usage_node *n = &u->tree[node];
-                    uint64_t old_bytes = n->bytes, old_disk = n->disk;
-                    uint32_t old_files = n->files, old_dirs = n->dirs;
-                    n->bytes = r->bytes;
-                    n->disk = r->disk;
-                    n->files = r->files;
-                    n->dirs = r->dirs;
-                    n->incomplete = r->unreadable > 0 ? 1 : 0;
-                    for (int at = (int)n->parent; at >= 0; at = (int)u->tree[at].parent) {
-                        u->tree[at].bytes = u->tree[at].bytes > old_bytes ? u->tree[at].bytes - old_bytes : 0;
-                        u->tree[at].disk = u->tree[at].disk > old_disk ? u->tree[at].disk - old_disk : 0;
-                        u->tree[at].files = u->tree[at].files > old_files ? u->tree[at].files - old_files : 0;
-                        u->tree[at].dirs = u->tree[at].dirs > old_dirs ? u->tree[at].dirs - old_dirs : 0;
-                        u->tree[at].bytes += r->bytes;
-                        u->tree[at].disk += r->disk;
-                        u->tree[at].files += r->files;
-                        u->tree[at].dirs += r->dirs;
-                    }
-                    u->total_bytes = u->total_bytes > old_bytes ? u->total_bytes - old_bytes + r->bytes : r->bytes;
-                    u->total_disk = u->total_disk > old_disk ? u->total_disk - old_disk + r->disk : r->disk;
-                    u->view_meta.bytes = u->view_meta.bytes > old_bytes ? u->view_meta.bytes - old_bytes + n->bytes : n->bytes;
-                    u->view_meta.disk = u->view_meta.disk > old_disk ? u->view_meta.disk - old_disk + n->disk : n->disk;
-                    u->view_meta.files = u->view_meta.files > old_files ? u->view_meta.files - old_files + n->files : n->files;
-                    u->view_meta.dirs = u->view_meta.dirs > old_dirs ? u->view_meta.dirs - old_dirs + n->dirs : n->dirs;
-                    u->view_meta.last_complete = r->meta.last_complete;
-                    u->view_meta.incomplete = r->meta.incomplete;
-                    keep_expanded = u->expanded[node];
-                    afe_note(a, "已刷新", CUI_TONE_SUCCESS);
-                }
-                afe_usage_recompute_filter(a);
-                usage_sync_picked(a);
-                u->refresh_node = -1;
-                if (u->want_view) usage_start_view(a, u->want_level, u->want_path);
-                else usage_start_view_state(a, u->level, u->path, sel_path, r->path, keep_expanded);
-            }
-        } else if (dialog_open && !cancelled) {
-            if (r->err == ENOENT) {
-                tree_subtract_path(a, r->path);
-                usage_dirty_add(a, r->root);
-                usage_flush_dirty(a);
-                u->view_meta.dirty = true;
-                u->view_meta.stale = true;
-                if (u->tree) {
-                    afe_usage_recompute_filter(a);
-                    usage_sync_picked(a);
-                }
-                afe_note(a, "路径已不存在", CUI_TONE_WARNING);
-            } else {
-                afe_note(a, "刷新失败", CUI_TONE_WARNING);
-            }
-        }
-        u->refresh_node = -1;
-        free(r);
-        return;
-    }
-    if (r->kind == 1) {
-        a->usage.dbg_open_calls = r->open_calls;
-        a->usage.dbg_skip_calls = r->skip_calls;
-        a->usage.dbg_records = r->records;
-        a->usage.dbg_finished = r->finished ? 1 : 0;
-        a->usage.dbg_full_records = r->full_records;
-        a->usage.dbg_full_scan_ms = r->full_scan_ms;
-        a->usage.dbg_full_load_ms = r->full_load_ms;
-        a->usage.dbg_full_load_bytes = r->full_load_bytes;
-        a->usage.dbg_full_write_ms = r->full_write_ms;
-        a->usage.dbg_full_write_bytes = r->full_write_bytes;
-        a->usage.dbg_full_compact_ms = r->full_compact_ms;
-        a->usage.dbg_full_compact_bytes = r->full_compact_bytes;
-        if (r->too_big) r->too_big_done = true;
-        if (r->finished) {
-            a->usage.dbg_scans++;
-            char def[AFE_PATH_MAX];
-            usage_root(a, def, sizeof def);
-            if (!strcmp(def, r->root)) a->usage.meta = r->meta;
-        }
-        if (!r->manual && ((r->finished && !r->too_big) || r->failed || r->too_big_done))
-            a->usage.roster_index++;
-        if (a->dialogs.usage) usage_start_view(a, a->usage.level, a->usage.path);
-    } else if (r->gen == a->usage.gen) {
-        if (!afe_job_cancelled(j)) {
-            a->usage.view_state = r->view_state;
-            a->usage.row_count = r->row_count;
-            a->usage.total_bytes = r->total_bytes;
-            a->usage.total_disk = r->total_disk;
-            a->usage.view_meta = r->meta;
-            for (int i = 0; i < a->usage.dirty_root_count; i++) {
-                if (!strcmp(a->usage.dirty_roots[i], r->root)) {
-                    a->usage.view_meta.dirty = true;
-                    a->usage.view_meta.stale = true;
-                    break;
-                }
-            }
-            a->usage.recon_stale = r->recon_stale;
-            memcpy(a->usage.rows, r->rows, (size_t)r->row_count * sizeof r->rows[0]);
-            if (a->usage.sel >= r->row_count) a->usage.sel = r->row_count ? 0 : -1;
-            free(a->usage.tree);
-            a->usage.tree = r->tree;
-            r->tree = NULL;
-            a->usage.tree_count = r->tree_count;
-            a->usage.tree_depth = r->tree_depth;
-            a->usage.tree_incomplete = r->tree_incomplete;
-            a->usage.tree_truncated = r->tree_truncated;
-            a->usage.tree_index_missing = r->tree_index_missing;
-            a->usage.dbg_tree_nodes = r->tree_count;
-            a->usage.dbg_tree_depth = r->tree_depth;
-            a->usage.dbg_treemap_tiles = 0;
-            a->usage.space_total = r->space_total;
-            a->usage.space_free = r->space_free;
-            snprintf(a->usage.space_root, sizeof a->usage.space_root, "%s", r->space_root);
-            snprintf(a->usage.tree_root, sizeof a->usage.tree_root, "%s", r->path);
-            snprintf(a->usage.tree_index_root, sizeof a->usage.tree_index_root, "%s", r->root);
-            a->usage.tree_seq++;
-            if (a->usage.view_state == 2 && a->usage.tree_count > 0) {
-                usage_reset_tree_view(a);
-                if (r->keep_sel[0] || r->keep_expand[0]) {
-                    int sel = usage_find_node_path(a, r->keep_sel);
-                    if (sel >= 0 && a->usage.tree[sel].visible) {
-                        a->usage.sel_node = sel;
-                        for (int p = (int)a->usage.tree[sel].parent; p > 0; p = (int)a->usage.tree[p].parent) {
-                            a->usage.expanded[p] = true;
-                            if ((uint32_t)a->usage.tree[p].parent >= (uint32_t)a->usage.tree_count) break;
-                        }
-                    }
-                    int ex = usage_find_node_path(a, r->keep_expand);
-                    if (ex >= 0 && r->keep_expand_on && a->usage.tree[ex].is_dir)
-                        a->usage.expanded[ex] = true;
-                    usage_sync_cols(a);
-                }
-                usage_sync_picked(a);
-            }
-        } else if (a->usage.view_state == 1) {
-            a->usage.view_state = 0;
-        }
-        free(r->tree);
-        r->tree = NULL;
-    }
-    if (a->usage.want_view) usage_start_view(a, a->usage.want_level, a->usage.want_path);
-    free(r->tree);
-    free(r);
 }
 
-static bool usage_submit(afe_app *a, usage_req *r, const char *title) {
-    r->a = a;
-    a->usage.job = afe_job_run(a, AFE_JOB_USAGE, usage_job_work, usage_done, r, title);
-    if (!a->usage.job) {
-        if (r->db_owned) db_free(r->db);
-        free(r);
-        return false;
+static void finish_refresh(afe_app *a, usage_req *r, afe_job *j) {
+    afe_usage *u = &a->usage;
+    bool dialog_open = a->dialogs.usage;
+    u->refreshing = false;
+    u->dbg_refresh_open_calls = r->open_calls;
+    u->dbg_finished = r->finished ? 1 : 0;
+    u->dbg_partial_updated = r->partial_updated;
+    u->dbg_partial_scanned = r->partial_scanned;
+    u->dbg_partial_records = r->partial_records;
+    u->dbg_partial_scan_ms = r->partial_scan_ms;
+    u->dbg_partial_merge_ms = r->partial_merge_ms;
+    u->dbg_partial_compact_ms = r->partial_compact_ms;
+    u->dbg_partial_load_ms = r->partial_load_ms;
+    u->dbg_partial_write_ms = r->partial_write_ms;
+    u->dbg_partial_read_ms = r->partial_read_ms;
+    u->dbg_partial_total_ms = r->partial_total_ms;
+    u->dbg_partial_bytes = r->partial_write_bytes;
+    u->dbg_partial_load_bytes = r->partial_read_bytes;
+    if (u->refresh_node < 0) u->dbg_refresh_open_calls = -1;
+    bool cancelled = afe_job_cancelled(j) || r->stopped;
+    int node = u->refresh_node;
+    bool found = node >= 0 && node < u->tree_count && !u->tree[node].removed;
+    if (r->index_updated) {
+        char def[AFE_PATH_MAX];
+        usage_root(a, def, sizeof def);
+        if (!strcmp(def, r->root)) u->meta = r->meta;
+        if (dialog_open) {
+            char sel_path[AFE_PATH_MAX] = "";
+            if (u->sel_node >= 0 && u->sel_node < u->tree_count)
+                node_path_in(u->tree_root, u->tree, u->sel_node, sel_path, sizeof sel_path);
+            bool keep_expanded = false;
+            if (found) {
+                afe_usage_node *n = &u->tree[node];
+                uint64_t old_bytes = n->bytes, old_disk = n->disk;
+                uint32_t old_files = n->files, old_dirs = n->dirs;
+                n->bytes = r->bytes;
+                n->disk = r->disk;
+                n->files = r->files;
+                n->dirs = r->dirs;
+                n->incomplete = r->unreadable > 0 ? 1 : 0;
+                for (int at = (int)n->parent; at >= 0; at = (int)u->tree[at].parent) {
+                    u->tree[at].bytes = u->tree[at].bytes > old_bytes ? u->tree[at].bytes - old_bytes : 0;
+                    u->tree[at].disk = u->tree[at].disk > old_disk ? u->tree[at].disk - old_disk : 0;
+                    u->tree[at].files = u->tree[at].files > old_files ? u->tree[at].files - old_files : 0;
+                    u->tree[at].dirs = u->tree[at].dirs > old_dirs ? u->tree[at].dirs - old_dirs : 0;
+                    u->tree[at].bytes += r->bytes;
+                    u->tree[at].disk += r->disk;
+                    u->tree[at].files += r->files;
+                    u->tree[at].dirs += r->dirs;
+                }
+                u->total_bytes = u->total_bytes > old_bytes ? u->total_bytes - old_bytes + r->bytes : r->bytes;
+                u->total_disk = u->total_disk > old_disk ? u->total_disk - old_disk + r->disk : r->disk;
+                u->view_meta.bytes = u->view_meta.bytes > old_bytes ? u->view_meta.bytes - old_bytes + n->bytes : n->bytes;
+                u->view_meta.disk = u->view_meta.disk > old_disk ? u->view_meta.disk - old_disk + n->disk : n->disk;
+                u->view_meta.files = u->view_meta.files > old_files ? u->view_meta.files - old_files + n->files : n->files;
+                u->view_meta.dirs = u->view_meta.dirs > old_dirs ? u->view_meta.dirs - old_dirs + n->dirs : n->dirs;
+                u->view_meta.last_complete = r->meta.last_complete;
+                u->view_meta.incomplete = r->meta.incomplete;
+                keep_expanded = u->expanded[node];
+                afe_note(a, "已刷新", CUI_TONE_SUCCESS);
+            }
+            afe_usage_recompute_filter(a);
+            usage_sync_picked(a);
+            u->refresh_node = -1;
+            if (u->want_view) usage_start_view(a, u->want_level, u->want_path);
+            else usage_start_view_state(a, u->level, u->path, sel_path, r->path, keep_expanded);
+        }
+    } else if (dialog_open && !cancelled) {
+        if (r->err == ENOENT) {
+            tree_subtract_path(a, r->path);
+            usage_dirty_add(a, r->root);
+            usage_flush_dirty(a);
+            u->view_meta.dirty = true;
+            u->view_meta.stale = true;
+            if (u->tree) {
+                afe_usage_recompute_filter(a);
+                usage_sync_picked(a);
+            }
+            afe_note(a, "路径已不存在", CUI_TONE_WARNING);
+        } else {
+            afe_note(a, "刷新失败", CUI_TONE_WARNING);
+        }
     }
-    a->usage.job->wake_ms = 2000;
-    afe_job_set_detail(a->usage.job, r->kind == 2 ? r->path : r->root);
-    a->usage.job_kind = r->kind;
-    return true;
+    u->refresh_node = -1;
+}
+
+static void finish_scan(afe_app *a, usage_req *r) {
+    a->usage.dbg_open_calls = r->open_calls;
+    a->usage.dbg_skip_calls = r->skip_calls;
+    a->usage.dbg_records = r->records;
+    a->usage.dbg_finished = r->finished ? 1 : 0;
+    a->usage.dbg_full_records = r->full_records;
+    a->usage.dbg_full_scan_ms = r->full_scan_ms;
+    a->usage.dbg_full_load_ms = r->full_load_ms;
+    a->usage.dbg_full_load_bytes = r->full_load_bytes;
+    a->usage.dbg_full_write_ms = r->full_write_ms;
+    a->usage.dbg_full_write_bytes = r->full_write_bytes;
+    a->usage.dbg_full_compact_ms = r->full_compact_ms;
+    a->usage.dbg_full_compact_bytes = r->full_compact_bytes;
+    if (r->too_big) r->too_big_done = true;
+    if (r->finished) {
+        a->usage.dbg_scans++;
+        char def[AFE_PATH_MAX];
+        usage_root(a, def, sizeof def);
+        if (!strcmp(def, r->root)) a->usage.meta = r->meta;
+    }
+    if (!r->manual && ((r->finished && !r->too_big) || r->failed || r->too_big_done))
+        a->usage.roster_index++;
+    if (a->dialogs.usage) usage_start_view(a, a->usage.level, a->usage.path);
+}
+
+static void finish_view(afe_app *a, usage_req *r, afe_job *j) {
+    if (r->gen != a->usage.gen) return;
+    if (!afe_job_cancelled(j)) {
+        a->usage.view_state = r->view_state;
+        a->usage.row_count = r->row_count;
+        a->usage.total_bytes = r->total_bytes;
+        a->usage.total_disk = r->total_disk;
+        a->usage.view_meta = r->meta;
+        for (int i = 0; i < a->usage.dirty_root_count; i++) {
+            if (!strcmp(a->usage.dirty_roots[i], r->root)) {
+                a->usage.view_meta.dirty = true;
+                a->usage.view_meta.stale = true;
+                break;
+            }
+        }
+        a->usage.recon_stale = r->recon_stale;
+        memcpy(a->usage.rows, r->rows, (size_t)r->row_count * sizeof r->rows[0]);
+        if (a->usage.sel >= r->row_count) a->usage.sel = r->row_count ? 0 : -1;
+        free(a->usage.tree);
+        a->usage.tree = r->tree;
+        r->tree = NULL;
+        a->usage.tree_count = r->tree_count;
+        a->usage.tree_depth = r->tree_depth;
+        a->usage.tree_incomplete = r->tree_incomplete;
+        a->usage.tree_truncated = r->tree_truncated;
+        a->usage.tree_index_missing = r->tree_index_missing;
+        a->usage.dbg_tree_nodes = r->tree_count;
+        a->usage.dbg_tree_depth = r->tree_depth;
+        a->usage.dbg_treemap_tiles = 0;
+        a->usage.space_total = r->space_total;
+        a->usage.space_free = r->space_free;
+        snprintf(a->usage.space_root, sizeof a->usage.space_root, "%s", r->space_root);
+        snprintf(a->usage.tree_root, sizeof a->usage.tree_root, "%s", r->path);
+        snprintf(a->usage.tree_index_root, sizeof a->usage.tree_index_root, "%s", r->root);
+        a->usage.tree_seq++;
+        if (a->usage.view_state == 2 && a->usage.tree_count > 0) {
+            usage_reset_tree_view(a);
+            if (r->keep_sel[0] || r->keep_expand[0]) {
+                int sel = usage_find_node_path(a, r->keep_sel);
+                if (sel >= 0 && a->usage.tree[sel].visible) {
+                    a->usage.sel_node = sel;
+                    for (int p = (int)a->usage.tree[sel].parent; p > 0; p = (int)a->usage.tree[p].parent) {
+                        a->usage.expanded[p] = true;
+                        if ((uint32_t)a->usage.tree[p].parent >= (uint32_t)a->usage.tree_count) break;
+                    }
+                }
+                int ex = usage_find_node_path(a, r->keep_expand);
+                if (ex >= 0 && r->keep_expand_on && a->usage.tree[ex].is_dir)
+                    a->usage.expanded[ex] = true;
+                usage_sync_cols(a);
+            }
+            usage_sync_picked(a);
+        }
+    } else if (a->usage.view_state == 1) {
+        a->usage.view_state = 0;
+    }
+}
+
+void usage_apply_result(usage_req *r, afe_job *j) {
+    afe_app *a = r->a;
+    if (r->db_owned && r->db) {
+        usage_db_free(a->usage.db);
+        a->usage.db = r->db;
+        r->db_owned = false;
+    }
+    a->usage.dbg_delta_pending = a->usage.db && a->usage.db->delta_pending;
+    switch (r->kind) {
+    case AFE_USAGE_JOB_COMPACT:
+        finish_compact(a, r);
+        return;
+    case AFE_USAGE_JOB_SCAN:
+        if (r->partial) { finish_refresh(a, r, j); return; }
+        finish_scan(a, r);
+        break;
+    case AFE_USAGE_JOB_VIEW:
+        finish_view(a, r, j);
+        break;
+    case AFE_USAGE_JOB_NONE:
+        return;
+    }
+    if (a->usage.want_view) usage_start_view(a, a->usage.want_level, a->usage.want_path);
 }
 
 static bool monitor_path_allowed(const char *path) {
@@ -2890,12 +2815,12 @@ static void usage_start_view_state(afe_app *a, int level, const char *path,
     if (a->usage.job) {
         usage_request_view(a, level, path);
         usage_stage_view(a);
-        if (a->usage.job_kind == 2) afe_job_cancel(a->usage.job);
+        if (a->usage.job_kind == AFE_USAGE_JOB_VIEW) afe_job_cancel(a->usage.job);
         return;
     }
     usage_req *r = calloc(1, sizeof *r);
     if (!r) return;
-    r->kind = 2;
+    r->kind = AFE_USAGE_JOB_VIEW;
     r->gen = ++a->usage.gen;
     r->level = level;
     r->stale_days = afe_usage_stale_days(a);
@@ -2927,7 +2852,7 @@ static void usage_start_scan(afe_app *a, const char *root, bool manual) {
     if (a->usage.job) return;
     usage_req *r = calloc(1, sizeof *r);
     if (!r) return;
-    r->kind = 1;
+    r->kind = AFE_USAGE_JOB_SCAN;
     r->manual = manual;
     r->fast = a->test.enabled;
     r->stale_days = afe_usage_stale_days(a);
@@ -2957,7 +2882,7 @@ static void usage_start_compact(afe_app *a) {
     if (u->job || !u->db || !u->db->loaded || !u->db->delta_pending) return;
     usage_req *r = calloc(1, sizeof *r);
     if (!r) return;
-    r->kind = 3;
+    r->kind = AFE_USAGE_JOB_COMPACT;
     r->manual = false;
     snprintf(r->root, sizeof r->root, "%s", u->db->root);
     r->db = u->db;
@@ -2969,7 +2894,7 @@ static void usage_start_node_refresh(afe_app *a, const char *path, const afe_usa
     if (a->usage.job) return;
     usage_req *r = calloc(1, sizeof *r);
     if (!r) return;
-    r->kind = 1;
+    r->kind = AFE_USAGE_JOB_SCAN;
     r->manual = true;
     r->partial = true;
     r->force_full = true;
@@ -3128,7 +3053,7 @@ bool afe_usage_set_enabled(afe_app *a, bool on) {
     a->usage.was_inside = false;
     if (on) __atomic_store_n(&a->usage.last_input_ms, (int64_t)now_ms(), __ATOMIC_RELAXED);
     if (!on) {
-        if ((a->usage.job_kind == 1 || a->usage.job_kind == 3) && a->usage.job)
+        if ((a->usage.job_kind == AFE_USAGE_JOB_SCAN || a->usage.job_kind == AFE_USAGE_JOB_COMPACT) && a->usage.job)
             afe_job_cancel(a->usage.job);
     }
     return ok;
@@ -3185,7 +3110,7 @@ void afe_usage_input(cui_ctx *ui, afe_app *a) {
 
 void afe_usage_tick(cui_ctx *ui, afe_app *a) {
     if (!afe_usage_enabled(a)) {
-        if ((a->usage.job_kind == 1 || a->usage.job_kind == 3) && a->usage.job)
+        if ((a->usage.job_kind == AFE_USAGE_JOB_SCAN || a->usage.job_kind == AFE_USAGE_JOB_COMPACT) && a->usage.job)
             afe_job_cancel(a->usage.job);
         return;
     }
@@ -3221,8 +3146,8 @@ void afe_usage_tick(cui_ctx *ui, afe_app *a) {
 
     if (a->usage.job) {
         usage_req *req = a->usage.job->user;
-        bool manual = req && req->kind == 1 && req->manual;
-        if ((a->usage.job_kind == 1 || a->usage.job_kind == 3) && !manual && !a->usage.job->unwatched) {
+        bool manual = req && req->kind == AFE_USAGE_JOB_SCAN && req->manual;
+        if ((a->usage.job_kind == AFE_USAGE_JOB_SCAN || a->usage.job_kind == AFE_USAGE_JOB_COMPACT) && !manual && !a->usage.job->unwatched) {
             int idle_sec = usage_idle_sec();
             int64_t idle = usage_idle_ms(a);
             bool allow = true;
@@ -3309,16 +3234,9 @@ void afe_usage_release(afe_app *a) {
                         (unsigned long long)bytes, now_ms() - t0, db_live_count(db));
             }
         }
-        if (ur->db_owned && ur->db) {
-            db_free(ur->db);
-            ur->db = NULL;
-        } else {
-            db_free(a->usage.db);
-        }
+        usage_request_free(ur);
+        usage_db_free(a->usage.db);
         a->usage.db = NULL;
-        free(ur->tree);
-        ur->tree = NULL;
-        free(ur);
     } else {
         if (a->usage.db && a->usage.db->loaded && a->usage.db->delta_pending) {
             const bool diag = afe_diagnostics();
@@ -3331,10 +3249,10 @@ void afe_usage_release(afe_app *a) {
                         db_live_count(a->usage.db));
             }
         }
-        db_free(a->usage.db);
+        usage_db_free(a->usage.db);
         a->usage.db = NULL;
     }
-    a->usage.job_kind = 0;
+    a->usage.job_kind = AFE_USAGE_JOB_NONE;
     a->usage.trashing = false;
     usage_flush_dirty(a);
     free(a->usage.dirty_roots);
@@ -3379,7 +3297,7 @@ void afe_usage_open(afe_app *a) {
 }
 
 void afe_usage_close(afe_app *a) {
-    if (a->usage.job && a->usage.job_kind == 2) afe_job_cancel(a->usage.job);
+    if (a->usage.job && a->usage.job_kind == AFE_USAGE_JOB_VIEW) afe_job_cancel(a->usage.job);
     a->dialogs.usage = false;
     a->usage.want_view = false;
     a->usage.gen++;
@@ -3403,7 +3321,7 @@ void afe_usage_reanalyze(afe_app *a) {
 }
 
 void afe_usage_stop(afe_app *a) {
-    if (a->usage.job && a->usage.job_kind == 1) afe_job_cancel(a->usage.job);
+    if (a->usage.job && a->usage.job_kind == AFE_USAGE_JOB_SCAN) afe_job_cancel(a->usage.job);
     if (a->usage.refreshing) {
         a->usage.refreshing = false;
         a->usage.refresh_node = -1;
@@ -3962,7 +3880,7 @@ static bool path_affects_view(const char *path, const char *view_root) {
 static const char *usage_view_path(const afe_usage *u) {
     if (u->view_state == 1) {
         if (u->want_view && u->want_path[0] == '/') return u->want_path;
-        if (u->job && u->job_kind == 2) {
+        if (u->job && u->job_kind == AFE_USAGE_JOB_VIEW) {
             const usage_req *r = u->job->user;
             if (r && r->path[0]) return r->path;
         }
@@ -4054,7 +3972,7 @@ static void usage_trash_done(afe_job *j) {
     }
     if (view_removed && a->dialogs.usage) {
         afe_usage_set_root(a, next_root[0] ? next_root : "/");
-    } else if (a->dialogs.usage && any_ok && u->job && u->job_kind == 2 && !u->want_view) {
+    } else if (a->dialogs.usage && any_ok && u->job && u->job_kind == AFE_USAGE_JOB_VIEW && !u->want_view) {
         usage_req *vr = u->job->user;
         if (vr && usage_trash_hits_path(r, vr->path)) {
             usage_request_view(a, u->level, u->path);
