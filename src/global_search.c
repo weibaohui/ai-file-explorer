@@ -55,6 +55,7 @@ typedef struct {
     afe_index_meta meta;
     afe_index_status status;
     bool cancelled, incomplete, corrupt;
+    bool snapshot_unreadable;
     uint64_t items, dirs, files, bytes;
     double ms;
 } index_req;
@@ -815,10 +816,17 @@ static void index_work(afe_job *j) {
     };
     r->db = afe_index_new(r->root);
     if (!r->db) { r->status = AFE_INDEX_ERR_NOMEM; return; }
+    /* 三种任务都先读已有快照。暂时性错误不能当成空库，否则重建时
+     * 没有可供权限受限目录回退的名字，还会覆盖磁盘上的原件。 */
+    r->status = afe_index_load(r->db, r->file, &r->meta);
+    if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
+        quarantine_index_job(r->a, r, j);
+    else if (r->status != AFE_INDEX_OK && r->status != AFE_INDEX_ERR_MISSING) {
+        r->snapshot_unreadable = true;
+        r->ms = afe_now_ms() - t0;
+        return;
+    }
     if (r->kind == AFE_INDEX_JOB_LOAD) {
-        r->status = afe_index_load(r->db, r->file, &r->meta);
-        if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
-            quarantine_index_job(r->a, r, j);
         if (r->status == AFE_INDEX_OK && r->meta.needs_rebuild) {
             /* 截断/条目数不符：立即把磁盘头也标不完整（重启后还会重建），
              * 内存里由 index_done 排一次整根重扫。 */
@@ -840,28 +848,17 @@ static void index_work(afe_job *j) {
             }
         }
     } else {
-        bool need_build = r->kind == AFE_INDEX_JOB_BUILD;
-        if (need_build) {
-            /* 先读旧索引：重建遇到权限拒绝时用旧名字兜底，不能先清空再丢数据。 */
-            r->status = afe_index_load(r->db, r->file, &r->meta);
-            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
-                quarantine_index_job(r->a, r, j);
-        } else {
-            r->status = afe_index_load(r->db, r->file, &r->meta);
-            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION) {
-                quarantine_index_job(r->a, r, j);
-                need_build = true;
-            } else if (r->status != AFE_INDEX_OK || r->meta.needs_rebuild) {
-                need_build = true;
-            }
-        }
+        bool need_build = r->kind == AFE_INDEX_JOB_BUILD ||
+                          r->status != AFE_INDEX_OK || r->meta.needs_rebuild;
         if (need_build) {
             r->status = afe_index_build(r->db, &opts);
         } else {
             r->status = afe_index_refresh(r->db, (const char *const *)r->rels, r->subtrees,
                                           r->rel_count, &opts);
-            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
+            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION) {
+                need_build = true;
                 r->status = afe_index_build(r->db, &opts);
+            }
         }
         if (r->status == AFE_INDEX_OK && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED))
             r->status = AFE_INDEX_ERR_CANCELLED;
@@ -948,6 +945,15 @@ static void free_index_req(index_req *r) {
     free(r);
 }
 
+/* 自动维护、接续任务和唤醒共用同一套根筛选规则。 */
+static bool auto_build_due(const afe_global_search *s, int i, double now) {
+    const afe_index_root *root = &s->roots[i];
+    if (root->identity_changed) return false;
+    if (root->read_retry_ms) return now >= root->read_retry_ms;
+    return s->need_rebuild ||
+           root->meta.last_full_sec < now_sec() - (int64_t)s->stale_days * 86400;
+}
+
 static void index_done(afe_job *j) {
     index_req *r = j->user;
     afe_app *a = r->a;
@@ -993,7 +999,18 @@ static void index_done(afe_job *j) {
                    !strcmp(s->roots[idx].path, r->root);
     if (current) {
         afe_index_root *root = &s->roots[idx];
-        if (r->kind == AFE_INDEX_JOB_LOAD) {
+        if (r->status == AFE_INDEX_OK && r->kind != AFE_INDEX_JOB_LOAD)
+            root->read_retry_ms = 0;
+        if (r->snapshot_unreadable) {
+            /* 既有快照保留到读取恢复。局部读错误不传播到其他根的磁盘头。 */
+            if (r->kind == AFE_INDEX_JOB_LOAD) {
+                root->loaded = true;
+                s->stat_load_ms += (uint64_t)r->ms;
+            }
+            root->incomplete = true;
+            root->meta.incomplete = true;
+            root->read_retry_ms = afe_now_ms() + 60000.0;
+        } else if (r->kind == AFE_INDEX_JOB_LOAD) {
             if (r->status == AFE_INDEX_OK) {
                 bool lost_during = s->lost_gen != r->lost_gen ||
                                    s->lost_gen != s->load_lost_gen;
@@ -1135,7 +1152,7 @@ static void index_done(afe_job *j) {
         while (next < s->root_count &&
                ((r->kind == AFE_INDEX_JOB_LOAD && s->roots[next].loaded) ||
                 (r->kind == AFE_INDEX_JOB_BUILD && !this_manual &&
-                 s->roots[next].identity_changed)))
+                 !auto_build_due(s, next, afe_now_ms()))))
             next++;
         if (next < s->root_count) {
             s->job_kind = r->kind;
@@ -1246,7 +1263,7 @@ static void start_build_all(afe_app *a) {
     if (s->job || !s->root_count) return;
     int first = 0;
     if (!s->manual)
-        while (first < s->root_count && s->roots[first].identity_changed) first++;
+        while (first < s->root_count && !auto_build_due(s, first, afe_now_ms())) first++;
     if (first >= s->root_count) return;
     s->auto_hold_ms = 0;
     s->build_lost_gen = s->lost_gen;
@@ -1272,7 +1289,8 @@ static void start_incremental(afe_app *a) {
     for (int i = 0; i < s->dirty_count; i++) {
         int candidate = s->dirty[i].root;
         if (candidate < 0 || candidate >= s->root_count) continue;
-        if (!s->manual && s->roots[candidate].identity_changed) continue;
+        if (!s->manual && (s->roots[candidate].identity_changed ||
+                           s->roots[candidate].read_retry_ms)) continue;
         root = candidate;
         break;
     }
@@ -1423,6 +1441,7 @@ bool afe_global_search_clear(afe_app *a) {
         s->roots[i].loaded = false;
         s->roots[i].incomplete = false;
         s->roots[i].bytes = 0;
+        s->roots[i].read_retry_ms = 0;
     }
     s->dirty_count = 0;
     s->dirty_lost = false;
@@ -1490,21 +1509,11 @@ static bool index_stale(const afe_app *a) {
     return false;
 }
 
-static bool index_stale_auto(const afe_app *a) {
-    afe_global_search *s = (afe_global_search *)&a->globalsearch;
-    int64_t cutoff = now_sec() - (int64_t)s->stale_days * 86400;
-    for (int i = 0; i < s->root_count; i++) {
-        if (s->roots[i].identity_changed) continue;
-        if (s->roots[i].meta.last_full_sec < cutoff) return true;
-    }
-    return false;
-}
-
 static bool dirty_on_healthy_root(const afe_global_search *s) {
     for (int i = 0; i < s->dirty_count; i++) {
         int r = s->dirty[i].root;
         if (r < 0 || r >= s->root_count) continue;
-        if (!s->roots[r].identity_changed) return true;
+        if (!s->roots[r].identity_changed && !s->roots[r].read_retry_ms) return true;
     }
     return false;
 }
@@ -1584,15 +1593,18 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
         if (!power) s->dbg_power_blocked++;
         else s->dbg_idle_blocked++;
     }
-    bool hold = afe_now_ms() < s->auto_hold_ms;
-    bool healthy = false;
-    for (int i = 0; i < s->root_count; i++)
-        if (!s->roots[i].identity_changed) { healthy = true; break; }
+    double now = afe_now_ms();
+    bool hold = now < s->auto_hold_ms;
+    bool build_due = false;
+    for (int i = 0; i < s->root_count; i++) {
+        const afe_index_root *root = &s->roots[i];
+        if (root->identity_changed) continue;
+        if (s->auto_rebuild && root->read_retry_ms > now)
+            cui_request_wakeup(ui, (float)((root->read_retry_ms - now) / 1000.0));
+        if (auto_build_due(s, i, now)) build_due = true;
+    }
     bool dirty_healthy = dirty_on_healthy_root(s);
-    bool stale_auto = s->auto_rebuild && index_stale_auto(a);
-    /* watcher 没起来时不自动重建：保留 need_rebuild 让面板/重启知道不完整，
-     * 等 5 秒重试成功或用户手动重建，避免每个空闲周期都重扫。 */
-    bool auto_need = s->need_rebuild && healthy && !s->watcher_failed;
+    /* watcher 没起来时不自动重建，等 watcher 重试成功或用户手动重建。 */
     bool auto_ok = s->auto_rebuild && ready && !hold && !s->watcher_failed;
     if (s->manual) {
         if (s->need_rebuild) {
@@ -1604,11 +1616,11 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
         }
         s->manual = false;
     } else if (auto_ok) {
-        if (auto_need) {
+        if (s->need_rebuild && build_due) {
             start_build_all(a);
         } else if (dirty_healthy) {
             start_incremental(a);
-        } else if (stale_auto) {
+        } else if (build_due) {
             start_build_all(a);
         }
     }
@@ -1616,7 +1628,7 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
         cui_request_wakeup(ui, 0.1f);
         return;
     }
-    bool maintenance_pending = auto_need || dirty_healthy || stale_auto;
+    bool maintenance_pending = build_due || dirty_healthy;
     if (s->auto_rebuild && maintenance_pending) {
         if (hold) {
             double wait = (s->auto_hold_ms - afe_now_ms()) / 1000.0;
@@ -1636,10 +1648,10 @@ void afe_global_search_tick(cui_ctx *ui, afe_app *a) {
     }
     /* 启用且授权后才有的周期检查：约到最早过期、退避结束或空闲门限到期的时刻，
      * 空闲时也有界唤醒，不会因为此刻还不 ready/仍在退避就永远不检查。 */
-    if (s->auto_rebuild && !maintenance_pending && healthy) {
+    if (s->auto_rebuild && !maintenance_pending) {
         int64_t earliest = 0;
         for (int i = 0; i < s->root_count; i++) {
-            if (s->roots[i].identity_changed) continue;
+            if (s->roots[i].identity_changed || s->roots[i].read_retry_ms) continue;
             int64_t due = s->roots[i].meta.last_full_sec + (int64_t)s->stale_days * 86400;
             if (!earliest || due < earliest) earliest = due;
         }
@@ -1742,8 +1754,17 @@ void afe_global_search_release(afe_app *a) {
     pthread_mutex_lock(&s->save_lock);
     /* 退出时还有没做完的增量/重建：把磁盘头标成不完整，重启后重扫，
      * 不让完整头配着尚未处理的目录事件继续返回陈旧结果。 */
-    if (s->enabled && s->root_count && (s->dirty_count > 0 || s->need_rebuild))
-        s->incomplete_pending = true;
+    if (s->enabled && s->root_count && s->need_rebuild) s->incomplete_pending = true;
+    if (s->enabled && !s->incomplete_pending) {
+        bool pending[AFE_INDEX_ROOTS_MAX] = {0};
+        for (int i = 0; i < s->dirty_count; i++) {
+            int idx = s->dirty[i].root;
+            if (idx >= 0 && idx < s->root_count) pending[idx] = true;
+        }
+        for (int i = 0; i < s->root_count; i++)
+            if (pending[i] || s->roots[i].read_retry_ms)
+                (void)afe_index_mark_file_incomplete(s->roots[i].file, true);
+    }
     (void)flush_incomplete_pending_locked(s);
     if (s->job) { afe_job_cancel(s->job); s->gen++; s->job = NULL; }
     pthread_mutex_unlock(&s->save_lock);

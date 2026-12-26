@@ -53,7 +53,8 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool query_power = !strcmp(what, "indexquerypower");
     bool identity = !strcmp(what, "indexidentity");
     bool lost_cancel = !strcmp(what, "indexlostcancel");
-    bool perm_nomem = !strcmp(what, "indexpermnomem");
+    bool load_io = !strcmp(what, "indexloadio");
+    bool restore_failure = load_io || !strcmp(what, "indexpermnomem");
     bool release_prep = !strcmp(what, "indexreleaseprep");
     bool release_check = !strcmp(what, "indexreleasecheck");
     bool watchsave_prep = !strcmp(what, "indexwatchsaveprep");
@@ -63,7 +64,7 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         !uiquit && !truncate_prep && !truncate_check && !disabled_prep && !disabled_clear &&
         !disabled_remove && !disabled_same && !exclude_reenable && !exclude_keep &&
         !settings_fail &&
-        !watch_retry && !query_power && !identity && !lost_cancel && !perm_nomem &&
+        !watch_retry && !query_power && !identity && !lost_cancel && !restore_failure &&
         !release_prep && !release_check && !watchsave_prep && !watchsave_check)
         return false;
     static int phase, f0;
@@ -102,7 +103,7 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (truncate_prep || truncate_check || disabled_prep ||
             disabled_clear || disabled_remove || disabled_same ||
             exclude_reenable || exclude_keep || settings_fail || lostjob || watch_retry || query_power ||
-            identity || lost_cancel || perm_nomem || release_prep || release_check ||
+            identity || lost_cancel || restore_failure || release_prep || release_check ||
             watchsave_prep || watchsave_check) {
             setenv("AFE_INDEX_IDLE_SEC", "3600", 1);
         }
@@ -236,8 +237,14 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_global_search_add_root(a, paths->in);
             afe_global_search_set_enabled(a, true);
             phase = 70;
-        } else if (perm_nomem) {
+        } else if (restore_failure) {
             afe_global_search_add_root(a, paths->in);
+            if (load_io) {
+                char healthy[AFE_PATH_MAX];
+                snprintf(healthy, sizeof healthy, "%s/healthy", paths->in);
+                mkdir(healthy, 0755);
+                afe_global_search_add_root(a, healthy);
+            }
             afe_global_search_set_enabled(a, true);
             phase = 80;
         } else if (release_prep) {
@@ -443,10 +450,11 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             snprintf(sub, sizeof sub, "%s/sub", paths->in);
             (void)chmod(sub, 0755);
         }
-        if (perm_nomem) {
+        if (restore_failure) {
             char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", paths->in);
             (void)chmod(sub, 0755);
+            if (load_io) (void)chmod(a->globalsearch.roots[0].file, 0600);
             (void)unsetenv("AFE_INDEX_TEST_FAIL_RESTORE_REL");
         }
         cui_app_quit(NULL);
@@ -571,7 +579,8 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             rebuilds_before = s->stat_rebuilds;
             done_before = s->dbg_done;
             restore_entries_before = s->roots[0].meta.entries;
-            setenv("AFE_INDEX_TEST_FAIL_RESTORE_REL", "sub", 1);
+            if (load_io) (void)chmod(s->roots[0].file, 0000);
+            else setenv("AFE_INDEX_TEST_FAIL_RESTORE_REL", "sub", 1);
             afe_global_search_rebuild(a);
             t0 = afe_now_ms();
             phase = 81;
@@ -583,6 +592,7 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             char sub[AFE_PATH_MAX];
             snprintf(sub, sizeof sub, "%s/sub", paths->in);
             (void)chmod(sub, 0755);
+            if (load_io) (void)chmod(a->globalsearch.roots[0].file, 0600);
             (void)unsetenv("AFE_INDEX_TEST_FAIL_RESTORE_REL");
             afe_global_search_set_scope(a, AFE_SEARCH_SCOPE_INDEX);
             afe_global_search_set_query(a, "inner");
@@ -592,11 +602,29 @@ bool selftest_index(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                            disk_meta.present && disk_meta.entries == restore_entries_before &&
                            disk_meta.entries > 0;
             int mask = 0;
-            if (s->stat_rebuilds == rebuilds_before) mask |= 1;
+            if (s->stat_rebuilds == rebuilds_before + (load_io ? 1 : 0)) mask |= 1;
             if (s->db[0] && s->roots[0].loaded) mask |= 2;
             if (s->result_count > 0) mask |= 4;
             if (disk_ok) mask |= 8;
             s->dbg_restore_safe = mask;
+            if (load_io && s->root_count == 2 && s->roots[0].read_retry_ms > afe_now_ms()) {
+                if (!s->roots[1].incomplete && !s->need_rebuild && !s->incomplete_pending &&
+                    afe_index_read_meta(s->roots[1].file, &disk_meta) == AFE_INDEX_OK &&
+                    !disk_meta.incomplete) s->dbg_restore_safe |= 16;
+                /* 模拟退避结束，无需等待一分钟。 */
+                s->roots[0].read_retry_ms = afe_now_ms() - 1;
+                phase = 82;
+            } else {
+                a->test.dump_after = (int)frame + 2;
+                phase = 9;
+            }
+        }
+        if (afe_now_ms() - t0 > 15000.0) { a->test.dump_after = (int)frame + 2; phase = 9; }
+    } else if (phase == 82) {
+        afe_global_search *s = &a->globalsearch;
+        if (!s->job && !s->roots[0].read_retry_ms) {
+            if (s->stat_rebuilds == rebuilds_before + 2 && !s->roots[0].incomplete &&
+                !s->roots[1].incomplete && !s->need_rebuild) s->dbg_restore_safe |= 32;
             a->test.dump_after = (int)frame + 2;
             phase = 9;
         }

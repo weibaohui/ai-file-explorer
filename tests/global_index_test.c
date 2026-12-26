@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -52,6 +54,12 @@ static int test_merge(void) {
     CHECK(afe_index_merge_results(page, AFE_INDEX_RESULTS_MAX, next, AFE_INDEX_RESULTS_MAX) == AFE_INDEX_RESULTS_MAX);
     for (int i = 0; i < AFE_INDEX_RESULTS_MAX; i++) CHECK(!strcmp(page[i].path, next[i].path));
     return 0;
+}
+
+static void stop_after_dir(void *user, uint64_t dirs, uint64_t files, bool incomplete) {
+    (void)files;
+    (void)incomplete;
+    if (dirs) __atomic_store_n((int *)user, 1, __ATOMIC_RELAXED);
 }
 
 int main(void) {
@@ -222,6 +230,18 @@ int main(void) {
     CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
     CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK && !meta.needs_rebuild);
     CHECK(run_search(nest, "c.txt", out, 512) == 1);
+    /* 浅刷新不能把保留的后代从总预算中扣掉。 */
+    afe_index_opts limited = { .max_entries = afe_index_entry_count(nest) };
+    const char *twice[] = {"a", "a"};
+    bool direct[] = {false, false};
+    CHECK(afe_index_refresh(nest, twice, direct, 2, &limited) == AFE_INDEX_OK);
+    CHECK(!afe_index_incomplete(nest));
+    snprintf(np, sizeof np, "%s/a/added", nest_root);
+    CHECK(touch(np));
+    CHECK(afe_index_refresh(nest, parent_only, NULL, 1, &limited) == AFE_INDEX_OK);
+    CHECK(afe_index_entry_count(nest) <= limited.max_entries && afe_index_incomplete(nest));
+    CHECK(unlink(np) == 0);
+    CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK);
     CHECK(afe_index_remove_subtree(nest, "a/b"));
     /* 显式删除仍要写墓碑，重载不能复活，兄弟目录也不受影响。 */
     CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
@@ -265,6 +285,14 @@ int main(void) {
 
     afe_index_db *loaded = afe_index_new(root);
     CHECK(loaded != NULL);
+    CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    afe_index_db *other = afe_index_new("/another-root");
+    CHECK(other && afe_index_load(other, file, &meta) == AFE_INDEX_ERR_CORRUPT);
+    CHECK(meta.corrupt && !strcmp(afe_index_db_root(other), "/another-root"));
+    afe_index_free(other);
+    snprintf(p, sizeof p, "%s/missing.idx", root);
+    CHECK(afe_index_load(loaded, p, &meta) == AFE_INDEX_ERR_MISSING);
+    CHECK(!meta.present && afe_index_entry_count(loaded) == afe_index_entry_count(db));
     CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
     CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
     CHECK(afe_index_entry_count(loaded) == afe_index_entry_count(db));
@@ -331,6 +359,9 @@ int main(void) {
     CHECK(find_name(out, n, "deep.txt") == 0);
     n = run_search(db, "deep2", out, 512);
     CHECK(find_name(out, n, "deep2.txt") == 1);
+    /* 临时文件创建失败后，追加重试仍要包含所有待提交变更。 */
+    snprintf(p, sizeof p, "%s/alpha.txt/fail.idx", root);
+    CHECK(afe_index_save(db, p, false) == AFE_INDEX_ERR_IO);
     CHECK(afe_index_save(db, file, true) == AFE_INDEX_OK);
     afe_index_status reload_status = afe_index_load(loaded, file, &meta);
     if (reload_status != AFE_INDEX_OK) fprintf(stderr, "reload after append: %d\n", (int)reload_status);
@@ -343,11 +374,76 @@ int main(void) {
     n = run_search(loaded, "keep", out, 512);
     CHECK(find_name(out, n, "keep.txt") == 1);
 
+    /* 压缩后目录哈希仍指向正确的记录，后续追加可重载。 */
+    for (int i = 0; i < 64; i++)
+        CHECK(afe_index_refresh(loaded, dirs, subtree, 1, NULL) == AFE_INDEX_OK);
+    CHECK(afe_index_save(loaded, file, false) == AFE_INDEX_OK);
+    CHECK(afe_index_record_count(loaded) == afe_index_dir_count(loaded));
+    CHECK(afe_index_refresh(loaded, dirs, subtree, 1, NULL) == AFE_INDEX_OK);
+    CHECK(afe_index_save(loaded, file, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    CHECK(!meta.needs_rebuild && run_search(loaded, "deep2", out, 512) == 1);
+
     /* 事件丢失/权限变化标记不完整会写进头里。 */
     afe_index_set_incomplete(loaded, true);
     CHECK(afe_index_save(loaded, file, false) == AFE_INDEX_OK);
     CHECK(afe_index_read_meta(file, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
+
+    /* 首次保存零记录快照可以创建文件，之后即使没有记录也要核对基线。 */
+    afe_index_db *empty = afe_index_new(root);
+    CHECK(empty && afe_index_save(empty, saved, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK && !meta.records);
+    CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_save(empty, saved, true) == AFE_INDEX_ERR_IO);
+    CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_ERR_IO);
+    afe_index_free(empty);
+
+    /* 只允许追加一个字节，同时禁止创建临时文件。恢复后原对象应能重试。 */
+    if (can_deny) {
+        struct stat before, after;
+        struct rlimit limit;
+        CHECK(!stat(saved, &before) && !getrlimit(RLIMIT_FSIZE, &limit));
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(afe_index_refresh(loaded, dirs, subtree, 1, NULL) == AFE_INDEX_OK);
+        struct rlimit small = limit;
+        small.rlim_cur = (rlim_t)before.st_size + 1;
+        void (*prev)(int) = signal(SIGXFSZ, SIG_IGN);
+        CHECK(prev != SIG_ERR && !chmod(root, 0500) && !setrlimit(RLIMIT_FSIZE, &small));
+        afe_index_status partial = afe_index_save(loaded, saved, true);
+        CHECK(!setrlimit(RLIMIT_FSIZE, &limit) && !chmod(root, 0700));
+        CHECK(signal(SIGXFSZ, prev) != SIG_ERR);
+        CHECK(partial == AFE_INDEX_ERR_IO && !stat(saved, &after));
+        CHECK(after.st_size == before.st_size + 1);
+        CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_OK);
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(!meta.needs_rebuild && !meta.needs_rewrite && run_search(loaded, "deep2", out, 512) == 1);
+    }
+
+    /* 即使新旧文件长度相同，原文件的追加水位也不能套用到替换后的文件。 */
+    CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+    CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_ERR_IO);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+    CHECK(truncate(saved, 0) == 0);
+    CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_ERR_IO);
+    struct stat untouched;
+    CHECK(!stat(saved, &untouched) && untouched.st_size == 0);
+
+    /* 未提交尾巴不参与校验，无论够不够一条记录头，都只需重写。 */
+    for (int bytes = 1; bytes <= 18; bytes += 17) {
+        CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+        FILE *extra = fopen(saved, "ab");
+        CHECK(extra && fwrite("trailing-junk-here", 1, bytes, extra) == (size_t)bytes);
+        CHECK(!fclose(extra));
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(meta.needs_rewrite && !meta.needs_rebuild && !meta.corrupt);
+        CHECK(run_search(loaded, "deep2", out, 512) == 1);
+        CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_OK);
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
+    }
 
     /* 损坏：改中间一条记录里的字节，校验失败必须报损坏，而不是当成尾部截断。 */
     CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
@@ -360,6 +456,7 @@ int main(void) {
     CHECK(fputc(original ^ 0x5a, fp) != EOF);
     CHECK(fclose(fp) == 0);
     CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_ERR_CORRUPT);
+    CHECK(meta.corrupt && run_search(loaded, "deep2", out, 512) == 1);
 
     /* 头部声明的记录多于实际记录（恰好在两条记录之间截断）也必须标不完整并要求重写。 */
     CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
@@ -397,12 +494,22 @@ int main(void) {
     CHECK(meta.incomplete);
     CHECK(meta.needs_rebuild);
 
-    /* 取消：一个目录都不发布。 */
+    /* 提前取消和中途取消都不能替换已有的完整快照。 */
+    CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    afe_index_set_times(loaded, 123, 456);
     volatile int cancel = 1;
     afe_index_opts opts = { .cancel = &cancel };
     bool changed2 = false;
     CHECK(afe_index_build(loaded, &opts) == AFE_INDEX_ERR_CANCELLED);
-    (void)afe_index_root_available(loaded, &changed2);
+    CHECK(afe_index_entry_count(loaded) == meta.entries);
+    cancel = 0;
+    opts.progress = stop_after_dir;
+    opts.progress_user = (void *)&cancel;
+    CHECK(afe_index_build(loaded, &opts) == AFE_INDEX_ERR_CANCELLED);
+    CHECK(afe_index_entry_count(loaded) == meta.entries);
+    CHECK(afe_index_last_full_sec(loaded) == 123 && afe_index_last_update_sec(loaded) == 456);
+    CHECK(afe_index_root_available(loaded, &changed2) && !changed2);
+    CHECK(run_search(loaded, "deep2", out, 512) == 1);
 
     /* 根级子树删除：空 rel 必须匹配所有后代。 */
     afe_index_db *rmdb = afe_index_new(root);

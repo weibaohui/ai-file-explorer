@@ -7,7 +7,7 @@
 #include <pthread.h>
 
 /* 全局文件名索引的界面/调度状态（global_search.c / ui_global_search.c）。
- * 索引核心在 global_index.c；这里只做授权根目录、电源/空闲门限、watcher、后台任务和搜索。 */
+ * 索引核心在 index/；这里只做授权根目录、电源/空闲门限、watcher、后台任务和搜索。 */
 
 #define AFE_INDEX_ROOTS_MAX     16
 #define AFE_INDEX_EXCLUDES_MAX  32
@@ -28,6 +28,7 @@ typedef struct {
     bool identity_changed;
     bool incomplete;
     bool loaded;
+    double read_retry_ms;     /* 旧快照暂不可读，仅延后此根的自动维护 */
     uint64_t bytes;
     afe_index_meta meta;
 } afe_index_root;

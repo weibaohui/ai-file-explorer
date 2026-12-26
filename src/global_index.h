@@ -13,8 +13,8 @@
  *     i64 last_full_sec、i64 last_update_sec
  *     u64 record_count（写到文件里的记录数，含墓碑）
  *     u64 entry_count（最近一次完整/压缩后活着的文件名数）
- *     u16 root_len、u16 reserved、u8 incomplete、u8 reserved2[3]
- *     u32 header_crc（前 72 字节的 FNV-1a）
+ *     u16 root_len、u8 incomplete、u8 reserved
+ *     u32 header_crc（前 68 字节的 FNV-1a）
  *     char root[root_len]（不保证 NUL 结尾，另有长度；最长 AFE_PATH_MAX）
  *   记录：
  *     u32 magic 'FIDR'、u32 body_len、u32 body_crc
@@ -24,12 +24,12 @@
  *       child_count * { u8 flags（bit0 是目录）、u16 name_len、char name[name_len] }
  *
  * 版本/恢复策略：
- *   - magic/version/header_crc 对不上：AFE_INDEX_LOAD_VERSION 或 CORRUPT，调用方把文件
+ *   - magic/version/header_crc 对不上：AFE_INDEX_ERR_VERSION 或 AFE_INDEX_ERR_CORRUPT，调用方把文件
  *     改名成 .corrupt 后重建，不尝试猜测旧格式。
  *   - 文件尾部被截断（例如写盘时掉电）：忽略残缺的尾记录，标记索引不完整，下一次保存
  *     整份重写；中间记录校验失败：整份判为损坏，按上面重建。
  *   - 每条记录带 FNV-1a 校验；写临时文件、fsync、rename 原子替换。追加更新先追加记录
- *     再 pwrite 回头更新头，失败时旧记录仍可读。
+ *     再回写提交条数。提交点之后的字节只触发文件重写。
  *   - 同一个目录出现多条记录时后写的覆盖先写的；墓碑记录（rel 对应整棵子树）删除
  *     已有记录。搜索/加载都按这个顺序解释。
  *
@@ -115,7 +115,7 @@ bool afe_index_root_available(const afe_index_db *db, bool *identity_changed);
 
 /* 从磁盘清空并重新遍历。root 必须已经由用户授权。 */
 afe_index_status afe_index_build(afe_index_db *db, const afe_index_opts *opts);
-/* 增量：刷新这些相对目录的直接子项；dir 事件还会重走整棵子树。 */
+/* 增量：刷新这些相对目录的直接子项；subtrees 为 NULL 表示全部浅刷新，标记为 true 的目录重走子树。 */
 afe_index_status afe_index_refresh(afe_index_db *db, const char *const *rel_dirs,
                                    const bool *subtrees, int count, const afe_index_opts *opts);
 /* 删除相对目录（含自己）下面的所有记录，写墓碑，并同步移除父记录里的该目录项。 */
@@ -128,7 +128,7 @@ bool afe_index_excluded(const afe_index_db *db, const char *rel, const afe_index
 afe_index_status afe_index_read_meta(const char *file, afe_index_meta *meta);
 /* 只改头里的“不完整”标记：事件丢失/权限变化时界面不必等一次完整保存。 */
 afe_index_status afe_index_mark_file_incomplete(const char *file, bool incomplete);
-/* 整份读入；成功时 db 被替换。 */
+/* 只接受与 db 根路径相同的文件；成功时替换快照，失败保留原库。 */
 afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_meta *meta);
 /* append=true 时只追加新记录并回头改头；否则整份重写（自动压缩）。 */
 afe_index_status afe_index_save(afe_index_db *db, const char *file, bool append);
