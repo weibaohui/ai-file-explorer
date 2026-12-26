@@ -3649,7 +3649,7 @@ if any_on qldeletelast qldeleteperm; then
         only_on "$scene" || continue
         printf keep > "$qldir/$short_name"
         printf delete > "$qldir/$long_name"
-        HOME=$SANDBOX/home AFE_QL_NAME="$long_name" run "$scene" "$qldir" 300 >/dev/null
+        (HOME=$SANDBOX/home AFE_QL_NAME="$long_name" run "$scene" "$qldir" 300) >/dev/null
         [ ! -e "$qldir/$long_name" ] && [ "$(cat "$qldir/$short_name")" = keep ] \
             && ok "$scene 只删除预览的长名文件" || bad "$scene 误删或漏删长名文件"
     done
