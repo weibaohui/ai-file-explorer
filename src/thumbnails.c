@@ -12,9 +12,6 @@
  * 五千万像素的照片也占不了多少内存，输出尺寸/像素预算另有硬上限。PDF 用 CoreGraphics 画第一页。
  * 这两个只在 macOS 上有，
  * 别的平台缩略图视图照常能用，只是图片先画种类图标（跟图标视图一样），不会有贴图换上来。
- *
- * 照片视图还要每张图的「像素宽高」（排瀑布用的比例）：后台再有一路只读文件头（不解码整张），
- * 结果写进页签自己的两个数组里（photo_w/photo_h），页签换过目录（load_gen 对不上）就扔掉。
  */
 #if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -36,7 +33,6 @@
 #include <pthread/qos.h>
 #endif
 
-#define AFE_THUMB_QUEUE_MAX 24     /* 排队解码的最多这么多个：可见的格子一屏也就二三十个 */
 #define WAKE_STEP           (1.0f / 60.0f)   /* 解码链每一环隔多久续一次唤醒（一帧） */
 
 typedef struct {
@@ -180,7 +176,7 @@ int afe_thumb_active(const afe_app *a) {
 }
 
 bool afe_thumb_busy(const afe_app *a) {
-    return a && (a->images.queued > 0 || afe_thumb_active(a) > 0);
+    return a && (a->images.queue.count > 0 || afe_thumb_active(a) > 0);
 }
 
 static int thumb_worker_limit(void) {
@@ -304,11 +300,8 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
         const afe_thumb_req *running = j->user;
         if (running && !strcmp(running->path, path)) return 0;
     }
-    for (int i = 0; i < a->images.queued; i++)
-        if (!strcmp(a->images.queue[i].path, path)) return 0;
-    if (a->images.queued == AFE_THUMB_QUEUE_MAX) return 0;
-    afe_thumb_input *in = &a->images.queue[a->images.queued++];
-    snprintf(in->path, sizeof in->path, "%s", path);
+    afe_thumb_input *in = afe_thumb_enqueue(&a->images.queue, path);
+    if (!in) return 0;
     in->mtime = e->mtime;
     in->mtime_nsec = e->mtime_nsec;
     in->size = e->size;
@@ -317,92 +310,8 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
     return 0;
 }
 
-/* 可见行优先，后台每次只带一批文件名和一份目录路径。 */
-#define DIM_BATCH 128
-typedef struct {
-    int item;
-    char name[AFE_NAME_MAX];
-    uint32_t w, h;
-} dim_entry;
-
-typedef struct {
-    afe_app *a;
-    uint64_t uid, gen;
-    char dir[AFE_PATH_MAX];
-    int count, next;
-    dim_entry entries[DIM_BATCH];
-} afe_dim_req;
-
-static void dim_work(afe_job *j) {
-    afe_dim_req *r = j->user;
-    for (int i = 0; i < r->count && !afe_job_cancelled(j); i++) {
-        dim_entry *e = &r->entries[i];
-        char path[AFE_PATH_MAX];
-        afe_path_join(path, sizeof path, r->dir, e->name);
-        afe_image_dimensions(path, &e->w, &e->h);
-    }
-}
-
-static void dim_done(afe_job *j) {
-    afe_dim_req *r = j->user;
-    afe_app *a = r->a;
-    if (a->images.dim_job == j) a->images.dim_job = NULL;
-    afe_pane *p = afe_pane_by_uid(a, r->uid);
-    /* 用户从任务管理器停止的：记住这份快照不要再自动排下一批。换目录/换页签时的 detach
-     * 也会取消任务，但那不是用户的意思（unwatched 已置位），不能记成停止。*/
-    if (afe_job_cancelled(j) && !__atomic_load_n(&j->unwatched, __ATOMIC_RELAXED) &&
-        p && p->load_gen == r->gen)
-        p->photo_stopped = true;
-    if (!afe_job_cancelled(j) && p && p->load_gen == r->gen && p->photo_w && p->photo_h) {
-        for (int i = 0; i < r->count; i++) {
-            dim_entry *e = &r->entries[i];
-            p->photo_w[e->item] = e->w;
-            /* 宽 0、高非零表示这份快照已尝试过，刷新目录后才重试。 */
-            p->photo_h[e->item] = e->h ? e->h : UINT32_MAX;
-        }
-        p->photo_scan = r->next;
-        cui_request_wakeup(a->ui, WAKE_STEP);
-    }
-    free(r);
-}
-
-static void dim_add(afe_dim_req *r, const afe_pane *p, int item) {
-    if (p->dir.items[item].kind != AFE_KIND_IMAGE || p->photo_h[item]) return;
-    for (int i = 0; i < r->count; i++) if (r->entries[i].item == item) return;
-    dim_entry *e = &r->entries[r->count++];
-    e->item = item;
-    snprintf(e->name, sizeof e->name, "%s", afe_entry_name(&p->dir, item));
-}
-
-void afe_dim_tick(afe_app *a) {
-    afe_pane *p = afe_active(a);
-    if (a->images.dim_job) {
-        const afe_dim_req *r = a->images.dim_job->user;
-        if (p->view == AFE_VIEW_PHOTOS && p->uid == r->uid && p->load_gen == r->gen) return;
-        afe_job_detach(&a->images.dim_job);
-    }
-    if (p->view != AFE_VIEW_PHOTOS || p->loading || p->photo_stopped || !p->photo_w || !p->photo_h ||
-        p->photo_scan >= p->dir.count) return;
-    afe_dim_req *r = calloc(1, sizeof *r);
-    if (!r) return;
-    r->a = a;
-    r->uid = p->uid;
-    r->gen = p->load_gen;
-    snprintf(r->dir, sizeof r->dir, "%s", p->dir.path);
-    for (int i = p->vis_first; i >= 0 && i < p->vis_last && i < p->dir.view_count && r->count < DIM_BATCH; i++)
-        dim_add(r, p, p->dir.view[i]);
-    r->next = p->photo_scan;
-    while (r->next < p->dir.count && r->count < DIM_BATCH) {
-        dim_add(r, p, r->next);
-        r->next++;
-    }
-    if (!r->count) { p->photo_scan = r->next; free(r); return; }
-    a->images.dim_job = afe_job_run(a, AFE_JOB_SCAN, dim_work, dim_done, r, "正在读取图片尺寸");
-    if (!a->images.dim_job) { free(r); return; }
-}
-
 void afe_thumb_queue_clear(afe_app *a) {
-    a->images.queued = 0;
+    a->images.queue.count = 0;
     for (int i = 0; i < AFE_THUMB_WORKERS; i++)
         if (a->images.thumb_jobs[i]) afe_job_cancel(a->images.thumb_jobs[i]);
 }
@@ -446,21 +355,20 @@ void afe_thumb_tick(afe_app *a) {
     for (int slot = 0; slot < AFE_THUMB_WORKERS; slot++) {
         if (a->images.thumb_jobs[slot]) continue;
         if (afe_thumb_active(a) >= limit) break;
-        while (a->images.queued > 0 && !thumb_path_visible(a, a->images.queue[0].path)) {
-            const afe_thumb_input *in = &a->images.queue[0];
-            memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
-        }
-        if (a->images.queued == 0) break;
+        afe_thumb_queue *q = &a->images.queue;
+        const afe_thumb_input *in;
+        while ((in = afe_thumb_front(q)) && !thumb_path_visible(a, in->path))
+            afe_thumb_pop(q);
+        if (!in) break;
         afe_thumb_req *r = calloc(1, sizeof *r);
         if (!r) return;
         r->a = a;
-        const afe_thumb_input *in = &a->images.queue[0];
         snprintf(r->path, sizeof r->path, "%s", in->path);
         r->mtime = in->mtime;
         r->mtime_nsec = in->mtime_nsec;
         r->size = in->size;
         r->kind = in->kind;
-        memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);
+        afe_thumb_pop(q);
         afe_job *j = afe_job_run(a, AFE_JOB_QUICKLOOK, thumb_work, thumb_done, r, "正在生成缩略图");
         if (!j) { free(r); return; }
         a->images.thumb_jobs[slot] = j;
@@ -475,7 +383,7 @@ static void thumb_done(afe_job *j) {
         if (a->images.thumb_jobs[i] == j) a->images.thumb_jobs[i] = NULL;
     if (afe_job_cancelled(j)) {
         free(r->bitmap.pixels);
-        if (a->images.queued > 0) cui_request_wakeup(a->ui, WAKE_STEP);
+        if (a->images.queue.count > 0) cui_request_wakeup(a->ui, WAKE_STEP);
         free(r);
         return;
     }
@@ -487,7 +395,7 @@ static void thumb_done(afe_job *j) {
         thumb_put(a, r, 0, 0, 0);              /* 解不出来的也记一笔（tex == 0），5 秒内不重试 */
     }
     /* 队列里还有排着的：约一次唤醒接着解码——不然界面睡下去，没人点就再也不动了 */
-    if (a->images.queued > 0) cui_request_wakeup(a->ui, WAKE_STEP);
+    if (a->images.queue.count > 0) cui_request_wakeup(a->ui, WAKE_STEP);
     free(r);
 }
 
@@ -506,5 +414,5 @@ void afe_thumbs_release(afe_app *a) {
     afe_thumb_queue_clear(a);
     memset(a->images.thumb_jobs, 0, sizeof a->images.thumb_jobs);
     while (a->images.count) thumb_remove(a, a->images.count - 1);
-    a->images.queued = 0;
+    a->images.queue.count = 0;
 }

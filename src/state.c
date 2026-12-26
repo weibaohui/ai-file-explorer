@@ -4,6 +4,7 @@
 #endif
 
 #include "afe.h"
+#include "photos/photos.h"
 #include "monotonic.h"
 #include "extensions.h"
 #include "ai/ai.h"
@@ -578,7 +579,7 @@ void afe_ui_frame(cui_ctx *ui, afe_app *a) {
     afe_index_tick(a);
     afe_thumb_tick(a);                           /* 缩略图：排队的交给后台解码，缓存超了放最久没用的 */
     afe_icons_tick(ui, a);                       /* 图标套餐：目录扫描完成后换上当前明暗的一套纹理 */
-    afe_dim_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
+    afe_photos_tick(a);                             /* 照片视图：不知道尺寸的图片交给后台扫文件头 */
     afe_menu_run(a);                             /* 系统菜单里选中的动作（它可能还要攒一个动作，排在下面兑现）*/
     afe_input_frame(ui, a);
     afe_transfers_tick(ui, a);

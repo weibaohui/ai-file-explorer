@@ -3,6 +3,7 @@
 
 #include "base.h"
 #include "thumb_cache.h"
+#include "thumb_queue.h"
 #include <cui/cui.h>
 
 /* 照片视图（view_photos.c）：图片按原本的长宽比排成一行行贴满宽度的「瀑布」，行高可调。
@@ -10,8 +11,6 @@
 #define AFE_PHOTO_MIN      96.0f    /* 目标行高最小多大（pt） */
 #define AFE_PHOTO_MAX      400.0f
 #define AFE_PHOTO_DEFAULT  180.0f
-#define AFE_PHOTO_SLOT_PAD 8.0f     /* 行槽 = 目标行高 + 这条缝：纵缝和横缝一样宽，四周留空同值 */
-#define AFE_PHOTO_GAP      8.0f     /* 照片之间留的缝（分行时算进行高里），对齐访达画廊缩略图间距 */
 
 /* 缩略图（thumbnails.c、view_thumb.c）：图片和 PDF 的第一页解码成贴图，格子大小可调 */
 #define AFE_THUMB_MIN     64.0f     /* 格子最小多大（边长，pt） */
@@ -32,14 +31,6 @@ typedef struct afe_thumb {
     int hash_next;                /* 同一个哈希桶里下一张的槽位 + 1，0 表示没有 */
 } afe_thumb;
 
-typedef struct {
-    char path[AFE_PATH_MAX];
-    int64_t mtime;
-    uint64_t size;
-    uint32_t mtime_nsec;
-    uint8_t kind;
-} afe_thumb_input;
-
 #define AFE_THUMB_BUCKETS 1024    /* 路径哈希的桶数（缓存条数上限 400 的四倍多，冲突很短）*/
 
 typedef struct {
@@ -48,15 +39,13 @@ typedef struct {
     int count;
     size_t bytes;
     uint64_t hits, misses, evictions;
-    afe_thumb_input queue[24];   /* 等着解码的路径：可见的格子每帧来要，没有就排队 */
-    int queued;
+    afe_thumb_queue queue;
     afe_job *thumb_jobs[AFE_THUMB_WORKERS]; /* 正在解码的槽位：最多两个，NULL 空着 */
     afe_thumb_cache disk_cache;       /* 应用缓存目录里的 RGBA 缩略图（和内存缓存分开记账） */
     float thumb_size;                 /* 缩略图格子的边长（设置里的 thumb_size，64–256） */
     bool thumb_dirty;                 /* 滑块拖过了还没存盘：停下来那一帧存 */
     float photo_size;                 /* 照片视图的目标行高（设置里的 photo_size，96–400） */
     bool photo_dirty;                 /* 同上：滑块停下来才存盘 */
-    afe_job *dim_job;                 /* 正在扫图片尺寸的后台任务，NULL 没有 */
 } afe_images_state;
 
 /* 启动时按设置和 AFE_THUMB_CACHE_DIR 准备好磁盘缓存（第一次用时才扫目录）。 */
@@ -77,7 +66,5 @@ bool afe_thumb_busy(const afe_app *a);
 int afe_thumb_active(const afe_app *a);
 /* 退出前、图形环境还在的时候调：把缓存里的贴图放掉 */
 void afe_thumbs_release(afe_app *a);
-/* 照片视图每帧调一次：把还不知道尺寸的图片交给后台扫头（读 EXIF/文件头，不解码整张图） */
-void afe_dim_tick(afe_app *a);
 
 #endif /* AFE_THUMBNAILS_H */

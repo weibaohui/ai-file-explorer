@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "../../src/photos/photos.h"
 
 /* 自测打印用：矩形写成 "x y w h" */
 static void print_rect(const char *name, cui_rect r) { printf("SET %s=%.0f %.0f %.0f %.0f\n", name, r.x, r.y, r.w, r.h); }
@@ -256,7 +257,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET col_widths=");
     for (int i = 0; i < p->col_count; i++) printf("%s%d", i ? "|" : "", (int)(p->cols[i].width + 0.5f));
     printf("\n");
-    printf("SET thumb=%d %d %d\n", a->images.count, a->images.queued, afe_thumb_active(a));   /* 缓存里几张、还排着几张、正在解几张 */
+    printf("SET thumb=%d %d %d\n", a->images.count, a->images.queue.count, afe_thumb_active(a));   /* 缓存里几张、还排着几张、正在解几张 */
     {
         afe_thumb_cache_stats tc;
         afe_thumb_cache_snapshot(&a->images.disk_cache, &tc);
@@ -279,7 +280,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         for (int i = 0; i < dp->dir.count; i++)
             if (dp->dir.items[i].kind == AFE_KIND_IMAGE) {
                 images++;
-                if (dp->photo_w && dp->photo_w[i]) known++;
+                if (dp->photos && i < dp->photos->count && dp->photos->sizes[i].w) known++;
             }
         printf("SET photo=%d %d\n", known, images);            /* 尺寸扫出来几张 / 一共有几张图片 */
         printf("SET photocell=%.0f %.0f\n", a->test.photo.w, a->test.photo.h);   /* 照片视图头一张照片的大小 */

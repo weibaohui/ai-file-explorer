@@ -856,6 +856,19 @@ i=1; while [ "$i" -le 12 ]; do : > "$SANDBOX/thumbmarquee/$(printf 'f%02d.txt' "
 out=$(run marqueethumb "$SANDBOX/thumbmarquee" 240)          # 缩略图视图：从右边空当拖过头两排
 check "$(selected "$out")" "* f01.txt * f02.txt * f03.txt * f04.txt * f05.txt * f06.txt * f07.txt * f08.txt * f09.txt * f10.txt * f11.txt * f12.txt " \
       "缩略图视图：可见行先换成条目序号，两排都选中"
+out=$(run marqueephoto "$SANDBOX/thumbmarquee" 240)
+check "$(setting "$out" mq)|$(setting "$out" sel)" "0|2" "照片视图从左边空白拖过首列两排，松手后保留两个选中项"
+out=$(run marqueephotoshrink "$SANDBOX/thumbmarquee" 240)
+check "$(setting "$out" sel)" "1" "照片反向拖回第一排，只保留首格"
+if only_on marqueephotoscroll; then
+    mkdir -p "$SANDBOX/photoscroll"
+    for i in $(seq 1 80); do : > "$SANDBOX/photoscroll/$i.txt"; done
+    out=$(run marqueephotoscroll "$SANDBOX/photoscroll" 760)
+    check "$(selected "$out" | cut -d' ' -f1-2)" "* 1.txt" "滚出屏幕的第一张仍在框选范围内"
+    first_photo=$(setting "$out" vis | cut -d' ' -f1)
+    if [ "${first_photo:-0}" -gt 0 ] && [ "$(setting "$out" sel)" -gt 1 ]; then ok "照片跨行框选能自动滚动并选中多项"
+    else bad "照片框选未持续滚动选中多项（起点 ${first_photo}，选中 $(setting "$out" sel)）"; fi
+fi
 out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
 check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
 # 大目录刚造完 40000 个文件，FSEvents 补发的新建事件会触发目录重读，框选按 gen/count 失效被 abort。
@@ -3853,6 +3866,30 @@ ready=$(setting "$out" dbg_imgready)
 out=$(run openphotoname "$SRC" 320)                # 照片视图里双击图片下面的文件名
 check "$(setting "$out" launches)" "1" "照片视图：双击文件名也能打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击文件名打开的是同一张图"
+
+if any_on photolong photowide; then
+    make_src
+    python3 - "$SRC" <<'PYBMP'
+import pathlib, struct, sys
+root = pathlib.Path(sys.argv[1])
+def bmp(name, w, h):
+    pixels = bytes(w * h * 3)
+    header = struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
+    info = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(pixels), 0, 0, 0, 0)
+    (root / name).write_bytes(header + info + pixels)
+prefix = "z" + "文" * 170
+bmp(prefix, 16, 32)
+bmp(prefix + "long.bmp", 64, 48)
+bmp("wide.bmp", 2048, 16)
+PYBMP
+    out=$(run photolong "$SRC" 240)
+    check "$(setting "$out" photocell)" "240 180" "按完整文件名读取 64×48 图片，不误读同前缀的 16×32 图片"
+    out=$(run photowide "$SRC" 240)
+    wide_w=$(setting "$out" photocell | cut -d' ' -f1)
+    area_w=$(setting "$out" filearea | cut -d' ' -f3)
+    if [ "${wide_w:-0}" -gt 180 ] && [ "${wide_w:-0}" -le "${area_w:-0}" ]; then ok "超宽全景图缩入可见区域"
+    else bad "全景图格宽异常（${wide_w}）"; fi
+fi
 
 echo "缩略图磁盘缓存：冷启动写盘、重启命中、键失效、损坏/权限/清理降级和格式失败"
 if any_on thumbcachecold thumbcachewarm thumbcacheprobe thumbcacheperm thumbcachecleanup \

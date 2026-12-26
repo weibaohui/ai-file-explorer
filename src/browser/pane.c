@@ -3,6 +3,7 @@
 #endif
 
 #include "internal.h"
+#include "../photos/photos.h"
 #include "../monotonic.h"
 
 #include <math.h>
@@ -66,7 +67,6 @@ static void load_work(afe_job *j) {
         afe_dir_rebuild_cancelable(&r->dir, r->sort, r->desc, r->query, r->show_hidden, &r->filter, &j->cancel);
 }
 
-static void photo_dims_alloc(afe_pane *p);    /* 照片视图的尺寸数组按条目数分配（定义在 pane_free 旁边） */
 static void columns_push_current(afe_app *a, afe_pane *p, int lead_item);
 
 static void columns_clear(afe_pane *p) {
@@ -98,7 +98,7 @@ static void columns_sync_after_load(afe_pane *p, const char *path) {
 static void finish_load(afe_app *a, afe_pane *p, int index, afe_name_list *select, bool rebuild) {
     p->loading = false;
     afe_selection_reset(p);
-    photo_dims_alloc(p);
+    afe_photos_reset(p);
     if (rebuild) afe_pane_rebuild(a, p);
     afe_selection_restore_names(p, select);
     afe_pane_refresh_title(p, index);
@@ -332,10 +332,7 @@ void afe_pane_free(afe_pane *p) {
     free(p->sel.flags);
     p->sel.flags = NULL;
     p->sel.cap = 0;
-    free(p->photo_w);
-    free(p->photo_h);
-    p->photo_w = p->photo_h = NULL;
-    p->photo_dims_n = 0;
+    afe_photos_reset(p);
     afe_pane_watch_clear(p);
 }
 
@@ -348,55 +345,6 @@ void afe_pane_watch_clear(afe_pane *p) {
     p->watch_n = p->watch_cap = 0;
     p->watch_fallback = false;
     p->watch_fallback_reason = 0;
-}
-
-/* 照片视图的尺寸数组按条目数分配（读目录后调；里面的值从 0 起，后台扫出来再填） */
-static void photo_dims_alloc(afe_pane *p) {
-    /* 即使项目数没变，排序和文件身份也可能已经变化。 */
-    free(p->photo_w);
-    free(p->photo_h);
-    p->photo_w = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_w) : NULL;
-    p->photo_h = p->dir.count ? calloc((size_t)p->dir.count, sizeof *p->photo_h) : NULL;
-    p->photo_scan = 0;
-    p->photo_stopped = false;
-    p->photo_dims_n = p->dir.count;
-}
-
-static void photo_dims_insert(afe_pane *p, int item) {
-    int n = p->dir.count, old = p->photo_dims_n;
-    if (item < 0 || item >= n || old != n - 1) { photo_dims_alloc(p); return; }
-    p->photo_w = realloc(p->photo_w, (size_t)n * sizeof *p->photo_w);
-    p->photo_h = realloc(p->photo_h, (size_t)n * sizeof *p->photo_h);
-    if (n && (!p->photo_w || !p->photo_h)) {
-        fprintf(stderr, "afe: out of memory\n");
-        abort();
-    }
-    memmove(p->photo_w + item + 1, p->photo_w + item,
-            (size_t)(old - item) * sizeof *p->photo_w);
-    memmove(p->photo_h + item + 1, p->photo_h + item,
-            (size_t)(old - item) * sizeof *p->photo_h);
-    p->photo_w[item] = p->photo_h[item] = 0;
-    /* 扫描已经完成时，新追加的这一项还等着量，进度停在它身上。 */
-    if (item < p->photo_scan) p->photo_scan++;
-    p->photo_dims_n = n;
-}
-
-static void photo_dims_remove(afe_pane *p, int item) {
-    int n = p->dir.count, old = p->photo_dims_n;
-    if (item < 0 || item >= old || old != n + 1) { photo_dims_alloc(p); return; }
-    memmove(p->photo_w + item, p->photo_w + item + 1,
-            (size_t)(old - item - 1) * sizeof *p->photo_w);
-    memmove(p->photo_h + item, p->photo_h + item + 1,
-            (size_t)(old - item - 1) * sizeof *p->photo_h);
-    if (item < p->photo_scan) p->photo_scan--;
-    p->photo_dims_n = n;
-}
-
-static void photo_dims_replace(afe_pane *p, int item) {
-    if (item >= 0 && item < p->photo_dims_n) {
-        p->photo_w[item] = p->photo_h[item] = 0;
-        if (item < p->photo_scan) p->photo_scan = item;
-    }
 }
 
 typedef struct {
@@ -421,7 +369,7 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
     /* 视图索引任务共享着条目表，原地补条目会跟它抢同一份内存。 */
     if (p->index_job) return false;
     /* 照片尺寸任务按条目下标回填；下标要挪了，旧结果不能再用。 */
-    afe_job_detach(&a->images.dim_job);
+    afe_photos_cancel(a, p);
 
     if (!afe_dir_patch_apply_begin(&p->dir)) return false;
     afe_patch_plan *plans = xmalloc((size_t)n * sizeof *plans);
@@ -479,12 +427,11 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
         if (status == AFE_PATCH_UNCHANGED) continue;
         changed = true;
         int item = status == AFE_PATCH_ADDED ? p->dir.count - 1 : plan->item;
+        afe_photos_patch(p, status, item);
         if (status == AFE_PATCH_ADDED) {
             afe_selection_item_added(p, item);
-            photo_dims_insert(p, item);
         } else if (status == AFE_PATCH_REMOVED) {
             afe_selection_item_removed(p, item, plan->old_size);
-            photo_dims_remove(p, item);
             if (!rebuild_view) {
                 if (!afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
                                         p->show_hidden, &p->filter)) {
@@ -501,7 +448,6 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
             continue;
         } else {
             afe_selection_item_replaced(p, item, plan->old_size);
-            photo_dims_replace(p, item);
         }
         if (!rebuild_view &&
             !afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,

@@ -506,6 +506,7 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 | 可选全局文件名索引 | `src/global_index.c`、`src/global_search.c`、`src/ui_global_search.c` | 索引核心只依赖 POSIX，按根目录存紧凑记录；调度层管授权根、电源/空闲门限、FSEvents 增量、后台任务和查询；界面只读写调度层状态 |
 | 点击、多选手势、拖动起点、右键菜单、空目录提示 | `src/views/file_area.c` | 外部调用 `afe_ui_file_area`，内部接口放在 `views/internal.h` |
 | 列表、图标、缩略图、照片、多栏的布局 | `src/views/view_*.c` | 处理可见范围和布局。行按钮或卡片之后立即调用 `afe_ui_item_input`，以便菜单挂在正确的控件上 |
+| 照片尺寸与分行、缩略图调度 | `src/photos/`、`src/thumb_queue.h`、`src/thumbnails.c` | 照片页按需读图像尺寸，按视图版本、可用宽度、行高和尺寸变化复用行首索引。缩略图与照片共用有界环形解码队列 |
 | 侧栏位置和个人收藏显示偏好 | `src/places.c` | 挂载卷和系统目录在这里列出。用户自己添加的收藏夹由 `bookmarks.c` 管理 |
 | 新建与重命名 | `src/entry_action.c` | 提交时保存输入和页签身份，后台操作完成后只刷新仍指向原目录的页签 |
 | 复制、移动、制作副本、废纸篓和彻底删除 | `src/transfer.c`、`src/delete.c` | 管理请求、确认和刷新。磁盘操作在 `ops.c`，后台调度在 `jobs.c` |

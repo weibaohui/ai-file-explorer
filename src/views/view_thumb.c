@@ -30,7 +30,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     bool dim = cut || e->is_hidden;
 
     char path[AFE_PATH_MAX];
-    afe_path_join(path, sizeof path, p->dir.path, name);
+    bool have_path = afe_path_join_checked(path, sizeof path, p->dir.path, name);
 
     cui_push_id_int(ui, view_row);
     afe_view_cell cell = afe_view_cell_begin(ui, cw, ch, selected, false);
@@ -38,7 +38,7 @@ static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     cui_column(ui, .width = CUI_FILL, .height = CUI_FILL, .pad = 8, .gap = 6,
                .align = CUI_ALIGN_CENTER, .justify = CUI_JUSTIFY_CENTER) {
         int tw = 0, th = 0;
-        cui_texture tex = afe_thumb_find(a, e, path, &tw, &th);
+        cui_texture tex = have_path ? afe_thumb_find(a, e, path, &tw, &th) : 0;
         if (tex) {
             afe_thumb_pic pic = { tex, tw, th, dim, 6.0f };
             img = cui_canvas(ui, "img", CUI_PX(a->images.thumb_size), CUI_PX(a->images.thumb_size), afe_draw_thumb_pic, &pic, sizeof pic);

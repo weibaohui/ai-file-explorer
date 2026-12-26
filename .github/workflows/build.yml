@@ -82,7 +82,8 @@ jobs:
         if: matrix.name == 'macos-universal'
         run: |
           cmake --build build --target afe-fs-test afe-jobs-test afe-theme-test \
-            afe-thumb-cache-test afe-media-guard-test
+            afe-thumb-cache-test afe-media-guard-test afe-photos-test
+          ./build/afe-photos-test
           ./build/afe-thumb-cache-test
           ./build/afe-media-guard-test
           ./build/afe-jobs-test

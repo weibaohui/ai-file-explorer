@@ -394,6 +394,12 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (in_src && frame == 5) selftest_make_album(in, 1, 65536);
         if (frame == 6) afe_reload(a);
         if (frame == 5) a->test.dump_after = 40;
+    } else if (!strcmp(what, "photolong") || !strcmp(what, "photowide")) {
+        if (frame == 5) {
+            afe_set_view(a, AFE_VIEW_PHOTOS);
+            afe_set_query(a, !strcmp(what, "photolong") ? "long.bmp" : "wide.bmp");
+            a->test.dump_after = 180;
+        }
     } else if (!strcmp(what, "photos") || !strcmp(what, "photosize")) {
         /* 照片视图：图片按原本的长宽比排成瀑布，尺寸后台扫头；photosize 把目标行高改到 300 */
         if (in_src && frame == 5) selftest_make_media(in);
