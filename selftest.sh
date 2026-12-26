@@ -3638,6 +3638,20 @@ check "$(selected "$out")" "sub a.txt * broken.pdf link notes.txt sample.bmp sam
       "另一项选中的（a.txt）没被挪走；读完列表以后选中的是正在预览的这一项"
 if [ -e "$SRC/a.txt" ] && [ ! -e "$SRC/b.txt" ]; then ok "挪走的只有正在看的那一项：a.txt 还在文件夹里，b.txt 不在了"
 else bad "多选的时候删得不对：文件夹里剩 $(ls -A "$SRC" | tr '\n' ' ')"; fi
+if any_on qldeletelast qldeleteperm; then
+    qldir=$SANDBOX/ql-long
+    mkdir -p "$qldir"
+    short_name=$(python3 -c 'print("a" + "文" * 170)')
+    long_name=${short_name}文文文文文文文文文文.txt
+    for scene in qldeletelast qldeleteperm; do
+        only_on "$scene" || continue
+        printf keep > "$qldir/$short_name"
+        printf delete > "$qldir/$long_name"
+        HOME=$SANDBOX/home AFE_QL_NAME="$long_name" run "$scene" "$qldir" 300 >/dev/null
+        [ ! -e "$qldir/$long_name" ] && [ "$(cat "$qldir/$short_name")" = keep ] \
+            && ok "$scene 只删除预览的长名文件" || bad "$scene 误删或漏删长名文件"
+    done
+fi
 mkdir -p "$SANDBOX/qlthree"
 for f in 1.txt 2.txt 3.txt; do printf '一行\n' > "$SANDBOX/qlthree/$f"; done
 out=$(HOME=$SANDBOX/home AFE_QL_NAME=3.txt run qldeletelast "$SANDBOX/qlthree" 300)

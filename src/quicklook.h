@@ -17,7 +17,7 @@ typedef struct afe_ql {
     int tab;                        /* 开面板时是哪一页标签：面板里列的就是这一页的目录（换页就收起来）*/
     int native_index;               /* 原生面板现在显示第几行：上次同步过去的值，对上了就不用动 */
     int mode;                       /* AFE_QL_* */
-    char path[AFE_PATH_MAX], name[AFE_NAME_MAX];
+    char path[AFE_PATH_MAX];
     char base[150];                 /* 名字下面那行小字的基本部分：种类、大小、时间（发起时就写好）*/
     char extra[90];                 /* 那行小字里读完才知道的部分：尺寸、页数、行数……*/
     uint8_t kind;
@@ -43,6 +43,10 @@ typedef struct afe_ql {
     float vzoom, vcx, vcy;          /* 现在画到的位置，平滑地靠近上面三个；vzoom <= 0 是还没定下来 */
     float fit;                      /* 整幅放下时的缩放（ui_quicklook.c 每帧按画面大小更新）*/
 } afe_ql;
+
+static inline const char *afe_ql_name(const afe_ql *q) {
+    return q->path[0] ? afe_path_last(q->path) : "";
+}
 
 /* ------------------------------------------------------------------ */
 /* quicklook.c —— 快速预览：选中一项按空格，弹出一个面板看它的内容      */

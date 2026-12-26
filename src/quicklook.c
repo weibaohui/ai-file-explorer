@@ -278,8 +278,10 @@ static void ql_show(afe_app *a, const afe_pane *p, int item) {
     q->job = NULL;
     q->gen++;
     release_content(a);
-    snprintf(q->name, sizeof q->name, "%s", name);
-    afe_path_join(q->path, sizeof q->path, p->dir.path, name);
+    if (!afe_path_join_checked(q->path, sizeof q->path, p->dir.path, name)) {
+        afe_quicklook_close(a);
+        return;
+    }
     q->kind = e->kind;
     q->size = e->size;
     q->mtime = e->mtime;
@@ -328,7 +330,7 @@ void afe_quicklook_toggle(afe_app *a) {
     q->open = true;
     q->tab = a->browser.active;
     ql_show(a, p, item);
-    if (q->native) afe_native_ql_open();      /* 面板亮出来（第一次会创建它，窗口多大归系统管）*/
+    if (q->open && q->native) afe_native_ql_open();      /* 面板亮出来（第一次会创建它，窗口多大归系统管）*/
 }
 
 void afe_quicklook_close(afe_app *a) {
@@ -373,7 +375,7 @@ static void ql_native_tick(afe_app *a) {
     int cur = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
     if (idx != cur) afe_move_cursor(a, idx - cur, false);
     ql_show(a, p, p->sel.cursor);            /* 光标已经在那一行也要刷新正在看的项目：后台搬完文件会把光标
-                                              * 挪到别处，面板切过去的项和 q->name 对不上，delete 就会删错 */
+                                              * 挪到别处，面板切过去的项和预览路径对不上，delete 就会删错 */
 }
 
 /* 原生面板递过来的按键（native_mac.m 的 handleEvent，面板不认的才递过来）。
@@ -413,8 +415,7 @@ bool afe_ql_native_path(afe_app *a, int row, char *out, size_t cap) {
     afe_pane *p = ql_native_pane(a);
     if (!p || row < 0 || row >= p->dir.view_count) return false;
     int item = p->dir.view[row];
-    afe_path_join(out, cap, p->dir.path, afe_entry_name(&p->dir, item));
-    return true;
+    return afe_path_join_checked(out, cap, p->dir.path, afe_entry_name(&p->dir, item));
 }
 
 /* 面板亮出来、收起来时的缩放动画从哪儿起：这一项在文件区域里的矩形（窗口坐标）。
@@ -508,7 +509,7 @@ void afe_quicklook_page(afe_app *a, int page) {
     r->gen = q->gen;
     r->want_page = page;
     char title[AFE_NAME_MAX + 32];
-    snprintf(title, sizeof title, "正在渲染 %s 第 %d 页", q->name, page);
+    snprintf(title, sizeof title, "正在渲染 %s 第 %d 页", afe_ql_name(q), page);
     q->job = afe_job_run(a, AFE_JOB_QUICKLOOK, ql_work, ql_done, r, title);
     if (!q->job) { req_free(r); q->page_loading = false; return; }
     q->want_page = page;
