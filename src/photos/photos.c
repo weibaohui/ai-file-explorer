@@ -5,6 +5,7 @@
 
 void afe_photos_reset(afe_pane *p) {
     if (!p->photos) return;
+    free(p->photos->layout.starts);
     free(p->photos->sizes);
     free(p->photos);
     p->photos = NULL;
@@ -33,6 +34,7 @@ bool afe_photos_prepare(afe_pane *p) {
 void afe_photos_patch(afe_pane *p, afe_patch_status status, int item) {
     afe_photos *s = p->photos;
     if (!s) return;
+    s->layout.valid = false;
     if (status == AFE_PATCH_ADDED) {
         /* 目录补丁只向条目表末尾追加，排序只改变 view。 */
         if (item == s->count && item == p->dir.count - 1) afe_photos_prepare(p);
@@ -48,4 +50,60 @@ void afe_photos_patch(afe_pane *p, afe_patch_status status, int item) {
         s->sizes[item] = (afe_photo_size){0};
         if (item < s->scan) s->scan = item;
     }
+}
+
+float afe_photo_width(const afe_pane *p, int index, float height, float width) {
+    int item = p->dir.view[index];
+    float aspect = 0.8f;
+    if (p->dir.items[item].kind == AFE_KIND_IMAGE) {
+        aspect = 1;
+        if (p->photos && item < p->photos->count) {
+            afe_photo_size size = p->photos->sizes[item];
+            if (size.w && size.h) aspect = (float)size.w / size.h;
+        }
+    }
+    return AFE_MIN(aspect * height, width);
+}
+
+const afe_photo_layout *afe_photos_layout(afe_pane *p, float height, float width) {
+    int n = p->dir.view_count;
+    if (!p->photos || !n) return NULL;
+    afe_photo_layout *l = &p->photos->layout;
+    if (l->valid && l->revision == p->dir.view_revision && l->height == height &&
+        l->width == width && l->starts[l->rows] == n) return l;
+
+    if (n > l->capacity) {
+        int *starts = realloc(l->starts, ((size_t)n + 1) * sizeof *starts);
+        if (!starts) return NULL;
+        l->starts = starts;
+        l->capacity = n;
+    }
+    l->rows = 1;
+    l->starts[0] = 0;
+    float used = 0;
+    for (int i = 0; i < n; i++) {
+        float w = afe_photo_width(p, i, height, width);
+        if (i && used + AFE_PHOTO_GAP + w > width) {
+            l->starts[l->rows++] = i;
+            used = 0;
+        }
+        if (used > 0) used += AFE_PHOTO_GAP;
+        used += w;
+    }
+    l->starts[l->rows] = n;
+    l->revision = p->dir.view_revision;
+    l->width = width;
+    l->height = height;
+    l->valid = true;
+    return l;
+}
+
+int afe_photo_row(const afe_photo_layout *layout, int index) {
+    int lo = 0, hi = layout->rows;
+    while (lo + 1 < hi) {
+        int mid = lo + (hi - lo) / 2;
+        if (layout->starts[mid] <= index) lo = mid;
+        else hi = mid;
+    }
+    return lo;
 }
