@@ -58,7 +58,7 @@ static int photo_row_split(const afe_pane *p, int start, int view_count, float t
 }
 
 /* 一张照片（或非图片的图标格）：点选、右键、拖动、悬停提示都同图标视图 */
-static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float h, bool image) {
+static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float h, float inner_w, bool image) {
     int item = p->dir.view[view_row];
     const afe_entry *e = &p->dir.items[item];
     const char *name = afe_entry_name(&p->dir, item);
@@ -71,6 +71,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 
     cui_push_id_int(ui, view_row);
     float cw = image ? photo_aspect(p, view_row) * h : h * 0.8f;
+    if (cw > inner_w) cw = inner_w;
     float full_h = h + AFE_PHOTO_CAPTION_H;
     afe_view_cell cell = afe_view_cell_begin(ui, cw, full_h, selected, true);
     cui_canvas_result img = {0};
@@ -171,7 +172,7 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
                             .gap = AFE_PHOTO_GAP, .align = CUI_ALIGN_START) {
                         for (int k = 0; k < row.count; k++) {
                             int view_row = row.start + k;
-                            photo_cell(ui, a, p, view_row, target,
+                            photo_cell(ui, a, p, view_row, target, inner_w,
                                        p->dir.items[p->dir.view[view_row]].kind == AFE_KIND_IMAGE);
                         }
                     }

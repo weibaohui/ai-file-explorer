@@ -3854,6 +3854,30 @@ out=$(run openphotoname "$SRC" 320)                # 照片视图里双击图片
 check "$(setting "$out" launches)" "1" "照片视图：双击文件名也能打开"
 check "$(setting "$out" args1)" "/usr/bin/open|$SRC/sample.bmp" "照片视图：双击文件名打开的是同一张图"
 
+if any_on photolong photowide; then
+    make_src
+    python3 - "$SRC" <<'PYBMP'
+import pathlib, struct, sys
+root = pathlib.Path(sys.argv[1])
+def bmp(name, w, h):
+    pixels = bytes(w * h * 3)
+    header = struct.pack("<2sIHHI", b"BM", 54 + len(pixels), 0, 0, 54)
+    info = struct.pack("<IiiHHIIiiII", 40, w, h, 1, 24, 0, len(pixels), 0, 0, 0, 0)
+    (root / name).write_bytes(header + info + pixels)
+prefix = "z" + "文" * 170
+bmp(prefix, 16, 32)
+bmp(prefix + "long.bmp", 64, 48)
+bmp("wide.bmp", 2048, 16)
+PYBMP
+    out=$(run photolong "$SRC" 240)
+    check "$(setting "$out" photocell)" "240 180" "按完整文件名读取 64×48 图片，不误读同前缀的 16×32 图片"
+    out=$(run photowide "$SRC" 240)
+    wide_w=$(setting "$out" photocell | cut -d' ' -f1)
+    area_w=$(setting "$out" filearea | cut -d' ' -f3)
+    if [ "${wide_w:-0}" -gt 180 ] && [ "${wide_w:-0}" -le "${area_w:-0}" ]; then ok "超宽全景图缩入可见区域"
+    else bad "全景图格宽异常（${wide_w}）"; fi
+fi
+
 echo "缩略图磁盘缓存：冷启动写盘、重启命中、键失效、损坏/权限/清理降级和格式失败"
 if any_on thumbcachecold thumbcachewarm thumbcacheprobe thumbcacheperm thumbcachecleanup \
           thumbfail thumbcancel thumbworkers thumbqueue thumbvisible thumbscanvisible \
