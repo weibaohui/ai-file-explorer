@@ -47,9 +47,7 @@ typedef struct afe_pane {
     int vis_first, vis_last;         /* 上一帧可见的视图行范围（照片视图：可见条目的平铺序号） */
     float vis_y;                     /* 照片视图：上一帧第一行画在了内容 y 的哪儿 */
     int grid_cols;                   /* 图标视图每行列数（上一帧算出的）；照片视图里是 1 */
-    uint32_t *photo_w, *photo_h;     /* 照片视图用：每个文件的像素宽高（后台扫出来的，0 还不知道），按条目下标 */
-    int photo_dims_n;                /* 上面两个数组的长度（读目录时按条目数分配） */
-    float photo_content_h;           /* 照片视图整个瀑布的内容高度（每帧分区算出，框选自动滚动用） */
+    struct afe_photos *photos;       /* 照片页按需持有的目录派生数据 */
     afe_column cols[AFE_COLUMN_MAX]; /* 多栏视图左边各栏；最右栏就是上面的 dir */
     int col_count;
     int column_resize;               /* 正在拖哪一栏右边界的分隔条，-1 表示没有 */
@@ -66,8 +64,6 @@ typedef struct afe_pane {
     afe_job *index_job;
     afe_job *patch_job;              /* 监听批次在后台核对直接子项属性，界面线程只收结果 */
     double index_due;
-    int photo_scan;
-    bool photo_stopped;              /* 用户停止过这一份照片尺寸扫描；重新读目录后恢复 */
     afe_job *load_job;               /* 仅由界面线程持有，换目录或关页签时取消 */
     bool loading;                    /* 后台线程正在读这个目录 */
     bool trash_busy;                 /* 已提交的「移到废纸篓」还没跑完：挡住重复提交 */

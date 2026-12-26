@@ -50,6 +50,10 @@ target_compile_options(afe-index-test PRIVATE -Wall -Wextra)
 add_executable(afe-index-bench EXCLUDE_FROM_ALL tests/global_index_bench.c src/global_index.c src/fs.c)
 target_compile_options(afe-index-bench PRIVATE -Wall -Wextra)
 
+add_executable(afe-photos-test EXCLUDE_FROM_ALL tests/photos_test.c src/photos/photos.c)
+target_compile_definitions(afe-photos-test PRIVATE realloc=afe_test_resize)
+target_compile_options(afe-photos-test PRIVATE -Wall -Wextra)
+
 add_executable(afe-thumb-cache-test EXCLUDE_FROM_ALL tests/thumb_cache_test.c src/thumb_cache.c)
 target_compile_options(afe-thumb-cache-test PRIVATE -Wall -Wextra)
 target_link_libraries(afe-thumb-cache-test PRIVATE Threads::Threads)
@@ -156,6 +160,8 @@ set(AFE_SOURCES
   src/ui_quicklook.c
   src/thumb_cache.c
   src/thumbnails.c
+  src/photos/photos.c
+  src/photos/scan.c
   src/ui_shell.c
   src/ui_filter.c
   src/ui_status.c

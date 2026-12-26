@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "../../src/photos/photos.h"
 
 /* 自测打印用：矩形写成 "x y w h" */
 static void print_rect(const char *name, cui_rect r) { printf("SET %s=%.0f %.0f %.0f %.0f\n", name, r.x, r.y, r.w, r.h); }
@@ -279,7 +280,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
         for (int i = 0; i < dp->dir.count; i++)
             if (dp->dir.items[i].kind == AFE_KIND_IMAGE) {
                 images++;
-                if (dp->photo_w && dp->photo_w[i]) known++;
+                if (dp->photos && i < dp->photos->count && dp->photos->sizes[i].w) known++;
             }
         printf("SET photo=%d %d\n", known, images);            /* 尺寸扫出来几张 / 一共有几张图片 */
         printf("SET photocell=%.0f %.0f\n", a->test.photo.w, a->test.photo.h);   /* 照片视图头一张照片的大小 */

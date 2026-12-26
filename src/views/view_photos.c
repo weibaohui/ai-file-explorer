@@ -3,7 +3,7 @@
  *
  * 图片按原本的长宽比展示，所有行统一行高，一张一张往右放，下一张贴不下就整张挪到下一行
  * （右边留空——每一张都完整展现，绝不裁边）。布局要知道每张图的像素宽高——后台扫文件头
- * （thumbnails.c 的 afe_dim_tick），没扫到的先当正方形，扫到了下一帧自己重排。
+ * （photos/scan.c），没扫到的先当正方形，扫到了下一帧自己重排。
  * 非图片的文件也占一格（画种类图标）：文件不藏起来，光标和框选的规矩跟图标视图一致。
  * 目标行高跟着设置里的 photo_size 走（工具栏上的滑块调，96–400）。
  *
@@ -16,6 +16,7 @@
 #endif
 
 #include "internal.h"
+#include "../photos/photos.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -27,8 +28,10 @@
 static float photo_aspect(const afe_pane *p, int view_row) {
     int item = p->dir.view[view_row];
     if (p->dir.items[item].kind != AFE_KIND_IMAGE) return 0.8f;
-    if (p->photo_w && item < p->photo_dims_n && p->photo_w[item] > 0 && p->photo_h[item] > 0)
-        return (float)p->photo_w[item] / (float)p->photo_h[item];
+    if (p->photos && item < p->photos->count) {
+        afe_photo_size size = p->photos->sizes[item];
+        if (size.w && size.h) return (float)size.w / (float)size.h;
+    }
     return 1.0f;
 }
 
@@ -116,7 +119,6 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 }
 
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    afe_dim_tick(a);                            /* 尺寸没扫到的交给后台；扫到了下一帧自己重排 */
     a->test.photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
     a->test.photo_img = (cui_rect){0};           /* 头一张解出贴图的画布矩形一样（w 为 0 是这一帧还没就绪）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
@@ -132,7 +134,6 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     p->grid_cols = 1;                           /* 框选的首末换算直接用条目序号 */
 
     int rows = 0;
-    float content_h = 0;
     float cursor_y = -1;
     int view_row_cursor = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
     float y = 1;                                 /* 哨兵占的 1px 也算在内容里 */
@@ -143,8 +144,6 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
         y += slot;
         rows++;
     }
-    content_h = y;
-    p->photo_content_h = content_h;
 
     if (p->scroll_to_cursor && cursor_y >= 0) {
         float view_h = area.h > 0 ? area.h - AFE_VIEW_MARGIN * 2.0f : 600.0f;

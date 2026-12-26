@@ -12,9 +12,6 @@
  * 五千万像素的照片也占不了多少内存，输出尺寸/像素预算另有硬上限。PDF 用 CoreGraphics 画第一页。
  * 这两个只在 macOS 上有，
  * 别的平台缩略图视图照常能用，只是图片先画种类图标（跟图标视图一样），不会有贴图换上来。
- *
- * 照片视图还要每张图的「像素宽高」（排瀑布用的比例）：后台再有一路只读文件头（不解码整张），
- * 结果写进页签自己的两个数组里（photo_w/photo_h），页签换过目录（load_gen 对不上）就扔掉。
  */
 #if !defined(__APPLE__) && !defined(_POSIX_C_SOURCE)
 #define _POSIX_C_SOURCE 200809L
@@ -311,92 +308,6 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
     in->kind = e->kind;
     cui_request_wakeup(a->ui, WAKE_STEP);
     return 0;
-}
-
-/* 可见行优先，后台每次只带一批文件名和一份目录路径。 */
-#define DIM_BATCH 128
-typedef struct {
-    int item;
-    char name[AFE_UTF8_NAME_CAP];
-    uint32_t w, h;
-} dim_entry;
-
-typedef struct {
-    afe_app *a;
-    uint64_t uid, gen;
-    char dir[AFE_PATH_MAX];
-    int count, next;
-    dim_entry entries[DIM_BATCH];
-} afe_dim_req;
-
-static void dim_work(afe_job *j) {
-    afe_dim_req *r = j->user;
-    for (int i = 0; i < r->count && !afe_job_cancelled(j); i++) {
-        dim_entry *e = &r->entries[i];
-        char path[AFE_PATH_MAX];
-        if (!e->name[0] || !afe_path_join_checked(path, sizeof path, r->dir, e->name)) continue;
-        afe_image_dimensions(path, &e->w, &e->h);
-    }
-}
-
-static void dim_done(afe_job *j) {
-    afe_dim_req *r = j->user;
-    afe_app *a = r->a;
-    if (a->images.dim_job == j) a->images.dim_job = NULL;
-    afe_pane *p = afe_pane_by_uid(a, r->uid);
-    /* 用户从任务管理器停止的：记住这份快照不要再自动排下一批。换目录/换页签时的 detach
-     * 也会取消任务，但那不是用户的意思（unwatched 已置位），不能记成停止。*/
-    if (afe_job_cancelled(j) && !__atomic_load_n(&j->unwatched, __ATOMIC_RELAXED) &&
-        p && p->load_gen == r->gen)
-        p->photo_stopped = true;
-    if (!afe_job_cancelled(j) && p && p->load_gen == r->gen && p->photo_w && p->photo_h) {
-        for (int i = 0; i < r->count; i++) {
-            dim_entry *e = &r->entries[i];
-            p->photo_w[e->item] = e->w;
-            /* 宽 0、高非零表示这份快照已尝试过，刷新目录后才重试。 */
-            p->photo_h[e->item] = e->h ? e->h : UINT32_MAX;
-        }
-        p->photo_scan = r->next;
-        cui_request_wakeup(a->ui, WAKE_STEP);
-    }
-    free(r);
-}
-
-static void dim_add(afe_dim_req *r, const afe_pane *p, int item) {
-    if (p->dir.items[item].kind != AFE_KIND_IMAGE || p->photo_h[item]) return;
-    for (int i = 0; i < r->count; i++) if (r->entries[i].item == item) return;
-    dim_entry *e = &r->entries[r->count++];
-    e->item = item;
-    const char *name = afe_entry_name(&p->dir, item);
-    size_t len = strlen(name);
-    if (len < sizeof e->name) memcpy(e->name, name, len + 1);
-}
-
-void afe_dim_tick(afe_app *a) {
-    afe_pane *p = afe_active(a);
-    if (a->images.dim_job) {
-        const afe_dim_req *r = a->images.dim_job->user;
-        if (p->view == AFE_VIEW_PHOTOS && p->uid == r->uid && p->load_gen == r->gen) return;
-        afe_job_detach(&a->images.dim_job);
-    }
-    if (p->view != AFE_VIEW_PHOTOS || p->loading || p->photo_stopped || !p->photo_w || !p->photo_h ||
-        p->photo_scan >= p->dir.count) return;
-    afe_dim_req *r = calloc(1, sizeof *r);
-    if (!r) return;
-    r->a = a;
-    r->uid = p->uid;
-    r->gen = p->load_gen;
-    snprintf(r->dir, sizeof r->dir, "%s", p->dir.path);
-    for (int i = p->vis_first; i >= 0 && i < p->vis_last && i < p->dir.view_count && r->count < DIM_BATCH; i++)
-        dim_add(r, p, p->dir.view[i]);
-    r->next = p->photo_scan;
-    while (r->next < p->dir.count && r->count < DIM_BATCH) {
-        dim_add(r, p, r->next);
-        r->next++;
-    }
-    if (!r->count) { p->photo_scan = r->next; free(r); return; }
-    a->images.dim_job = afe_job_run(a, AFE_JOB_SCAN, dim_work, dim_done, r, "正在读取图片尺寸");
-    if (!a->images.dim_job) { free(r); return; }
 }
 
 void afe_thumb_queue_clear(afe_app *a) {

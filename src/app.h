@@ -56,6 +56,7 @@ struct afe_app {
     afe_browser_state browser;
     afe_sidebar_state sidebar;
     afe_images_state images;
+    afe_job *photo_scan_job;
     afe_icons_state icons;
     afe_fonts_state fonts;
     afe_transfers_state transfers;

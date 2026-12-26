@@ -48,7 +48,6 @@ typedef struct {
     bool thumb_dirty;                 /* 滑块拖过了还没存盘：停下来那一帧存 */
     float photo_size;                 /* 照片视图的目标行高（设置里的 photo_size，96–400） */
     bool photo_dirty;                 /* 同上：滑块停下来才存盘 */
-    afe_job *dim_job;                 /* 正在扫图片尺寸的后台任务，NULL 没有 */
 } afe_images_state;
 
 /* 启动时按设置和 AFE_THUMB_CACHE_DIR 准备好磁盘缓存（第一次用时才扫目录）。 */
@@ -69,7 +68,5 @@ bool afe_thumb_busy(const afe_app *a);
 int afe_thumb_active(const afe_app *a);
 /* 退出前、图形环境还在的时候调：把缓存里的贴图放掉 */
 void afe_thumbs_release(afe_app *a);
-/* 照片视图每帧调一次：把还不知道尺寸的图片交给后台扫头（读 EXIF/文件头，不解码整张图） */
-void afe_dim_tick(afe_app *a);
 
 #endif /* AFE_THUMBNAILS_H */
