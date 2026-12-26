@@ -1391,7 +1391,6 @@ static bool fsync_close(FILE *fp) {
 }
 
 static afe_index_status save_full(afe_index_db *db, const char *file) {
-    compact_db(db);
     char tmp[AFE_PATH_MAX + 16];
     if ((size_t)snprintf(tmp, sizeof tmp, "%s.tmp.XXXXXX", file) >= sizeof tmp)
         return AFE_INDEX_ERR_IO;
@@ -1401,18 +1400,18 @@ static afe_index_status save_full(afe_index_db *db, const char *file) {
     FILE *fp = fdopen(fd, "wb");
     if (!fp) { close(fd); unlink(tmp); return AFE_INDEX_ERR_IO; }
     uint8_t header[IDX_FIXED_HEADER];
-    header_finalize(header, db, (uint64_t)db->rec_count, db->live_entries);
+    header_finalize(header, db, (uint64_t)db->live_dirs, db->live_entries);
     bool ok = fwrite(header, 1, sizeof header, fp) == sizeof header &&
               fwrite(db->root, 1, strlen(db->root), fp) == strlen(db->root);
-    for (int i = 0; ok && i < db->rec_count; i++) ok = write_record(fp, db, &db->rec[i]);
+    for (int i = 0; ok && i < db->rec_count; i++)
+        if (!rec_inactive(&db->rec[i])) ok = write_record(fp, db, &db->rec[i]);
     if (!fsync_close(fp)) ok = false;
     if (!ok || rename(tmp, file) != 0) {
         unlink(tmp);
-        db->needs_rewrite = true;
-        db->watermark = db->rec_count;
-        db->file_records = 0;
         return AFE_INDEX_ERR_IO;
     }
+    /* 原子替换成功后才能改变记录下标，否则追加重试会漏掉水位之前的改动。 */
+    compact_db(db);
     db->watermark = db->rec_count;
     db->file_records = (uint64_t)db->rec_count;
     db->needs_rewrite = false;
@@ -1442,7 +1441,10 @@ static afe_index_status save_append(afe_index_db *db, const char *file) {
             ok = false;
     }
     if (!fsync_close(fp)) ok = false;
-    if (!ok) return save_full(db, file);
+    if (!ok) {
+        db->needs_rewrite = true;  /* 文件尾可能已有半次追加，不能再接着写。 */
+        return save_full(db, file);
+    }
     db->watermark = db->rec_count;
     db->file_records += (uint64_t)appended;
     return AFE_INDEX_OK;

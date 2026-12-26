@@ -331,6 +331,9 @@ int main(void) {
     CHECK(find_name(out, n, "deep.txt") == 0);
     n = run_search(db, "deep2", out, 512);
     CHECK(find_name(out, n, "deep2.txt") == 1);
+    /* 临时文件创建失败后，追加重试仍要包含所有待提交变更。 */
+    snprintf(p, sizeof p, "%s/alpha.txt/fail.idx", root);
+    CHECK(afe_index_save(db, p, false) == AFE_INDEX_ERR_IO);
     CHECK(afe_index_save(db, file, true) == AFE_INDEX_OK);
     afe_index_status reload_status = afe_index_load(loaded, file, &meta);
     if (reload_status != AFE_INDEX_OK) fprintf(stderr, "reload after append: %d\n", (int)reload_status);
