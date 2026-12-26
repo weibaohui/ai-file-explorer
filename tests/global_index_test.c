@@ -366,6 +366,20 @@ int main(void) {
     CHECK(afe_index_read_meta(file, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
 
+    /* 未提交尾巴不参与校验，无论够不够一条记录头，都只需重写。 */
+    for (int bytes = 1; bytes <= 18; bytes += 17) {
+        CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+        FILE *extra = fopen(saved, "ab");
+        CHECK(extra && fwrite("trailing-junk-here", 1, bytes, extra) == (size_t)bytes);
+        CHECK(!fclose(extra));
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(meta.needs_rewrite && !meta.needs_rebuild && !meta.corrupt);
+        CHECK(run_search(loaded, "deep2", out, 512) == 1);
+        CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_OK);
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
+    }
+
     /* 损坏：改中间一条记录里的字节，校验失败必须报损坏，而不是当成尾部截断。 */
     CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
     FILE *fp = fopen(saved, "r+b");

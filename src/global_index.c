@@ -1226,26 +1226,27 @@ afe_index_status afe_index_mark_file_incomplete(const char *file, bool incomplet
     return ok ? AFE_INDEX_OK : AFE_INDEX_ERR_IO;
 }
 
-/* 1 读到一条，0 文件正好结束，-1 尾部残缺，-2 校验/格式损坏。 */
-static int read_record(FILE *fp, uint8_t **body_out, uint32_t *len_out) {
+/* 文件提前结束时保留已读前缀，由提交记录数判定是否需要重建。 */
+static afe_index_status read_record(FILE *fp, uint8_t **body_out, uint32_t *len_out) {
     uint8_t rh[IDX_REC_HEADER];
-    size_t n = fread(rh, 1, sizeof rh, fp);
-    if (n == 0 && feof(fp)) return 0;
-    if (n != sizeof rh) return -1;
-    if (rd32(rh) != IDX_REC_MAGIC) return -2;
+    if (fread(rh, 1, sizeof rh, fp) != sizeof rh)
+        return ferror(fp) ? AFE_INDEX_ERR_IO : AFE_INDEX_OK;
     uint32_t len = rd32(rh + 4);
-    if (len > AFE_INDEX_MAX_RECORD) return -2;
-    uint8_t *body = malloc(len ? len : 1);
-    if (!body) return -2;
-    if (len && fread(body, 1, len, fp) != len) { free(body); return -1; }
-    if (fnv32(body, len) != rd32(rh + 8)) { free(body); return -2; }
+    if (rd32(rh) != IDX_REC_MAGIC || len < 20 || len > AFE_INDEX_MAX_RECORD)
+        return AFE_INDEX_ERR_CORRUPT;
+    uint8_t *body = malloc(len);
+    if (!body) return AFE_INDEX_ERR_NOMEM;
+    if (fread(body, 1, len, fp) != len) {
+        free(body);
+        return ferror(fp) ? AFE_INDEX_ERR_IO : AFE_INDEX_OK;
+    }
+    if (fnv32(body, len) != rd32(rh + 8)) { free(body); return AFE_INDEX_ERR_CORRUPT; }
     *body_out = body;
     *len_out = len;
-    return 1;
+    return AFE_INDEX_OK;
 }
 
-static bool parse_record(afe_index_db *db, const uint8_t *body, uint32_t len, bool from_tail) {
-    if (len < 20) return false;
+static afe_index_status parse_record(afe_index_db *db, const uint8_t *body, uint32_t len) {
     const uint8_t *p = body;
     uint32_t rel_len = rd32(p);
     p += 4;
@@ -1255,23 +1256,26 @@ static bool parse_record(afe_index_db *db, const uint8_t *body, uint32_t len, bo
     p += 4;
     uint8_t flags = *p++;
     p += 3;
-    if (rel_len >= AFE_PATH_MAX || rel_len > (uint32_t)(body + len - p)) return false;
+    if (rel_len >= AFE_PATH_MAX || rel_len > (uint32_t)(body + len - p)) return AFE_INDEX_ERR_CORRUPT;
     char rel[AFE_PATH_MAX];
     memcpy(rel, p, rel_len);
     rel[rel_len] = 0;
+    if (strlen(rel) != rel_len || !rel_is_safe(rel) || (flags & ~(IDX_REC_DEAD | IDX_REC_PARTIAL)))
+        return AFE_INDEX_ERR_CORRUPT;
     p += rel_len;
     const char *children = (const char *)p;
     uint32_t remaining = (uint32_t)(body + len - p);
     /* 先按 child_count 校验每个名字的边界，再交给 add_record。 */
     const uint8_t *q = p;
     for (uint32_t i = 0; i < child_count; i++) {
-        if ((size_t)(body + len - q) < 3) return false;
+        if ((size_t)(body + len - q) < 3) return AFE_INDEX_ERR_CORRUPT;
         uint16_t nl = rd16(q + 1);
-        if ((size_t)(body + len - (q + 3)) < nl) return false;
+        if ((size_t)(body + len - (q + 3)) < nl) return AFE_INDEX_ERR_CORRUPT;
         q += 3 + nl;
     }
-    if (from_tail) db->incomplete = true;
-    return add_record(db, rel, mtime, flags, children, remaining, child_count);
+    if (q != body + len) return AFE_INDEX_ERR_CORRUPT;
+    return add_record(db, rel, mtime, flags, children, remaining, child_count)
+               ? AFE_INDEX_OK : AFE_INDEX_ERR_NOMEM;
 }
 
 static afe_index_status load_records(afe_index_db *db, FILE *fp, afe_index_meta *meta) {
@@ -1282,37 +1286,21 @@ static afe_index_status load_records(afe_index_db *db, FILE *fp, afe_index_meta 
     db->incomplete = meta->incomplete;
     uint64_t declared = meta->records;
     uint64_t parsed = 0;
-    bool tail = false;
-    bool extra = false;
-    for (;;) {
+    while (parsed < declared) {
         uint8_t *body = NULL;
         uint32_t len = 0;
-        int rr = read_record(fp, &body, &len);
-        if (rr == 0) break;
-        if (rr < 0) {
-            /* 头之后已经读到过记录才断：这是尾部残缺，标记不完整并整份重写。 */
-            if (rr == -2 || db->rec_count == 0) {
-                return AFE_INDEX_ERR_CORRUPT;
-            }
-            tail = true;
-            break;
-        }
-        if (parsed >= declared) {
-            /* 头部是追加提交点：头部没记的记录是没提交的崩溃残留，整份重写时不带走。 */
-            free(body);
-            extra = true;
-            break;
-        }
-        if (!parse_record(db, body, len, false)) {
-            free(body);
-            return AFE_INDEX_ERR_CORRUPT;
-        }
-        parsed++;
+        afe_index_status status = read_record(fp, &body, &len);
+        if (status != AFE_INDEX_OK) return status;
+        if (!body) break;
+        status = parse_record(db, body, len);
         free(body);
+        if (status != AFE_INDEX_OK) return status;
+        parsed++;
     }
-    bool missing = parsed < declared;
-    bool entries_mismatch = db->live_entries != meta->entries;
-    bool needs_rebuild = missing || entries_mismatch || tail;
+    /* 头部以外的追加尚未提交，不解析也不分配记录缓冲。 */
+    bool extra = parsed == declared && fgetc(fp) != EOF;
+    if (ferror(fp)) return AFE_INDEX_ERR_IO;
+    bool needs_rebuild = parsed < declared || db->live_entries != meta->entries;
     db->needs_rewrite = needs_rebuild || extra;
     /* 缺失记录/尾部残缺/条目数不符意味着已提交的数据不完整，必须整根重扫；
      * 只有未提交的追加残留（extra）时，提交点之前的数据是完整的，整份重写丢掉尾部即可。 */
