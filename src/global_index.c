@@ -129,12 +129,13 @@ static bool grow(void **ptr, int *cap, int need, size_t elem) {
 }
 
 static bool arena_reserve(afe_index_db *db, size_t add) {
-    if (add > (size_t)-1 - db->arena_len) return false;
+    /* 记录偏移是 uint32_t，不能让增长后的偏移绕回旧名字。 */
+    if (add > UINT32_MAX - db->arena_len) return false;
     size_t need = db->arena_len + add;
-    if (need <= db->arena_cap) return true;
+    if (db->arena && need <= db->arena_cap) return true;
     size_t cap = db->arena_cap ? db->arena_cap : 4096;
     while (cap < need) {
-        if (cap > ((size_t)1 << 40)) { cap = need; break; }
+        if (cap > UINT32_MAX / 2) { cap = need; break; }
         cap *= 2;
     }
     char *p = realloc(db->arena, cap);
@@ -145,7 +146,6 @@ static bool arena_reserve(afe_index_db *db, size_t add) {
 }
 
 static uint32_t arena_put(afe_index_db *db, const void *data, size_t n) {
-    if (!arena_reserve(db, n)) return UINT32_MAX;
     uint32_t off = (uint32_t)db->arena_len;
     if (n) memcpy(db->arena + db->arena_len, data, n);
     db->arena_len += n;
@@ -175,17 +175,7 @@ static int find_live_slot(const afe_index_db *db, const char *rel) {
     return -1;
 }
 
-static bool hash_rebuild(afe_index_db *db, int want) {
-    int cap = IDX_HASH_MIN;
-    while (cap < want * 2) {
-        if (cap > (1 << 27)) return false;
-        cap *= 2;
-    }
-    int *slots = calloc((size_t)cap, sizeof *slots);
-    if (!slots) return false;
-    free(db->slots);
-    db->slots = slots;
-    db->slot_cap = cap;
+static void hash_fill(afe_index_db *db) {
     for (int i = 0; i < db->rec_count; i++) {
         idx_rec *r = &db->rec[i];
         if (rec_inactive(r)) continue;
@@ -201,12 +191,24 @@ static bool hash_rebuild(afe_index_db *db, int want) {
             if (!db->slots[slot]) { db->slots[slot] = i + 1; break; }
         }
     }
+}
+
+static bool hash_rebuild(afe_index_db *db, int want) {
+    int cap = IDX_HASH_MIN;
+    while (cap < want * 2) {
+        if (cap > (1 << 27)) return false;
+        cap *= 2;
+    }
+    int *slots = calloc((size_t)cap, sizeof *slots);
+    if (!slots) return false;
+    free(db->slots);
+    db->slots = slots;
+    db->slot_cap = cap;
+    hash_fill(db);
     return true;
 }
 
 static bool hash_put(afe_index_db *db, const char *rel, int index) {
-    if (!db->slot_cap || (db->live_dirs + 1) * 10 > db->slot_cap * 7)
-        return hash_rebuild(db, db->live_dirs + 1);  /* 新记录已经计入 rec_count */
     uint64_t h = fnv64(rel);
     int mask = db->slot_cap - 1;
     int at = (int)(h & (uint64_t)mask);
@@ -280,6 +282,11 @@ static bool add_record(afe_index_db *db, const char *rel, uint64_t mtime_ns, uin
                        const char *children, uint32_t child_bytes, uint32_t child_count) {
     size_t rl = strlen(rel);
     if (rl >= AFE_PATH_MAX) return false;
+    /* 先完成所有可能失败的扩容，随后才能废弃旧记录。 */
+    if (!grow((void **)&db->rec, &db->rec_cap, db->rec_count + 1, sizeof *db->rec) ||
+        !arena_reserve(db, rl + child_bytes)) return false;
+    if (!(flags & IDX_REC_DEAD) && (db->live_dirs + 1) * 10 > db->slot_cap * 7 &&
+        !hash_rebuild(db, db->live_dirs + 1)) return false;
     if (flags & IDX_REC_DEAD) {
         for (int i = 0; i < db->rec_count; i++)
             if (!rec_inactive(&db->rec[i]) && rel_matches_subtree(&db->rec[i], db->arena, rel))
@@ -288,11 +295,9 @@ static bool add_record(afe_index_db *db, const char *rel, uint64_t mtime_ns, uin
         int slot = find_live_slot(db, rel);
         if (slot >= 0) stale_rec(db, db->slots[slot] - 1);
     }
-    if (!grow((void **)&db->rec, &db->rec_cap, db->rec_count + 1, sizeof *db->rec)) return false;
     uint32_t ro = arena_put(db, rel, rl);
     uint32_t co = 0;
     if (child_bytes) co = arena_put(db, children, child_bytes);
-    if (ro == UINT32_MAX || (child_bytes && co == UINT32_MAX)) return false;
     idx_rec *r = &db->rec[db->rec_count];
     memset(r, 0, sizeof *r);
     r->rel_off = ro;
@@ -493,15 +498,32 @@ static void reset_db(afe_index_db *db) {
 }
 
 static void compact_db(afe_index_db *db) {
+    if (db->rec_count == db->live_dirs) return;
+    /* 每条记录的相对路径和子项连续追加，按原顺序向前搬不会覆盖后续记录。 */
     int n = 0;
-    for (int i = 0; i < db->rec_count; i++)
-        if (!rec_inactive(&db->rec[i])) db->rec[n++] = db->rec[i];
+    size_t used = 0;
+    for (int i = 0; i < db->rec_count; i++) {
+        idx_rec r = db->rec[i];
+        if (rec_inactive(&r)) continue;
+        size_t bytes = (size_t)r.rel_len + r.child_bytes;
+        if (bytes && r.rel_off != used) memmove(db->arena + used, db->arena + r.rel_off, bytes);
+        r.rel_off = (uint32_t)used;
+        r.child_off = r.rel_off + r.rel_len;
+        db->rec[n++] = r;
+        used += bytes;
+    }
     db->rec_count = n;
-    db->live_dirs = n;
-    uint64_t entries = 0;
-    for (int i = 0; i < n; i++) entries += db->rec[i].child_count;
-    db->live_entries = entries;
-    hash_rebuild(db, n + 1);
+    db->arena_len = used;
+    if (db->arena_cap > 4096 && used < db->arena_cap / 2) {
+        size_t cap = used > 4096 ? used : 4096;
+        char *smaller = realloc(db->arena, cap);
+        if (smaller) { db->arena = smaller; db->arena_cap = cap; }
+    }
+    /* 活记录不会变多，原表一定放得下。 */
+    if (db->slot_cap) {
+        memset(db->slots, 0, (size_t)db->slot_cap * sizeof *db->slots);
+        hash_fill(db);
+    }
 }
 
 afe_index_db *afe_index_new(const char *root) {

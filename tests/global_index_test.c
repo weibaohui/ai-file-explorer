@@ -360,6 +360,16 @@ int main(void) {
     n = run_search(loaded, "keep", out, 512);
     CHECK(find_name(out, n, "keep.txt") == 1);
 
+    /* 压缩后目录哈希仍指向正确的记录，后续追加可重载。 */
+    for (int i = 0; i < 64; i++)
+        CHECK(afe_index_refresh(loaded, dirs, subtree, 1, NULL) == AFE_INDEX_OK);
+    CHECK(afe_index_save(loaded, file, false) == AFE_INDEX_OK);
+    CHECK(afe_index_record_count(loaded) == afe_index_dir_count(loaded));
+    CHECK(afe_index_refresh(loaded, dirs, subtree, 1, NULL) == AFE_INDEX_OK);
+    CHECK(afe_index_save(loaded, file, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, file, &meta) == AFE_INDEX_OK);
+    CHECK(!meta.needs_rebuild && run_search(loaded, "deep2", out, 512) == 1);
+
     /* 事件丢失/权限变化标记不完整会写进头里。 */
     afe_index_set_incomplete(loaded, true);
     CHECK(afe_index_save(loaded, file, false) == AFE_INDEX_OK);
