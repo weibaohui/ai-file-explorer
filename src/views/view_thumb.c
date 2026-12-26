@@ -17,7 +17,7 @@
 #include <string.h>
 
 static float thumb_cell_w(const afe_app *a) { return a->images.thumb_size + 16.0f; }
-static float thumb_cell_h(const afe_app *a) { return a->images.thumb_size + 40.0f; }
+static float thumb_cell_h(const afe_app *a) { return a->images.thumb_size + AFE_THUMB_SLOT_PAD; }
 
 static void thumb_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row) {
     int item = p->dir.view[view_row];
