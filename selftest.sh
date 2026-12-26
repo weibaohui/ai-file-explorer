@@ -5436,6 +5436,7 @@ EOF
     make_ai; ai_settings mock-ok; mockclear
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+stop')
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" skipped)" "partial 1 4" "改名改到一半点「叫停」：改了 1 个，后面 4 个没动"
+    check "$(journals)" "done:1 skipped:4 " "叫停后落盘的操作记录完整标出四项跳过"
     check "$(sorted "$AISRC")" "AI-a.txt README b.txt data.csv notes.md " "只改了头一个"
     check "$(aiop "$out" 1)" "action=rename from=b.txt to=AI-b.txt sel=1 conflict=none status=3 err=叫停了 why=-" "没轮到的那几条是「跳过」"
     check "$(echo "$(aimsg "$out")" | grep -c '叫停')" "1" "面板上说叫停了"

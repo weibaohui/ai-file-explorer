@@ -203,6 +203,8 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         else x->skipped++;
         x->done++;
         afe_job_add(j, 0, 1);
+        /* 叫停后只更新跳过原因和进度，剩余项目没有改盘，统一在收尾时写入。 */
+        if (x->stopped) continue;
         if (x->recovery || !journal_write(x, "executing")) {
             /* 操作记录跟不上实际进度了：立刻停手，剩下的都不做 */
             x->recovery = 1;
@@ -213,7 +215,8 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             break;
         }
     }
-    if (!x->recovery) (void)journal_write(x, (x->failed || x->skipped) ? "partial" : "done");
+    if (!x->recovery && !journal_write(x, (x->failed || x->skipped) ? "partial" : "done"))
+        x->recovery = 1;   /* 收尾失败时保留 journal_write 给出的原因。 */
 }
 
 static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
