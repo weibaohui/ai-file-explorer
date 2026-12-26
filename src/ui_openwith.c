@@ -111,10 +111,13 @@ static const char *app_item(cui_ctx *ui, afe_app *a, const char *label, const ch
             }
         }
     }
-    if (a->test.enabled && slot < AFE_DBG_OW) {
-        a->test.ow[slot].rect = r;
-        snprintf(a->test.ow[slot].path, sizeof a->test.ow[slot].path, "%s", path);
+    if (a->test.enabled) {
+        if (slot < AFE_DBG_OW) {
+            a->test.ow[slot].rect = r;
+            snprintf(a->test.ow[slot].path, sizeof a->test.ow[slot].path, "%s", path);
+        }
         if (slot == 0) a->test.ow_first_icon = (int)st;
+        /* 文本编辑可能排在调试数组之外，图标状态按路径记录。 */
         if (ow_is_textedit(path)) {
             a->test.ow_textedit_icon = st == AFE_OW_ICON_READY;
             a->test.ow_textedit_paint = placed;
