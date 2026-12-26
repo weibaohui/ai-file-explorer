@@ -405,14 +405,14 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                !strcmp(what, "openphotoname")) {
         /* 双击带贴图的格子：解出贴图的格子画的是 canvas（交互控件），鼠标在图片上时
          * 它成了鼠标底下的控件，格子（卡片）就收不到点击——四个视图的双击行为要一样，
-         * 这里盯着这个回归。查询过滤到 sample 开头的文件，sample.bmp 排在头一个。
+         * 只匹配 sample.bmp，避免 sample.pdf 先解码完成，两次点击落到不同格子。
          * openphotoname 点的是图片下方的文件名：它和图片属于同一条项目命中面。 */
         bool name_click = !strcmp(what, "openphotoname");
         if (in_src && frame == 5) { selftest_make_media(in); a->test.dump_after = 280; }
         if (frame == 6) afe_reload(a);
         if (frame == 8) {
             afe_set_view(a, !strcmp(what, "openthumbimg") ? AFE_VIEW_THUMB : AFE_VIEW_PHOTOS);
-            afe_set_query(a, "sample");
+            afe_set_query(a, "sample.bmp");
         }
         /* 贴图解出来才点：没解出来时格子里画的是图标，双击走的还是卡片路径，就测不到画布收点击。
          * 点在图片画布上（比格子中心准）。等到哪一帧记下来，从那帧起连点两下；等要有上限——
