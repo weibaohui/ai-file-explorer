@@ -90,6 +90,7 @@ typedef struct {
     char path[AFE_PATH_MAX];
     int64_t mtime;
     uint64_t size;
+    uint32_t mtime_nsec;
     uint8_t kind;                 /* 发起时目录条目上的种类：IMAGE 解图，PDF 解第一页 */
     afe_bitmap bitmap;
 } afe_thumb_req;
@@ -123,7 +124,7 @@ static void thumb_work(afe_job *j) {
         }
     }
     afe_thumb_cache_key key;
-    afe_thumb_cache_make_key(&key, r->path, r->mtime, r->size, r->kind,
+    afe_thumb_cache_make_key(&key, r->path, r->mtime, r->mtime_nsec, r->size, r->kind,
                              AFE_THUMB_PIXELS, AFE_THUMB_CACHE_FORMAT_RGBA8);
     bool disk_hit = !afe_job_cancelled(j) &&
                     afe_thumb_cache_load(&r->a->images.disk_cache, &key, &r->bitmap);
@@ -229,7 +230,8 @@ static afe_thumb *thumb_lookup(afe_app *a, const char *path, const afe_entry *e)
     for (int link = a->images.buckets[thumb_hash(path)]; link; link = a->images.thumbs[link - 1].hash_next) {
         afe_thumb *t = &a->images.thumbs[link - 1];
         /* tex == 0 是"解失败过的记号"：也在缓存里，免得每帧重排、白解一遍 */
-        if (t->mtime == e->mtime && t->size == e->size && !strcmp(t->path, path)) return t;
+        if (t->mtime == e->mtime && t->mtime_nsec == e->mtime_nsec &&
+            t->size == e->size && !strcmp(t->path, path)) return t;
     }
     return NULL;
 }
@@ -266,6 +268,7 @@ static void thumb_put(afe_app *a, const afe_thumb_req *r, cui_texture tex, int w
     a->images.bytes += bytes;
     snprintf(t->path, sizeof t->path, "%s", r->path);
     t->mtime = r->mtime;
+    t->mtime_nsec = r->mtime_nsec;
     t->size = r->size;
     t->tex = tex;
     t->w = w;
@@ -307,6 +310,7 @@ cui_texture afe_thumb_find(afe_app *a, const afe_entry *e, const char *path, int
     afe_thumb_input *in = &a->images.queue[a->images.queued++];
     snprintf(in->path, sizeof in->path, "%s", path);
     in->mtime = e->mtime;
+    in->mtime_nsec = e->mtime_nsec;
     in->size = e->size;
     in->kind = e->kind;
     cui_request_wakeup(a->ui, WAKE_STEP);
@@ -453,6 +457,7 @@ void afe_thumb_tick(afe_app *a) {
         const afe_thumb_input *in = &a->images.queue[0];
         snprintf(r->path, sizeof r->path, "%s", in->path);
         r->mtime = in->mtime;
+        r->mtime_nsec = in->mtime_nsec;
         r->size = in->size;
         r->kind = in->kind;
         memmove(a->images.queue, a->images.queue + 1, (size_t)--a->images.queued * sizeof *in);

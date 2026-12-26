@@ -225,10 +225,22 @@ int main(void) {
     CHECK(fd >= 0);
     CHECK(write(fd, "1234567890", 10) == 10);
     CHECK(close(fd) == 0);
+    struct timespec times[2] = {{1700000000, 0}, {1700000000, 100000000}};
+    CHECK(utimensat(AT_FDCWD, file_path, times, 0) == 0);
     int item = -1;
     CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_ADDED);
     CHECK(item == entry_index(&patched, "patch-new") && item >= 0);
     CHECK(patched.items[item].size == 10 && (patched.items[item].mode & 07777) == 0600);
+    CHECK(patched.items[item].mtime_nsec == 100000000);
+    times[1].tv_nsec = 800000000;
+    CHECK(utimensat(AT_FDCWD, file_path, times, 0) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_REPLACED);
+    CHECK(patched.items[item].mtime == 1700000000 && patched.items[item].mtime_nsec == 800000000);
+    afe_dir fresh = {0};
+    CHECK(afe_dir_load(&fresh, project_dir, -1) == AFE_LOAD_OK);
+    int fresh_item = entry_index(&fresh, "patch-new");
+    CHECK(fresh_item >= 0 && fresh.items[fresh_item].mtime_nsec == patched.items[item].mtime_nsec);
+    afe_dir_free(&fresh);
     CHECK(patched.items[item].subdir_len && patched.items[item].depth > 0);
 
     snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
