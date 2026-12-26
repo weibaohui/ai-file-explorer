@@ -503,7 +503,7 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 | 目录读取、分类、排序、筛选 | `src/fs.h`、`src/fs.c` | 独立的 `afe_fs` 库，只依赖 C 和 POSIX。日期控件的值在 `ui_filter.c` 转换 |
 | 文件图标和颜色 | `src/ui_entry.c` | 文件视图、属性和预览共用 |
 | 闲时磁盘占用索引与空间分析 | `src/usage/usage.c`、`src/usage/jobs.c`、`src/ui_usage.c` | 独立的 usage 队列（limit 1）上做可中断的增量扫描；索引按目录一条记录，工作区读树、做过滤、分栏和待删列表 |
-| 可选全局文件名索引 | `src/global_index.c`、`src/global_search.c`、`src/ui_global_search.c` | 索引核心只依赖 POSIX，按根目录存紧凑记录；调度层管授权根、电源/空闲门限、FSEvents 增量、后台任务和查询；界面只读写调度层状态 |
+| 可选全局文件名索引 | `src/index/`、`src/global_search.c`、`src/ui_global_search.c` | core.c 管目录快照和扫描，store.c 管落盘与恢复，search.c 管匹配与合并。核心只依赖 POSIX；调度层管授权根、电源/空闲门限、FSEvents 增量、后台任务和查询；界面只读写调度层状态 |
 | 点击、多选手势、拖动起点、右键菜单、空目录提示 | `src/views/file_area.c` | 外部调用 `afe_ui_file_area`，内部接口放在 `views/internal.h` |
 | 列表、图标、缩略图、照片、多栏的布局 | `src/views/view_*.c` | 处理可见范围和布局。行按钮或卡片之后立即调用 `afe_ui_item_input`，以便菜单挂在正确的控件上 |
 | 照片尺寸与分行、缩略图调度 | `src/photos/`、`src/thumb_queue.h`、`src/thumbnails.c` | 照片页按需读图像尺寸，按视图版本、可用宽度、行高和尺寸变化复用行首索引。缩略图与照片共用有界环形解码队列 |

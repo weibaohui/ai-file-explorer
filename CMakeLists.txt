@@ -44,10 +44,15 @@ target_link_libraries(afe-fs-test PRIVATE afe_fs)
 add_executable(afe-filter-bench EXCLUDE_FROM_ALL tests/filter_bench.c)
 target_link_libraries(afe-filter-bench PRIVATE afe_fs)
 
-add_executable(afe-index-test EXCLUDE_FROM_ALL tests/global_index_test.c src/global_index.c src/fs.c)
+add_library(afe_index STATIC src/index/core.c src/index/store.c src/index/search.c)
+target_compile_options(afe_index PRIVATE -Wall -Wextra)
+target_link_libraries(afe_index PUBLIC afe_fs)
+add_executable(afe-index-test EXCLUDE_FROM_ALL tests/global_index_test.c)
+target_link_libraries(afe-index-test PRIVATE afe_index)
 target_compile_options(afe-index-test PRIVATE -Wall -Wextra)
 
-add_executable(afe-index-bench EXCLUDE_FROM_ALL tests/global_index_bench.c src/global_index.c src/fs.c)
+add_executable(afe-index-bench EXCLUDE_FROM_ALL tests/global_index_bench.c)
+target_link_libraries(afe-index-bench PRIVATE afe_index)
 target_compile_options(afe-index-bench PRIVATE -Wall -Wextra)
 
 add_executable(afe-photos-test EXCLUDE_FROM_ALL tests/photos_test.c src/photos/photos.c)
@@ -155,7 +160,6 @@ set(AFE_SOURCES
   src/folder_views.c
   src/drag.c
   src/global_search.c
-  src/global_index.c
   src/quicklook.c
   src/ui_quicklook.c
   src/thumb_cache.c
@@ -178,7 +182,7 @@ set(AFE_SOURCES
   src/menu.c
   src/marquee.c)
 
-set(AFE_LIBS afe_fs cui Threads::Threads ZLIB::ZLIB)
+set(AFE_LIBS afe_index cui Threads::Threads ZLIB::ZLIB)
 
 add_subdirectory(third_party/yyjson)
 list(APPEND AFE_LIBS yyjson)
