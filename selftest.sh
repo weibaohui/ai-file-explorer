@@ -3885,18 +3885,33 @@ check "$(tcf "$out" entries)/$(tcf "$out" bytes)/$(tcf "$out" corrupt)" "6/${col
       "命中不新增条目，占用字节数不变"
 check "$(setting "$out" thumb)" "6 0 0" "磁盘命中后内存缓存同样有 6 张"
 
-# APFS 的时间精度足够高：跨一整秒并保留同样的秒内纳秒，秒级或纳秒级单键都会漏掉这次改写。
-python3 - "$SRC/seq0.bmp" <<'PY'
-import os, stat, sys
-p = sys.argv[1]
-st = os.stat(p)
-ns = st.st_mtime_ns - st.st_mtime_ns % 1_000_000_000 + 1_100_000_000
-os.utime(p, ns=(st.st_atime_ns, ns))
+# 每次只变一个时间分量，防止缓存键只保留了秒或只保留了秒内纳秒。
+if only_on thumbcacheprobe; then
+    for part in nsec sec; do
+        if ! python3 - "$SRC/seq0.bmp" "$part" <<'PY'
+import os, sys
+path, part = sys.argv[1:]
+st = os.stat(path)
+unit = 1_000_000_000
+sec, nsec = divmod(st.st_mtime_ns, unit)
+if part == "nsec":
+    nsec = (nsec + unit // 2) % unit
+else:
+    sec += 1
+os.utime(path, ns=(st.st_atime_ns, sec * unit + nsec))
+if divmod(os.stat(path).st_mtime_ns, unit) != (sec, nsec):
+    sys.exit("文件系统未保留指定的修改时间")
 PY
-out=$(run thumbcacheprobe "$SRC" 400)
-check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/5/1/1" \
-      "改过 mtime 的一张按新键重解重写，其余 5 张命中"
-check "$(tcf "$out" entries)/$(tcf "$out" corrupt)" "7/0" "旧键的项留着，等过期或容量淘汰"
+        then
+            bad "缩略图时间夹具设置失败（${part}）"
+            break
+        fi
+        out=$(run thumbcacheprobe "$SRC" 400)
+        check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/5/1/1" \
+              "只改 mtime 的 ${part} 分量，重写一张，其余 5 张命中"
+    done
+    check "$(tcf "$out" entries)/$(tcf "$out" corrupt)" "8/0" "两次改写的旧键都留待过期或容量淘汰"
+fi
 
 make_src
 export AFE_THUMB_CACHE_DIR="$TC_CORRUPT"
