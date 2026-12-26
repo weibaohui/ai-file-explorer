@@ -90,6 +90,14 @@ int main(void) {
     CHECK(afe_op_unique_name(".", long_name, unique, sizeof unique));
     snprintf(expect, sizeof expect, "report 2.%s", "012345678901234567890123456789012345678901234567890123456789012345678901234567890");
     CHECK(!strcmp(unique, expect));
+    char inplace[AFE_PATH_MAX] = "a";
+    for (int i = 0; i < 180; i++) strcat(inplace, "文");
+    char numbered[AFE_PATH_MAX];
+    snprintf(numbered, sizeof numbered, "%s 2.txt", inplace);
+    strcat(inplace, ".txt");
+    write_text(inplace, "long");
+    CHECK(afe_op_unique_name(".", inplace, inplace, sizeof inplace));
+    CHECK(!strcmp(inplace, numbered));
     char huge[AFE_PATH_MAX];
     memset(huge, 'd', sizeof huge - 1);
     huge[sizeof huge - 1] = 0;

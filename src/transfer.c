@@ -235,7 +235,7 @@ static void transfer_note_error(afe_transfer *t, const char *text) {
 
 /* 遍历和元数据阶段：统计总量、排好每一项的目标名和替换条件。数据阶段再按这份清单并行跑。 */
 static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *items) {
-    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_NAME_MAX];
+    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], unique[AFE_PATH_MAX];
     bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
     name_set reserved = {0};
     if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
@@ -257,7 +257,7 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
             continue;
         }
         afe_op_measure(src, j, bytes, items, NULL, 0);
-        snprintf(name, sizeof name, "%s", t->names[i]);
+        const char *name = t->names[i];
         if (!afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
             p->action = TRANSFER_PLAN_SKIP;
             t->failed++;
@@ -284,12 +284,13 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
         if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
             /* 目标里没有同名也要避开本趟已经准备好的名字。 */
             if (!afe_op_unique_name_ex(t->dst_dir, t->names[i], name_is_reserved, &reserved,
-                                       name, sizeof name)) {
+                                       unique, sizeof unique)) {
                 p->action = TRANSFER_PLAN_SKIP;
                 t->failed++;
                 transfer_note_error(t, "找不到可用的新名字");
                 continue;
             }
+            name = unique;
             p->action = TRANSFER_PLAN_DO;
         }
         if (p->action == TRANSFER_PLAN_NONE) p->action = TRANSFER_PLAN_DO;

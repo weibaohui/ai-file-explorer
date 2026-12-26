@@ -616,6 +616,15 @@ check "$(sorted "$DST")" "$ALL_SORTED" "9 个项目都到了目标文件夹"
 [ -x "$DST/script.sh" ] && ok "移动后权限保持不变" || bad "移动后权限变了"
 [ "$(cat "$DST/sub/deeper/deep.txt")" = "deep" ] && ok "多层文件夹整个搬了过去" || bad "多层文件夹没搬全"
 
+if only_on move; then
+    mkdir -p "$SANDBOX/longmove"
+    long_stem=$(python3 -c 'print("a" + "文" * 180)')
+    printf original > "$SANDBOX/longmove/$long_stem.txt"
+    run move "$SANDBOX/longmove" 200 >/dev/null
+    [ ! -e "$SANDBOX/longmove/$long_stem.txt" ] && [ "$(cat "$DST/$long_stem.txt")" = original ] \
+        && ok "剪切保留超过 511 字节的完整文件名和扩展名" || bad "剪切丢失长文件名"
+fi
+
 echo "剪切后的样子：等着被移走的项目保持选中（截图 cut.png 里画成半透明）"
 make_src
 out=$(run cut "$SRC")

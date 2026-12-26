@@ -139,28 +139,25 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
 
 bool afe_op_unique_name_ex(const char *dir, const char *base, afe_name_reserved_fn reserved, void *ctx,
                            char *out, size_t cap) {
-    char path[AFE_PATH_MAX], head[AFE_NAME_MAX], ext[AFE_NAME_MAX];
-    /* base 和 out 经常是同一块缓冲（就地改名）：先把两半拆下来，再往 out 里写 */
-    const char *dot = afe_name_ext(base);
-    size_t stem = dot ? (size_t)(dot - base) : strlen(base);
-    snprintf(ext, sizeof ext, "%s", dot ? dot : "");
-    if (stem >= sizeof head) stem = sizeof head - 1;
-    memcpy(head, base, stem);
-    head[stem] = 0;
-
-    int w0 = snprintf(out, cap, "%s", base);
-    if (w0 < 0 || (size_t)w0 >= cap) { if (cap) out[0] = 0; return false; }
+    char path[AFE_PATH_MAX], original[AFE_PATH_MAX];
+    size_t len = strlen(base);
+    if (len >= cap || len >= sizeof original) { if (cap) out[0] = 0; return false; }
+    /* 允许就地改名。序号始终从完整原名生成，不能截短主名或扩展名。 */
+    memcpy(original, base, len + 1);
+    memcpy(out, original, len + 1);
     if (!afe_path_join_checked(path, sizeof path, dir, out)) return false;
     if (!afe_op_exists(path) && (!reserved || !reserved(ctx, out))) return true;
 
     /* 文件名把序号插在扩展名前面：报告 2.pdf（同访达）*/
+    const char *dot = afe_name_ext(original);
+    int stem = dot ? (int)(dot - original) : (int)len;
     for (int n = 2; n < 100000; n++) {
-        int w = dot ? snprintf(out, cap, "%s %d%s", head, n, ext) : snprintf(out, cap, "%s %d", head, n);
+        int w = snprintf(out, cap, "%.*s %d%s", stem, original, n, original + stem);
         if (w < 0 || (size_t)w >= cap) break;                /* 放不下就别改名了 */
         if (!afe_path_join_checked(path, sizeof path, dir, out)) break;
         if (!afe_op_exists(path) && (!reserved || !reserved(ctx, out))) return true;
     }
-    snprintf(out, cap, "%s", base);
+    memcpy(out, original, len + 1);
     return false;
 }
 
@@ -186,7 +183,7 @@ static bool trash_locked(const char *path, char *err, size_t errcap) {
             snprintf(err, errcap, "无法访问废纸篓：%s", strerror(errno));
             return false;
         }
-        char name[AFE_NAME_MAX], target[AFE_PATH_MAX];
+        char name[AFE_PATH_MAX], target[AFE_PATH_MAX];
         if (!afe_op_unique_name(override, afe_path_last(path), name, sizeof name)) {
             snprintf(err, errcap, "找不到可用的新名字：%s", afe_path_last(path));
             return false;
@@ -239,7 +236,7 @@ static bool trash_locked(const char *path, char *err, size_t errcap) {
         snprintf(err, errcap, "无法访问废纸篓：%s", strerror(errno));
         return false;
     }
-    char name[AFE_NAME_MAX], target[AFE_PATH_MAX];
+    char name[AFE_PATH_MAX], target[AFE_PATH_MAX];
     if (!afe_op_unique_name(trash, afe_path_last(path), name, sizeof name)) {
         snprintf(err, errcap, "找不到可用的新名字：%s", afe_path_last(path));
         return false;
