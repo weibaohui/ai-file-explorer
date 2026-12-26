@@ -31,13 +31,6 @@ typedef struct {
     struct stat expected;         /* 替换：预检时看到的目标，提交前要再核一遍 */
 } transfer_plan;
 
-/* 本趟已经排好的目标名：批量「保留两者」时两个源名可能补出同一个序号，排名字时一起避开 */
-typedef struct {
-    char **slots;
-    size_t cap;
-    bool caseless;
-} name_set;
-
 /* 一次粘贴或制作副本：把 src_dir 里的 names 搬到 dst_dir。在后台任务里跑 */
 struct afe_transfer {
     afe_app *a;
@@ -65,7 +58,53 @@ struct afe_transfer {
 /* 文件剪贴板：拷贝、剪切、粘贴、制作副本                              */
 /* ------------------------------------------------------------------ */
 
+static int name_byte(const afe_name_set *set, unsigned char value) {
+    return set->caseless ? tolower(value) : value;
+}
+
+static size_t afe_name_set_hash(const afe_name_set *set, const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (; *s; s++) { h ^= (unsigned char)name_byte(set, *s); h *= 1099511628211ull; }
+    return (size_t)h & (set->cap - 1);
+}
+
+static bool afe_name_set_equal(const afe_name_set *set, const char *a, const char *b) {
+    return set->caseless ? strcasecmp(a, b) == 0 : strcmp(a, b) == 0;
+}
+
+static bool afe_name_set_has(const afe_name_set *set, const char *name) {
+    if (!set || !set->slots) return false;
+    for (size_t i = afe_name_set_hash(set, name);; i = (i + 1) & (set->cap - 1)) {
+        if (!set->slots[i]) return false;
+        if (afe_name_set_equal(set, set->slots[i], name)) return true;
+    }
+}
+
+static void afe_name_set_add(afe_name_set *set, const char *name) {
+    if (!set || !set->slots) return;
+    size_t i = afe_name_set_hash(set, name);
+    while (set->slots[i] && !afe_name_set_equal(set, set->slots[i], name)) i = (i + 1) & (set->cap - 1);
+    if (!set->slots[i]) set->slots[i] = name;
+}
+
+static void afe_name_set_init(afe_name_set *set, int count) {
+    size_t cap = 8;
+    size_t need = (size_t)count * 2 + 1;
+    while (cap < need) cap <<= 1;
+    set->cap = cap;
+    set->slots = xmalloc(cap * sizeof *set->slots);
+    memset(set->slots, 0, cap * sizeof *set->slots);
+}
+
+static void afe_name_set_free(afe_name_set *set) {
+    if (!set || !set->slots) return;
+    free(set->slots);
+    set->slots = NULL;
+    set->cap = 0;
+}
+
 void afe_clip_clear(afe_app *a) {
+    afe_name_set_free(&a->transfers.clip.cut_names);
     for (int i = 0; i < a->transfers.clip.count; i++) free(a->transfers.clip.names[i]);
     free(a->transfers.clip.names);
     a->transfers.clip_revision++;
@@ -87,6 +126,11 @@ void afe_clip_copy(afe_app *a, bool cut) {
         int i = p->dir.view[r];
         if (p->sel.flags[i]) a->transfers.clip.names[a->transfers.clip.count++] = xstrdup(afe_entry_name(&p->dir, i));
     }
+    afe_clip *clip = &a->transfers.clip;
+    if (cut && clip->count >= 16) {
+        afe_name_set_init(&clip->cut_names, clip->count);
+        for (int i = 0; i < clip->count; i++) afe_name_set_add(&clip->cut_names, clip->names[i]);
+    }
     char msg[96];
     snprintf(msg, sizeof msg, cut ? "已剪切 %d 项，粘贴后会从原处移走" : "已拷贝 %d 项", p->sel.count);
     afe_note(a, msg, CUI_TONE_NEUTRAL);
@@ -94,6 +138,7 @@ void afe_clip_copy(afe_app *a, bool cut) {
 
 bool afe_clip_cut_item(const afe_app *a, const afe_pane *p, const char *name) {
     if (!a->transfers.clip.valid || !a->transfers.clip.cut || strcmp(a->transfers.clip.dir, p->dir.path)) return false;
+    if (a->transfers.clip.cut_names.slots) return afe_name_set_has(&a->transfers.clip.cut_names, name);
     for (int i = 0; i < a->transfers.clip.count; i++) if (!strcmp(a->transfers.clip.names[i], name)) return true;
     return false;
 }
@@ -177,54 +222,8 @@ static bool can_replace(const afe_transfer *t, int i, const char *src, const cha
     return afe_fp_same(&old->fp, &now) && (from.st_dev != to.st_dev || from.st_ino != to.st_ino);
 }
 
-static int name_byte(const name_set *set, unsigned char value) {
-    return set->caseless ? tolower(value) : value;
-}
-
-static size_t name_set_hash(const name_set *set, const char *s) {
-    uint64_t h = 1469598103934665603ull;
-    for (; *s; s++) { h ^= (unsigned char)name_byte(set, *s); h *= 1099511628211ull; }
-    return (size_t)h & (set->cap - 1);
-}
-
-static bool name_set_equal(const name_set *set, const char *a, const char *b) {
-    return set->caseless ? strcasecmp(a, b) == 0 : strcmp(a, b) == 0;
-}
-
-static bool name_set_has(const name_set *set, const char *name) {
-    if (!set || !set->slots) return false;
-    for (size_t i = name_set_hash(set, name);; i = (i + 1) & (set->cap - 1)) {
-        if (!set->slots[i]) return false;
-        if (name_set_equal(set, set->slots[i], name)) return true;
-    }
-}
-
-static void name_set_add(name_set *set, const char *name) {
-    if (!set || !set->slots) return;
-    size_t i = name_set_hash(set, name);
-    while (set->slots[i] && !name_set_equal(set, set->slots[i], name)) i = (i + 1) & (set->cap - 1);
-    if (!set->slots[i]) set->slots[i] = xstrdup(name);
-}
-
-static void name_set_init(name_set *set, int count) {
-    size_t cap = 8;
-    size_t need = (size_t)count * 2 + 1;
-    while (cap < need) cap <<= 1;
-    set->cap = cap;
-    set->slots = xmalloc(cap * sizeof *set->slots);
-    memset(set->slots, 0, cap * sizeof *set->slots);
-}
-
-static void name_set_free(name_set *set) {
-    if (!set || !set->slots) return;
-    for (size_t i = 0; i < set->cap; i++) free(set->slots[i]);
-    free(set->slots);
-    set->slots = NULL;
-    set->cap = 0;
-}
-
 static bool name_is_reserved(void *ctx, const char *name) {
-    return name_set_has(ctx, name);
+    return afe_name_set_has(ctx, name);
 }
 
 static void transfer_note_error(afe_transfer *t, const char *text) {
@@ -238,12 +237,12 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
     char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_PATH_MAX];
     bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
     bool same_move = t->move && !cross;
-    name_set reserved = {0};
+    afe_name_set reserved = {0};
     if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
 #if defined(_PC_CASE_SENSITIVE)
         reserved.caseless = pathconf(t->dst_dir, _PC_CASE_SENSITIVE) == 0;
 #endif
-        name_set_init(&reserved, t->count);
+        afe_name_set_init(&reserved, t->count);
     }
     t->plan = xmalloc((size_t)t->count * sizeof *t->plan);
     memset(t->plan, 0, (size_t)t->count * sizeof *t->plan);
@@ -293,14 +292,14 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
             p->action = TRANSFER_PLAN_DO;
         }
         if (p->action == TRANSFER_PLAN_NONE) p->action = TRANSFER_PLAN_DO;
-        if (reserved.slots) name_set_add(&reserved, name);
         free(t->planned_names[i]);
         t->planned_names[i] = xstrdup(name);
+        afe_name_set_add(&reserved, t->planned_names[i]);
         if (same_move) (*items)++;
         else afe_op_measure(src, j, bytes, items, NULL, 0);
     }
     afe_job_set_total(j, same_move ? 0 : *bytes, cross ? *items * 2 : *items);
-    name_set_free(&reserved);
+    afe_name_set_free(&reserved);
 }
 
 typedef struct {

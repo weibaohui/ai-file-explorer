@@ -5,12 +5,20 @@
 #include "conflict.h"
 #include <cui/cui.h>
 
+/* 只借用剪贴板或传输计划中的名字，集合自身只拥有槽位。 */
+typedef struct {
+    const char **slots;
+    size_t cap;
+    bool caseless;
+} afe_name_set;
+
 /* 应用的文件剪贴板（拷贝/剪切）。只在本程序内有效，不写系统剪贴板 */
 typedef struct afe_clip {
     bool valid;
     bool cut;                     /* true = 剪切：粘贴后把源文件移走 */
     char dir[AFE_PATH_MAX];       /* 来源文件夹 */
     char **names;  int count;     /* 来源文件夹里的条目名 */
+    afe_name_set cut_names;
 } afe_clip;
 typedef struct afe_transfer afe_transfer;   /* 传输请求由 transfer.c 独占 */
 
