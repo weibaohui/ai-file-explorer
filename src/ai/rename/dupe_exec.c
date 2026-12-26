@@ -181,6 +181,7 @@ static void dupe_ex_work(afe_job *j) {
         else if (status == AFE_AI_S_FAILED) x->failed++;
         else x->skipped++;
         afe_job_add(j, 0, 1);
+        if (status == AFE_AI_S_SKIPPED) continue;
         bool journaled = dupe_journal_write(x, "executing");
         if (x->recovery || !journaled) {
             /* 有一份移走以后核对不上、或者操作记录跟不上实际进度：立刻停手，剩下的都不做（移进废纸篓的那几份记着呢）*/

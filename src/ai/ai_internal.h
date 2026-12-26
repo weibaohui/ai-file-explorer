@@ -517,6 +517,7 @@ float afe_ai_task_ex_seconds(const afe_ai_task *t);       /* 勾上了几项 */
 
 /* 自测：改名的时候每改一项睡这么久（毫秒），好在中途点「叫停」。平时是 0 */
 extern int afe_ai_test_delay_ms;
+extern int afe_ai_journal_save_calls;
 
 /* ------------------------------------------------------------------ */
 /* 界面（ui_ai_panel.c）                                               */

@@ -213,6 +213,14 @@ bool selftest_files(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
         if (in_dst && a->dialogs.conflict)
             afe_paste_resolve(a, !strcmp(what, "xferskip") ? AFE_CONFLICT_SKIP : AFE_CONFLICT_ASK);
+    } else if (!strcmp(what, "movesamevol") || !strcmp(what, "movesameskip") ||
+               !strcmp(what, "copyrecursive") || !strcmp(what, "xferlongmove") ||
+               !strcmp(what, "xferlongkeep")) {
+        bool move = !strncmp(what, "move", 4) || !strcmp(what, "xferlongkeep");
+        if (in_src && frame == 5) afe_select_all(a), afe_clip_copy(a, move);
+        if (in_src && frame == 8) afe_go(a, arg, true);
+        if (in_dst && frame == 12) afe_paste(a);
+        if (in_dst && a->dialogs.conflict) afe_paste_resolve(a, !strcmp(what, "movesameskip") ? AFE_CONFLICT_SKIP : AFE_CONFLICT_KEEP_BOTH);
     } else if (!strcmp(what, "duplicate")) {
         if (in_src && frame == 5) { afe_select_by_name(a, "报告.pdf"); afe_duplicate(a); }
     } else if (!strcmp(what, "delete")) {

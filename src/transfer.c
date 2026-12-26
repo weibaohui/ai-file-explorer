@@ -235,8 +235,9 @@ static void transfer_note_error(afe_transfer *t, const char *text) {
 
 /* 遍历和元数据阶段：统计总量、排好每一项的目标名和替换条件。数据阶段再按这份清单并行跑。 */
 static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *items) {
-    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_NAME_MAX];
+    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX], name[AFE_PATH_MAX];
     bool cross = t->move && !afe_op_same_volume(t->src_dir, t->dst_dir);
+    bool same_move = t->move && !cross;
     name_set reserved = {0};
     if (t->policy == AFE_CONFLICT_KEEP_BOTH) {
 #if defined(_PC_CASE_SENSITIVE)
@@ -256,7 +257,6 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
             transfer_note_error(t, "路径过长");
             continue;
         }
-        afe_op_measure(src, j, bytes, items, NULL, 0);
         snprintf(name, sizeof name, "%s", t->names[i]);
         if (!afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
             p->action = TRANSFER_PLAN_SKIP;
@@ -296,8 +296,12 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
         if (reserved.slots) name_set_add(&reserved, name);
         free(t->planned_names[i]);
         t->planned_names[i] = xstrdup(name);
+        if (same_move) (*items)++;
+        else afe_op_measure(src, j, bytes, items, NULL, 0);
     }
-    afe_job_set_total(j, t->move && !cross ? 0 : *bytes, cross ? *items * 2 : *items);
+    int total_items = same_move ? *items : (cross ? *items * 2 : *items);
+    if (t->a) t->a->test.transfer_total_items = total_items;
+    afe_job_set_total(j, same_move ? 0 : *bytes, total_items);
     name_set_free(&reserved);
 }
 

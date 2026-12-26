@@ -109,6 +109,10 @@ int main(void) {
     CHECK(n == 1);
     CHECK(!strcmp(out[0].name, "foo"));
     CHECK(out[0].match == 0);
+    n = run_search(db, "foo", out, 2);
+    CHECK(n == 2);
+    CHECK(!strcmp(out[0].name, "foo") && out[0].match == 0);
+    CHECK(!strcmp(out[1].name, "foobar.txt") && out[1].match == 1);
 
     CHECK(afe_index_save(db, file, false) == AFE_INDEX_OK);
     afe_index_meta meta;
@@ -268,10 +272,13 @@ int main(void) {
     afe_index_status reload_status = afe_index_load(loaded, file, &meta);
     if (reload_status != AFE_INDEX_OK) fprintf(stderr, "reload after append: %d\n", (int)reload_status);
     CHECK(reload_status == AFE_INDEX_OK);
+    CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
     n = run_search(loaded, "deep.txt", out, 512);
     CHECK(find_name(out, n, "deep.txt") == 0);
     n = run_search(loaded, "deep2", out, 512);
     CHECK(find_name(out, n, "deep2.txt") == 1);
+    n = run_search(loaded, "keep", out, 512);
+    CHECK(find_name(out, n, "keep.txt") == 1);
 
     /* 事件丢失/权限变化标记不完整会写进头里。 */
     afe_index_set_incomplete(loaded, true);

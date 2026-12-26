@@ -78,7 +78,7 @@ static bool hit_item(int view_index, void *user) {
 static float scroll_pos(cui_ctx *ui, const afe_app *a, const afe_pane *p, cui_rect v) {
     if (p->vis_first < 0 || v.h <= 0) return -1.0f;
     int first = p->vis_first;                        /* 视图里这一行的第一项 */
-    if (p->view == AFE_VIEW_GRID) {
+    if (p->view == AFE_VIEW_GRID || p->view == AFE_VIEW_THUMB) {
         if (p->grid_cols <= 0) return -1.0f;
         first *= p->grid_cols;
     }
@@ -182,7 +182,10 @@ void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p) {
     /* 选择 = 按下那一刻的选择（加选时）并上矩形碰到的看得见的那些 */
     mq_hit h = { ui, p, m->rect };
     int first = p->vis_first, last = p->vis_last;
-    if (p->view == AFE_VIEW_GRID && p->grid_cols > 0) { first *= p->grid_cols; last *= p->grid_cols; }
+    if ((p->view == AFE_VIEW_GRID || p->view == AFE_VIEW_THUMB) && p->grid_cols > 0) {
+        first *= p->grid_cols;
+        last *= p->grid_cols;
+    }
     bool same_view = m->sel_applied && m->sel_view_rev == p->dir.view_revision;
     afe_select_marquee(a, m->additive ? m->base : NULL, first, last,
                        !same_view, m->sel_first, m->sel_last, hit_item, &h);

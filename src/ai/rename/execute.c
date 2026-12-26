@@ -12,6 +12,7 @@
 #include <unistd.h>
 
 int afe_ai_test_delay_ms = 0;    /* 自测用，见 ai_internal.h */
+int afe_ai_journal_save_calls = 0;
 /* ------------------------------------------------------------------ */
 /* 执行、撤销                                                          */
 /* ------------------------------------------------------------------ */
@@ -203,6 +204,7 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         else x->skipped++;
         x->done++;
         afe_job_add(j, 0, 1);
+        if (status == AFE_AI_S_SKIPPED) continue;
         if (x->recovery || !journal_write(x, "executing")) {
             /* 操作记录跟不上实际进度了：立刻停手，剩下的都不做 */
             x->recovery = 1;

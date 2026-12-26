@@ -443,10 +443,18 @@ bool afe_ql_native_item_rect(afe_app *a, const char *name, cui_rect *out) {
  * 文件夹空了就收起来 */
 static void ql_resync(afe_app *a) {
     afe_ql *q = &a->ql;
-    afe_pane *p = afe_active(a);
-    if (!q->resync || p->loading) return;
+    afe_pane *p = ql_native_pane(a);
+    if (!q->resync || !p || p->loading) return;
     q->resync = false;
-    if (q->native) afe_native_ql_reload();   /* 目录重读过了，行次变了：叫面板重问一遍再跳过去 */
+    if (q->native) {
+        if (p->dir.view_count <= 0) { afe_quicklook_close(a); return; }
+        int row = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
+        if (row < 0 || row >= p->dir.view_count) {
+            int next = row >= p->dir.view_count ? p->dir.view_count - 1 : 0;
+            afe_cursor_to(a, p->dir.view[next], false);
+        }
+        afe_native_ql_reload();   /* 目录重读过了，先给面板一个有效行再叫它重问 */
+    }
     ql_show(a, p, p->sel.cursor);
 }
 

@@ -28,6 +28,7 @@ typedef struct afe_entry {
     uint16_t depth;                /* 所在目录相对 $HOME（家目录外相对文件系统根）的层数 */
     uint64_t size;
     int64_t  mtime;                /* 秒，UTC */
+    int64_t  mtime_nsec;           /* 秒内的纳秒：缓存键要区分同一秒内的改写 */
     uint8_t  kind;
     uint16_t mode;                 /* 权限位和类型（st_mode 的低 16 位）。替身记的是它指向的东西的；
                                       0 是读不到（指向的东西已经不在了）*/
