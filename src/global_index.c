@@ -38,6 +38,7 @@ typedef struct {
     uint32_t child_count;
     uint64_t mtime_ns;
     uint8_t flags;
+    bool superseded;    /* 仅内存：被后续记录取代，不能作为删除子树的指令写回 */
 } idx_rec;
 
 struct afe_index_db {
@@ -203,7 +204,7 @@ static bool hash_rebuild(afe_index_db *db, int want) {
 
 static bool hash_put(afe_index_db *db, const char *rel, int index) {
     if (!db->slot_cap || (db->live_dirs + 1) * 10 > db->slot_cap * 7)
-        if (!hash_rebuild(db, db->live_dirs + 1)) return false;
+        return hash_rebuild(db, db->live_dirs + 1);  /* 新记录已在 rec 中，重建时已插入。 */
     uint64_t h = fnv64(rel);
     int mask = db->slot_cap - 1;
     int at = (int)(h & (uint64_t)mask);
@@ -233,6 +234,7 @@ static void dead_rec(afe_index_db *db, int index) {
     idx_rec *r = &db->rec[index];
     if (r->flags & IDX_REC_DEAD) return;
     r->flags |= IDX_REC_DEAD;
+    r->superseded = true;
     if (db->live_dirs > 0) db->live_dirs--;
     if (db->live_entries >= r->child_count) db->live_entries -= r->child_count;
     else db->live_entries = 0;
@@ -300,14 +302,10 @@ static bool add_record(afe_index_db *db, const char *rel, uint64_t mtime_ns, uin
     r->mtime_ns = mtime_ns;
     r->flags = flags;
     int index = db->rec_count++;
-    if (!(flags & IDX_REC_DEAD)) {
-        db->live_dirs++;
-        db->live_entries += child_count;
-        if (!hash_put(db, rel, index)) return false;
-    } else {
-        if (!hash_put(db, rel, index)) return false;
-    }
-    return true;
+    if (flags & IDX_REC_DEAD) return true;   /* 显式墓碑仅供追加回放，无需占用活目录槽。 */
+    db->live_dirs++;
+    db->live_entries += child_count;
+    return hash_put(db, rel, index);
 }
 
 static afe_index_db *clone_live(const afe_index_db *src) {
@@ -1428,8 +1426,12 @@ static afe_index_status save_append(afe_index_db *db, const char *file) {
     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return save_full(db, file); }
     int appended = 0;
     bool ok = true;
-    for (int i = db->watermark; i < db->rec_count && ok; i++, appended++)
-        ok = write_record(fp, db, &db->rec[i]);
+    for (int i = db->watermark; i < db->rec_count; i++) {
+        const idx_rec *r = &db->rec[i];
+        if (r->superseded) continue;
+        if (!write_record(fp, db, r)) { ok = false; break; }
+        appended++;
+    }
     if (ok) {
         uint64_t records = db->file_records + (uint64_t)appended;
         uint8_t header[IDX_FIXED_HEADER];

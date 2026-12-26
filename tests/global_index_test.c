@@ -174,7 +174,19 @@ int main(void) {
     CHECK(afe_index_build(nest, NULL) == AFE_INDEX_OK);
     n = run_search(nest, "b", out, 512);
     CHECK(find_name(out, n, "b") == 1);
+    /* 两次浅刷新只替换父目录记录。追加后重载，未变的子目录不能一起消失。 */
+    CHECK(afe_index_save(nest, saved, false) == AFE_INDEX_OK);
+    const char *parent_only[] = { "a" };
+    bool shallow[] = { false };
+    for (int pass = 0; pass < 2; pass++)
+        CHECK(afe_index_refresh(nest, parent_only, shallow, 1, NULL) == AFE_INDEX_OK);
+    CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK && !meta.needs_rebuild);
+    CHECK(run_search(nest, "c.txt", out, 512) == 1);
     CHECK(afe_index_remove_subtree(nest, "a/b"));
+    /* 显式删除仍要写墓碑，重载不能复活，兄弟目录也不受影响。 */
+    CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK && !meta.needs_rebuild);
     n = run_search(nest, "b", out, 512);
     CHECK(find_name(out, n, "b") == 0);
     n = run_search(nest, "c.txt", out, 512);
