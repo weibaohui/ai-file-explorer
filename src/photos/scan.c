@@ -44,9 +44,7 @@ static void dim_done(afe_job *j) {
     else {
         for (int i = 0; i < r->count; i++) {
             dim_entry *e = &r->entries[i];
-            /* 宽 0、高非零表示已尝试过，刷新目录后重试。 */
-            if (e->w && e->h && e->w != e->h) s->layout.valid = false;
-            s->sizes[e->item] = (afe_photo_size){e->w, e->h ? e->h : UINT32_MAX};
+            afe_photos_set_size(s, e->item, e->w, e->h);
         }
         s->scan = r->next;
         cui_request_wakeup(a->ui, 1.0f / 60.0f);

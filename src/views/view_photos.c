@@ -22,7 +22,7 @@
 #include <string.h>
 
 /* 一张照片（或非图片的图标格）：点选、右键、拖动、悬停提示都同图标视图 */
-static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float h, float inner_w, bool image) {
+static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float h, float inner_w) {
     int item = p->dir.view[view_row];
     const afe_entry *e = &p->dir.items[item];
     const char *name = afe_entry_name(&p->dir, item);
@@ -31,7 +31,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
     bool dim = cut || e->is_hidden;
 
     char path[AFE_PATH_MAX];
-    bool have_path = afe_path_join_checked(path, sizeof path, p->dir.path, name);
+    bool have_path = e->kind == AFE_KIND_IMAGE && afe_path_join_checked(path, sizeof path, p->dir.path, name);
 
     cui_push_id_int(ui, view_row);
     float cw = afe_photo_width(p, view_row, h, inner_w);
@@ -43,7 +43,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
         cui_column(ui, .id = "photoimgarea", .width = CUI_PX(cw), .height = CUI_PX(h),
                    .align = CUI_ALIGN_CENTER) {
             int tw = 0, th = 0;
-            cui_texture tex = image && have_path ? afe_thumb_find(a, e, path, &tw, &th) : 0;
+            cui_texture tex = have_path ? afe_thumb_find(a, e, path, &tw, &th) : 0;
             if (tex) {
                 afe_thumb_pic pic = { tex, tw, th, dim, 10.0f };   /* 格子就是按图的比排的：贴图铺满格子 */
                 img = cui_canvas(ui, "img", CUI_FILL, CUI_FILL, afe_draw_thumb_pic, &pic, sizeof pic);
@@ -69,7 +69,7 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
      * 格子收不到。它的点击算到格子上，单点选中、双击打开才跟别的视图一样 */
     bool hovered = afe_ui_item_input(ui, a, p, view_row, cell.clicked || img.clicked, cell.rect);
     if (hovered) {
-        char tip[AFE_NAME_MAX + 64];
+        char tip[AFE_UTF8_NAME_CAP + 64];
         snprintf(tip, sizeof tip, "%s · %s", name, afe_kind_label((afe_kind)e->kind));
         cui_tooltip(ui, tip);
     } else {
@@ -124,8 +124,7 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
                 cui_row(ui, .width = CUI_FILL, .height = CUI_PX(target + AFE_PHOTO_CAPTION_H),
                         .gap = AFE_PHOTO_GAP, .align = CUI_ALIGN_START) {
                     for (int i = start; i < end; i++)
-                        photo_cell(ui, a, p, i, target, inner_w,
-                                   p->dir.items[p->dir.view[i]].kind == AFE_KIND_IMAGE);
+                        photo_cell(ui, a, p, i, target, inner_w);
                 }
             }
         }

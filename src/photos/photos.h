@@ -27,6 +27,7 @@ const afe_photo_layout *afe_photos_layout(afe_pane *p, float height, float width
 int afe_photo_row(const afe_photo_layout *layout, int index);
 float afe_photo_width(const afe_pane *p, int index, float height, float width);
 bool afe_photos_prepare(afe_pane *p);
+void afe_photos_set_size(afe_photos *s, int item, uint32_t w, uint32_t h);
 void afe_photos_reset(afe_pane *p);
 void afe_photos_patch(afe_pane *p, afe_patch_status status, int item);
 void afe_photos_tick(afe_app *a);

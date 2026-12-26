@@ -31,6 +31,14 @@ bool afe_photos_prepare(afe_pane *p) {
     return true;
 }
 
+void afe_photos_set_size(afe_photos *s, int item, uint32_t w, uint32_t h) {
+    if (item < 0 || item >= s->count) return;
+    /* 未知比例默认 1。失败也记为已尝试，直到替换条目或重读目录。 */
+    afe_photo_size old = s->sizes[item];
+    if ((old.w && old.w != old.h) || (w && h && w != h)) s->layout.valid = false;
+    s->sizes[item] = w && h ? (afe_photo_size){w, h} : (afe_photo_size){0, UINT32_MAX};
+}
+
 void afe_photos_patch(afe_pane *p, afe_patch_status status, int item) {
     afe_photos *s = p->photos;
     if (!s) return;

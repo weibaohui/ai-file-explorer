@@ -50,8 +50,10 @@ int main(void) {
     CHECK(afe_photo_row(l, 1) == 0 && afe_photo_row(l, 2) == 1);
     CHECK(afe_photos_layout(p, 200, 190)->rows == 4);
     CHECK(afe_photos_layout(p, 100, 380)->rows == 1);
-    p->photos->sizes[0] = (afe_photo_size){2048, 16};
-    p->photos->layout.valid = false;
+    afe_photos_set_size(p->photos, 0, 0, 0);
+    CHECK(l->valid && !p->photos->sizes[0].w && p->photos->sizes[0].h);
+    afe_photos_set_size(p->photos, 0, 2048, 16);
+    CHECK(!l->valid);
     CHECK(afe_photos_layout(p, 100, 380)->rows == 2);
     CHECK(afe_photo_width(p, 0, 100, 380) == 380);
     view[0] = 3;
