@@ -2447,6 +2447,10 @@ out=$(run iconpack "$SRC" 180)
 check "$(setting "$out" iconpack)" "pixel|pack|1|1|3" "识别有效套餐；损坏图片和非法 JSON 都不挡住其余图标"
 out=$(run iconpackgrid "$SRC" 180)
 check "$(setting "$out" iconentry)" "1|0" "列表头一项是文件夹：用了当前明暗的套餐纹理"
+mv "$SANDBOX/icons/pixel/icons/folder-light.png" "$SANDBOX/icons/pixel/icons/folder.png"
+rm "$SANDBOX/icons/pixel/icons/folder-dark.png"
+out=$(run iconpackgeneric "$SRC" 180)
+check "$(setting "$out" iconentry)" "1|0" "缺少明暗变体时，文件夹使用套餐通用 folder.png"
 rm -rf "$SRC"; mkdir "$SRC"
 printf 'not a real png' > "$SRC/image.png"
 out=$(run iconpackdefault "$SRC" 180)

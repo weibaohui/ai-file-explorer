@@ -239,12 +239,8 @@ static void scan_catalog(afe_job *job, afe_icon_pack packs[], int *count, int *v
 
 typedef struct {
     afe_app *a;
-    afe_icon_pack packs[AFE_ICON_PACK_MAX];
-    int pack_n;
-    char selection[AFE_ICON_ID_MAX];
     char root[AFE_PATH_MAX];
     uint64_t gen;
-    char paths[AFE_ICON_KIND_COUNT][2][AFE_PATH_MAX];
     afe_bitmap bitmaps[AFE_ICON_KIND_COUNT][2];
     int selection_index;
 } icon_load;
@@ -257,23 +253,23 @@ static void release_pixels(icon_load *r) {
         }
 }
 
+static bool icon_file(const char *root, int kind, const char *suffix,
+                      char path[AFE_PATH_MAX], struct stat *st) {
+    int n = snprintf(path, AFE_PATH_MAX, "%s/icons/%s%s.png", root, k_kinds[kind], suffix);
+    return n > 0 && n < AFE_PATH_MAX && stat(path, st) == 0 && S_ISREG(st->st_mode);
+}
+
 static void load_work(afe_job *j) {
     icon_load *r = j->user;
     if (r->selection_index < 0) return;
     size_t decoded_bytes = 0;
     for (int kind = 0; kind < AFE_ICON_KIND_COUNT && !afe_job_cancelled(j); kind++) {
         for (int dark = 0; dark < 2 && !afe_job_cancelled(j); dark++) {
-            const char *path = r->paths[kind][dark];
-            if (!path[0]) continue;
+            char path[AFE_PATH_MAX];
             struct stat st;
-            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-                char fallback[AFE_PATH_MAX];
-                const char *ext = strrchr(path, '.');
-                if (!ext) continue;
-                snprintf(fallback, sizeof fallback, "%.*s.png", (int)(ext - path), path);
-                path = fallback;
-                if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-            }
+            if (!icon_file(r->root, kind, dark ? "-dark" : "-light", path, &st) &&
+                !icon_file(r->root, kind, "", path, &st))
+                continue;
             if (st.st_size > AFE_ICON_FILE_MAX ||
                 decoded_bytes + (size_t)st.st_size > AFE_ICON_BYTES_MAX)
                 continue;
@@ -378,13 +374,6 @@ void afe_icons_tick(cui_ctx *ui, afe_app *a) {
         const afe_icon_pack *pack = &a->icons.packs[index];
         snprintf(a->icons.root, sizeof a->icons.root, "%s", pack->root);
         snprintf(r->root, sizeof r->root, "%s", pack->root);
-        for (int kind = 0; kind < AFE_ICON_KIND_COUNT; kind++)
-            for (int dark = 0; dark < 2; dark++) {
-                char name[64];
-                snprintf(name, sizeof name, "%s%s.png", k_kinds[kind],
-                         dark ? "-dark" : "-light");
-                snprintf(r->paths[kind][dark], sizeof r->paths[kind][0], "%s/icons/%s", a->icons.root, name);
-            }
         build_active(a, pack, index);
     } else build_active(a, NULL, -1);
     a->icons.loaded_gen = gen;
