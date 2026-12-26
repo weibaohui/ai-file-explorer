@@ -12,7 +12,6 @@
 #include <unistd.h>
 
 int afe_ai_test_delay_ms = 0;    /* 自测用，见 ai_internal.h */
-_Atomic int afe_ai_journal_save_calls = 0;
 /* ------------------------------------------------------------------ */
 /* 执行、撤销                                                          */
 /* ------------------------------------------------------------------ */
@@ -62,8 +61,8 @@ static void res_set(afe_ai_ex *x, int i, int status, const char *msg) {
 /* 把这一趟的现状写成操作记录 */
 static bool journal_write(afe_ai_ex *x, const char *state) {
     /* 自测只让收尾写失败：前面的「操作先行」仍按真路径走，专门盯最后的失败要不要报出来 */
-    const char *fail_final = getenv("AFE_TEST_AI_FAIL_FINAL_SAVE");
-    if (fail_final && *fail_final && strcmp(state, "executing") != 0) {
+    if ((!strcmp(state, "partial") || !strcmp(state, "done")) && getenv("AFE_SELFTEST") &&
+        getenv("AFE_TEST_AI_FAIL_FINAL_SAVE")) {
         snprintf(x->error, sizeof x->error, "自测注入的收尾失败");
         return false;
     }
@@ -225,9 +224,7 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     }
     if (!x->recovery && !journal_write(x, (x->failed || x->skipped) ? "partial" : "done")) {
         x->unsealed = 1;
-        char e[256];
-        snprintf(e, sizeof e, "操作记录没有收尾（%.160s）", x->error);
-        snprintf(x->unsealed_reason, sizeof x->unsealed_reason, "%s", e);
+        snprintf(x->unsealed_reason, sizeof x->unsealed_reason, "操作记录没有收尾（%.160s）", x->error);
     }
 }
 
