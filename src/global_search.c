@@ -815,10 +815,16 @@ static void index_work(afe_job *j) {
     };
     r->db = afe_index_new(r->root);
     if (!r->db) { r->status = AFE_INDEX_ERR_NOMEM; return; }
+    /* 三种任务都先读已有快照。暂时性错误不能当成空库，否则重建时
+     * 没有可供权限受限目录回退的名字，还会覆盖磁盘上的原件。 */
+    r->status = afe_index_load(r->db, r->file, &r->meta);
+    if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
+        quarantine_index_job(r->a, r, j);
+    else if (r->status != AFE_INDEX_OK && r->status != AFE_INDEX_ERR_MISSING) {
+        r->ms = afe_now_ms() - t0;
+        return;
+    }
     if (r->kind == AFE_INDEX_JOB_LOAD) {
-        r->status = afe_index_load(r->db, r->file, &r->meta);
-        if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
-            quarantine_index_job(r->a, r, j);
         if (r->status == AFE_INDEX_OK && r->meta.needs_rebuild) {
             /* 截断/条目数不符：立即把磁盘头也标不完整（重启后还会重建），
              * 内存里由 index_done 排一次整根重扫。 */
@@ -840,28 +846,17 @@ static void index_work(afe_job *j) {
             }
         }
     } else {
-        bool need_build = r->kind == AFE_INDEX_JOB_BUILD;
-        if (need_build) {
-            /* 先读旧索引：重建遇到权限拒绝时用旧名字兜底，不能先清空再丢数据。 */
-            r->status = afe_index_load(r->db, r->file, &r->meta);
-            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
-                quarantine_index_job(r->a, r, j);
-        } else {
-            r->status = afe_index_load(r->db, r->file, &r->meta);
-            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION) {
-                quarantine_index_job(r->a, r, j);
-                need_build = true;
-            } else if (r->status != AFE_INDEX_OK || r->meta.needs_rebuild) {
-                need_build = true;
-            }
-        }
+        bool need_build = r->kind == AFE_INDEX_JOB_BUILD ||
+                          r->status != AFE_INDEX_OK || r->meta.needs_rebuild;
         if (need_build) {
             r->status = afe_index_build(r->db, &opts);
         } else {
             r->status = afe_index_refresh(r->db, (const char *const *)r->rels, r->subtrees,
                                           r->rel_count, &opts);
-            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION)
+            if (r->status == AFE_INDEX_ERR_CORRUPT || r->status == AFE_INDEX_ERR_VERSION) {
+                need_build = true;
                 r->status = afe_index_build(r->db, &opts);
+            }
         }
         if (r->status == AFE_INDEX_OK && __atomic_load_n(&j->cancel, __ATOMIC_RELAXED))
             r->status = AFE_INDEX_ERR_CANCELLED;
@@ -1052,6 +1047,9 @@ static void index_done(afe_job *j) {
                 if (root->meta.corrupt || root->meta.version_mismatch) {
                     s->dbg_corrupt++;
                     s->need_rebuild = true;
+                } else if (r->status == AFE_INDEX_ERR_IO || r->status == AFE_INDEX_ERR_NOMEM) {
+                    s->need_rebuild = true;
+                    s->auto_hold_ms = afe_now_ms() + 60000.0;
                 }
             }
             s->stat_load_ms += (uint64_t)r->ms;

@@ -1274,6 +1274,13 @@ out=$(run indexpermnomem "$SRC" 300)
 check "$(setting "$out" index_restore)" "15" "恢复旧子树失败时不覆盖旧内存/磁盘索引"
 check "$(setting "$out" index | cut -d'|' -f1,2)" "1|1" "恢复失败后授权根和旧索引仍然可用"
 
+if only_on indexloadio; then
+    make_src
+    rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
+    out=$(run indexloadio "$SRC" 300)
+    check "$(setting "$out" index_restore)" "15" "旧索引和子目录暂不可读时，保留原有内存与磁盘快照"
+fi
+
 make_src
 rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
 out=$(run indexwatchretry "$SRC" 120)
