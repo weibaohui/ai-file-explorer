@@ -44,7 +44,6 @@ static int items_per_row(const afe_pane *p) {
 static float row_height(const afe_app *a, const afe_pane *p) {
     if (p->view == AFE_VIEW_LIST) return AFE_ROW_H;
     if (p->view == AFE_VIEW_THUMB) return a->images.thumb_size + AFE_THUMB_SLOT_PAD;   /* 同 view_thumb.c 的格子高 */
-    if (p->view == AFE_VIEW_PHOTOS) return a->images.photo_size + AFE_PHOTO_SLOT_PAD;    /* 同 view_photos.c 的行槽 */
     return AFE_GRID_ROW_H;
 }
 
@@ -88,7 +87,9 @@ static float scroll_pos(cui_ctx *ui, const afe_app *a, const afe_pane *p, cui_re
     if (first >= p->dir.view_count) return -1.0f;
     cui_rect r0 = item_rect(ui, p, first);
     if (r0.h <= 0) return -1.0f;
-    return (float)p->vis_first * row_height(a, p) - (r0.y - v.y);
+    /* 照片的 vis_first 是条目序号，一行的条目数不固定。 */
+    float top = p->view == AFE_VIEW_PHOTOS ? p->vis_y : p->vis_first * row_height(a, p);
+    return top - (r0.y - v.y);
 }
 
 void afe_marquee_abort(afe_app *a) {              /* 结束框选：记下的东西都不要了，选择就这样留着 */
@@ -140,7 +141,8 @@ static void autoscroll(cui_ctx *ui, afe_app *a, afe_pane *p, cui_rect v, float y
     float lines = (p->view == AFE_VIEW_LIST || p->grid_cols <= 0)
                       ? (float)p->dir.view_count
                       : ceilf((float)p->dir.view_count / (float)p->grid_cols);
-    float max_y = lines * row_height(a, p) - v.h;       /* 最多能滚到这 */
+    float content_h = p->view == AFE_VIEW_PHOTOS ? p->photo_content_h : lines * row_height(a, p);
+    float max_y = content_h - v.h;       /* 最多能滚到这 */
     if (max_y < 0) max_y = 0;
     if ((over > 0 && y_now >= max_y - 0.5f) || (over < 0 && y_now <= 0.5f)) return;   /* 已经到头了 */
 

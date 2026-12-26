@@ -856,6 +856,16 @@ i=1; while [ "$i" -le 12 ]; do : > "$SANDBOX/thumbmarquee/$(printf 'f%02d.txt' "
 out=$(run marqueethumb "$SANDBOX/thumbmarquee" 240)          # 缩略图视图：从右边空当拖过头两排
 check "$(selected "$out")" "* f01.txt * f02.txt * f03.txt * f04.txt * f05.txt * f06.txt * f07.txt * f08.txt * f09.txt * f10.txt * f11.txt * f12.txt " \
       "缩略图视图：可见行先换成条目序号，两排都选中"
+out=$(run marqueephoto "$SANDBOX/thumbmarquee" 240)
+check "$(setting "$out" mq)|$(setting "$out" sel)" "0|2" "照片视图从左边空白拖过首列两排，松手后保留两个选中项"
+if only_on marqueephotoscroll; then
+    mkdir -p "$SANDBOX/photoscroll"
+    for i in $(seq 1 80); do : > "$SANDBOX/photoscroll/$i.txt"; done
+    out=$(run marqueephotoscroll "$SANDBOX/photoscroll" 760)
+    first_photo=$(setting "$out" vis | cut -d' ' -f1)
+    if [ "${first_photo:-0}" -gt 0 ] && [ "$(setting "$out" sel)" -gt 1 ]; then ok "照片跨行框选能自动滚动并选中多项"
+    else bad "照片框选未持续滚动选中多项（起点 ${first_photo}，选中 $(setting "$out" sel)）"; fi
+fi
 out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
 check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
 # 大目录刚造完 40000 个文件，FSEvents 补发的新建事件会触发目录重读，框选按 gen/count 失效被 abort。

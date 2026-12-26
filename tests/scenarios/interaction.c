@@ -59,11 +59,14 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         bool add = !strcmp(what, "marqueeadd"), esc = !strcmp(what, "marqueeesc");
         bool grid = !strncmp(what, "marqueegrid", 11), scroll = !strncmp(what, "marqueescroll", 13);
         bool thumb = !strcmp(what, "marqueethumb");
+        bool photo = !strncmp(what, "marqueephoto", 12);
+        if (!strcmp(what, "marqueephotoscroll")) scroll = true;
         bool hold = strstr(what, "hold") != NULL;                 /* 一直按着不松：截图里看那个矩形 */
         if (frame == 5) {
             a->test.dump_after = scroll ? 720 : 220;
             if (grid) afe_set_view(a, AFE_VIEW_GRID);
             if (thumb) afe_set_view(a, AFE_VIEW_THUMB);
+            if (photo) afe_set_view(a, AFE_VIEW_PHOTOS);
             if (add) afe_select_only(a, mp->dir.view[0]);          /* 原来选着第一行：加选以后它还得在 */
             if (esc) afe_select_only(a, mp->dir.view[1]);          /* 取消框选以后还原成它 */
             /* marqueescrollinstant：系统设了"减少动效"，滚动是一步到位的，自动滚动也得跟得上 */
@@ -94,9 +97,14 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
                 to = (cui_vec2){ area.x + AFE_VIEW_MARGIN + pitch, y };
             }
         }
+        if (photo) {
+            cui_rect cell = a->test.photo;
+            from = (cui_vec2){ area.x + 3, cell.y + cell.h * 0.5f };
+            to = (cui_vec2){ cell.x + cell.w * 0.5f, cell.y + cell.h * 1.5f + 26 };
+        }
         if (scroll) {                                              /* 大目录：从左边的留白按下去，拖到文件区域下面，列表自己往下滚 */
             from = (cui_vec2){ area.x + 3.0f, area.y + area.h - 60.0f };
-            to = (cui_vec2){ area.x + 3.0f, area.y + area.h + 150.0f };
+            to = (cui_vec2){ area.x + (photo ? 80.0f : 3.0f), area.y + area.h + 150.0f };
             up = 700;
         }
         if (frame == 100) cui_input_mouse_move(ui, from.x, from.y);

@@ -47,6 +47,7 @@ typedef struct afe_pane {
     int vis_first, vis_last;         /* 上一帧可见的视图行范围（照片视图：可见条目的平铺序号） */
     float vis_y;                     /* 照片视图：上一帧第一行画在了内容 y 的哪儿 */
     int grid_cols;                   /* 图标视图每行列数（上一帧算出的）；照片视图里是 1 */
+    float photo_content_h;          /* 上一帧照片实际分行后的总高度，框选滚动上限 */
     struct afe_photos *photos;       /* 照片页按需持有的目录派生数据 */
     afe_column cols[AFE_COLUMN_MAX]; /* 多栏视图左边各栏；最右栏就是上面的 dir */
     int col_count;
