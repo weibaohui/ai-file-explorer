@@ -1547,3 +1547,31 @@ int afe_index_search(const afe_index_db *db, const char *query,
     free(hits);
     return out;
 }
+
+int afe_index_merge_results(afe_index_result *page, int count, const afe_index_result *next, int n) {
+    if (n <= 0) return count;
+    if (!count) {
+        int take = AFE_MIN(n, AFE_INDEX_RESULTS_MAX);
+        memcpy(page, next, (size_t)take * sizeof *page);
+        return take;
+    }
+    if (count == AFE_INDEX_RESULTS_MAX && page[count - 1].match <= next[0].match) return count;
+
+    const afe_index_result *order[AFE_INDEX_RESULTS_MAX];
+    const char *seen[AFE_INDEX_RESULTS_MAX * 2 + 1] = {0};
+    const size_t cap = sizeof seen / sizeof seen[0];
+    int i = 0, j = 0, used = 0;
+    while (used < AFE_INDEX_RESULTS_MAX && (i < count || j < n)) {
+        bool old = j == n || (i < count && page[i].match <= next[j].match);
+        const afe_index_result *hit = old ? &page[i++] : &next[j++];
+        size_t slot = fnv64(hit->path) % cap;
+        while (seen[slot] && strcmp(seen[slot], hit->path)) slot = (slot + 1) % cap;
+        if (seen[slot]) continue;
+        seen[slot] = hit->path;
+        order[used++] = hit;
+    }
+    /* 旧页本身无重复项，保留的旧记录只会原地或向后移动，倒序写不覆盖待读项。 */
+    for (int k = used - 1; k >= 0; k--)
+        if (order[k] != &page[k]) page[k] = *order[k];
+    return used;
+}

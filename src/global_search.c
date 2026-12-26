@@ -1300,22 +1300,6 @@ static bool fold_has(const char *hay, const char *needle) {
     return false;
 }
 
-static bool result_exists(afe_global_search *s, const char *path) {
-    for (int i = 0; i < s->result_count; i++)
-        if (!strcmp(s->results[i].path, path)) return true;
-    return false;
-}
-
-static void result_insert(afe_global_search *s, const afe_index_result *hit) {
-    if (result_exists(s, hit->path)) return;
-    int pos = 0;
-    while (pos < s->result_count && s->results[pos].match <= hit->match) pos++;
-    if (pos >= AFE_INDEX_RESULTS_MAX) return;
-    if (s->result_count < AFE_INDEX_RESULTS_MAX) s->result_count++;
-    for (int i = s->result_count - 1; i > pos; i--) s->results[i] = s->results[i - 1];
-    s->results[pos] = *hit;
-}
-
 void afe_global_search_run(afe_app *a) {
     afe_global_search *s = &a->globalsearch;
     double t0 = afe_now_ms();
@@ -1358,7 +1342,7 @@ void afe_global_search_run(afe_app *a) {
                 s->need_rebuild = true;
             }
             int n = afe_index_search(db, s->query, tmp, AFE_INDEX_RESULTS_MAX);
-            for (int k = 0; k < n; k++) result_insert(s, &tmp[k]);
+            s->result_count = afe_index_merge_results(s->results, s->result_count, tmp, n);
         }
         free(tmp);
     }

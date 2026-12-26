@@ -35,7 +35,27 @@ static int run_search(const afe_index_db *db, const char *q, afe_index_result *o
     return afe_index_search(db, q, out, max);
 }
 
+static int test_merge(void) {
+    static afe_index_result page[AFE_INDEX_RESULTS_MAX], next[AFE_INDEX_RESULTS_MAX];
+    for (int i = 0; i < AFE_INDEX_RESULTS_MAX; i++) {
+        snprintf(page[i].path, sizeof page[i].path, "/a/%d/xfoo", i);
+        page[i].match = 2;
+        snprintf(next[i].path, sizeof next[i].path, "/b/%d/foo", i);
+        next[i].match = 0;
+    }
+    next[1] = page[0];
+    CHECK(afe_index_merge_results(page, AFE_INDEX_RESULTS_MAX, next, 2) == AFE_INDEX_RESULTS_MAX);
+    CHECK(!strcmp(page[0].path, "/b/0/foo") && !strcmp(page[1].path, "/a/0/xfoo"));
+    CHECK(!strcmp(page[2].path, "/a/1/xfoo"));
+    snprintf(next[1].path, sizeof next[1].path, "/b/1/foo");
+    next[1].match = 0;
+    CHECK(afe_index_merge_results(page, AFE_INDEX_RESULTS_MAX, next, AFE_INDEX_RESULTS_MAX) == AFE_INDEX_RESULTS_MAX);
+    for (int i = 0; i < AFE_INDEX_RESULTS_MAX; i++) CHECK(!strcmp(page[i].path, next[i].path));
+    return 0;
+}
+
 int main(void) {
+    CHECK(test_merge() == 0);
     char tmp[] = "/tmp/afe-index-test.XXXXXX";
     CHECK(mkdtemp(tmp) != NULL);
     char root[AFE_PATH_MAX], file[AFE_PATH_MAX], saved[AFE_PATH_MAX];
