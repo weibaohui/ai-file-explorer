@@ -141,7 +141,7 @@ typedef struct afe_ai_result {
     char src_path[AFE_PATH_MAX];   /* 源文件的完整路径（追问、重新生成时用）*/
     char model[64];                /* 这次回答用的模型（回答气泡的头像/署名用它）*/
     int skill_idx;                 /* 跑的时候的技能下标（重新生成时按名字再认一遍）*/
-    char skill_slug[AFE_NAME_MAX]; /* 技能的文件夹名（重新生成时认它）*/
+    char skill_slug[AFE_UTF8_NAME_CAP]; /* 技能的文件夹名（重新生成时认它）*/
     char system[8192];             /* 第一轮的 system（技能的 SKILL.md）*/
     char *user0;                   /* 第一轮的 user 消息（malloc）*/
     afe_ai_turn *turns;  int turn_n, turn_cap;
@@ -154,7 +154,7 @@ typedef struct afe_ai_result {
 
 typedef struct {
     char id[AFE_NAME_MAX];         /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
-    char slug[AFE_NAME_MAX];                 /* 所在文件夹名 */
+    char slug[AFE_UTF8_NAME_CAP];                 /* 所在文件夹名 */
     char name[64];                 /* 显示名称（meta.json 的 name）*/
     char desc[160];                /* 描述（meta.json 的 description）*/
     char version[24];              /* 版本（meta.json 的 version）*/
@@ -168,7 +168,7 @@ typedef struct {
 
 typedef struct {
     char name[64];                 /* 菜单文案（manifest 的 name）*/
-    char slug[AFE_NAME_MAX];                 /* 技能的文件夹名 */
+    char slug[AFE_UTF8_NAME_CAP];                 /* 技能的文件夹名 */
     int pack_idx;                  /* 所属技能包下标（-1 表示散装单技能）*/
     bool default_enabled;          /* manifest 的 enabled（缺省 true）*/
     bool enabled;                  /* 当前是否启用 */

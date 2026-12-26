@@ -23,7 +23,7 @@
 
 #include <ctype.h>
 #include <strings.h>      /* strcasecmp */
-#include <dirent.h>
+#include "../../catalog_names.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <yyjson.h>
@@ -89,7 +89,7 @@ static bool encode_id(const char *id, char *out, size_t cap) {
 static bool legacy_enabled(const afe_app *a, const char *id, bool is_pack, bool default_on) {
     /* 旧设置中 @ 是独立技能的前缀。含逗号的旧标识已经无法无歧义地拆分。 */
     if (strchr(id, ',') || (is_pack && id[0] == '@')) return default_on;
-    char legacy[AFE_NAME_MAX + 1];
+    char legacy[AFE_UTF8_NAME_CAP + 1];
     snprintf(legacy, sizeof legacy, "%s%s", is_pack ? "" : "@", id);
     const char *list = afe_settings_get(a, default_on ? PACKS_DISABLED_KEY : PACKS_ENABLED_KEY);
     return csv_has(list, legacy) ? !default_on : default_on;
@@ -137,57 +137,9 @@ static bool state_set_enabled(afe_app *a, const char *id, bool is_pack, bool def
     return afe_settings_set_persistent(a, key, out);
 }
 
-#define SKILL_SCAN_NAMES_MAX 65536
 #define SKILL_MANIFEST_MAX 16383u
 #define SKILL_META_MAX 8191u
 #define SKILL_PROMPT_MAX (256u << 10)
-
-static int skill_name_cmp(const void *left, const void *right) {
-    return strcmp((const char *)left, (const char *)right);
-}
-
-static char (*list_subdirs(int dirfd, int *out_n, bool *truncated))[AFE_NAME_MAX] {
-    if (out_n) *out_n = 0;
-    if (truncated) *truncated = false;
-    int lsfd = dup(dirfd);
-    if (lsfd < 0) return NULL;
-    DIR *dp = fdopendir(lsfd);
-    if (!dp) { close(lsfd); return NULL; }
-    int cap = 64, n = 0;
-    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
-    if (!names) {
-        closedir(dp);
-        if (truncated) *truncated = true;
-        return NULL;
-    }
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        struct stat st;
-        if (fstatat(dirfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 || !S_ISDIR(st.st_mode)) continue;
-        if (n == cap) {
-            if (cap >= SKILL_SCAN_NAMES_MAX) {
-                if (truncated) *truncated = true;
-                break;
-            }
-            int next = cap * 2;
-            if (next > SKILL_SCAN_NAMES_MAX) next = SKILL_SCAN_NAMES_MAX;
-            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
-            if (!grown) {
-                if (truncated) *truncated = true;
-                break;
-            }
-            names = grown;
-            cap = next;
-        }
-        snprintf(names[n], AFE_NAME_MAX, "%s", de->d_name);
-        n++;
-    }
-    closedir(dp);
-    qsort(names, (size_t)n, sizeof names[0], skill_name_cmp);
-    if (out_n) *out_n = n;
-    return names;
-}
 
 static bool pack_id_exists(const afe_skill_catalog *ai, const char *id) {
     for (int i = 0; i < ai->pack_n; i++)
@@ -271,7 +223,7 @@ static bool load_single_skill(afe_skill_catalog *ai, int subfd, const char *slug
     return true;
 }
 
-static void load_skill_folder(afe_skill_catalog *ai, int subfd, const char *slug,
+static void load_skill_folder(afe_job *job, afe_skill_catalog *ai, int subfd, const char *slug,
                               afe_ai_pack *invalid, int *invalid_n) {
     struct stat st;
     bool has_meta = fstatat(subfd, "meta.json", &st, AT_SYMLINK_NOFOLLOW) == 0 && S_ISREG(st.st_mode);
@@ -373,26 +325,19 @@ append_pack:
     int pack_idx = ai->pack_n++;
     ai->packs[pack_idx] = pk;
 
-    int n = 0;
-    bool truncated = false;
-    char (*names)[AFE_NAME_MAX] = list_subdirs(skillsfd, &n, &truncated);
-    if (names) {
-        if (truncated) ai->partial = true;
-        for (int i = 0; i < n; i++) {
-            int sfd = openat(skillsfd, names[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
-            if (sfd < 0) continue;
-            bool full = false;
-            if (load_single_skill(ai, sfd, names[i], pack_idx, &full))
-                ai->packs[pack_idx].skill_count++;
-            else if (full) {
-                ai->partial = true;
-                close(sfd);
-                break;
-            }
-            close(sfd);
-        }
-        free(names);
-    } else if (truncated) ai->partial = true;
+    afe_catalog_names list = afe_catalog_collect(skillsfd, AFE_CATALOG_DIRS, NULL, job);
+    if (list.partial) ai->partial = true;
+    for (int i = 0; i < list.count && !afe_job_cancelled(job); i++) {
+        const char *name = list.names[i];
+        if (strlen(name) >= AFE_UTF8_NAME_CAP) { ai->partial = true; continue; }
+        int sfd = openat(skillsfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (sfd < 0) continue;
+        bool full = false;
+        if (load_single_skill(ai, sfd, name, pack_idx, &full)) ai->packs[pack_idx].skill_count++;
+        close(sfd);
+        if (full) { ai->partial = true; break; }
+    }
+    afe_catalog_free(&list);
     close(skillsfd);
 }
 
@@ -414,22 +359,17 @@ static void scan_work(afe_job *j) {
         if (!ok) continue;
         int rootfd = -1;
         if (!afe_ext_open_dir(dir, &rootfd)) continue;
-        int n = 0;
-        bool truncated = false;
-        char (*names)[AFE_NAME_MAX] = list_subdirs(rootfd, &n, &truncated);
-        if (!names) {
-            if (truncated) ai->partial = true;
-            close(rootfd);
-            continue;
-        }
-        if (truncated) ai->partial = true;
-        for (int i = 0; i < n && !afe_job_cancelled(j); i++) {
-            int subfd = openat(rootfd, names[i], O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        afe_catalog_names list = afe_catalog_collect(rootfd, AFE_CATALOG_DIRS, NULL, j);
+        if (list.partial) ai->partial = true;
+        for (int i = 0; i < list.count && !afe_job_cancelled(j); i++) {
+            const char *name = list.names[i];
+            if (strlen(name) >= AFE_UTF8_NAME_CAP) { ai->partial = true; continue; }
+            int subfd = openat(rootfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
             if (subfd < 0) continue;
-            load_skill_folder(ai, subfd, names[i], invalid, &invalid_n);
+            load_skill_folder(j, ai, subfd, name, invalid, &invalid_n);
             close(subfd);
         }
-        free(names);
+        afe_catalog_free(&list);
         close(rootfd);
     }
     for (int i = 0; i < invalid_n; i++) {

@@ -19,7 +19,7 @@
 #include "platform/media.h"
 
 #include <ctype.h>
-#include <dirent.h>
+#include "catalog_names.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -183,64 +183,30 @@ static void load_manifest(afe_icon_pack *pack, const char *slug) {
     pack->valid = true;
 }
 
-#define ICON_SCAN_NAMES_MAX 65536
 #define ICON_SCAN_VALID_MAX 512
 
-static int scan_name_cmp(const void *left, const void *right) {
-    return strcmp((const char *)left, (const char *)right);
-}
-
-static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *truncated) {
+static void scan_catalog(afe_job *job, afe_icon_pack packs[], int *count, int *valid, bool *truncated) {
     *count = 0;
     *valid = 0;
     *truncated = false;
     char dir[AFE_PATH_MAX];
     if (!afe_icons_dir_path(dir, sizeof dir)) return;
-    DIR *dp = opendir(dir);
-    if (!dp) return;
-    int cap = 64, n = 0;
-    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
-    if (!names) {
-        closedir(dp);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        struct stat st;
-        if (fstatat(dirfd(dp), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISDIR(st.st_mode))
-            continue;
-        if (n == cap) {
-            if (cap >= ICON_SCAN_NAMES_MAX) {
-                *truncated = true;
-                break;
-            }
-            int next = cap * 2;
-            if (next > ICON_SCAN_NAMES_MAX) next = ICON_SCAN_NAMES_MAX;
-            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
-            if (!grown) {
-                *truncated = true;
-                break;
-            }
-            names = grown;
-            cap = next;
-        }
-        snprintf(names[n], AFE_NAME_MAX, "%s", de->d_name);
-        n++;
-    }
-    closedir(dp);
-    qsort(names, (size_t)n, sizeof names[0], scan_name_cmp);
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    afe_catalog_names list = afe_catalog_collect(fd, AFE_CATALOG_DIRS, NULL, job);
+    close(fd);
+    *truncated = list.partial;
     /* 只留住有效套餐：逐个读 manifest，无效目录不占内存也不占后面的有效名额。 */
     afe_icon_pack *candidates = calloc(ICON_SCAN_VALID_MAX, sizeof *candidates);
     if (!candidates) {
-        free(names);
+        *truncated = true;
+        afe_catalog_free(&list);
         return;
     }
     int valid_n = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < list.count && !afe_job_cancelled(job); i++) {
         char sub[AFE_PATH_MAX];
-        if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, names[i]) >= sizeof sub) continue;
+        if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, list.names[i]) >= sizeof sub) continue;
         if (valid_n >= ICON_SCAN_VALID_MAX) {
             *truncated = true;
             break;
@@ -267,7 +233,7 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
         packs[(*count)++] = candidates[i];
         (*valid)++;
     }
-    free(names);
+    afe_catalog_free(&list);
     free(candidates);
 }
 
@@ -439,7 +405,7 @@ typedef struct {
 
 static void scan_work(afe_job *j) {
     icon_scan *r = j->user;
-    scan_catalog(r->packs, &r->pack_n, &r->valid_n, &r->truncated);
+    scan_catalog(j, r->packs, &r->pack_n, &r->valid_n, &r->truncated);
 }
 
 static void scan_done(afe_job *j) {

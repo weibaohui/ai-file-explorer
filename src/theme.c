@@ -30,7 +30,7 @@
 #include "platform/native.h"
 
 #include <ctype.h>
-#include <dirent.h>
+#include "catalog_names.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -44,7 +44,6 @@
 #include <yyjson.h>
 
 #define THEME_FILE_MAX (256u << 10)
-#define THEME_SCAN_NAMES_MAX 65536
 
 static const char *const k_modes[AFE_THEME_COUNT] = { "system", "light", "dark" };
 
@@ -858,8 +857,8 @@ typedef struct {
     cui_color base[2][CUI_TOKEN_COUNT];
 } theme_scan_req;
 
-static int name_cmp(const void *left, const void *right) {
-    return strcmp((const char *)left, (const char *)right);
+static bool theme_candidate(const char *name) {
+    return theme_kind_from_name(name) != THEME_KIND_NONE;
 }
 
 static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_MAX], int *n,
@@ -869,53 +868,13 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
     if (!afe_ext_theme_dir(dir, sizeof dir)) return;
     int rootfd = -1;
     if (!afe_ext_open_dir(dir, &rootfd)) return;
-    int lsfd = dup(rootfd);
-    DIR *dp = lsfd >= 0 ? fdopendir(lsfd) : NULL;
-    if (!dp) {
-        if (lsfd >= 0) close(lsfd);
-        close(rootfd);
-        return;
-    }
-    int cap = 64, nn = 0;
-    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
-    if (!names) {
-        closedir(dp);
-        close(rootfd);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        struct stat st;
-        if (fstatat(rootfd, de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISREG(st.st_mode))
-            continue;
-        if (theme_kind_from_name(de->d_name) == THEME_KIND_NONE) continue;
-        if (nn == cap) {
-            if (cap >= THEME_SCAN_NAMES_MAX) {
-                *truncated = true;
-                break;
-            }
-            int next = cap * 2;
-            if (next > THEME_SCAN_NAMES_MAX) next = THEME_SCAN_NAMES_MAX;
-            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
-            if (!grown) {
-                *truncated = true;
-                break;
-            }
-            names = grown;
-            cap = next;
-        }
-        snprintf(names[nn], AFE_NAME_MAX, "%s", de->d_name);
-        nn++;
-    }
-    closedir(dp);
-    qsort(names, (size_t)nn, sizeof names[0], name_cmp);
+    afe_catalog_names list = afe_catalog_collect(rootfd, AFE_CATALOG_FILES, theme_candidate, j);
+    *truncated = list.partial;
     char *buf = malloc(THEME_FILE_MAX + 1);
-    for (int i = 0; buf && i < nn && !afe_job_cancelled(j); i++) {
+    for (int i = 0; buf && i < list.count && !afe_job_cancelled(j); i++) {
         size_t len = 0;
-        if (!afe_ext_read_at(rootfd, names[i], buf, THEME_FILE_MAX + 1, &len, THEME_FILE_MAX)) continue;
-        int kind = theme_kind_from_name(names[i]);
+        if (!afe_ext_read_at(rootfd, list.names[i], buf, THEME_FILE_MAX + 1, &len, THEME_FILE_MAX)) continue;
+        int kind = theme_kind_from_name(list.names[i]);
         afe_theme_extension cand;
         memset(&cand, 0, sizeof cand);
         bool ok = false;
@@ -923,7 +882,7 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
             ok = parse_native_theme(buf, len, base, &cand);
         } else {
             char id[AFE_THEME_ID_MAX];
-            if (!theme_id_from_filename(names[i], kind, id)) continue;
+            if (!theme_id_from_filename(list.names[i], kind, id)) continue;
             if (theme_id_reserved(id)) continue;
             ok = parse_terminal_theme(kind, buf, id, base, &cand);
         }
@@ -939,7 +898,7 @@ static void theme_scan_into(afe_job *j, afe_theme_extension items[AFE_THEME_EXT_
         items[(*n)++] = cand;
     }
     free(buf);
-    free(names);
+    afe_catalog_free(&list);
     close(rootfd);
 }
 

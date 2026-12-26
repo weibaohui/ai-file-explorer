@@ -2040,7 +2040,7 @@ bool afe_usage_path_protected(const char *path) {
 /* ---- 当前目录的树 --------------------------------------------------- */
 
 typedef struct {
-    char name[AFE_USAGE_NAME_CAP];
+    char name[AFE_UTF8_NAME_CAP];
     uint64_t bytes, disk;
     uint32_t files, dirs;
     int64_t mtime;
@@ -2139,7 +2139,7 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
         }
         if (depth == 1 && !strcmp(b->r->path, "/") && !strcmp(de->d_name, "Volumes")) continue;
         char full[AFE_PATH_MAX];
-        if (strlen(de->d_name) >= AFE_USAGE_NAME_CAP ||
+        if (strlen(de->d_name) >= AFE_UTF8_NAME_CAP ||
             !afe_path_join_checked(full, sizeof full, path, de->d_name)) {
             b->incomplete = true;
             b->nodes[parent].incomplete = 1;

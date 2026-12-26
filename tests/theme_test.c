@@ -6,6 +6,8 @@
 #endif
 
 #include "../src/extensions.h"
+#include "../src/catalog_names.h"
+#include <fcntl.h>
 #include "../src/jobs.h"
 #include <cui/cui.h>
 #include <zlib.h>
@@ -31,7 +33,7 @@ bool afe_ext_http_download(const char *url, const volatile int *cancel, const ch
     (void)url; (void)cancel; (void)path; (void)max_bytes; (void)error; (void)error_cap;
     return false;
 }
-bool afe_job_cancelled(const afe_job *j) { (void)j; return false; }
+bool afe_job_cancelled(const afe_job *j) { return j && j->cancel; }
 void afe_job_detach(afe_job **slot) { (void)slot; }
 void afe_job_fail(afe_job *j) { (void)j; }
 bool afe_job_failed(const afe_job *j) { (void)j; return false; }
@@ -355,6 +357,46 @@ static void expect_reject(bool theme, const char *what, const char *want) {
     }
 }
 
+static int test_catalog_names(const char *root) {
+    int fd = open(root, O_RDONLY | O_DIRECTORY);
+    CHECK(fd >= 0);
+    afe_catalog_names dirs = afe_catalog_collect(fd, AFE_CATALOG_DIRS, NULL, NULL);
+    CHECK(!dirs.count && !dirs.partial);
+    afe_catalog_free(&dirs);
+    CHECK(mkdirat(fd, ".hidden", 0700) == 0);
+    CHECK(symlinkat(".hidden", fd, "link") == 0);
+    for (int i = 100; i >= 0; i--) {
+        char name[32];
+        snprintf(name, sizeof name, "folder-%03d", i);
+        CHECK(mkdirat(fd, name, 0700) == 0);
+    }
+#ifdef __APPLE__
+    char long_name[600] = "z";
+    for (int i = 0; i < 170; i++) strcat(long_name, "文");
+    CHECK(mkdirat(fd, long_name, 0700) == 0);
+    strcat(long_name, "文");
+    CHECK(mkdirat(fd, long_name, 0700) == 0);
+#endif
+    dirs = afe_catalog_collect(fd, AFE_CATALOG_DIRS, NULL, NULL);
+    CHECK(!dirs.partial && dirs.count >= 101);
+    CHECK(!strcmp(dirs.names[0], "folder-000") && !strcmp(dirs.names[100], "folder-100"));
+#ifdef __APPLE__
+    CHECK(dirs.count == 103 && strlen(dirs.names[101]) == 511);
+    CHECK(!strcmp(dirs.names[102], long_name));
+#else
+    CHECK(dirs.count == 101);
+#endif
+    for (int i = 0; i < dirs.count; i++) CHECK(unlinkat(fd, dirs.names[i], AT_REMOVEDIR) == 0);
+    afe_catalog_free(&dirs);
+    afe_job cancelled = { .cancel = true };
+    dirs = afe_catalog_collect(fd, AFE_CATALOG_DIRS, NULL, &cancelled);
+    CHECK(dirs.partial && !dirs.count);
+    afe_catalog_free(&dirs);
+    CHECK(unlinkat(fd, "link", 0) == 0 && unlinkat(fd, ".hidden", AT_REMOVEDIR) == 0);
+    close(fd);
+    return 0;
+}
+
 int main(void) {
     char id[AFE_PATH_MAX];
     CHECK(afe_ext_sanitize_native_id(" native ", id, sizeof id) && !strcmp(id, "native"));
@@ -365,6 +407,7 @@ int main(void) {
 
     strcpy(tmp_root, "/tmp/afe-theme-test.XXXXXX");
     CHECK(mkdtemp(tmp_root) != NULL);
+    CHECK(test_catalog_names(tmp_root) == 0);
     snprintf(ext_root, sizeof ext_root, "%s/ext", tmp_root);
     snprintf(zip_path, sizeof zip_path, "%s/test.zip", tmp_root);
     CHECK(mkdir(ext_root, 0755) == 0);
