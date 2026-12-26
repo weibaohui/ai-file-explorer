@@ -233,7 +233,8 @@ static int test_roundtrip_and_invalidation(const char *root) {
     afe_thumb_cache_key changed = key;
     changed.mtime += 1;
     CHECK(!afe_thumb_cache_load(&cache, &changed, &out) && !out.pixels);
-    changed = key; changed.mtime_nsec = 800000000;
+    afe_thumb_cache_make_key(&changed, key.path, key.mtime, 800000000, key.size,
+                             key.kind, key.limit, key.format);
     CHECK(!afe_thumb_cache_load(&cache, &changed, &out));
     changed = key; changed.size += 1;
     CHECK(!afe_thumb_cache_load(&cache, &changed, &out));
