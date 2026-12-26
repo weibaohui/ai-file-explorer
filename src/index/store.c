@@ -241,7 +241,9 @@ afe_index_status afe_index_load(afe_index_db *db, const char *file, afe_index_me
     afe_index_db *next = NULL;
     if (st == AFE_INDEX_OK) {
         next = afe_index_new(db->root);
-        st = next ? load_records(next, fp, meta) : AFE_INDEX_ERR_NOMEM;
+        if (!next) st = AFE_INDEX_ERR_NOMEM;
+        else if (fstat(fileno(fp), &next->backing)) st = AFE_INDEX_ERR_IO;
+        else st = load_records(next, fp, meta);
     }
     if (fclose(fp) && st == AFE_INDEX_OK) st = AFE_INDEX_ERR_IO;
     if (st == AFE_INDEX_OK) afe_idx_replace_db(db, next);
@@ -271,9 +273,9 @@ static bool write_record(FILE *fp, const afe_index_db *db, const idx_rec *r) {
     return ok;
 }
 
-static bool fsync_close(FILE *fp) {
+static bool fsync_close(FILE *fp, struct stat *saved) {
     if (!fp) return false;
-    bool ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+    bool ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0 && fstat(fileno(fp), saved) == 0;
     if (fclose(fp) != 0) ok = false;
     return ok;
 }
@@ -293,13 +295,15 @@ static afe_index_status save_full(afe_index_db *db, const char *file) {
               fwrite(db->root, 1, strlen(db->root), fp) == strlen(db->root);
     for (int i = 0; ok && i < db->rec_count; i++)
         if (!rec_inactive(&db->rec[i])) ok = write_record(fp, db, &db->rec[i]);
-    if (!fsync_close(fp)) ok = false;
+    struct stat saved;
+    if (!fsync_close(fp, &saved)) ok = false;
     if (!ok || rename(tmp, file) != 0) {
         unlink(tmp);
         return AFE_INDEX_ERR_IO;
     }
     /* 原子替换成功后才能改变记录下标，否则追加重试会漏掉水位之前的改动。 */
     afe_idx_compact_db(db);
+    db->backing = saved;
     db->watermark = db->rec_count;
     db->file_records = (uint64_t)db->rec_count;
     db->needs_rewrite = false;
@@ -307,13 +311,22 @@ static afe_index_status save_full(afe_index_db *db, const char *file) {
 }
 
 static afe_index_status save_append(afe_index_db *db, const char *file) {
-    if (db->needs_rewrite || db->watermark > db->rec_count || db->file_records == 0)
-        return save_full(db, file);
-    if (db->file_records > (uint64_t)db->live_dirs * 2 + 1024)
-        return save_full(db, file);
+    if (!db->file_records) return save_full(db, file);
     FILE *fp = fopen(file, "r+b");
-    if (!fp) return save_full(db, file);
-    if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return save_full(db, file); }
+    if (!fp) return AFE_INDEX_ERR_IO;
+    /* 水位只对应加载时的文件。外部替换或截断后，调用方必须重新加载再决定如何写入。 */
+    struct stat current;
+    if (fstat(fileno(fp), &current) || current.st_dev != db->backing.st_dev ||
+        current.st_ino != db->backing.st_ino || current.st_size != db->backing.st_size) {
+        fclose(fp);
+        return AFE_INDEX_ERR_IO;
+    }
+    if (db->needs_rewrite || db->watermark > db->rec_count ||
+        db->file_records > (uint64_t)db->live_dirs * 2 + 1024) {
+        fclose(fp);
+        return save_full(db, file);
+    }
+    if (fseek(fp, 0, SEEK_END)) { fclose(fp); return AFE_INDEX_ERR_IO; }
     int appended = 0;
     bool ok = true;
     for (int i = db->watermark; i < db->rec_count && ok; i++) {
@@ -328,12 +341,14 @@ static afe_index_status save_append(afe_index_db *db, const char *file) {
         if (fseek(fp, 0, SEEK_SET) != 0 || fwrite(header, 1, sizeof header, fp) != sizeof header)
             ok = false;
     }
-    if (!fsync_close(fp)) ok = false;
+    struct stat saved;
+    if (!fsync_close(fp, &saved)) ok = false;
     if (!ok) {
         db->needs_rewrite = true;  /* 文件尾可能已有半次追加，不能再接着写。 */
         return save_full(db, file);
     }
     db->watermark = db->rec_count;
+    db->backing = saved;
     db->file_records += (uint64_t)appended;
     return AFE_INDEX_OK;
 }

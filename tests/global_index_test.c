@@ -388,6 +388,17 @@ int main(void) {
     CHECK(afe_index_read_meta(file, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
 
+    /* 即使新旧文件长度相同，原文件的追加水位也不能套用到替换后的文件。 */
+    CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+    CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_ERR_IO);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+    CHECK(truncate(saved, 0) == 0);
+    CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_ERR_IO);
+    struct stat untouched;
+    CHECK(!stat(saved, &untouched) && untouched.st_size == 0);
+
     /* 未提交尾巴不参与校验，无论够不够一条记录头，都只需重写。 */
     for (int bytes = 1; bytes <= 18; bytes += 17) {
         CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);

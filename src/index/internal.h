@@ -33,6 +33,7 @@ struct afe_index_db {
     uint64_t live_entries;
 
     uint64_t file_records;
+    struct stat backing;              /* 上次读写的文件身份和长度，追加前核对 */
     int watermark;
 };
 
