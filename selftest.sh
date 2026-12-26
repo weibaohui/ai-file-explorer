@@ -5082,6 +5082,24 @@ EOF
     out=$(airun aiextskills)
     check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)" "2|3" \
           "扩展包、扩展独立和旧目录不冲突的技能都加载，重复与符号链接跳过"
+    if any_on aiextskillslong aiextskillslongreload; then
+        long_base="z$(printf '文%.0s' $(seq 1 170))"
+        skill_root="$SANDBOX/extensions/skills"
+        rm -rf "$skill_root" "$SANDBOX/skills"
+        for suffix in A B; do
+            pack="$skill_root/$long_base$suffix"
+            mkdir -p "$pack/skills/item"
+            printf '{}' > "$pack/meta.json"
+            printf '{"name":"item"}' > "$pack/skills/item/manifest.json"
+            printf 'prompt' > "$pack/skills/item/SKILL.md"
+        done
+        cp -R "$pack/skills/item" "$skill_root/${long_base}C"
+        out=$(seed_airun aiextskillslong aiextskillslongreload)
+        check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)|$(setting "$out" ai.skills_enabled)" "2|3|1" "长目录名共用前 511 字节，两个包独立识别，关闭首包和独立技能"
+        out=$(airun aiextskillslongreload)
+        check "$(setting "$out" ai.skills_enabled)" "1" "重新扫描后仅第二个长名称包启用"
+        rm -rf "$skill_root"
+    fi
     if only_on aiextskillslimit; then
         rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
         mkdir -p "$SANDBOX/extensions/skills"

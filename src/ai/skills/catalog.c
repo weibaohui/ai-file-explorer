@@ -21,6 +21,7 @@
 #include "../../monotonic.h"
 #include "../../extensions.h"
 
+#include <CommonCrypto/CommonDigest.h>
 #include <ctype.h>
 #include <strings.h>      /* strcasecmp */
 #include "../../catalog_names.h"
@@ -86,6 +87,18 @@ static bool encode_id(const char *id, char *out, size_t cap) {
     return true;
 }
 
+/* 短标识沿用旧格式。%H 不可能出现在百分号编码中，长标识独立于用户命名空间。 */
+static void override_id(const char *id, char token[AFE_SET_VALUE_MAX]) {
+    if (encode_id(id, token + 1, AFE_SET_VALUE_MAX - 1)) return;
+    _Static_assert(AFE_SET_VALUE_MAX >= 4 + 2 * CC_SHA256_DIGEST_LENGTH, "override token");
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(id, (CC_LONG)strlen(id), digest);
+    token[1] = '%';
+    token[2] = 'H';
+    for (int i = 0; i < CC_SHA256_DIGEST_LENGTH; i++)
+        snprintf(token + 3 + i * 2, 3, "%02x", digest[i]);
+}
+
 static bool legacy_enabled(const afe_app *a, const char *id, bool is_pack, bool default_on) {
     /* 旧设置中 @ 是独立技能的前缀。含逗号的旧标识已经无法无歧义地拆分。 */
     if (strchr(id, ',') || (is_pack && id[0] == '@')) return default_on;
@@ -98,12 +111,11 @@ static bool legacy_enabled(const afe_app *a, const char *id, bool is_pack, bool 
 static bool state_is_enabled(const afe_app *a, const char *id, bool is_pack, bool default_on) {
     const char *list = afe_settings_get(a, is_pack ? PACK_OVERRIDES_KEY : SKILL_OVERRIDES_KEY);
     char token[AFE_SET_VALUE_MAX];
-    if (encode_id(id, token + 1, sizeof token - 1)) {
-        token[0] = '+';
-        if (csv_has(list, token)) return true;
-        token[0] = '-';
-        if (csv_has(list, token)) return false;
-    }
+    override_id(id, token);
+    token[0] = '+';
+    if (csv_has(list, token)) return true;
+    token[0] = '-';
+    if (csv_has(list, token)) return false;
     return legacy_enabled(a, id, is_pack, default_on);
 }
 
@@ -120,7 +132,7 @@ static bool csv_append(char *out, size_t cap, size_t *used, const char *token, s
 static bool state_set_enabled(afe_app *a, const char *id, bool is_pack, bool default_on, bool on) {
     const char *key = is_pack ? PACK_OVERRIDES_KEY : SKILL_OVERRIDES_KEY;
     char token[AFE_SET_VALUE_MAX];
-    if (!encode_id(id, token + 1, sizeof token - 1)) return false;
+    override_id(id, token);
     token[0] = on ? '+' : '-';
     size_t len = strlen(token);
     char out[AFE_SET_VALUE_MAX] = "";
@@ -244,6 +256,7 @@ static void load_skill_folder(afe_job *job, afe_skill_catalog *ai, int subfd, co
     snprintf(pk.slug, sizeof pk.slug, "%s", slug);
     snprintf(pk.id, sizeof pk.id, "%s", slug);
     snprintf(pk.name, sizeof pk.name, "%s", slug);
+    afe_ai_cut_utf8(pk.name, sizeof pk.name);
     pk.default_enabled = true;
 
     if (!has_meta) {

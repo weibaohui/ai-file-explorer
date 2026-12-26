@@ -639,7 +639,16 @@ bool selftest_ai(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, cons
             if (frame == click_at + 3) a->test.dump_after = frame + 80;
         }
     }
-    else if (!strcmp(what, "aiextskills")) {
+    else if (!strcmp(what, "aiextskillslong")) {
+        if (frame == 5) a->test.dump_after = 200;
+        if (frame == 120) {
+            afe_pack_set_enabled(a, 0, false);
+            for (int i = 0; i < a->ai->catalog.skill_n; i++)
+                if (a->ai->catalog.skills[i].pack_idx < 0)
+                    afe_standalone_skill_set_enabled(a, i, false);
+        }
+    }
+    else if (!strcmp(what, "aiextskills") || !strcmp(what, "aiextskillslongreload")) {
         if (frame == 5) a->test.dump_after = 200;
     }
     else if (!strcmp(what, "aiextskillslimit") || !strcmp(what, "aiextpacklimit")) {

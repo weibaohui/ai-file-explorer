@@ -153,7 +153,7 @@ typedef struct afe_ai_result {
 } afe_ai_result;
 
 typedef struct {
-    char id[AFE_NAME_MAX];         /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
+    char id[AFE_UTF8_NAME_CAP];    /* 包唯一标识（meta.json 的 id，缺省为目录名）*/
     char slug[AFE_UTF8_NAME_CAP];                 /* 所在文件夹名 */
     char name[64];                 /* 显示名称（meta.json 的 name）*/
     char desc[160];                /* 描述（meta.json 的 description）*/
