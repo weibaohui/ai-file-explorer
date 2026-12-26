@@ -5158,6 +5158,20 @@ EOF
     check "$(journals)" "undone:5 " "操作记录也改成了「已撤销」"
     aishot 'airename-sel+begin+start+confirm+undo' 330 airename-undo
 
+    for stage in start step finish; do
+        make_ai; ai_settings mock-ok; mockclear
+        out=$(export AFE_TEST_UNDO_FAIL="$stage"; airun 'airename-sel+begin+start+confirm+undo')
+        case "$stage" in
+            start) left=5; state=done ;;
+            step) left=4; state=undoing ;;
+            finish) left=0; state=undoing ;;
+        esac
+        check "$(aist "$out" state) $(aist "$out" ok)" "partial $left" "撤销日志 ${stage} 写失败，保留实际进度"
+        check "$(aimsg "$out")" "撤销了 $((5-left)) 项，操作记录写入失败（自测注入的写入失败）" "明确报告撤销日志错误"
+        check "$(find "$AISRC" -name 'AI-*' | wc -l | tr -d ' ')" "$left" "日志写失败后不再继续改名"
+        check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "$state" "磁盘日志保持上次成功状态"
+    done
+
     echo "  撤销的时候原来的名字已经被别人占了：不盖它，明说一声"
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+confirm+orig+undo' 1800)
