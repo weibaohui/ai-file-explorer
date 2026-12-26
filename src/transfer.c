@@ -256,7 +256,6 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
             transfer_note_error(t, "路径过长");
             continue;
         }
-        afe_op_measure(src, j, bytes, items, NULL, 0);
         const char *name = t->names[i];
         if (!afe_path_join_checked(dst, sizeof dst, t->dst_dir, name)) {
             p->action = TRANSFER_PLAN_SKIP;
@@ -297,8 +296,12 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
         if (reserved.slots) name_set_add(&reserved, name);
         free(t->planned_names[i]);
         t->planned_names[i] = xstrdup(name);
+
+        /* 同卷移动只提交一次改名。只为实际要复制的项目遍历子树。 */
+        if (t->move && !cross) (*items)++;
+        else afe_op_measure(src, j, bytes, items, NULL, 0);
     }
-    afe_job_set_total(j, t->move && !cross ? 0 : *bytes, cross ? *items * 2 : *items);
+    afe_job_set_total(j, *bytes, cross ? *items * 2 : *items);
     name_set_free(&reserved);
 }
 

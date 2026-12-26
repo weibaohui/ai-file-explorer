@@ -611,6 +611,7 @@ check "$(ls -A "$DST" | wc -l | tr -d ' ')" "0" "160 项都删掉了"
 echo "剪切（⌘X → 去别的文件夹 → ⌘V）"
 make_src
 out=$(run move "$SRC")
+check "$(echo "$out" | awk '$1=="HIST" && $3=="TRANSFER" { print $(NF-1); exit }')" "9/9" "同卷剪切只统计顶层操作"
 check "$(sorted "$SRC")" "" "源文件夹清空了"
 check "$(sorted "$DST")" "$ALL_SORTED" "9 个项目都到了目标文件夹"
 [ -x "$DST/script.sh" ] && ok "移动后权限保持不变" || bad "移动后权限变了"
@@ -732,6 +733,7 @@ for scenario in xfercancel xferskip; do
         check "$(setting "$out" internal_clip)" "1 1 a.txt" "取消后保留剪切内容"
     else
         check "$(setting "$out" internal_clip)" "0 0 -" "提交跳过策略后清空原剪切内容"
+        check "$(echo "$out" | awk '$1=="HIST" && $3=="TRANSFER" { print $(NF-1); exit }')" "0/0" "跳过的同名文件不计入传输总量"
     fi
 done
 
