@@ -9,8 +9,8 @@
  *     矩形按下的那个角记在"内容"上，跟着行一起滚，所以滚过去的项目都留在选择里。
  *   - 拖的时候按 Esc 取消：还原成按下那一刻的选择。
  *
- * 行和格子的矩形用的是上一帧的（cui_get_rect），和别的手动命中一样；只看看得见的那几行，
- * 多大的目录都是常数开销。矩形画在文件区域最上面的一张画布上（afe_marquee_draw），
+ * 行和格子的矩形用的是上一帧的（cui_get_rect），和别的手动命中一样；照片跨屏框选按行首索引还原内容坐标。
+ * 矩形画在文件区域最上面的一张画布上（afe_marquee_draw），
  * 框选期间行不再显示悬停底色，也不会被当成"按下项目"而起了一次拖动。
  */
 #if !defined(_POSIX_C_SOURCE)
@@ -18,6 +18,7 @@
 #endif
 
 #include "app.h"
+#include "photos/photos.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -75,6 +76,29 @@ static bool hit_item(int view_index, void *user) {
     mq_hit *h = user;
     cui_rect r = item_rect(h->ui, h->p, view_index);
     return r.w > 0 && r.h > 0 && overlaps(h->rect, r);
+}
+
+/* 选择回调按条目顺序遍历。照片滚出虚拟列表后不再有控件矩形，
+ * 从框选覆盖的第一行起按同一套宽度规则重建，反向拖回时同步缩小范围。 */
+typedef struct {
+    const afe_pane *pane;
+    const afe_photo_layout *layout;
+    cui_rect rect;
+    int row;
+    float x, slot;
+} photo_hit;
+
+static bool hit_photo(int index, void *user) {
+    photo_hit *h = user;
+    const afe_photo_layout *l = h->layout;
+    if (index == l->starts[h->row + 1]) {
+        h->row++;
+        h->x = 0;
+    }
+    float width = afe_photo_width(h->pane, index, l->height, l->width);
+    cui_rect cell = {h->x, h->row * h->slot, width, h->slot - AFE_PHOTO_GAP};
+    h->x += width + AFE_PHOTO_GAP;
+    return overlaps(h->rect, cell);
 }
 
 /* 列表现在滚到了哪。CUI 不对外说，从第一条看得见的行（上一帧的矩形）反推：第 k 行的顶边在内容里
@@ -184,13 +208,28 @@ void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p) {
     float y1 = clampf(fminf(ay, mouse.y), v.y, v.y + v.h), y2 = clampf(fmaxf(ay, mouse.y), v.y, v.y + v.h);
     m->rect = (cui_rect){ x1, y1, x2 - x1, y2 - y1 };
 
-    /* 选择 = 按下那一刻的选择（加选时）并上矩形碰到的看得见的那些 */
     mq_hit h = { ui, p, m->rect };
     int cols = items_per_row(p);
     int first = p->vis_first * cols, last = p->vis_last * cols;
     bool same_view = m->sel_applied && m->sel_view_rev == p->dir.view_revision;
+    const afe_photo_layout *layout = p->view == AFE_VIEW_PHOTOS && p->photos ? &p->photos->layout : NULL;
+    photo_hit photo = {0};
+    bool use_layout = layout && layout->valid && layout->revision == p->dir.view_revision &&
+                      layout->starts[layout->rows] == p->dir.view_count && y_now >= 0;
+    if (use_layout) {
+        float slot = layout->height + AFE_PHOTO_CAPTION_H + AFE_PHOTO_GAP;
+        float anchor = m->y0 + m->y_press - v.y;
+        float end = clampf(mouse.y - v.y, 0, v.h) + y_now;
+        float top = fminf(anchor, end), bottom = fmaxf(anchor, end);
+        int row = (int)clampf(floorf(top / slot), 0, layout->rows - 1);
+        int final = (int)clampf(floorf(bottom / slot), row, layout->rows - 1);
+        photo = (photo_hit){p, layout, {x1 - v.x, top, x2 - x1, bottom - top}, row, 0, slot};
+        first = layout->starts[row];
+        last = layout->starts[final + 1];
+    }
     afe_select_marquee(a, m->additive ? m->base : NULL, first, last,
-                       !same_view, m->sel_first, m->sel_last, hit_item, &h);
+                       !same_view, m->sel_first, m->sel_last,
+                       use_layout ? hit_photo : hit_item, use_layout ? (void *)&photo : (void *)&h);
     m->sel_applied = true;
     m->sel_first = first;
     m->sel_last = last;

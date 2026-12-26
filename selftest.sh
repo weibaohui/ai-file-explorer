@@ -858,10 +858,13 @@ check "$(selected "$out")" "* f01.txt * f02.txt * f03.txt * f04.txt * f05.txt * 
       "缩略图视图：可见行先换成条目序号，两排都选中"
 out=$(run marqueephoto "$SANDBOX/thumbmarquee" 240)
 check "$(setting "$out" mq)|$(setting "$out" sel)" "0|2" "照片视图从左边空白拖过首列两排，松手后保留两个选中项"
+out=$(run marqueephotoshrink "$SANDBOX/thumbmarquee" 240)
+check "$(setting "$out" sel)" "1" "照片反向拖回第一排，只保留首格"
 if only_on marqueephotoscroll; then
     mkdir -p "$SANDBOX/photoscroll"
     for i in $(seq 1 80); do : > "$SANDBOX/photoscroll/$i.txt"; done
     out=$(run marqueephotoscroll "$SANDBOX/photoscroll" 760)
+    check "$(selected "$out" | cut -d' ' -f1-2)" "* 1.txt" "滚出屏幕的第一张仍在框选范围内"
     first_photo=$(setting "$out" vis | cut -d' ' -f1)
     if [ "${first_photo:-0}" -gt 0 ] && [ "$(setting "$out" sel)" -gt 1 ]; then ok "照片跨行框选能自动滚动并选中多项"
     else bad "照片框选未持续滚动选中多项（起点 ${first_photo}，选中 $(setting "$out" sel)）"; fi

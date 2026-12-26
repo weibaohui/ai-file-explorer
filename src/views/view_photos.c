@@ -79,7 +79,6 @@ static void photo_cell(cui_ctx *ui, afe_app *a, afe_pane *p, int view_row, float
 }
 
 void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
-    afe_marquee_frame(ui, a, p);
     a->test.photo = (cui_rect){0};               /* 头一张照片的矩形每帧重新记 */
     a->test.photo_img = (cui_rect){0};           /* 头一张解出贴图的画布矩形一样（w 为 0 是这一帧还没就绪）*/
     if (afe_ui_directory_placeholder(ui, a, p)) return;
@@ -95,6 +94,7 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
     p->grid_cols = 1;                           /* 框选的首末换算直接用条目序号 */
 
     const afe_photo_layout *layout = afe_photos_layout(p, target, inner_w);
+    afe_marquee_frame(ui, a, p);
     int rows = layout ? layout->rows : view_count;
     p->photo_content_h = rows * slot;
     int cursor = p->scroll_to_cursor ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
@@ -121,7 +121,7 @@ void afe_ui_photos(cui_ctx *ui, afe_app *a, afe_pane *p) {
             for (int row = first; row < last; row++) {
                 int start = layout ? layout->starts[row] : row;
                 int end = layout ? layout->starts[row + 1] : row + 1;
-                cui_row(ui, .width = CUI_FILL, .height = CUI_PX(target + AFE_PHOTO_CAPTION_H),
+                cui_row(ui, .width = CUI_FILL, .height = CUI_PX(slot),
                         .gap = AFE_PHOTO_GAP, .align = CUI_ALIGN_START) {
                     for (int i = start; i < end; i++)
                         photo_cell(ui, a, p, i, target, inner_w);

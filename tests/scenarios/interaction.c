@@ -104,12 +104,15 @@ bool selftest_interaction(cui_ctx *ui, afe_app *a, const char *what, uint64_t fr
         }
         if (scroll) {                                              /* 大目录：从左边的留白按下去，拖到文件区域下面，列表自己往下滚 */
             from = (cui_vec2){ area.x + 3.0f, area.y + area.h - 60.0f };
+            if (photo) from.y = area.y + 60.0f;
             to = (cui_vec2){ area.x + (photo ? 80.0f : 3.0f), area.y + area.h + 150.0f };
             up = 700;
         }
         if (frame == 100) cui_input_mouse_move(ui, from.x, from.y);
         if (frame == 101) cui_input_mouse_button(ui, CUI_MOUSE_LEFT, true);
         if (frame == 102) cui_input_mouse_move(ui, to.x, to.y);
+        if (frame == 120 && !strcmp(what, "marqueephotoshrink"))
+            cui_input_mouse_move(ui, to.x, from.y + 10);
         if (esc && (frame == 130 || frame == 131)) cui_input_key(ui, CUI_KEY_ESCAPE, frame == 130, 0);   /* 拖到一半按 Esc：取消 */
         /* 滚出去十行了就松手（滚不了那么快的话到第 700 帧也松）*/
         bool done = scroll && frame > 110 && frame < 700 && mp->vis_first >= 10;   /* 已经滚出去了 */
