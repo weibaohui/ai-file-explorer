@@ -24,6 +24,7 @@ typedef struct {
     char path[AFE_PATH_MAX];
     int64_t mtime;
     uint64_t size;
+    uint32_t mtime_nsec;
     uint8_t kind;
     int limit;
     uint32_t format;
@@ -60,7 +61,7 @@ void afe_thumb_cache_init(afe_thumb_cache *cache, const char *dir, uint64_t max_
                           int max_days, int max_entries);
 void afe_thumb_cache_destroy(afe_thumb_cache *cache);
 void afe_thumb_cache_make_key(afe_thumb_cache_key *key, const char *path, int64_t mtime,
-                              uint64_t size, uint8_t kind, int limit, uint32_t format);
+                              uint32_t mtime_nsec, uint64_t size, uint8_t kind, int limit, uint32_t format);
 
 /* 命中时把 RGBA 像素 malloc 到 out，调用方负责 free(out->pixels)。
  * 不存在、损坏或读不了都返回 false；损坏的文件会尽量删掉，权限等问题只降级不抛错。 */

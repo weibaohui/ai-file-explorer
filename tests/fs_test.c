@@ -20,6 +20,14 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
+static uint32_t stat_nsec(const struct stat *st) {
+#if defined(__APPLE__)
+    return (uint32_t)st->st_mtimespec.tv_nsec;
+#else
+    return (uint32_t)st->st_mtim.tv_nsec;
+#endif
+}
+
 static bool touch(const char *path) {
     FILE *fp = fopen(path, "w");
     if (!fp) return false;
@@ -225,10 +233,22 @@ int main(void) {
     CHECK(fd >= 0);
     CHECK(write(fd, "1234567890", 10) == 10);
     CHECK(close(fd) == 0);
+    struct timespec times[2] = {{1700000000, 0}, {1700000000, 100000000}};
+    CHECK(utimensat(AT_FDCWD, file_path, times, 0) == 0);
     int item = -1;
     CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_ADDED);
     CHECK(item == entry_index(&patched, "patch-new") && item >= 0);
     CHECK(patched.items[item].size == 10 && (patched.items[item].mode & 07777) == 0600);
+    CHECK(patched.items[item].mtime_nsec == 100000000);
+    times[1].tv_nsec = 800000000;
+    CHECK(utimensat(AT_FDCWD, file_path, times, 0) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_REPLACED);
+    CHECK(patched.items[item].mtime == 1700000000 && patched.items[item].mtime_nsec == 800000000);
+    afe_dir fresh = {0};
+    CHECK(afe_dir_load(&fresh, project_dir, -1) == AFE_LOAD_OK);
+    int fresh_item = entry_index(&fresh, "patch-new");
+    CHECK(fresh_item >= 0 && fresh.items[fresh_item].mtime_nsec == patched.items[item].mtime_nsec);
+    afe_dir_free(&fresh);
     CHECK(patched.items[item].subdir_len && patched.items[item].depth > 0);
 
     snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
@@ -583,7 +603,7 @@ int main(void) {
                 CHECK(meta.err == 0);
                 CHECK(meta.mode == (uint16_t)st_l.st_mode);
                 CHECK(meta.mtime_sec == (int64_t)st_l.st_mtime);
-                CHECK(meta.mtime_nsec == (int64_t)st_l.st_mtimespec.tv_nsec);
+                CHECK(meta.mtime_nsec == stat_nsec(&st_l));
                 if (meta.has_size) CHECK(meta.size == (uint64_t)st_l.st_size);
                 if (meta.has_alloc) CHECK(meta.alloc == (uint64_t)st_l.st_blocks * 512);
                 if (meta.has_nlink && !S_ISDIR(st_l.st_mode))
@@ -623,7 +643,7 @@ int main(void) {
         CHECK(bulk.items[item_regular].size == 1234);
         CHECK((bulk.items[item_regular].mode & 07777) == 0644);
         CHECK(bulk.items[item_regular].mtime == (int64_t)st_regular.st_mtime);
-        CHECK(bulk.items[item_regular].mtime_nsec == (int64_t)st_regular.st_mtimespec.tv_nsec);
+        CHECK(bulk.items[item_regular].mtime_nsec == stat_nsec(&st_regular));
         CHECK(!bulk.items[item_regular].is_hidden && !bulk.items[item_regular].is_exec);
         CHECK(bulk.items[item_hidden].is_hidden);
         CHECK(bulk.items[item_exec].is_exec && (bulk.items[item_exec].mode & 07777) == 0755);

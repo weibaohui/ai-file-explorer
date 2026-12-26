@@ -71,7 +71,7 @@ static void fill_pixels(uint8_t *p, int w, int h, unsigned seed) {
 
 static void make_key(afe_thumb_cache_key *key, const char *path, int64_t mtime, uint64_t size,
                      uint8_t kind, int limit) {
-    afe_thumb_cache_make_key(key, path, mtime, size, kind, limit, AFE_THUMB_CACHE_FORMAT_RGBA8);
+    afe_thumb_cache_make_key(key, path, mtime, 0, size, kind, limit, AFE_THUMB_CACHE_FORMAT_RGBA8);
 }
 
 static bool has_tmb(const char *dir) {
@@ -233,6 +233,9 @@ static int test_roundtrip_and_invalidation(const char *root) {
     afe_thumb_cache_key changed = key;
     changed.mtime += 1;
     CHECK(!afe_thumb_cache_load(&cache, &changed, &out) && !out.pixels);
+    afe_thumb_cache_make_key(&changed, key.path, key.mtime, 800000000, key.size,
+                             key.kind, key.limit, key.format);
+    CHECK(!afe_thumb_cache_load(&cache, &changed, &out));
     changed = key; changed.size += 1;
     CHECK(!afe_thumb_cache_load(&cache, &changed, &out));
     changed = key; changed.kind = AFE_KIND_PDF;
@@ -245,7 +248,7 @@ static int test_roundtrip_and_invalidation(const char *root) {
     CHECK(!afe_thumb_cache_load(&cache, &changed, &out));
 
     afe_thumb_cache_snapshot(&cache, &st);
-    CHECK(st.hits == 1 && st.misses == 6);
+    CHECK(st.hits == 1 && st.misses == 7);
 
     /* 非法参数：不崩、不写。 */
     afe_thumb_cache_key bad;

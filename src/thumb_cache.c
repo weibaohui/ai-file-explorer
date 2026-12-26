@@ -107,7 +107,7 @@ static uint64_t key_hash(const afe_thumb_cache_key *key, uint64_t seed) {
     put32(fields + 16, key->kind);
     put32(fields + 20, (uint32_t)key->limit);
     put32(fields + 24, key->format);
-    put32(fields + 28, 0);
+    put32(fields + 28, key->mtime_nsec + 1u);  /* 0 留给只记录整秒的旧键。 */
     return hash_mix(fnv1a(h, fields, sizeof fields));
 }
 
@@ -121,11 +121,12 @@ static void cache_names(const afe_thumb_cache_key *key, char *name, size_t cap,
 }
 
 void afe_thumb_cache_make_key(afe_thumb_cache_key *key, const char *path, int64_t mtime,
-                              uint64_t size, uint8_t kind, int limit, uint32_t format) {
+                              uint32_t mtime_nsec, uint64_t size, uint8_t kind, int limit, uint32_t format) {
     if (!key) return;
     memset(key, 0, sizeof *key);
     snprintf(key->path, sizeof key->path, "%s", path ? path : "");
     key->mtime = mtime;
+    key->mtime_nsec = mtime_nsec;
     key->size = size;
     key->kind = kind;
     key->limit = limit;

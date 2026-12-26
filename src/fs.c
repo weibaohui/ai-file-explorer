@@ -674,6 +674,14 @@ static void path_normalize_segments(char *path) {
     path[write] = 0;
 }
 
+static uint32_t stat_mtime_nsec(const struct stat *st) {
+#if defined(__APPLE__)
+    return (uint32_t)st->st_mtimespec.tv_nsec;
+#else
+    return (uint32_t)st->st_mtim.tv_nsec;
+#endif
+}
+
 afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double budget_ms, const volatile int *cancel) {
     afe_dir_free(d);
     if (cancelled(cancel)) return AFE_LOAD_CANCELLED;
@@ -714,14 +722,14 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
         bool is_link = false, is_dir = false, hidden = nm[0] == '.';
         uint64_t size = 0;
         int64_t mtime = 0;
-        int64_t mtime_nsec = 0;
+        uint32_t mtime_nsec;
         if (from_bulk) {
             mode = meta.mode;
             is_link = S_ISLNK(mode);
             is_dir = S_ISDIR(mode);
             size = is_dir ? 0 : meta.size;
             mtime = meta.mtime_sec;
-            mtime_nsec = meta.mtime_nsec;
+            mtime_nsec = (uint32_t)meta.mtime_nsec;
 #if defined(__APPLE__)
             if (meta.flags & UF_HIDDEN) hidden = true;
 #endif
@@ -734,7 +742,7 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
             is_dir = S_ISDIR(st.st_mode);
             size = is_dir ? 0 : (uint64_t)st.st_size;
             mtime = (int64_t)st.st_mtime;
-            mtime_nsec = (int64_t)st.st_mtimespec.tv_nsec;
+            mtime_nsec = stat_mtime_nsec(&st);
 #if defined(__APPLE__)
             if (st.st_flags & UF_HIDDEN) hidden = true;
 #endif
@@ -758,7 +766,7 @@ afe_load_status afe_dir_load_cancelable(afe_dir *d, const char *path, double bud
                 e->is_dir = S_ISDIR(target.st_mode);
                 e->size = e->is_dir ? 0 : (uint64_t)target.st_size;
                 e->mtime = (int64_t)target.st_mtime;
-                e->mtime_nsec = (int64_t)target.st_mtimespec.tv_nsec;
+                e->mtime_nsec = stat_mtime_nsec(&target);
                 e->mode = (uint16_t)target.st_mode;    /* 权限也记它指向的东西的：替身自己的权限位系统不看，各台机器上也不一样 */
             }
         } else {
@@ -951,7 +959,7 @@ static void dir_fill_entry(afe_dir *d, afe_entry *e, const char *name,
     e->subdir_len = (uint32_t)strlen(d->names + subdir_off);
     e->depth = depth;
     e->mtime = (int64_t)st->st_mtime;
-    e->mtime_nsec = (int64_t)st->st_mtimespec.tv_nsec;
+    e->mtime_nsec = stat_mtime_nsec(st);
     e->is_link = S_ISLNK(st->st_mode);
     e->is_hidden = name[0] == '.';
 #if defined(__APPLE__)
@@ -962,7 +970,7 @@ static void dir_fill_entry(afe_dir *d, afe_entry *e, const char *name,
             e->is_dir = S_ISDIR(target->st_mode);
             e->size = e->is_dir ? 0 : (uint64_t)target->st_size;
             e->mtime = (int64_t)target->st_mtime;
-            e->mtime_nsec = (int64_t)target->st_mtimespec.tv_nsec;
+            e->mtime_nsec = stat_mtime_nsec(target);
             e->mode = (uint16_t)target->st_mode;
         }
     } else {
