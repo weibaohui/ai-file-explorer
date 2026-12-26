@@ -69,7 +69,7 @@ target_compile_definitions(afe-jobs-test PRIVATE pthread_create=afe_test_create)
 target_include_directories(afe-jobs-test PRIVATE "${CUI_DIR}/include")
 target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
 
-add_executable(afe-theme-test EXCLUDE_FROM_ALL tests/theme_test.c src/extensions.c src/user_data.c src/nav.c)
+add_executable(afe-theme-test EXCLUDE_FROM_ALL tests/theme_test.c src/catalog_names.c src/extensions.c src/user_data.c src/nav.c)
 target_include_directories(afe-theme-test PRIVATE "${CUI_DIR}/include")
 target_link_libraries(afe-theme-test PRIVATE yyjson ZLIB::ZLIB)
 if(APPLE)
@@ -135,6 +135,7 @@ set(AFE_SOURCES
   src/save_retry.c
   src/theme.c
   src/extensions.c
+  src/catalog_names.c
   src/ai/core/ext_http.c
   src/icons.c
   src/fontfile.c
@@ -142,7 +143,8 @@ set(AFE_SOURCES
   src/terminal.c
   src/openwith.c
   src/props.c
-  src/usage.c
+  src/usage/usage.c
+  src/usage/jobs.c
   src/ui_usage.c
   src/res.c
   src/session.c

@@ -83,7 +83,7 @@ typedef struct {
     int column;
     afe_sort_key key;
     char path[AFE_PATH_MAX];
-    char name[AFE_NAME_MAX];    /* 跟路径配套的一个名字（AFE_PEND_TAB_OPEN：到了以后要选中的那一项）*/
+    char name[AFE_PATH_MAX];    /* 跟路径配套的一个名字（AFE_PEND_TAB_OPEN：到了以后要选中的那一项）*/
 } afe_pending_state;
 
 /* ------------------------------------------------------------------ */

@@ -19,7 +19,7 @@
 #include "platform/media.h"
 
 #include <ctype.h>
-#include <dirent.h>
+#include "catalog_names.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -183,64 +183,30 @@ static void load_manifest(afe_icon_pack *pack, const char *slug) {
     pack->valid = true;
 }
 
-#define ICON_SCAN_NAMES_MAX 65536
 #define ICON_SCAN_VALID_MAX 512
 
-static int scan_name_cmp(const void *left, const void *right) {
-    return strcmp((const char *)left, (const char *)right);
-}
-
-static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *truncated) {
+static void scan_catalog(afe_job *job, afe_icon_pack packs[], int *count, int *valid, bool *truncated) {
     *count = 0;
     *valid = 0;
     *truncated = false;
     char dir[AFE_PATH_MAX];
     if (!afe_icons_dir_path(dir, sizeof dir)) return;
-    DIR *dp = opendir(dir);
-    if (!dp) return;
-    int cap = 64, n = 0;
-    char (*names)[AFE_NAME_MAX] = malloc((size_t)cap * sizeof *names);
-    if (!names) {
-        closedir(dp);
-        return;
-    }
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
-        if (de->d_name[0] == '.') continue;
-        struct stat st;
-        if (fstatat(dirfd(dp), de->d_name, &st, AT_SYMLINK_NOFOLLOW) != 0 ||
-            !S_ISDIR(st.st_mode))
-            continue;
-        if (n == cap) {
-            if (cap >= ICON_SCAN_NAMES_MAX) {
-                *truncated = true;
-                break;
-            }
-            int next = cap * 2;
-            if (next > ICON_SCAN_NAMES_MAX) next = ICON_SCAN_NAMES_MAX;
-            char (*grown)[AFE_NAME_MAX] = realloc(names, (size_t)next * sizeof *names);
-            if (!grown) {
-                *truncated = true;
-                break;
-            }
-            names = grown;
-            cap = next;
-        }
-        snprintf(names[n], AFE_NAME_MAX, "%s", de->d_name);
-        n++;
-    }
-    closedir(dp);
-    qsort(names, (size_t)n, sizeof names[0], scan_name_cmp);
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return;
+    afe_catalog_names list = afe_catalog_collect(fd, AFE_CATALOG_DIRS, NULL, job);
+    close(fd);
+    *truncated = list.partial;
     /* 只留住有效套餐：逐个读 manifest，无效目录不占内存也不占后面的有效名额。 */
     afe_icon_pack *candidates = calloc(ICON_SCAN_VALID_MAX, sizeof *candidates);
     if (!candidates) {
-        free(names);
+        *truncated = true;
+        afe_catalog_free(&list);
         return;
     }
     int valid_n = 0;
-    for (int i = 0; i < n; i++) {
+    for (int i = 0; i < list.count && !afe_job_cancelled(job); i++) {
         char sub[AFE_PATH_MAX];
-        if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, names[i]) >= sizeof sub) continue;
+        if ((size_t)snprintf(sub, sizeof sub, "%s/%s", dir, list.names[i]) >= sizeof sub) continue;
         if (valid_n >= ICON_SCAN_VALID_MAX) {
             *truncated = true;
             break;
@@ -267,18 +233,14 @@ static void scan_catalog(afe_icon_pack packs[], int *count, int *valid, bool *tr
         packs[(*count)++] = candidates[i];
         (*valid)++;
     }
-    free(names);
+    afe_catalog_free(&list);
     free(candidates);
 }
 
 typedef struct {
     afe_app *a;
-    afe_icon_pack packs[AFE_ICON_PACK_MAX];
-    int pack_n;
-    char selection[AFE_ICON_ID_MAX];
     char root[AFE_PATH_MAX];
     uint64_t gen;
-    char paths[AFE_ICON_KIND_COUNT][2][AFE_PATH_MAX];
     afe_bitmap bitmaps[AFE_ICON_KIND_COUNT][2];
     int selection_index;
 } icon_load;
@@ -291,23 +253,23 @@ static void release_pixels(icon_load *r) {
         }
 }
 
+static bool icon_file(const char *root, int kind, const char *suffix,
+                      char path[AFE_PATH_MAX], struct stat *st) {
+    int n = snprintf(path, AFE_PATH_MAX, "%s/icons/%s%s.png", root, k_kinds[kind], suffix);
+    return n > 0 && n < AFE_PATH_MAX && stat(path, st) == 0 && S_ISREG(st->st_mode);
+}
+
 static void load_work(afe_job *j) {
     icon_load *r = j->user;
     if (r->selection_index < 0) return;
     size_t decoded_bytes = 0;
     for (int kind = 0; kind < AFE_ICON_KIND_COUNT && !afe_job_cancelled(j); kind++) {
         for (int dark = 0; dark < 2 && !afe_job_cancelled(j); dark++) {
-            const char *path = r->paths[kind][dark];
-            if (!path[0]) continue;
+            char path[AFE_PATH_MAX];
             struct stat st;
-            if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) {
-                char fallback[AFE_PATH_MAX];
-                const char *ext = strrchr(path, '.');
-                if (!ext) continue;
-                snprintf(fallback, sizeof fallback, "%.*s.png", (int)(ext - path), path);
-                path = fallback;
-                if (stat(path, &st) != 0 || !S_ISREG(st.st_mode)) continue;
-            }
+            if (!icon_file(r->root, kind, dark ? "-dark" : "-light", path, &st) &&
+                !icon_file(r->root, kind, "", path, &st))
+                continue;
             if (st.st_size > AFE_ICON_FILE_MAX ||
                 decoded_bytes + (size_t)st.st_size > AFE_ICON_BYTES_MAX)
                 continue;
@@ -412,13 +374,6 @@ void afe_icons_tick(cui_ctx *ui, afe_app *a) {
         const afe_icon_pack *pack = &a->icons.packs[index];
         snprintf(a->icons.root, sizeof a->icons.root, "%s", pack->root);
         snprintf(r->root, sizeof r->root, "%s", pack->root);
-        for (int kind = 0; kind < AFE_ICON_KIND_COUNT; kind++)
-            for (int dark = 0; dark < 2; dark++) {
-                char name[64];
-                snprintf(name, sizeof name, "%s%s.png", k_kinds[kind],
-                         dark ? "-dark" : "-light");
-                snprintf(r->paths[kind][dark], sizeof r->paths[kind][0], "%s/icons/%s", a->icons.root, name);
-            }
         build_active(a, pack, index);
     } else build_active(a, NULL, -1);
     a->icons.loaded_gen = gen;
@@ -439,7 +394,7 @@ typedef struct {
 
 static void scan_work(afe_job *j) {
     icon_scan *r = j->user;
-    scan_catalog(r->packs, &r->pack_n, &r->valid_n, &r->truncated);
+    scan_catalog(j, r->packs, &r->pack_n, &r->valid_n, &r->truncated);
 }
 
 static void scan_done(afe_job *j) {

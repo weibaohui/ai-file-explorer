@@ -173,7 +173,7 @@ static void search_results(cui_ctx *ui, afe_app *a) {
             snprintf(subtitle, sizeof subtitle, "%s", r->path);
             cui_push_id(ui, "global-result");
             cui_push_id(ui, r->path);
-            if (cui_list_item(ui, r->name, .icon = r->is_dir ? CUI_ICON_FOLDER : CUI_ICON_FILE,
+            if (cui_list_item(ui, afe_index_result_name(r), .icon = r->is_dir ? CUI_ICON_FOLDER : CUI_ICON_FILE,
                               .subtitle = subtitle, .selected = i == s->selected)) {
                 s->selected = i;
                 afe_global_search_open_result(a, i);

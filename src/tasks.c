@@ -17,30 +17,19 @@
 #include <stdio.h>
 #include <string.h>
 
-static bool kind_is_nav(afe_job_kind kind) { return kind == AFE_JOB_LOAD || kind == AFE_JOB_INDEX; }
-static bool kind_is_ai(afe_job_kind kind) { return kind == AFE_JOB_AI; }
-
 const char *afe_task_kind_name(afe_job_kind kind) {
-    switch (kind) {
-    case AFE_JOB_LOAD: return "LOAD";
-    case AFE_JOB_TRANSFER: return "TRANSFER";
-    case AFE_JOB_DELETE: return "DELETE";
-    case AFE_JOB_LAUNCH: return "LAUNCH";
-    case AFE_JOB_QUICKLOOK: return "QUICKLOOK";
-    case AFE_JOB_PROPS: return "PROPS";
-    case AFE_JOB_AI: return "AI";
-    case AFE_JOB_PREFLIGHT: return "PREFLIGHT";
-    case AFE_JOB_INDEX: return "INDEX";
-    case AFE_JOB_DUPE: return "DUPE";
-    case AFE_JOB_SCAN: return "SCAN";
-    case AFE_JOB_USAGE: return "USAGE";
-    }
-    return "?";
+    const char *name = afe_job_describe(kind).name;
+    return name ? name : "?";
 }
 
 const char *afe_task_queue_label(afe_job_kind kind) {
-    if (kind == AFE_JOB_USAGE) return "空间分析";
-    return kind_is_nav(kind) ? "导航" : kind_is_ai(kind) ? "AI" : "磁盘";
+    switch (afe_job_describe(kind).queue) {
+    case AFE_QUEUE_NAV: return "导航";
+    case AFE_QUEUE_MODELS: return "AI";
+    case AFE_QUEUE_USAGE: return "空间分析";
+    case AFE_QUEUE_DISK: return "磁盘";
+    }
+    return "磁盘";
 }
 
 bool afe_tasks_listed(afe_job_kind kind) {

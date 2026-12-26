@@ -228,14 +228,20 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     }
 }
 
+/* 撤销前写不下日志就保留原结果；已动盘后写失败，不能再推进或冒充已收尾。 */
+static bool undo_checkpoint(afe_ai_ex *x, const char *state, const char *stage) {
+    const char *fault = getenv("AFE_SELFTEST") ? getenv("AFE_TEST_UNDO_FAIL") : NULL;
+    if (fault && !strcmp(fault, stage))
+        snprintf(x->error, sizeof x->error, "自测注入的写入失败");
+    else if (journal_write(x, state)) return true;
+    x->unsealed = 1;
+    snprintf(x->unsealed_reason, sizeof x->unsealed_reason,
+             "操作记录写入失败（%.160s）", x->error);
+    return false;
+}
+
 static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
-    if (!journal_write(x, "undoing")) {
-        char e[200];
-        snprintf(e, sizeof e, "操作记录写不下来，什么都没有动（%.120s）", x->error);
-        for (int i = 0; i < x->n; i++) res_set(x, i, AFE_AI_S_UNDO_FAILED, e);
-        snprintf(x->error, sizeof x->error, "%s", e);
-        return;
-    }
+    if (!undo_checkpoint(x, "undoing", "start")) return;
     struct stat rs;
     dev_t root_dev = fstat(dfd, &rs) == 0 ? rs.st_dev : 0;
     for (int i = x->n - 1; i >= 0; i--) {
@@ -310,16 +316,15 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         else x->failed++;
         x->done++;
         afe_job_add(j, 0, 1);
-        if (!journal_write(x, "undoing")) {
-            break;
-        }
+        /* 单步写失败后停止动盘，但仍尝试封存实际进度，供重启后恢复。 */
+        if (!undo_checkpoint(x, "undoing", "step")) break;
     }
     int left = 0;                                      /* 叫停以后还没轮到的：顶层状态得停在部分完成，重启后还能接着恢复 */
     for (int i = 0; i < x->n; i++) {
         int st = x->res[i].status >= 0 ? x->res[i].status : x->plan[i].status;
         if (st == AFE_AI_S_DONE) left++;
     }
-    (void)journal_write(x, (x->failed || left) ? "partial" : "undone");
+    undo_checkpoint(x, (x->failed || left) ? "partial" : "undone", "finish");
 }
 
 static void ex_work(afe_job *j) {
@@ -410,12 +415,14 @@ static void ex_done(afe_job *j) {
                 op->have_mk = x->plan[i].have_mk;
             }
             recount(t);
-            snprintf(t->journal, sizeof t->journal, "%s", x->journal);
+            if (x->journal[0]) snprintf(t->journal, sizeof t->journal, "%s", x->journal);
             if (ai) ai->jlist_dirty = true;
             refresh_pane(a, t);
             if (x->undo) {
-                t->state = (x->failed || t->ok > 0) ? AFE_AI_PARTIAL : AFE_AI_DONE;
-                if (x->stopped)
+                t->state = (x->failed || t->ok > 0 || x->unsealed) ? AFE_AI_PARTIAL : AFE_AI_DONE;
+                if (x->unsealed)
+                    snprintf(t->message, sizeof t->message, "撤销了 %d 项，%s", x->ok, x->unsealed_reason);
+                else if (x->stopped)
                     snprintf(t->message, sizeof t->message, "撤销叫停了，改回了 %d 项", x->ok);
                 else if (x->failed || t->ok > 0)
                     snprintf(t->message, sizeof t->message, "撤销了 %d 项，%d 项没改回去", x->ok, x->failed);

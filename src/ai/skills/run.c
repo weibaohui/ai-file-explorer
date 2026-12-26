@@ -48,7 +48,7 @@ typedef struct afe_skill_req {
     afe_app *a;
     afe_ai_cfg cfg;                   /* 点下去那一刻的配置 */
     char skill[64];                   /* 技能名（manifest 的 name）：output=panel 时面板标题用它 */
-    char skill_slug[AFE_NAME_MAX];    /* 技能的文件夹名（重新生成时认它）*/
+    char skill_slug[AFE_UTF8_NAME_CAP];    /* 技能的文件夹名（重新生成时认它）*/
     int skill_idx;                    /* 跑的时候的技能下标（重新生成再认一遍）*/
     char dir[AFE_PATH_MAX];           /* 源文件所在的文件夹（生成的 .md 也放这里）*/
     char src[AFE_PATH_MAX];           /* 源文件的完整路径 */

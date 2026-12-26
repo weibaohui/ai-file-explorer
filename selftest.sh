@@ -1606,14 +1606,17 @@ mkdir -p "$USAGE_ANALYZER/video" "$USAGE_ANALYZER/archive" \
          "$USAGE_ANALYZER/dev/node_modules/pkg" "$USAGE_ANALYZER/docs" \
          "$USAGE_ANALYZER/level1/level2/level3/level4/level5" "$USAGE_ANALYZER/.Trash"
 head -c 80000 /dev/zero > "$USAGE_ANALYZER/video/movie.mp4"
-head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/big.zip"
+usage_short="a$(printf '文%.0s' $(seq 1 170))"
+usage_zip="a$(printf '文%.0s' $(seq 1 180)).zip"
+printf 'keep' > "$USAGE_ANALYZER/archive/$usage_short"
+head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/$usage_zip"
 head -c 50000 /dev/zero > "$USAGE_ANALYZER/dev/node_modules/pkg/data.js"
 head -c 30000 /dev/zero > "$USAGE_ANALYZER/docs/readme.md"
 head -c 20000 /dev/zero > "$USAGE_ANALYZER/level1/level2/level3/level4/file.bin"
 head -c 10000 /dev/zero > "$USAGE_ANALYZER/.Trash/old.bin"
 rm -f "$SANDBOX/usage.txt"
 export AFE_TRASH_DIR="$SANDBOX/usage-trash"
-out=$(run usageanalyzer "$USAGE_ANALYZER" 360)
+out=$(AFE_USAGE_TEST_ZIP="$usage_zip" run usageanalyzer "$USAGE_ANALYZER" 360)
 unset AFE_TRASH_DIR
 check "$(usagef "$out" checks 1)" "1023" \
       "空间分析器：树深、树图、保护、分类、搜索、待删、下钻、分栏和删除都走通"
@@ -1629,7 +1632,8 @@ check "$(usagef "$out" root)" "$USAGE_ANALYZER" "分析器以选定的卷根为�
 check "$(usagef "$out" trash 1)|$(usagef "$out" trash 2)" "2|0" "两项都真实移进了废纸篓"
 check "$(usagef "$out" meta_view 5)|$(usagef "$out" meta_view 6)|$(usagef "$out" meta_dirty)" "1|1|1" \
       "删除后视图标成过期并留下脏标记"
-if [ ! -e "$USAGE_ANALYZER/video" ] && [ ! -e "$USAGE_ANALYZER/archive/big.zip" ]; then
+check "$(cat "$USAGE_ANALYZER/archive/$usage_short")" "keep" "同前缀的短文件仍在原处"
+if [ ! -e "$USAGE_ANALYZER/video" ] && [ ! -e "$USAGE_ANALYZER/archive/$usage_zip" ] && [ -f "$SANDBOX/usage-trash/$usage_zip" ]; then
     ok "已删除的两项不在原处"
 else
     bad "已删除的项目还在原处"
@@ -2443,6 +2447,10 @@ out=$(run iconpack "$SRC" 180)
 check "$(setting "$out" iconpack)" "pixel|pack|1|1|3" "识别有效套餐；损坏图片和非法 JSON 都不挡住其余图标"
 out=$(run iconpackgrid "$SRC" 180)
 check "$(setting "$out" iconentry)" "1|0" "列表头一项是文件夹：用了当前明暗的套餐纹理"
+mv "$SANDBOX/icons/pixel/icons/folder-light.png" "$SANDBOX/icons/pixel/icons/folder.png"
+rm "$SANDBOX/icons/pixel/icons/folder-dark.png"
+out=$(run iconpackgeneric "$SRC" 180)
+check "$(setting "$out" iconentry)" "1|0" "缺少明暗变体时，文件夹使用套餐通用 folder.png"
 rm -rf "$SRC"; mkdir "$SRC"
 printf 'not a real png' > "$SRC/image.png"
 out=$(run iconpackdefault "$SRC" 180)
@@ -5074,6 +5082,24 @@ EOF
     out=$(airun aiextskills)
     check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)" "2|3" \
           "扩展包、扩展独立和旧目录不冲突的技能都加载，重复与符号链接跳过"
+    if any_on aiextskillslong aiextskillslongreload; then
+        long_base="z$(printf '文%.0s' $(seq 1 170))"
+        skill_root="$SANDBOX/extensions/skills"
+        rm -rf "$skill_root" "$SANDBOX/skills"
+        for suffix in A B; do
+            pack="$skill_root/$long_base$suffix"
+            mkdir -p "$pack/skills/item"
+            printf '{}' > "$pack/meta.json"
+            printf '{"name":"item"}' > "$pack/skills/item/manifest.json"
+            printf 'prompt' > "$pack/skills/item/SKILL.md"
+        done
+        cp -R "$pack/skills/item" "$skill_root/${long_base}C"
+        out=$(seed_airun aiextskillslong aiextskillslongreload)
+        check "$(setting "$out" ai.packs)|$(setting "$out" ai.skills)|$(setting "$out" ai.skills_enabled)" "2|3|1" "长目录名共用前 511 字节，两个包独立识别，关闭首包和独立技能"
+        out=$(airun aiextskillslongreload)
+        check "$(setting "$out" ai.skills_enabled)" "1" "重新扫描后仅第二个长名称包启用"
+        rm -rf "$skill_root"
+    fi
     if only_on aiextskillslimit; then
         rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
         mkdir -p "$SANDBOX/extensions/skills"
@@ -5153,6 +5179,25 @@ EOF
     check "$(aiop "$out" 4)" "action=rename from=README to=AI-README sel=1 conflict=none status=4 err=- why=-" "每一条都是「改回去了」"
     check "$(journals)" "undone:5 " "操作记录也改成了「已撤销」"
     aishot 'airename-sel+begin+start+confirm+undo' 330 airename-undo
+
+    for stage in start step finish; do
+        make_ai; ai_settings mock-ok; mockclear
+        out=$(export AFE_TEST_UNDO_FAIL="$stage"; airun 'airename-sel+begin+start+confirm+undo')
+        case "$stage" in
+            start) left=5; state=done ;;
+            step) left=4; state=partial ;;
+            finish) left=0; state=undoing ;;
+        esac
+        check "$(aist "$out" state) $(aist "$out" ok)" "partial $left" "撤销日志 ${stage} 写失败，保留实际进度"
+        check "$(aimsg "$out")" "撤销了 $((5-left)) 项，操作记录写入失败（自测注入的写入失败）" "明确报告撤销日志错误"
+        check "$(find "$AISRC" -name 'AI-*' | wc -l | tr -d ' ')" "$left" "日志写失败后不再继续改名"
+        check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "$state" "磁盘日志保留最近一次成功写入的状态"
+        if [ "$stage" = step ] && only_on 'airename-sel+begin+start+confirm+undo' && only_on 'aijhist-open+pick+recover+waitidle'; then
+            check "$(journals)" "done:4 undone:1 " "单步写失败后收尾仍能封存真实进度"
+            out=$(airun 'aijhist-open+pick+recover+waitidle')
+            check "$(sorted "$AISRC")|$(journals)" "$AI_FILES|undone:5 " "重新启动后能从任务记录恢复剩余四项"
+        fi
+    done
 
     echo "  撤销的时候原来的名字已经被别人占了：不盖它，明说一声"
     make_ai; ai_settings mock-ok

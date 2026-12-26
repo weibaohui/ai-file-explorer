@@ -502,7 +502,7 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 | 页签、导航与选择 | `src/browser/` | `tabs.c` 管理页签顺序和开关，`pane.c` 负责导航和加载，`index.c` 调度排序和筛选，`selection.c` 按名字保存和恢复选择 |
 | 目录读取、分类、排序、筛选 | `src/fs.h`、`src/fs.c` | 独立的 `afe_fs` 库，只依赖 C 和 POSIX。日期控件的值在 `ui_filter.c` 转换 |
 | 文件图标和颜色 | `src/ui_entry.c` | 文件视图、属性和预览共用 |
-| 闲时磁盘占用索引与空间分析 | `src/usage.c`、`src/ui_usage.c` | 独立的 usage 队列（limit 1）上做可中断的增量扫描；索引按目录一条记录，工作区读树、做过滤、分栏和待删列表 |
+| 闲时磁盘占用索引与空间分析 | `src/usage/usage.c`、`src/usage/jobs.c`、`src/ui_usage.c` | 独立的 usage 队列（limit 1）上做可中断的增量扫描；索引按目录一条记录，工作区读树、做过滤、分栏和待删列表 |
 | 可选全局文件名索引 | `src/global_index.c`、`src/global_search.c`、`src/ui_global_search.c` | 索引核心只依赖 POSIX，按根目录存紧凑记录；调度层管授权根、电源/空闲门限、FSEvents 增量、后台任务和查询；界面只读写调度层状态 |
 | 点击、多选手势、拖动起点、右键菜单、空目录提示 | `src/views/file_area.c` | 外部调用 `afe_ui_file_area`，内部接口放在 `views/internal.h` |
 | 列表、图标、缩略图、照片、多栏的布局 | `src/views/view_*.c` | 处理可见范围和布局。行按钮或卡片之后立即调用 `afe_ui_item_input`，以便菜单挂在正确的控件上 |

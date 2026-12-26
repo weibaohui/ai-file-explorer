@@ -55,11 +55,11 @@ enum {
 
 typedef struct {
     char path[AFE_PATH_MAX];
-    char name[AFE_NAME_MAX];
+    char name[AFE_UTF8_NAME_CAP];
 } afe_usage_monitor;
 
 typedef struct {
-    char name[AFE_NAME_MAX];
+    char name[AFE_UTF8_NAME_CAP];
     char path[AFE_PATH_MAX];
     uint64_t bytes, disk;
     bool is_dir, incomplete;
@@ -74,13 +74,13 @@ typedef struct {
     uint32_t files, dirs, match_files;
     int64_t mtime;
     uint8_t is_dir, category, cat_override, self_match, visible, incomplete, protected_path, removed, picked, depth;
-    char name[AFE_NAME_MAX];
+    char name[AFE_UTF8_NAME_CAP];
 } afe_usage_node;
 
 typedef struct {
     char *path;
     char root[AFE_PATH_MAX];
-    char name[AFE_NAME_MAX];
+    char name[AFE_UTF8_NAME_CAP];
     uint64_t bytes, disk;
     uint64_t dev, ino;
     bool is_dir, has_identity;
@@ -100,10 +100,17 @@ typedef struct {
 
 typedef struct afe_usage_db afe_usage_db;
 
+typedef enum {
+    AFE_USAGE_JOB_NONE = 0,
+    AFE_USAGE_JOB_SCAN = 1,
+    AFE_USAGE_JOB_VIEW = 2,
+    AFE_USAGE_JOB_COMPACT = 3
+} afe_usage_job_kind;
+
 typedef struct {
     afe_usage_db *db;             /* 索引：只有 usage 工作线程读写，界面线程只在 done 里接手 */
     afe_job *job;                 /* 正在跑的扫描或视图任务 */
-    int job_kind;                 /* 0 没有，1 扫描，2 读视图 */
+    afe_usage_job_kind job_kind;
     uint32_t gen;                 /* 视图请求的代号：回来的结果对不上就扔掉 */
 
     bool want_view;               /* 有任务在跑时点了下钻/重新打开：等它完了再看 */

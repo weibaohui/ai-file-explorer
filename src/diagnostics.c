@@ -31,6 +31,7 @@
 #define DIAG_FRAME_CAP       200000
 #define DIAG_JOB_CAP         65536
 #define DIAG_JOB_KINDS       16
+_Static_assert(AFE_JOB_KIND_COUNT <= DIAG_JOB_KINDS, "diagnostic job table too small");
 #define DIAG_SLOW_JOB_MS     200.0
 #define DIAG_SLOW_FRAME_MS   50.0
 
@@ -244,21 +245,8 @@ static size_t ring_index(size_t head, size_t count, size_t cap, size_t i) {
 }
 
 static const char *job_kind_name(int kind) {
-    switch (kind) {
-    case AFE_JOB_LOAD: return "LOAD";
-    case AFE_JOB_TRANSFER: return "TRANSFER";
-    case AFE_JOB_DELETE: return "DELETE";
-    case AFE_JOB_LAUNCH: return "LAUNCH";
-    case AFE_JOB_QUICKLOOK: return "QUICKLOOK";
-    case AFE_JOB_PROPS: return "PROPS";
-    case AFE_JOB_AI: return "AI";
-    case AFE_JOB_PREFLIGHT: return "PREFLIGHT";
-    case AFE_JOB_INDEX: return "INDEX";
-    case AFE_JOB_DUPE: return "DUPE";
-    case AFE_JOB_SCAN: return "SCAN";
-    case AFE_JOB_USAGE: return "USAGE";
-    default: return "OTHER";
-    }
+    const char *name = afe_job_describe(kind).name;
+    return name ? name : "OTHER";
 }
 
 void afe_diag_frame(double ui_ms) {

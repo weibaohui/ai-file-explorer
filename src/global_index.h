@@ -45,6 +45,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#define AFE_INDEX_RESULTS_MAX   200
 #define AFE_INDEX_VERSION        1u
 #define AFE_INDEX_MAX_RECORD     (32u * 1024u * 1024u)
 #define AFE_INDEX_MAX_DEPTH      128
@@ -88,11 +89,14 @@ typedef struct {
 
 typedef struct {
     char path[AFE_PATH_MAX];          /* 完整路径，根 + 相对路径 */
-    char name[AFE_NAME_MAX];          /* 文件名 */
-    char root[AFE_PATH_MAX];          /* 来自哪个授权根 */
+    uint16_t name_off;                /* 文件名在 path 中的偏移，复制结果时仍有效 */
     int match;                        /* 0 精确、1 前缀、2 普通子串；跨根合并时按它排序 */
     bool is_dir;
 } afe_index_result;
+
+static inline const char *afe_index_result_name(const afe_index_result *r) {
+    return r->path + r->name_off;
+}
 
 afe_index_db *afe_index_new(const char *root);
 void afe_index_free(afe_index_db *db);
@@ -132,5 +136,8 @@ afe_index_status afe_index_save(afe_index_db *db, const char *file, bool append)
 /* 不区分大小写的文件名子串搜索；精确/前缀命中排在普通子串命中前面。 */
 int afe_index_search(const afe_index_db *db, const char *query,
                      afe_index_result *results, int max);
+
+/* 两页已按 match 升序、各自去重的结果，等分时保留先前根的顺序。 */
+int afe_index_merge_results(afe_index_result *page, int count, const afe_index_result *next, int n);
 
 #endif /* AFE_GLOBAL_INDEX_H */
