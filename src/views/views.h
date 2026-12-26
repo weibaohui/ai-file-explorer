@@ -17,6 +17,7 @@
 #define AFE_SIDEBAR_W   216.0f
 #define AFE_GRID_CELL_W 136.0f
 #define AFE_GRID_CELL_H 108.0f
+#define AFE_THUMB_SLOT_PAD 40.0f  /* 缩略图虚拟行在图片高度之外的留白和文件名 */
 #define AFE_GRID_GAP     10.0f
 #define AFE_GRID_ROW_H  (AFE_GRID_CELL_H + AFE_GRID_GAP)
 #define AFE_COLUMN_W          240.0f   /* 多栏视图每栏默认宽度（窗口不够宽时只画得下最后几栏）*/

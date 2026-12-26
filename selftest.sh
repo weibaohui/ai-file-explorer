@@ -796,6 +796,8 @@ out=$(run marqueeadd "$SRC" 240)                             # 按着 ⌘ 框选
 check "$(selected "$out")" "* sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "按着 ⌘：原来选着的那一行留着，矩形碰到的并进去"
 out=$(run marqueegrid "$SRC" 240)                            # 图标视图：从第二排格子右边的空当拖到第一排的第三个格子上
 check "$(selected "$out")" "sub a.txt * b.txt * link * script.sh * 报告.pdf * 文件 2.txt 文件 10.txt 照片.jpg " "图标视图：矩形碰到哪几个格子就是哪几个"
+out=$(run marqueethumb "$SRC" 240)
+check "$(setting "$out" sel)" "1" "缩略图视图能单独框选第二排的第一格"
 out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
 check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
 # 大目录刚造完 40000 个文件，FSEvents 补发的新建事件会触发目录重读，框选按 gen/count 失效被 abort。
