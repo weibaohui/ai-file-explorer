@@ -278,8 +278,10 @@ static void ql_show(afe_app *a, const afe_pane *p, int item) {
     q->job = NULL;
     q->gen++;
     release_content(a);
-    snprintf(q->name, sizeof q->name, "%s", name);
-    afe_path_join(q->path, sizeof q->path, p->dir.path, name);
+    if (!afe_path_join_checked(q->path, sizeof q->path, p->dir.path, name)) {
+        afe_quicklook_close(a);
+        return;
+    }
     q->kind = e->kind;
     q->size = e->size;
     q->mtime = e->mtime;
@@ -328,7 +330,7 @@ void afe_quicklook_toggle(afe_app *a) {
     q->open = true;
     q->tab = a->browser.active;
     ql_show(a, p, item);
-    if (q->native) afe_native_ql_open();      /* 面板亮出来（第一次会创建它，窗口多大归系统管）*/
+    if (q->open && q->native) afe_native_ql_open();      /* 面板亮出来（第一次会创建它，窗口多大归系统管）*/
 }
 
 void afe_quicklook_close(afe_app *a) {
@@ -366,6 +368,7 @@ static void ql_native_tick(afe_app *a) {
     if (!afe_native_ql_visible()) { afe_quicklook_close(a); return; }
     afe_pane *p = ql_native_pane(a);
     if (!p) { afe_quicklook_close(a); return; }          /* 那一页没了（被关掉、位置挪了）：面板一起收 */
+    if (q->resync || a->dialogs.ql_delete) return;
     int idx = afe_native_ql_index();
     if (idx < 0 || idx == q->native_index) return;
     if (idx >= p->dir.view_count) { afe_native_ql_set_index(q->native_index); return; }   /* 目录正在重读：按住原来的不动 */
@@ -373,7 +376,7 @@ static void ql_native_tick(afe_app *a) {
     int cur = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
     if (idx != cur) afe_move_cursor(a, idx - cur, false);
     ql_show(a, p, p->sel.cursor);            /* 光标已经在那一行也要刷新正在看的项目：后台搬完文件会把光标
-                                              * 挪到别处，面板切过去的项和 q->name 对不上，delete 就会删错 */
+                                              * 挪到别处，面板切过去的项和预览路径对不上，delete 就会删错 */
 }
 
 /* 原生面板递过来的按键（native_mac.m 的 handleEvent，面板不认的才递过来）。
@@ -413,8 +416,7 @@ bool afe_ql_native_path(afe_app *a, int row, char *out, size_t cap) {
     afe_pane *p = ql_native_pane(a);
     if (!p || row < 0 || row >= p->dir.view_count) return false;
     int item = p->dir.view[row];
-    afe_path_join(out, cap, p->dir.path, afe_entry_name(&p->dir, item));
-    return true;
+    return afe_path_join_checked(out, cap, p->dir.path, afe_entry_name(&p->dir, item));
 }
 
 /* 面板亮出来、收起来时的缩放动画从哪儿起：这一项在文件区域里的矩形（窗口坐标）。
@@ -443,17 +445,21 @@ bool afe_ql_native_item_rect(afe_app *a, const char *name, cui_rect *out) {
  * 文件夹空了就收起来 */
 static void ql_resync(afe_app *a) {
     afe_ql *q = &a->ql;
+    if (!q->resync) return;
     afe_pane *p = ql_native_pane(a);
-    if (!q->resync || !p || p->loading) return;
+    if (!p || p != afe_active(a)) { afe_quicklook_close(a); return; }
+    if (p->loading) return;
     q->resync = false;
     if (q->native) {
+        int row = afe_view_row_of_item(&p->dir, p->sel.cursor);
         if (p->dir.view_count <= 0) { afe_quicklook_close(a); return; }
-        int row = p->sel.cursor >= 0 ? afe_view_row_of_item(&p->dir, p->sel.cursor) : -1;
-        if (row < 0 || row >= p->dir.view_count) {
-            int next = row >= p->dir.view_count ? p->dir.view_count - 1 : 0;
-            afe_cursor_to(a, p->dir.view[next], false);
+        if (row < 0) {
+            row = 0;
+            afe_cursor_to(a, p->dir.view[row], false);
         }
-        afe_native_ql_reload();   /* 目录重读过了，先给面板一个有效行再叫它重问 */
+        /* 删掉末项时，面板还指着已经越界的旧行。先选中相邻行，重载后再由 ql_show 同步。 */
+        if (q->native_index >= p->dir.view_count) afe_native_ql_set_index(row);
+        afe_native_ql_reload();
     }
     ql_show(a, p, p->sel.cursor);
 }
@@ -516,7 +522,7 @@ void afe_quicklook_page(afe_app *a, int page) {
     r->gen = q->gen;
     r->want_page = page;
     char title[AFE_NAME_MAX + 32];
-    snprintf(title, sizeof title, "正在渲染 %s 第 %d 页", q->name, page);
+    snprintf(title, sizeof title, "正在渲染 %s 第 %d 页", afe_ql_name(q), page);
     q->job = afe_job_run(a, AFE_JOB_QUICKLOOK, ql_work, ql_done, r, title);
     if (!q->job) { req_free(r); q->page_loading = false; return; }
     q->want_page = page;

@@ -235,8 +235,8 @@ static void dialog_delete(cui_ctx *ui, afe_app *a) {
  * 按键都在 afe_quicklook_keys 里被拦下归对话框，面板里的快捷键先不响应 */
 static void dialog_ql_delete(cui_ctx *ui, afe_app *a) {
     afe_ql *q = &a->ql;
-    char desc[256];
-    snprintf(desc, sizeof desc, "将把正在预览的「%s」永久删除。不经过废纸篓，删了就找不回来。", q->name);
+    char desc[AFE_PATH_MAX + 128];
+    snprintf(desc, sizeof desc, "将把正在预览的「%s」永久删除。不经过废纸篓，删了就找不回来。", afe_ql_name(q));
     cui_dialog(ui, "彻底删除", &a->dialogs.ql_delete, .width = 440, .description = desc) {
         cui_dialog_footer(ui) {
             if (cui_button(ui, "取消", .variant = CUI_BUTTON_GHOST)) a->dialogs.ql_delete = false;

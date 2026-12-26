@@ -535,7 +535,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
     printf("SET reveal=%d\n", a->test.argv);
     if (getenv("AFE_DUMP_MENU")) afe_native_menu_dump();        /* NMENU 行：系统菜单栏里此刻有什么 */
     /* QL <开没开> <面板里是什么> <项目名> <贴图宽> <贴图高> <第几页> <共几页> <行数> <文件夹列了几项> <抽查值> <缩放×1000> */
-    printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), a->ql.name,
+    printf("QL %d %s %s %d %d %d %d %d %d %d %d\n", a->ql.open, afe_ql_mode_name(a->ql.mode), afe_ql_name(&a->ql),
            a->ql.tex_w, a->ql.tex_h, a->ql.page, a->ql.pages_total, a->ql.line_count, a->ql.shown, a->test.q,
            (int)(a->ql.zoom * 1000.0f));
     /* TAB <序号> <是不是开着的 0/1> <锁没锁 0/1> <颜色序号> <文件夹> */
