@@ -5167,13 +5167,18 @@ EOF
         out=$(export AFE_TEST_UNDO_FAIL="$stage"; airun 'airename-sel+begin+start+confirm+undo')
         case "$stage" in
             start) left=5; state=done ;;
-            step) left=4; state=undoing ;;
+            step) left=4; state=partial ;;
             finish) left=0; state=undoing ;;
         esac
         check "$(aist "$out" state) $(aist "$out" ok)" "partial $left" "撤销日志 ${stage} 写失败，保留实际进度"
         check "$(aimsg "$out")" "撤销了 $((5-left)) 项，操作记录写入失败（自测注入的写入失败）" "明确报告撤销日志错误"
         check "$(find "$AISRC" -name 'AI-*' | wc -l | tr -d ' ')" "$left" "日志写失败后不再继续改名"
-        check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "$state" "磁盘日志保持上次成功状态"
+        check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "$state" "磁盘日志保留最近一次成功写入的状态"
+        if [ "$stage" = step ] && only_on 'airename-sel+begin+start+confirm+undo' && only_on 'aijhist-open+pick+recover+waitidle'; then
+            check "$(journals)" "done:4 undone:1 " "单步写失败后收尾仍能封存真实进度"
+            out=$(airun 'aijhist-open+pick+recover+waitidle')
+            check "$(sorted "$AISRC")|$(journals)" "$AI_FILES|undone:5 " "重新启动后能从任务记录恢复剩余四项"
+        fi
     done
 
     echo "  撤销的时候原来的名字已经被别人占了：不盖它，明说一声"

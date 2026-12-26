@@ -316,7 +316,8 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         else x->failed++;
         x->done++;
         afe_job_add(j, 0, 1);
-        if (!undo_checkpoint(x, "undoing", "step")) return;
+        /* 单步写失败后停止动盘，但仍尝试封存实际进度，供重启后恢复。 */
+        if (!undo_checkpoint(x, "undoing", "step")) break;
     }
     int left = 0;                                      /* 叫停以后还没轮到的：顶层状态得停在部分完成，重启后还能接着恢复 */
     for (int i = 0; i < x->n; i++) {
