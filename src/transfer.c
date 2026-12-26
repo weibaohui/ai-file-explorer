@@ -299,9 +299,7 @@ static void transfer_prepare(afe_transfer *t, afe_job *j, uint64_t *bytes, int *
         if (same_move) (*items)++;
         else afe_op_measure(src, j, bytes, items, NULL, 0);
     }
-    int total_items = same_move ? *items : (cross ? *items * 2 : *items);
-    if (t->a) t->a->test.transfer_total_items = total_items;
-    afe_job_set_total(j, same_move ? 0 : *bytes, total_items);
+    afe_job_set_total(j, same_move ? 0 : *bytes, cross ? *items * 2 : *items);
     name_set_free(&reserved);
 }
 
@@ -370,6 +368,7 @@ static void transfer_launch(afe_app *a, afe_transfer *t);
 static void transfer_done(afe_job *j) {
     afe_transfer *t = j->user;
     afe_app *a = t->a;
+    afe_job_read(j, NULL, NULL, NULL, &a->test.transfer_total_items, NULL);
     /* 刷新目标，把搬过去的项目选上（"保留两者"改过名，所以用的是搬完的实际名字）*/
     afe_pane *dst = afe_pane_by_uid(a, t->dst_uid);
     if (dst && !strcmp(dst->dir.path, t->dst_dir)) {
