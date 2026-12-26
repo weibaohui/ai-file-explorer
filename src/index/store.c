@@ -122,9 +122,11 @@ afe_index_status afe_index_mark_file_incomplete(const char *file, bool incomplet
     int fd = open(file, O_RDWR | O_CLOEXEC);
     if (fd < 0) return errno == ENOENT ? AFE_INDEX_ERR_MISSING : AFE_INDEX_ERR_IO;
     uint8_t header[IDX_FIXED_HEADER];
-    if (read(fd, header, sizeof header) != (ssize_t)sizeof header) {
+    ssize_t n;
+    do { n = read(fd, header, sizeof header); } while (n < 0 && errno == EINTR);
+    if (n != (ssize_t)sizeof header) {
         close(fd);
-        return AFE_INDEX_ERR_CORRUPT;
+        return n < 0 ? AFE_INDEX_ERR_IO : AFE_INDEX_ERR_CORRUPT;
     }
     if (rd32(header) != IDX_MAGIC) { close(fd); return AFE_INDEX_ERR_CORRUPT; }
     if (rd32(header + 4) != AFE_INDEX_VERSION) { close(fd); return AFE_INDEX_ERR_VERSION; }
@@ -275,7 +277,11 @@ static bool write_record(FILE *fp, const afe_index_db *db, const idx_rec *r) {
 
 static bool fsync_close(FILE *fp, struct stat *saved) {
     if (!fp) return false;
-    bool ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0 && fstat(fileno(fp), saved) == 0;
+    bool ok = fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+    /* 即使写入失败也取回本次写入后的长度，供同一对象再次提交时校验。 */
+    struct stat current;
+    if (fstat(fileno(fp), &current)) ok = false;
+    else *saved = current;
     if (fclose(fp) != 0) ok = false;
     return ok;
 }
@@ -311,7 +317,8 @@ static afe_index_status save_full(afe_index_db *db, const char *file) {
 }
 
 static afe_index_status save_append(afe_index_db *db, const char *file) {
-    if (!db->file_records) return save_full(db, file);
+    /* 零记录快照也有文件头，只有从未加载或提交的库没有磁盘基线。 */
+    if (!db->backing.st_size) return save_full(db, file);
     FILE *fp = fopen(file, "r+b");
     if (!fp) return AFE_INDEX_ERR_IO;
     /* 水位只对应加载时的文件。外部替换或截断后，调用方必须重新加载再决定如何写入。 */
@@ -341,14 +348,12 @@ static afe_index_status save_append(afe_index_db *db, const char *file) {
         if (fseek(fp, 0, SEEK_SET) != 0 || fwrite(header, 1, sizeof header, fp) != sizeof header)
             ok = false;
     }
-    struct stat saved;
-    if (!fsync_close(fp, &saved)) ok = false;
+    if (!fsync_close(fp, &db->backing)) ok = false;
     if (!ok) {
         db->needs_rewrite = true;  /* 文件尾可能已有半次追加，不能再接着写。 */
         return save_full(db, file);
     }
     db->watermark = db->rec_count;
-    db->backing = saved;
     db->file_records += (uint64_t)appended;
     return AFE_INDEX_OK;
 }

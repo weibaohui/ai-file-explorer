@@ -13,6 +13,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
@@ -387,6 +389,36 @@ int main(void) {
     CHECK(afe_index_save(loaded, file, false) == AFE_INDEX_OK);
     CHECK(afe_index_read_meta(file, &meta) == AFE_INDEX_OK);
     CHECK(meta.incomplete);
+
+    /* 首次保存零记录快照可以创建文件，之后即使没有记录也要核对基线。 */
+    afe_index_db *empty = afe_index_new(root);
+    CHECK(empty && afe_index_save(empty, saved, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK && !meta.records);
+    CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_save(empty, saved, true) == AFE_INDEX_ERR_IO);
+    CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_ERR_IO);
+    afe_index_free(empty);
+
+    /* 只允许追加一个字节，同时禁止创建临时文件。恢复后原对象应能重试。 */
+    if (can_deny) {
+        struct stat before, after;
+        struct rlimit limit;
+        CHECK(!stat(saved, &before) && !getrlimit(RLIMIT_FSIZE, &limit));
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(afe_index_refresh(loaded, dirs, subtree, 1, NULL) == AFE_INDEX_OK);
+        struct rlimit small = limit;
+        small.rlim_cur = (rlim_t)before.st_size + 1;
+        void (*prev)(int) = signal(SIGXFSZ, SIG_IGN);
+        CHECK(prev != SIG_ERR && !chmod(root, 0500) && !setrlimit(RLIMIT_FSIZE, &small));
+        afe_index_status partial = afe_index_save(loaded, saved, true);
+        CHECK(!setrlimit(RLIMIT_FSIZE, &limit) && !chmod(root, 0700));
+        CHECK(signal(SIGXFSZ, prev) != SIG_ERR);
+        CHECK(partial == AFE_INDEX_ERR_IO && !stat(saved, &after));
+        CHECK(after.st_size == before.st_size + 1);
+        CHECK(afe_index_save(loaded, saved, true) == AFE_INDEX_OK);
+        CHECK(afe_index_load(loaded, saved, &meta) == AFE_INDEX_OK);
+        CHECK(!meta.needs_rebuild && !meta.needs_rewrite && run_search(loaded, "deep2", out, 512) == 1);
+    }
 
     /* 即使新旧文件长度相同，原文件的追加水位也不能套用到替换后的文件。 */
     CHECK(afe_index_save(db, saved, false) == AFE_INDEX_OK);
