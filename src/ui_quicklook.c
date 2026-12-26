@@ -396,7 +396,7 @@ static void header(cui_ctx *ui, afe_app *a) {
     bool picture_mode = q->mode == AFE_QL_IMAGE || q->mode == AFE_QL_PDF;
     cui_row(ui, .width = CUI_FILL, .gap = 6, .align = CUI_ALIGN_CENTER) {
         cui_icon(ui, afe_kind_icon((afe_kind)q->kind), 20, afe_kind_color(ui, (afe_kind)q->kind));
-        cui_text(ui, q->name, .font = CUI_FONT_MEDIUM, .size = 15, .nowrap = true, .width = CUI_FILL);
+        cui_text(ui, afe_ql_name(q), .font = CUI_FONT_MEDIUM, .size = 15, .nowrap = true, .width = CUI_FILL);
 
         if (picture_mode) {
             float lo = AFE_MIN(q->fit, 1.0f), hi = AFE_MAX(16.0f, q->fit * 4);

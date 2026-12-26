@@ -98,8 +98,11 @@ static int write_all(int fd, const char *s, size_t n) {
 
 #define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
 
+_Atomic int afe_ai_journal_save_calls = 0;
+
 bool afe_ai_journal_save(const char *id, const char *root, const char *state, const afe_ai_row *rows, int n,
                          char *file_out, size_t cap, char *err, size_t errcap) {
+    afe_ai_journal_save_calls++;
     if (err && errcap) err[0] = 0;
     char dir[AFE_PATH_MAX];
     if (!afe_ai_journal_dir(dir, sizeof dir)) { SAY("找不到个人文件夹，操作记录没地方放"); return false; }

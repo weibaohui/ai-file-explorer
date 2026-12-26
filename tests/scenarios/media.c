@@ -183,7 +183,9 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
              !strcmp(what, "qlclosefast") || !strcmp(what, "qlfast") || !strcmp(what, "qldelete") || !strcmp(what, "qldeletelast") ||
              !strcmp(what, "qldeletehold") || !strcmp(what, "qldeletecmd") || !strcmp(what, "qldeletealt") ||
              !strcmp(what, "qldeleteperm") || !strcmp(what, "qldeletefolder") ||
-             !strcmp(what, "qldeletemulti") || !strcmp(what, "qldeletemoved")) {
+             !strcmp(what, "qldeletemulti") || !strcmp(what, "qldeletemoved") ||
+             !strcmp(what, "qldeletetwice")) {
+        bool delete_twice = !strcmp(what, "qldeletetwice");
         /* AFE_QL_NAME：不看样本，预览起始文件夹里指定的这一项（人眼看真实文件的效果时用）*/
         const char *custom = getenv("AFE_QL_NAME");
         const char *pick = custom ? custom : !strcmp(what, "qlfast") ? "seq0.bmp" :
@@ -214,6 +216,10 @@ bool selftest_media(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             if (frame == 151) cui_input_key(ui, CUI_KEY_DELETE, false, 0);
         }
         if (in_src && !strcmp(what, "qldeletelast") && (frame == 100 || frame == 101)) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
+        if (in_src && delete_twice) {
+            if (frame == 100 || frame == 101) cui_input_key(ui, CUI_KEY_BACKSPACE, frame == 100, 0);
+            if (frame == 102) afe_quicklook_trash(a);   /* 第一次还在后台收尾时再触发一次 */
+        }
         if (in_src && !strcmp(what, "qldeletehold")) {        /* 按住不松：系统隔一会儿重复一次按下，中间没有松开 */
             if (frame >= 100 && frame <= 160 && !(frame % 4)) cui_input_key(ui, CUI_KEY_BACKSPACE, true, 0);
             if (frame == 180) cui_input_key(ui, CUI_KEY_BACKSPACE, false, 0);

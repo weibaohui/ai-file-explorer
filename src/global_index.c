@@ -28,6 +28,7 @@
 #define IDX_FLAG_INCOMPLETE 1u
 #define IDX_REC_DEAD        1u
 #define IDX_REC_PARTIAL     2u
+#define IDX_REC_STALE       4u
 #define IDX_CHILD_DIR       1u
 #define IDX_HASH_MIN        1024
 #define IDX_PROGRESS_EVERY  4096u
@@ -156,6 +157,8 @@ static const idx_rec *slot_rec(const afe_index_db *db, int slot) {
     return i >= 0 && i < db->rec_count ? &db->rec[i] : NULL;
 }
 
+static bool rec_inactive(const idx_rec *r) { return (r->flags & (IDX_REC_DEAD | IDX_REC_STALE)) != 0; }
+
 static int find_live_slot(const afe_index_db *db, const char *rel) {
     if (!db->slot_cap) return -1;
     uint64_t h = fnv64(rel);
@@ -165,7 +168,7 @@ static int find_live_slot(const afe_index_db *db, const char *rel) {
         int slot = (i + probes) & mask;
         if (!db->slots[slot]) return -1;
         const idx_rec *r = slot_rec(db, slot);
-        if (r && !(r->flags & IDX_REC_DEAD) && r->rel_len == strlen(rel) &&
+        if (r && !rec_inactive(r) && r->rel_len == strlen(rel) &&
             !memcmp(db->arena + r->rel_off, rel, r->rel_len))
             return slot;
     }
@@ -185,7 +188,7 @@ static bool hash_rebuild(afe_index_db *db, int want) {
     db->slot_cap = cap;
     for (int i = 0; i < db->rec_count; i++) {
         idx_rec *r = &db->rec[i];
-        if (r->flags & IDX_REC_DEAD) continue;
+        if (rec_inactive(r)) continue;
         char rel[AFE_PATH_MAX];
         if (r->rel_len >= sizeof rel) continue;
         memcpy(rel, db->arena + r->rel_off, r->rel_len);
@@ -203,7 +206,7 @@ static bool hash_rebuild(afe_index_db *db, int want) {
 
 static bool hash_put(afe_index_db *db, const char *rel, int index) {
     if (!db->slot_cap || (db->live_dirs + 1) * 10 > db->slot_cap * 7)
-        if (!hash_rebuild(db, db->live_dirs + 1)) return false;
+        return hash_rebuild(db, db->live_dirs + 1);  /* 新记录已经计入 rec_count */
     uint64_t h = fnv64(rel);
     int mask = db->slot_cap - 1;
     int at = (int)(h & (uint64_t)mask);
@@ -214,7 +217,7 @@ static bool hash_put(afe_index_db *db, const char *rel, int index) {
             return true;
         }
         const idx_rec *r = slot_rec(db, slot);
-        if (r && (r->flags & IDX_REC_DEAD)) {
+        if (r && rec_inactive(r)) {
             db->slots[slot] = index + 1;
             return true;
         }
@@ -229,10 +232,10 @@ static bool rel_matches_subtree(const idx_rec *r, const char *arena, const char 
     return r->rel_len == n || arena[r->rel_off + n] == '/';
 }
 
-static void dead_rec(afe_index_db *db, int index) {
+static void stale_rec(afe_index_db *db, int index) {
     idx_rec *r = &db->rec[index];
-    if (r->flags & IDX_REC_DEAD) return;
-    r->flags |= IDX_REC_DEAD;
+    if (rec_inactive(r)) return;
+    r->flags |= IDX_REC_STALE;
     if (db->live_dirs > 0) db->live_dirs--;
     if (db->live_entries >= r->child_count) db->live_entries -= r->child_count;
     else db->live_entries = 0;
@@ -279,11 +282,11 @@ static bool add_record(afe_index_db *db, const char *rel, uint64_t mtime_ns, uin
     if (rl >= AFE_PATH_MAX) return false;
     if (flags & IDX_REC_DEAD) {
         for (int i = 0; i < db->rec_count; i++)
-            if (!(db->rec[i].flags & IDX_REC_DEAD) && rel_matches_subtree(&db->rec[i], db->arena, rel))
-                dead_rec(db, i);
+            if (!rec_inactive(&db->rec[i]) && rel_matches_subtree(&db->rec[i], db->arena, rel))
+                stale_rec(db, i);
     } else {
         int slot = find_live_slot(db, rel);
-        if (slot >= 0) dead_rec(db, db->slots[slot] - 1);
+        if (slot >= 0) stale_rec(db, db->slots[slot] - 1);
     }
     if (!grow((void **)&db->rec, &db->rec_cap, db->rec_count + 1, sizeof *db->rec)) return false;
     uint32_t ro = arena_put(db, rel, rl);
@@ -304,8 +307,6 @@ static bool add_record(afe_index_db *db, const char *rel, uint64_t mtime_ns, uin
         db->live_dirs++;
         db->live_entries += child_count;
         if (!hash_put(db, rel, index)) return false;
-    } else {
-        if (!hash_put(db, rel, index)) return false;
     }
     return true;
 }
@@ -321,7 +322,7 @@ static afe_index_db *clone_live(const afe_index_db *src) {
     dst->incomplete = src->incomplete;
     for (int i = 0; i < src->rec_count; i++) {
         const idx_rec *r = &src->rec[i];
-        if (r->flags & IDX_REC_DEAD) continue;
+        if (rec_inactive(r)) continue;
         char rel[AFE_PATH_MAX];
         if (r->rel_len >= sizeof rel) continue;
         memcpy(rel, src->arena + r->rel_off, r->rel_len);
@@ -364,7 +365,7 @@ static afe_index_db *clone_refresh(const afe_index_db *src, const char *const *r
     dst->incomplete = src->incomplete;
     for (int i = 0; i < src->rec_count; i++) {
         const idx_rec *r = &src->rec[i];
-        if (r->flags & IDX_REC_DEAD) continue;
+        if (rec_inactive(r)) continue;
         if (!record_matches_refresh(r, src->arena, rels, subtrees, count)) continue;
         char rel[AFE_PATH_MAX];
         if (r->rel_len >= sizeof rel) continue;
@@ -449,7 +450,7 @@ static afe_index_status restore_subtree(walk_ctx *w, const char *rel) {
     uint64_t need = 0;
     for (int i = 0; i < fallback->rec_count; i++) {
         const idx_rec *r = &fallback->rec[i];
-        if (r->flags & IDX_REC_DEAD) continue;
+        if (rec_inactive(r)) continue;
         if (!rel_matches_subtree(r, fallback->arena, rel)) continue;
         char child_rel[AFE_PATH_MAX];
         if (r->rel_len >= sizeof child_rel) continue;
@@ -468,7 +469,7 @@ static afe_index_status restore_subtree(walk_ctx *w, const char *rel) {
     }
     for (int i = 0; i < fallback->rec_count; i++) {
         const idx_rec *r = &fallback->rec[i];
-        if (r->flags & IDX_REC_DEAD) continue;
+        if (rec_inactive(r)) continue;
         if (!rel_matches_subtree(r, fallback->arena, rel)) continue;
         char child_rel[AFE_PATH_MAX];
         if (r->rel_len >= sizeof child_rel) continue;
@@ -519,7 +520,7 @@ static void reset_db(afe_index_db *db) {
 static void compact_db(afe_index_db *db) {
     int n = 0;
     for (int i = 0; i < db->rec_count; i++)
-        if (!(db->rec[i].flags & IDX_REC_DEAD)) db->rec[n++] = db->rec[i];
+        if (!rec_inactive(&db->rec[i])) db->rec[n++] = db->rec[i];
     db->rec_count = n;
     db->live_dirs = n;
     uint64_t entries = 0;
@@ -820,7 +821,7 @@ static uint64_t refresh_entries_base(const afe_index_db *db, const char *const *
         if (!subtrees || subtrees[k]) {
             for (int i = 0; i < db->rec_count; i++) {
                 const idx_rec *r = &db->rec[i];
-                if (!(r->flags & IDX_REC_DEAD) && rel_matches_subtree(r, db->arena, rel))
+                if (!rec_inactive(r) && rel_matches_subtree(r, db->arena, rel))
                     affected += r->child_count;
             }
         } else {
@@ -1428,8 +1429,11 @@ static afe_index_status save_append(afe_index_db *db, const char *file) {
     if (fseek(fp, 0, SEEK_END) != 0) { fclose(fp); return save_full(db, file); }
     int appended = 0;
     bool ok = true;
-    for (int i = db->watermark; i < db->rec_count && ok; i++, appended++)
+    for (int i = db->watermark; i < db->rec_count && ok; i++) {
+        if (db->rec[i].flags & IDX_REC_STALE) continue;
         ok = write_record(fp, db, &db->rec[i]);
+        if (ok) appended++;
+    }
     if (ok) {
         uint64_t records = db->file_records + (uint64_t)appended;
         uint8_t header[IDX_FIXED_HEADER];
@@ -1464,87 +1468,82 @@ static void fold_copy(char *dst, size_t cap, const char *src, size_t n) {
     dst[n] = 0;
 }
 
-static bool result_has(const afe_index_result *list, int n, const char *path) {
-    for (int i = 0; i < n; i++) if (!strcmp(list[i].path, path)) return true;
-    return false;
-}
+/* 每个目录只有一条活记录。先保留指向索引的引用，入选后再生成完整路径。 */
+typedef struct {
+    const idx_rec *dir;
+    const char *name;
+    uint16_t len;
+    bool is_dir;
+} index_hit;
 
-static void put_result(const afe_index_db *db, const char *rel, const char *name, bool is_dir,
-                       afe_index_result *out) {
-    char relpath[AFE_PATH_MAX];
-    if (!join_rel(relpath, sizeof relpath, rel, name)) return;
-    if (!join_abs(out->path, sizeof out->path, db->root, relpath)) return;
-    snprintf(out->name, sizeof out->name, "%s", name);
-    snprintf(out->root, sizeof out->root, "%s", db->root);
-    out->is_dir = is_dir;
+static bool hit_exists(const index_hit *hits, int count, const index_hit *hit) {
+    /* 同一目录的候选连续出现，去重只需检查这一段。 */
+    for (int i = count - 1; i >= 0 && hits[i].dir == hit->dir; i--)
+        if (hits[i].len == hit->len && !memcmp(hits[i].name, hit->name, hit->len)) return true;
+    return false;
 }
 
 int afe_index_search(const afe_index_db *db, const char *query,
                      afe_index_result *results, int max) {
-    if (!db || !query || !*query) return 0;
-    if (!results || max <= 0) return 0;
-    afe_index_result *exact = calloc((size_t)max, sizeof *exact);
-    afe_index_result *prefix = calloc((size_t)max, sizeof *prefix);
-    afe_index_result *substr = calloc((size_t)max, sizeof *substr);
-    if (!exact || !prefix || !substr) {
-        free(exact);
-        free(prefix);
-        free(substr);
-        return 0;
-    }
+    if (!db || !query || !*query || !results || max <= 0) return 0;
     char needle[AFE_NAME_MAX];
-    fold_copy(needle, sizeof needle, query, strlen(query));
-    size_t nl = strlen(needle);
-    int ne = 0, np = 0, ns = 0;
-    for (int i = 0; i < db->rec_count; i++) {
+    size_t nl = strlen(query);
+    if (nl >= sizeof needle) return 0;
+    fold_copy(needle, sizeof needle, query, nl);
+    index_hit *hits = calloc((size_t)max, 3 * sizeof *hits);
+    if (!hits) return 0;
+    int count[3] = {0};
+    size_t root_len = strlen(db->root);
+    const char *sep = !strcmp(db->root, "/") ? "" : "/";
+    for (int i = 0; i < db->rec_count && count[0] < max; i++) {
         const idx_rec *r = &db->rec[i];
-        if (r->flags & IDX_REC_DEAD) continue;
-        const char *rel = db->arena + r->rel_off;
-        uint32_t rel_len = r->rel_len;
+        if (rec_inactive(r) || !r->child_count) continue;
         const uint8_t *p = (const uint8_t *)db->arena + r->child_off;
         const uint8_t *end = p + r->child_bytes;
-        for (uint32_t c = 0; c < r->child_count && p + 3 <= end; c++) {
+        size_t dir_len = root_len + strlen(sep) + r->rel_len + (r->rel_len != 0);
+        for (uint32_t c = 0; c < r->child_count && end - p >= 3; c++) {
             uint8_t flags = *p++;
             uint16_t nlen = rd16(p);
             p += 2;
-            if (p + nlen > end) break;
+            if (end - p < nlen) break;
             const char *name = (const char *)p;
             p += nlen;
             char folded[AFE_NAME_MAX];
-            if (nlen >= sizeof folded) continue;
+            if (nlen < nl || nlen >= sizeof folded || dir_len + nlen >= AFE_PATH_MAX) continue;
+            /* 精确和前缀已经够一页时，只有后来出现的精确匹配能挤进来。 */
+            int remaining = max - count[0] - count[1];
+            if (remaining <= 0 && nlen != nl) continue;
+            /* 子串名额也满了，只剩从首字节开始的匹配有用。 */
+            if (count[2] >= remaining && ascii_fold_char(name[0]) != needle[0]) continue;
             fold_copy(folded, sizeof folded, name, nlen);
-            const char *hit = strstr(folded, needle);
-            if (!hit) continue;
-            int score = (size_t)(hit - folded) != 0 ? 2 : (strlen(folded) == nl ? 0 : 1);
-            afe_index_result out;
-            memset(&out, 0, sizeof out);
-            char relbuf[AFE_PATH_MAX];
-            if (rel_len >= sizeof relbuf) continue;
-            memcpy(relbuf, rel, rel_len);
-            relbuf[rel_len] = 0;
-            char nbuf[AFE_NAME_MAX];
-            memcpy(nbuf, name, nlen);
-            nbuf[nlen] = 0;
-            put_result(db, relbuf, nbuf, (flags & IDX_CHILD_DIR) != 0, &out);
-            if (!out.path[0]) continue;
-            out.match = score;
-            if (score == 0) {
-                if (ne < max && !result_has(exact, ne, out.path)) exact[ne++] = out;
-            } else if (score == 1) {
-                if (np < max && !result_has(prefix, np, out.path)) prefix[np++] = out;
-            } else if (ns < max && !result_has(substr, ns, out.path)) {
-                substr[ns++] = out;
-            }
-            if (ne >= max && np >= max && ns >= max) break;
+            const char *match = strstr(folded, needle);
+            if (!match) continue;
+            int score = match != folded ? 2 : (nlen == nl ? 0 : 1);
+            if (score == 2 && count[2] >= remaining) continue;
+            index_hit *bucket = hits + (size_t)score * max;
+            index_hit hit = {r, name, nlen, (flags & IDX_CHILD_DIR) != 0};
+            if (hit_exists(bucket, count[score], &hit)) continue;
+            bucket[count[score]++] = hit;
+            if (count[0] == max) break;
         }
-        if (ne >= max && np >= max && ns >= max) break;
     }
     int out = 0;
-    for (int i = 0; i < ne && out < max; i++) results[out++] = exact[i];
-    for (int i = 0; i < np && out < max; i++) results[out++] = prefix[i];
-    for (int i = 0; i < ns && out < max; i++) results[out++] = substr[i];
-    free(exact);
-    free(prefix);
-    free(substr);
+    for (int score = 0; score < 3; score++) {
+        const index_hit *bucket = hits + (size_t)score * max;
+        for (int i = 0; i < count[score] && out < max; i++) {
+            const index_hit *hit = &bucket[i];
+            const idx_rec *r = hit->dir;
+            afe_index_result *res = &results[out++];
+            memcpy(res->root, db->root, root_len + 1);
+            memcpy(res->name, hit->name, hit->len);
+            res->name[hit->len] = 0;
+            snprintf(res->path, sizeof res->path, "%s%s%.*s%s%s", db->root,
+                     sep, (int)r->rel_len, db->arena + r->rel_off,
+                     r->rel_len ? "/" : "", res->name);
+            res->is_dir = hit->is_dir;
+            res->match = score;
+        }
+    }
+    free(hits);
     return out;
 }

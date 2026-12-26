@@ -25,6 +25,7 @@ typedef struct afe_thumb {
     char path[AFE_PATH_MAX];
     int64_t mtime;                /* 和目录条目对得上（文件改过就重解码） */
     uint64_t size;
+    uint32_t mtime_nsec;
     cui_texture tex;              /* 解码好的贴图；0 还没有 */
     int w, h;
     double used;                  /* 上次画到界面上的时间：LRU 放人 */
@@ -35,6 +36,7 @@ typedef struct {
     char path[AFE_PATH_MAX];
     int64_t mtime;
     uint64_t size;
+    uint32_t mtime_nsec;
     uint8_t kind;
 } afe_thumb_input;
 

@@ -661,6 +661,72 @@ case "$(note_of "$out")" in
     *) ok "目标缺项时批量保留两者没有排他提交冲突" ;;
 esac
 
+echo "同卷移动只按顶层操作计进度；递归扫描只留给拷贝"
+rm -rf "$SRC" "$DST"; mkdir -p "$SRC/big" "$DST"
+for i in $(seq 1 100); do : > "$SRC/big/$(printf 'f%03d.txt' "$i")"; done
+: > "$SRC/a.txt"
+out=$(run movesamevol "$SRC" 400)
+check "$(setting "$out" transfer_total)|$(ls -A "$DST/big" | wc -l | tr -d ' ')" "2|100" \
+      "嵌套目录同卷移动的准备总量是 2 个顶层项，后代没有递归计入"
+rm -rf "$SRC" "$DST"; mkdir -p "$SRC/big" "$DST"
+for i in $(seq 1 100); do : > "$SRC/big/$(printf 'f%03d.txt' "$i")"; done
+: > "$SRC/a.txt"
+out=$(run copyrecursive "$SRC" 400)
+check "$(setting "$out" transfer_total)|$(find "$DST" -type f | wc -l | tr -d ' ')" "102|101" \
+      "拷贝保留递归测量，100 个后代加文件夹本身和顶层文件共 102 项"
+rm -rf "$SRC" "$DST"; mkdir -p "$SRC/big" "$DST"
+for i in $(seq 1 100); do : > "$SRC/big/$(printf 'f%03d.txt' "$i")"; done
+: > "$SRC/same.txt"; : > "$DST/same.txt"
+out=$(run movesameskip "$SRC" 400)
+check "$(setting "$out" transfer_total)|$(find "$DST" -type f | wc -l | tr -d ' ')" "1|101" \
+      "冲突跳过项不进入任务总量，同卷文件夹仍按 1 个顶层项计数"
+
+echo "超长 APFS 文件名不截断，保留两者时扩展名完整"
+rm -rf "$SRC" "$DST"; mkdir -p "$SRC" "$DST"
+python3 - "$SRC" <<'PY'
+import os, sys
+stem = "a" + "文" * 180 + ".txt"
+with open(os.path.join(sys.argv[1], stem), "wb") as f:
+    f.write(b"moved")
+PY
+out=$(run xferlongmove "$SRC" 400)
+long="a$(printf '文%.0s' $(seq 1 180)).txt"
+if python3 - "$DST" <<'PY'
+import os, sys
+name = "a" + "文" * 180 + ".txt"
+root = sys.argv[1]
+ok = os.path.isfile(os.path.join(root, name)) and os.path.getsize(os.path.join(root, name)) == 5
+raise SystemExit(0 if ok else 1)
+PY
+then ok "普通移动完整保留 545 字节的长名、扩展名和内容"; else bad "长名普通移动被截断或丢失"; fi
+if [ -e "$DST/$long" ] && [ ! -e "$SRC/$long" ]; then ok "长名移动后源项消失，目标名完整"
+else bad "长名移动没有真正完成（源：$([ -e "$SRC/$long" ] && echo 还在 || echo 不在)，目标：$([ -e "$DST/$long" ] && echo 完整 || echo 缺失)）"; fi
+rm -rf "$SRC" "$DST"; mkdir -p "$SRC" "$DST"
+python3 - "$SRC" "$DST" <<'PY'
+import os, sys
+stem = "a" + "文" * 180 + ".txt"
+for i, root in enumerate(sys.argv[1:]):
+    with open(os.path.join(root, stem), "wb") as f:
+        f.write(b"" if i == 0 else b"x")
+PY
+out=$(run xferlongkeep "$SRC" 400)
+if python3 - "$DST" <<'PY'
+import os, sys
+stem = "a" + "文" * 180 + ".txt"
+keep = "a" + "文" * 180 + " 2.txt"
+root = sys.argv[1]
+ok = os.path.getsize(os.path.join(root, stem)) == 1 and os.path.getsize(os.path.join(root, keep)) == 0
+raise SystemExit(0 if ok else 1)
+PY
+then ok "保留两者生成完整主名并保留 .txt"; else
+    python3 - "$DST" > "$SANDBOX/longkeep-diag" <<'PY'
+import os, sys
+root = sys.argv[1]
+print([(len(n.encode()), os.path.getsize(os.path.join(root, n))) for n in os.listdir(root)])
+PY
+    bad "长名保留两者截断主名或扩展名 $(cat "$SANDBOX/longkeep-diag")"
+fi
+
 echo "手工重命名预检：同名先弹冲突，四种处理各走一条"
 make_src
 out=$(run renpreflight "$SRC")
@@ -785,6 +851,11 @@ out=$(run marqueeadd "$SRC" 240)                             # 按着 ⌘ 框选
 check "$(selected "$out")" "* sub a.txt b.txt * link * script.sh * 报告.pdf * 文件 2.txt * 文件 10.txt * 照片.jpg " "按着 ⌘：原来选着的那一行留着，矩形碰到的并进去"
 out=$(run marqueegrid "$SRC" 240)                            # 图标视图：从第二排格子右边的空当拖到第一排的第三个格子上
 check "$(selected "$out")" "sub a.txt * b.txt * link * script.sh * 报告.pdf * 文件 2.txt 文件 10.txt 照片.jpg " "图标视图：矩形碰到哪几个格子就是哪几个"
+rm -rf "$SANDBOX/thumbmarquee"; mkdir -p "$SANDBOX/thumbmarquee"
+i=1; while [ "$i" -le 12 ]; do : > "$SANDBOX/thumbmarquee/$(printf 'f%02d.txt' "$i")"; i=$((i + 1)); done
+out=$(run marqueethumb "$SANDBOX/thumbmarquee" 240)          # 缩略图视图：从右边空当拖过头两排
+check "$(selected "$out")" "* f01.txt * f02.txt * f03.txt * f04.txt * f05.txt * f06.txt * f07.txt * f08.txt * f09.txt * f10.txt * f11.txt * f12.txt " \
+      "缩略图视图：可见行先换成条目序号，两排都选中"
 out=$(run marqueeesc "$SRC" 240)                             # 拖到一半按 Esc
 check "$(selected "$out")$(setting "$out" mq)" "sub * a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg 0" "拖到一半按 Esc：还原成按下那一刻的选择，矩形也没了"
 # 大目录刚造完 40000 个文件，FSEvents 补发的新建事件会触发目录重读，框选按 gen/count 失效被 abort。
@@ -3686,6 +3757,30 @@ out=$(HOME=$SANDBOX/home AFE_QL_NAME=only.txt run qldeletelast "$SANDBOX/qlone" 
 check "$(ql "$out")" "0 closed only.txt 0 0 0 0 0 0 0 0" "文件夹里只有这一项：删完面板收起来"
 if [ -z "$(ls -A "$SANDBOX/qlone")" ] && [ -e "$SANDBOX/home/.Trash/only.txt" ]; then ok "文件夹空了，那一项在废纸篓里"
 else bad "only.txt 没挪对"; fi
+mkdir -p "$SANDBOX/qltwice"; printf 'twice\n' > "$SANDBOX/qltwice/twice.txt"
+rm -rf "$SANDBOX/home/.Trash"; mkdir -p "$SANDBOX/home/.Trash"
+out=$(HOME=$SANDBOX/home AFE_QL_NAME=twice.txt run qldeletetwice "$SANDBOX/qltwice" 300)
+check "$(ql "$out")|$(note_of "$out")" "0 closed twice.txt 0 0 0 0 0 0 0 0|已移到废纸篓：twice.txt" \
+      "删除收尾前再按一次：同一个预览不会提交第二个任务"
+check "$(ls "$SANDBOX/home/.Trash" 2>/dev/null | wc -l | tr -d ' ')" "1" "废纸篓里只有第一次删除的那一项"
+mkdir -p "$SANDBOX/qlprefix"
+python3 - "$SANDBOX/qlprefix" <<'PY'
+import os, sys
+root = sys.argv[1]
+for n, text in (("a" + "文" * 180 + ".txt", "long"), ("a" + "文" * 170, "short")):
+    with open(os.path.join(root, n), "wb") as f:
+        f.write(text.encode())
+PY
+long="a$(printf '文%.0s' $(seq 1 180)).txt"
+short="a$(printf '文%.0s' $(seq 1 170))"
+out=$(HOME=$SANDBOX/home AFE_QL_NAME="$long" run qldeletelast "$SANDBOX/qlprefix" 300)
+check "$(ql "$out")" "1 text $short 0 0 0 0 0 0 0 0" "同前缀长短名删长名：面板接着预览短名"
+check "$(selected "$out")" "* $short " "列表里剩下短名，选中的是正在预览的这一项"
+if [ ! -e "$SANDBOX/qlprefix/$long" ] && [ -e "$SANDBOX/qlprefix/$short" ] && [ -e "$SANDBOX/home/.Trash/$long" ]; then
+    ok "删走的是完整长名，同前缀短名没有被误删"
+else
+    bad "长名删除删错了目标：文件夹里剩 $(ls -A "$SANDBOX/qlprefix" | tr '\n' ' ')"
+fi
 
 echo "顶部筛选、文件夹视图、收起侧栏"
 make_src
@@ -3790,11 +3885,33 @@ check "$(tcf "$out" entries)/$(tcf "$out" bytes)/$(tcf "$out" corrupt)" "6/${col
       "命中不新增条目，占用字节数不变"
 check "$(setting "$out" thumb)" "6 0 0" "磁盘命中后内存缓存同样有 6 张"
 
-touch -t 202001010000 "$SRC/seq0.bmp"
-out=$(run thumbcacheprobe "$SRC" 400)
-check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/5/1/1" \
-      "改过 mtime 的一张按新键重解重写，其余 5 张命中"
-check "$(tcf "$out" entries)/$(tcf "$out" corrupt)" "7/0" "旧键的项留着，等过期或容量淘汰"
+# 每次只变一个时间分量，防止缓存键只保留了秒或只保留了秒内纳秒。
+if only_on thumbcacheprobe; then
+    for part in nsec sec; do
+        if ! python3 - "$SRC/seq0.bmp" "$part" <<'PY'
+import os, sys
+path, part = sys.argv[1:]
+st = os.stat(path)
+unit = 1_000_000_000
+sec, nsec = divmod(st.st_mtime_ns, unit)
+if part == "nsec":
+    nsec = (nsec + unit // 2) % unit
+else:
+    sec += 1
+os.utime(path, ns=(st.st_atime_ns, sec * unit + nsec))
+if divmod(os.stat(path).st_mtime_ns, unit) != (sec, nsec):
+    sys.exit("文件系统未保留指定的修改时间")
+PY
+        then
+            bad "缩略图时间夹具设置失败（${part}）"
+            break
+        fi
+        out=$(run thumbcacheprobe "$SRC" 400)
+        check "$(tcf "$out" lookups)/$(tcf "$out" hits)/$(tcf "$out" misses)/$(tcf "$out" writes)" "6/5/1/1" \
+              "只改 mtime 的 ${part} 分量，重写一张，其余 5 张命中"
+    done
+    check "$(tcf "$out" entries)/$(tcf "$out" corrupt)" "8/0" "两次改写的旧键都留待过期或容量淘汰"
+fi
 
 make_src
 export AFE_THUMB_CACHE_DIR="$TC_CORRUPT"
@@ -4540,6 +4657,7 @@ else
     printf 'ai.enabled = 0\n' >> "$SANDBOX/settings.conf"
     out=$(airun 'aidupe-keepmod+confirm')
     check "$(dupest "$out" state) $(dupest "$out" ok) $(dupest "$out" skipped) $(dupest "$out" failed)" "partial 1 1 0" "保留的那一份变过了：第一组没有动，第二组照清"
+    check "$(setting "$out" ai.journalwrites)" "3" "跳过的一组不重写日志：只有首记、实际清理和收尾"
     check "$(dupeline "$out" 0 1 | sed 's/ path=.*//')" "keep=0 sel=1 status=3 err=这一组要保留的那一份变过了，没有动：重新找一遍" "第一组要清走的那份是「跳过」，写着为什么"
     check "$(cat "$AISRC/a.txt")" "被别的程序改过了" "被改过的保留份原样留着"
     check "$(sorted "$AISRC")|$(sorted "$AISRC/sub")" ".apple-hidden a.txt b.txt d.txt sub |a-copy.txt " "第一组的两份都还在，第二组的 c.txt 进了废纸篓"
@@ -5409,9 +5527,15 @@ EOF
     make_ai; ai_settings mock-ok; mockclear
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+stop')
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" skipped)" "partial 1 4" "改名改到一半点「叫停」：改了 1 个，后面 4 个没动"
+    check "$(setting "$out" ai.journalwrites)" "3" "叫停后只留首次记录、那次实际操作和最终收尾"
     check "$(sorted "$AISRC")" "AI-a.txt README b.txt data.csv notes.md " "只改了头一个"
     check "$(aiop "$out" 1)" "action=rename from=b.txt to=AI-b.txt sel=1 conflict=none status=3 err=叫停了 why=-" "没轮到的那几条是「跳过」"
     check "$(echo "$(aimsg "$out")" | grep -c '叫停')" "1" "面板上说叫停了"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(export AFE_TEST_AI_EXEC_DELAY=1500; export AFE_TEST_AI_FAIL_FINAL_SAVE=1; airun 'airename-sel+begin+start+confirm+stop')
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" skipped)" "partial 1 4" "日志收尾写不出来：任务仍是部分完成"
+    check "$(aimsg "$out")" "改了 1 项，4 项没改（叫停）；操作记录没有收尾（自测注入的收尾失败）" "面板明说操作记录没有收尾"
+    check "$(sed -n 's/^ *"state": "\([a-z]*\)",$/\1/p' "$SANDBOX/ai-tasks/"*.json)" "executing" "磁盘上的记录没有假装已经收尾"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+stop+undo')
     check "$(aist "$out" state) $(aist "$out" ok)" "done 0" "叫停以后还能撤销：改过的那一个也改回去了"

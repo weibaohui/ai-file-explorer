@@ -48,6 +48,8 @@ int main(void) {
     CHECK(touch(p));
     snprintf(p, sizeof p, "%s/Beta.MD", root);
     CHECK(touch(p));
+    snprintf(p, sizeof p, "%s/foo", root);
+    CHECK(touch(p));
     snprintf(p, sizeof p, "%s/sub", root);
     CHECK(mkdir(p, 0755) == 0);
     snprintf(p, sizeof p, "%s/sub/deep.txt", root);
@@ -105,10 +107,18 @@ int main(void) {
     n = run_search(db, "secret", out, 512);
     CHECK(find_name(out, n, "secret.txt") == (can_deny ? 0 : 1));
     /* 查询 foo 时精确命中必须排在前缀命中前面，即使前缀名字先进入目录。 */
+    memset(out, 0, sizeof out);
+    snprintf(out[0].name, sizeof out[0].name, "stale");
     n = run_search(db, "foo", out, 1);
     CHECK(n == 1);
     CHECK(!strcmp(out[0].name, "foo"));
     CHECK(out[0].match == 0);
+    CHECK(strstr(out[0].path, "/foo") != NULL);
+    n = run_search(db, "foo", out, 3);
+    CHECK(n == 3);
+    CHECK(!strcmp(out[0].name, "foo") && out[0].match == 0);
+    CHECK(!strcmp(out[1].name, "foo") && out[1].match == 0 && strcmp(out[0].path, out[1].path) != 0);
+    CHECK(!strcmp(out[2].name, "foobar.txt") && out[2].match == 1);
 
     CHECK(afe_index_save(db, file, false) == AFE_INDEX_OK);
     afe_index_meta meta;
@@ -158,7 +168,19 @@ int main(void) {
     CHECK(afe_index_build(nest, NULL) == AFE_INDEX_OK);
     n = run_search(nest, "b", out, 512);
     CHECK(find_name(out, n, "b") == 1);
+    /* 两次浅刷新只替换父目录记录。追加后重载，未变的子目录不能一起消失。 */
+    CHECK(afe_index_save(nest, saved, false) == AFE_INDEX_OK);
+    const char *parent_only[] = { "a" };
+    bool shallow[] = { false };
+    for (int pass = 0; pass < 2; pass++)
+        CHECK(afe_index_refresh(nest, parent_only, shallow, 1, NULL) == AFE_INDEX_OK);
+    CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK && !meta.needs_rebuild);
+    CHECK(run_search(nest, "c.txt", out, 512) == 1);
     CHECK(afe_index_remove_subtree(nest, "a/b"));
+    /* 显式删除仍要写墓碑，重载不能复活，兄弟目录也不受影响。 */
+    CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
+    CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK && !meta.needs_rebuild);
     n = run_search(nest, "b", out, 512);
     CHECK(find_name(out, n, "b") == 0);
     n = run_search(nest, "c.txt", out, 512);
@@ -268,10 +290,13 @@ int main(void) {
     afe_index_status reload_status = afe_index_load(loaded, file, &meta);
     if (reload_status != AFE_INDEX_OK) fprintf(stderr, "reload after append: %d\n", (int)reload_status);
     CHECK(reload_status == AFE_INDEX_OK);
+    CHECK(!meta.needs_rebuild && !meta.needs_rewrite);
     n = run_search(loaded, "deep.txt", out, 512);
     CHECK(find_name(out, n, "deep.txt") == 0);
     n = run_search(loaded, "deep2", out, 512);
     CHECK(find_name(out, n, "deep2.txt") == 1);
+    n = run_search(loaded, "keep", out, 512);
+    CHECK(find_name(out, n, "keep.txt") == 1);
 
     /* 事件丢失/权限变化标记不完整会写进头里。 */
     afe_index_set_incomplete(loaded, true);

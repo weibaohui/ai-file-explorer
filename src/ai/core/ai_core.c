@@ -93,6 +93,7 @@ void afe_ai_dump(const afe_app *a) {
     afe_ai_cfg_load(a, &c);
     char host[256] = "";
     bool url_ok = afe_ai_url_check(c.url, host, sizeof host, NULL, 0);
+    set_int("ai.journalwrites", afe_ai_journal_save_calls);
     set_int("ai.enabled", c.enabled);
     set_str("ai.url", c.url);
     set_str("ai.model", c.model);

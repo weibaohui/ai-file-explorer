@@ -36,9 +36,14 @@ static bool overlaps(cui_rect a, cui_rect b) {
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
 
+/* 图标和缩略图按行虚拟化，其他视图的可见范围已经是条目序号。 */
+static int items_per_row(const afe_pane *p) {
+    return p->view == AFE_VIEW_GRID || p->view == AFE_VIEW_THUMB ? p->grid_cols : 1;
+}
+
 static float row_height(const afe_app *a, const afe_pane *p) {
     if (p->view == AFE_VIEW_LIST) return AFE_ROW_H;
-    if (p->view == AFE_VIEW_THUMB) return a->images.thumb_size + 40.0f + AFE_GRID_GAP;   /* 同 view_thumb.c 的格子高 */
+    if (p->view == AFE_VIEW_THUMB) return a->images.thumb_size + AFE_THUMB_SLOT_PAD;   /* 同 view_thumb.c 的格子高 */
     if (p->view == AFE_VIEW_PHOTOS) return a->images.photo_size + AFE_PHOTO_SLOT_PAD;    /* 同 view_photos.c 的行槽 */
     return AFE_GRID_ROW_H;
 }
@@ -77,11 +82,9 @@ static bool hit_item(int view_index, void *user) {
  * 是 k * 行高，它在窗口里比这少了多少，就是滚过去的量。还没量到返回 -1 */
 static float scroll_pos(cui_ctx *ui, const afe_app *a, const afe_pane *p, cui_rect v) {
     if (p->vis_first < 0 || v.h <= 0) return -1.0f;
-    int first = p->vis_first;                        /* 视图里这一行的第一项 */
-    if (p->view == AFE_VIEW_GRID) {
-        if (p->grid_cols <= 0) return -1.0f;
-        first *= p->grid_cols;
-    }
+    int cols = items_per_row(p);
+    if (cols <= 0) return -1.0f;
+    int first = p->vis_first * cols;
     if (first >= p->dir.view_count) return -1.0f;
     cui_rect r0 = item_rect(ui, p, first);
     if (r0.h <= 0) return -1.0f;
@@ -181,8 +184,8 @@ void afe_marquee_frame(cui_ctx *ui, afe_app *a, afe_pane *p) {
 
     /* 选择 = 按下那一刻的选择（加选时）并上矩形碰到的看得见的那些 */
     mq_hit h = { ui, p, m->rect };
-    int first = p->vis_first, last = p->vis_last;
-    if (p->view == AFE_VIEW_GRID && p->grid_cols > 0) { first *= p->grid_cols; last *= p->grid_cols; }
+    int cols = items_per_row(p);
+    int first = p->vis_first * cols, last = p->vis_last * cols;
     bool same_view = m->sel_applied && m->sel_view_rev == p->dir.view_revision;
     afe_select_marquee(a, m->additive ? m->base : NULL, first, last,
                        !same_view, m->sel_first, m->sel_last, hit_item, &h);

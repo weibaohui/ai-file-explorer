@@ -168,7 +168,7 @@ static void remove_selection(afe_app *a, bool trash) {
 void afe_quicklook_delete(afe_app *a) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
-    if (!q->open || p->loading || q->removing || q->resync || !q->name[0]) return;
+    if (!q->open || !p || q->tab != a->browser.active || p->loading || q->removing || q->resync || !q->path[0]) return;
     a->dialogs.ql_delete = true;
 }
 
@@ -176,9 +176,13 @@ static void remove_preview(afe_app *a, bool trash) {
     afe_ql *q = &a->ql;
     afe_pane *p = afe_active(a);
     a->dialogs.ql_delete = false;
-    if (!q->open || p->loading || q->removing || q->resync || !q->name[0]) return;
+    if (!q->open || !p || q->tab != a->browser.active || p->loading || q->removing || q->resync || !q->path[0]) return;
     char full[AFE_PATH_MAX];
-    afe_path_join(full, sizeof full, p->dir.path, q->name);
+    const char *name = afe_ql_name(q);
+    if (!afe_path_join_checked(full, sizeof full, p->dir.path, name) || strcmp(full, q->path)) return;
+    int item = 0;
+    while (item < p->dir.count && strcmp(afe_entry_name(&p->dir, item), name)) item++;
+    if (item == p->dir.count) return;
 
     afe_delete_req *r = xmalloc(sizeof *r);
     memset(r, 0, sizeof *r);
@@ -190,15 +194,12 @@ static void remove_preview(afe_app *a, bool trash) {
     q->removing = true;
     r->count = 1;
     r->paths = xmalloc(sizeof *r->paths);
-    r->paths[0] = xstrdup(full);
+    r->paths[0] = xstrdup(q->path);
 
     /* 删完选中挨着的那一项（原来那一行上的下一项，预览的是最后一项就是上一项），面板 resync
      * 以后接着预览它。同 delete 键挪走之后的走法；keep 列表的所有权在 delete_done 的 reload */
     afe_name_list *keep = &r->select;
-    int item = -1;
-    for (int i = 0; i < p->dir.count && item < 0; i++)
-        if (!strcmp(afe_entry_name(&p->dir, i), q->name)) item = i;
-    int row = item >= 0 ? afe_view_row_of_item(&p->dir, item) : -1;
+    int row = afe_view_row_of_item(&p->dir, item);
     if (row >= 0) {
         int next_row = row + 1 < p->dir.view_count ? row + 1 : row - 1;
         if (next_row >= 0) {

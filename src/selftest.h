@@ -125,6 +125,7 @@ typedef struct {
     double props_scan_start_ms;  /* 自测用：这一趟统计是哪一刻开始的（0 没在算）*/
     double props_scan_ms;        /* 自测用：这一趟统计从头到尾用了多久 */
     int props_scan_frames;       /* 自测用：开始时记下已经出了多少帧，收尾时换成那段时间里出的帧数 */
+    int transfer_total_items;    /* 自测用：传输准备定的顶层/递归总量 */
     double props_scan_peak_ms;   /* 自测用：那段时间里最慢的一帧 */
     /* 自测用：「打开方式 ›」里各个应用上一帧的矩形和它们是哪个应用（ui_openwith.c 每帧重写）*/
     int ow_count;

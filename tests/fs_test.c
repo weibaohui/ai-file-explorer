@@ -20,6 +20,14 @@
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
 
+static uint32_t stat_nsec(const struct stat *st) {
+#if defined(__APPLE__)
+    return (uint32_t)st->st_mtimespec.tv_nsec;
+#else
+    return (uint32_t)st->st_mtim.tv_nsec;
+#endif
+}
+
 static bool touch(const char *path) {
     FILE *fp = fopen(path, "w");
     if (!fp) return false;
@@ -225,10 +233,22 @@ int main(void) {
     CHECK(fd >= 0);
     CHECK(write(fd, "1234567890", 10) == 10);
     CHECK(close(fd) == 0);
+    struct timespec times[2] = {{1700000000, 0}, {1700000000, 100000000}};
+    CHECK(utimensat(AT_FDCWD, file_path, times, 0) == 0);
     int item = -1;
     CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_ADDED);
     CHECK(item == entry_index(&patched, "patch-new") && item >= 0);
     CHECK(patched.items[item].size == 10 && (patched.items[item].mode & 07777) == 0600);
+    CHECK(patched.items[item].mtime_nsec == 100000000);
+    times[1].tv_nsec = 800000000;
+    CHECK(utimensat(AT_FDCWD, file_path, times, 0) == 0);
+    CHECK(afe_dir_patch_child(&patched, "patch-new", false, &item, NULL) == AFE_PATCH_REPLACED);
+    CHECK(patched.items[item].mtime == 1700000000 && patched.items[item].mtime_nsec == 800000000);
+    afe_dir fresh = {0};
+    CHECK(afe_dir_load(&fresh, project_dir, -1) == AFE_LOAD_OK);
+    int fresh_item = entry_index(&fresh, "patch-new");
+    CHECK(fresh_item >= 0 && fresh.items[fresh_item].mtime_nsec == patched.items[item].mtime_nsec);
+    afe_dir_free(&fresh);
     CHECK(patched.items[item].subdir_len && patched.items[item].depth > 0);
 
     snprintf(file_path, sizeof file_path, "%s/patch-link", project_dir);
@@ -534,11 +554,12 @@ int main(void) {
     /* 目录遍历的批量属性要同 lstat 一致（普通文件、隐藏、可执行、文件夹、替身和断链），
      * 点目录和点点目录不出现；读不了的目录和已经删掉的目录给出正确的 errno。 */
     {
-        char bulk_path[AFE_PATH_MAX], bulk_file[AFE_PATH_MAX], bulk_target[AFE_PATH_MAX];
+        char bulk_path[AFE_PATH_MAX], bulk_file[AFE_PATH_MAX], bulk_regular[AFE_PATH_MAX], bulk_target[AFE_PATH_MAX];
         char bulk_link[AFE_PATH_MAX], bulk_locked[AFE_PATH_MAX], bulk_gone[AFE_PATH_MAX];
         snprintf(bulk_path, sizeof bulk_path, "%s/bulk", work_dir);
         CHECK(mkdir(bulk_path, 0755) == 0);
         snprintf(bulk_file, sizeof bulk_file, "%s/regular.bin", bulk_path);
+        snprintf(bulk_regular, sizeof bulk_regular, "%s", bulk_file);
         CHECK(touch(bulk_file));
         CHECK(truncate(bulk_file, 1234) == 0);
         CHECK(chmod(bulk_file, 0644) == 0);
@@ -582,6 +603,7 @@ int main(void) {
                 CHECK(meta.err == 0);
                 CHECK(meta.mode == (uint16_t)st_l.st_mode);
                 CHECK(meta.mtime_sec == (int64_t)st_l.st_mtime);
+                CHECK(meta.mtime_nsec == stat_nsec(&st_l));
                 if (meta.has_size) CHECK(meta.size == (uint64_t)st_l.st_size);
                 if (meta.has_alloc) CHECK(meta.alloc == (uint64_t)st_l.st_blocks * 512);
                 if (meta.has_nlink && !S_ISDIR(st_l.st_mode))
@@ -615,9 +637,13 @@ int main(void) {
         CHECK(item_regular >= 0 && item_hidden >= 0 && item_exec >= 0 && item_space >= 0);
         CHECK(item_dir >= 0 && item_target >= 0 && item_link_file >= 0);
         CHECK(item_link_dir >= 0 && item_dangling >= 0);
+        struct stat st_regular;
+        CHECK(lstat(bulk_regular, &st_regular) == 0);
         CHECK(!bulk.items[item_regular].is_dir && !bulk.items[item_regular].is_link);
         CHECK(bulk.items[item_regular].size == 1234);
         CHECK((bulk.items[item_regular].mode & 07777) == 0644);
+        CHECK(bulk.items[item_regular].mtime == (int64_t)st_regular.st_mtime);
+        CHECK(bulk.items[item_regular].mtime_nsec == stat_nsec(&st_regular));
         CHECK(!bulk.items[item_regular].is_hidden && !bulk.items[item_regular].is_exec);
         CHECK(bulk.items[item_hidden].is_hidden);
         CHECK(bulk.items[item_exec].is_exec && (bulk.items[item_exec].mode & 07777) == 0755);

@@ -98,16 +98,32 @@ int main(void) {
     char tiny[4];
     CHECK(!afe_op_unique_name(".", "abcdef", tiny, sizeof tiny));
     CHECK(tiny[0] == 0);
+    char apfs_name[AFE_PATH_MAX], apfs_unique[AFE_PATH_MAX], apfs_expect[AFE_PATH_MAX];
+    size_t used = snprintf(apfs_name, sizeof apfs_name, "a");
+    for (int i = 0; i < 180; i++) { memcpy(apfs_name + used, "文", 3); used += 3; }
+    (void)snprintf(apfs_name + used, sizeof apfs_name - used, ".txt");
+    used += 4;
+    CHECK(used == 545 && used < sizeof apfs_name);
+    write_text(apfs_name, "x");
+    CHECK(afe_op_unique_name(".", apfs_name, apfs_unique, sizeof apfs_unique));
+    size_t want = snprintf(apfs_expect, sizeof apfs_expect, "a");
+    for (int i = 0; i < 180; i++) { memcpy(apfs_expect + want, "文", 3); want += 3; }
+    (void)snprintf(apfs_expect + want, sizeof apfs_expect - want, " 2.txt");
+    want += 6;
+    CHECK(want == 547 && !strcmp(apfs_unique, apfs_expect));
+    memcpy(apfs_unique, apfs_name, used + 1);
+    CHECK(afe_op_unique_name(".", apfs_unique, apfs_unique, sizeof apfs_unique));
+    CHECK(!strcmp(apfs_unique, apfs_expect));
     char joined[8];
     CHECK(!afe_path_join_checked(joined, sizeof joined, "/tmp/abc", "def"));
     CHECK(afe_path_join_checked(joined, sizeof joined, "/tmp", "ab") && !strcmp(joined, "/tmp/ab"));
     /* 超过 256 段的路径不再被悄悄丢掉 */
     char many[AFE_PATH_MAX], norm[AFE_PATH_MAX];
-    size_t used = 0;
-    for (int i = 0; i < 300 && used + 2 < sizeof many; i++) { many[used++] = '/'; many[used++] = 'a'; }
-    many[used] = 0;
+    size_t segments = 0;
+    for (int i = 0; i < 300 && segments + 2 < sizeof many; i++) { many[segments++] = '/'; many[segments++] = 'a'; }
+    many[segments] = 0;
     afe_path_normalize(many, norm, sizeof norm);
-    CHECK(strlen(norm) == used);
+    CHECK(strlen(norm) == segments);
     err[0] = 0;
     CHECK(!afe_op_measure("no-such-path-afe", NULL, &(uint64_t){0}, &(int){0}, err, sizeof err));
     CHECK(err[0] != 0);
