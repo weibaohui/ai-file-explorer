@@ -2095,7 +2095,7 @@ bool afe_usage_path_protected(const char *path) {
 /* ---- 当前目录的树 --------------------------------------------------- */
 
 typedef struct {
-    char name[AFE_NAME_MAX];
+    char name[AFE_USAGE_NAME_CAP];
     uint64_t bytes, disk;
     uint32_t files, dirs;
     int64_t mtime;
@@ -2160,7 +2160,13 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
         b->incomplete = true;
         return;
     }
-    tree_entry top[AFE_USAGE_TREE_FANOUT];
+    tree_entry *top = malloc(AFE_USAGE_TREE_FANOUT * sizeof *top);
+    if (!top) {
+        closedir(dp);
+        b->incomplete = true;
+        b->nodes[parent].incomplete = 1;
+        return;
+    }
     int n = 0;
     bool truncated = false;
     int entries = 0;
@@ -2180,6 +2186,7 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
             if (b->j && !afe_job_pause_point(b->j)) {
                 b->r->view_state = 3;
                 b->r->err = ECANCELED;
+                free(top);
                 closedir(dp);
                 return;
             }
@@ -2187,7 +2194,12 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
         }
         if (depth == 1 && !strcmp(b->r->path, "/") && !strcmp(de->d_name, "Volumes")) continue;
         char full[AFE_PATH_MAX];
-        if ((size_t)snprintf(full, sizeof full, "%s/%s", strcmp(path, "/") ? path : "", de->d_name) >= sizeof full) continue;
+        if (strlen(de->d_name) >= AFE_USAGE_NAME_CAP ||
+            !afe_path_join_checked(full, sizeof full, path, de->d_name)) {
+            b->incomplete = true;
+            b->nodes[parent].incomplete = 1;
+            continue;
+        }
         struct stat st;
         if (lstat(full, &st) != 0) continue;
         tree_entry e;
@@ -2240,6 +2252,7 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
 
     int first_new = b->count;
     for (int i = 0; i < n; i++) tree_append_child(b, parent, &top[i]);
+    free(top);
     int last_new = b->count;
 
     /* 待补总量的目录（索引里没有记录的，或者根本身的记录也没有）：子项都建好以后从子项汇总 */
@@ -2251,7 +2264,7 @@ static void tree_build_children(tree_build *b, int parent, const char *path, int
             uint32_t next = nptr->next_sibling;
             if (nptr->is_dir) {
                 char child[AFE_PATH_MAX];
-                snprintf(child, sizeof child, "%s/%s", strcmp(path, "/") ? path : "", nptr->name);
+                if (!afe_path_join_checked(child, sizeof child, path, nptr->name)) { b->incomplete = true; return; }
                 tree_build_children(b, (int)idx, child, depth + 1);
                 if (b->r->view_state == 3) return;
             }
@@ -2293,23 +2306,28 @@ static void tree_sum_missing(tree_build *b, const uint8_t *no_rec) {
     }
 }
 
-static void node_path_in(const char *root, const afe_usage_node *nodes, int node, char *out, size_t cap) {
-    if (node <= 0) {
-        snprintf(out, cap, "%s", root);
-        return;
+static bool node_path_in(const char *root, const afe_usage_node *nodes, int node, char *out, size_t cap) {
+    if (!out || !cap) return false;
+    out[0] = 0;
+    int chain[AFE_USAGE_TREE_DEPTH + 4], n = 0;
+    while (node > 0) {
+        if (n == (int)(sizeof chain / sizeof chain[0])) return false;
+        chain[n++] = node;
+        node = (int)nodes[node].parent;
     }
-    int chain[AFE_USAGE_TREE_DEPTH + 4];
-    int n = 0;
-    for (int at = node; at > 0 && n < (int)(sizeof chain / sizeof chain[0]); at = (int)nodes[at].parent)
-        chain[n++] = at;
-    char path[AFE_PATH_MAX];
-    snprintf(path, sizeof path, "%s", root);
-    for (int i = n - 1; i >= 0; i--) {
-        char next[AFE_PATH_MAX];
-        afe_path_join(next, sizeof next, path, nodes[chain[i]].name);
-        snprintf(path, sizeof path, "%s", next);
+    size_t len = strlen(root);
+    if (!len || len >= cap) return false;
+    memcpy(out, root, len + 1);
+    while (n) {
+        const char *name = nodes[chain[--n]].name;
+        size_t size = strlen(name);
+        bool slash = out[len - 1] != '/';
+        if (!size || size + slash >= cap - len) { out[0] = 0; return false; }
+        if (slash) out[len++] = '/';
+        memcpy(out + len, name, size + 1);
+        len += size;
     }
-    snprintf(out, cap, "%s", path);
+    return true;
 }
 
 static bool view_build_tree(usage_req *r, afe_job *j) {
@@ -2400,7 +2418,7 @@ static void view_rows_from_tree(usage_req *r) {
         afe_usage_row *row = &r->rows[n++];
         memset(row, 0, sizeof *row);
         snprintf(row->name, sizeof row->name, "%s", nodes[c].name);
-        node_path_in(r->path, nodes, (int)c, row->path, sizeof row->path);
+        if (!node_path_in(r->path, nodes, (int)c, row->path, sizeof row->path)) { n--; continue; }
         row->bytes = nodes[c].bytes;
         row->disk = nodes[c].disk;
         row->is_dir = nodes[c].is_dir != 0;
@@ -3536,8 +3554,7 @@ void afe_usage_remove_monitor(afe_app *a, int index) {
 
 bool afe_usage_node_path(const afe_app *a, int node, char *out, size_t cap) {
     if (!a->usage.tree || node < 0 || node >= a->usage.tree_count) return false;
-    node_path_in(a->usage.tree_root, a->usage.tree, node, out, cap);
-    return true;
+    return node_path_in(a->usage.tree_root, a->usage.tree, node, out, cap);
 }
 
 void afe_usage_recompute_filter(afe_app *a) {
@@ -3836,7 +3853,7 @@ void afe_usage_pick_toggle(afe_app *a, int node) {
         return;
     }
     char path[AFE_PATH_MAX];
-    node_path_in(u->tree_root, u->tree, node, path, sizeof path);
+    if (!afe_usage_node_path(a, node, path, sizeof path)) return;
     if (n->picked) {
         for (int i = 0; i < u->pick_count; i++)
             if (!strcmp(u->picks[i].path, path)) { afe_usage_pick_remove(a, i); return; }

@@ -9,6 +9,8 @@
 
 #define AFE_USAGE_MONITORS_MAX 32
 #define AFE_USAGE_ROWS_MAX     16
+/* APFS 返回的 UTF-8 目录项可超过 511 字节。超过容量的名字必须整项跳过。 */
+#define AFE_USAGE_NAME_CAP 1024
 #define AFE_USAGE_TREE_MAX     1024
 #define AFE_USAGE_TREE_DEPTH   4
 #define AFE_USAGE_TREE_FANOUT  64
@@ -55,11 +57,11 @@ enum {
 
 typedef struct {
     char path[AFE_PATH_MAX];
-    char name[AFE_NAME_MAX];
+    char name[AFE_USAGE_NAME_CAP];
 } afe_usage_monitor;
 
 typedef struct {
-    char name[AFE_NAME_MAX];
+    char name[AFE_USAGE_NAME_CAP];
     char path[AFE_PATH_MAX];
     uint64_t bytes, disk;
     bool is_dir, incomplete;
@@ -74,13 +76,13 @@ typedef struct {
     uint32_t files, dirs, match_files;
     int64_t mtime;
     uint8_t is_dir, category, cat_override, self_match, visible, incomplete, protected_path, removed, picked, depth;
-    char name[AFE_NAME_MAX];
+    char name[AFE_USAGE_NAME_CAP];
 } afe_usage_node;
 
 typedef struct {
     char *path;
     char root[AFE_PATH_MAX];
-    char name[AFE_NAME_MAX];
+    char name[AFE_USAGE_NAME_CAP];
     uint64_t bytes, disk;
     uint64_t dev, ino;
     bool is_dir, has_identity;

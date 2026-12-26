@@ -46,6 +46,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool panel = !strcmp(what, "usagepanel") || view_only;
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
+    const char *zip_name = analyzer ? getenv("AFE_USAGE_TEST_ZIP") : NULL;
+    if (!zip_name) zip_name = "big.zip";
     bool volume = !strcmp(what, "usagevolroot");
     bool volume_scan = !strcmp(what, "usagevolume");
     bool firstrun = !strcmp(what, "usagefirstrun");
@@ -210,7 +212,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 char dev[AFE_PATH_MAX], modules[AFE_PATH_MAX];
                 snprintf(trash, sizeof trash, "%s/.Trash", paths->in);
                 snprintf(video, sizeof video, "%s/video", paths->in);
-                snprintf(zip, sizeof zip, "%s/archive/big.zip", paths->in);
+                snprintf(zip, sizeof zip, "%s/archive/%s", paths->in, zip_name);
                 snprintf(dev, sizeof dev, "%s/dev", paths->in);
                 snprintf(modules, sizeof modules, "%s/dev/node_modules", paths->in);
                 int ntrash = analyzer_node_path(a, trash);
@@ -298,7 +300,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     } else {
                         char video[AFE_PATH_MAX], zip[AFE_PATH_MAX];
                         snprintf(video, sizeof video, "%s/video", paths->in);
-                        snprintf(zip, sizeof zip, "%s/archive/big.zip", paths->in);
+                        snprintf(zip, sizeof zip, "%s/archive/%s", paths->in, zip_name);
                         if (u->dbg_trash_ok == 2 && u->dbg_trash_failed == 0 &&
                             u->pick_count == 0 && access(video, F_OK) != 0 &&
                             access(zip, F_OK) != 0)

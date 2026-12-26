@@ -1606,14 +1606,17 @@ mkdir -p "$USAGE_ANALYZER/video" "$USAGE_ANALYZER/archive" \
          "$USAGE_ANALYZER/dev/node_modules/pkg" "$USAGE_ANALYZER/docs" \
          "$USAGE_ANALYZER/level1/level2/level3/level4/level5" "$USAGE_ANALYZER/.Trash"
 head -c 80000 /dev/zero > "$USAGE_ANALYZER/video/movie.mp4"
-head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/big.zip"
+usage_short="a$(printf '文%.0s' $(seq 1 170))"
+usage_zip="a$(printf '文%.0s' $(seq 1 180)).zip"
+printf 'keep' > "$USAGE_ANALYZER/archive/$usage_short"
+head -c 60000 /dev/zero > "$USAGE_ANALYZER/archive/$usage_zip"
 head -c 50000 /dev/zero > "$USAGE_ANALYZER/dev/node_modules/pkg/data.js"
 head -c 30000 /dev/zero > "$USAGE_ANALYZER/docs/readme.md"
 head -c 20000 /dev/zero > "$USAGE_ANALYZER/level1/level2/level3/level4/file.bin"
 head -c 10000 /dev/zero > "$USAGE_ANALYZER/.Trash/old.bin"
 rm -f "$SANDBOX/usage.txt"
 export AFE_TRASH_DIR="$SANDBOX/usage-trash"
-out=$(run usageanalyzer "$USAGE_ANALYZER" 360)
+out=$(AFE_USAGE_TEST_ZIP="$usage_zip" run usageanalyzer "$USAGE_ANALYZER" 360)
 unset AFE_TRASH_DIR
 check "$(usagef "$out" checks 1)" "1023" \
       "空间分析器：树深、树图、保护、分类、搜索、待删、下钻、分栏和删除都走通"
@@ -1629,7 +1632,8 @@ check "$(usagef "$out" root)" "$USAGE_ANALYZER" "分析器以选定的卷根为�
 check "$(usagef "$out" trash 1)|$(usagef "$out" trash 2)" "2|0" "两项都真实移进了废纸篓"
 check "$(usagef "$out" meta_view 5)|$(usagef "$out" meta_view 6)|$(usagef "$out" meta_dirty)" "1|1|1" \
       "删除后视图标成过期并留下脏标记"
-if [ ! -e "$USAGE_ANALYZER/video" ] && [ ! -e "$USAGE_ANALYZER/archive/big.zip" ]; then
+check "$(cat "$USAGE_ANALYZER/archive/$usage_short")" "keep" "同前缀的短文件仍在原处"
+if [ ! -e "$USAGE_ANALYZER/video" ] && [ ! -e "$USAGE_ANALYZER/archive/$usage_zip" ] && [ -f "$SANDBOX/usage-trash/$usage_zip" ]; then
     ok "已删除的两项不在原处"
 else
     bad "已删除的项目还在原处"
