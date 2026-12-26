@@ -1328,11 +1328,11 @@ void afe_global_search_run(afe_app *a) {
         for (int i = 0; i < p->dir.count && s->result_count < AFE_INDEX_RESULTS_MAX; i++) {
             const char *name = afe_entry_name(&p->dir, i);
             if (!fold_has(name, s->query)) continue;
-            afe_index_result *r = &s->results[s->result_count++];
-            memset(r, 0, sizeof *r);
-            afe_path_join(r->path, sizeof r->path, p->dir.path, name);
-            snprintf(r->name, sizeof r->name, "%s", name);
-            snprintf(r->root, sizeof r->root, "%s", p->dir.path);
+            afe_index_result *r = &s->results[s->result_count];
+            if (!afe_path_join_checked(r->path, sizeof r->path, p->dir.path, name)) continue;
+            r->name_off = (uint16_t)(strlen(r->path) - strlen(name));
+            r->match = 0;
+            s->result_count++;
             r->is_dir = p->dir.items[i].is_dir;
         }
     } else {
@@ -1460,7 +1460,7 @@ void afe_global_search_open_result(afe_app *a, int index) {
         afe_tab_open(a, r->path, NULL);
     } else {
         char dir[AFE_PATH_MAX];
-        if (afe_path_parent(r->path, dir, sizeof dir)) afe_tab_open(a, dir, r->name);
+        if (afe_path_parent(r->path, dir, sizeof dir)) afe_tab_open(a, dir, afe_index_result_name(r));
     }
     s->open = false;
 }

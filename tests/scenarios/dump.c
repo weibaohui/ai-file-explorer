@@ -498,7 +498,7 @@ void selftest_dump(afe_app *a, uint64_t frame) {
             printf("SET index_disk=%d|%d|%llu\n", ds == AFE_INDEX_OK && dm.present ? 1 : 0,
                    dm.incomplete ? 1 : 0, (unsigned long long)dm.entries);
         }
-        if (g->result_count > 0) printf("SET index_first=%s|%s\n", g->results[0].name, g->results[0].path);
+        if (g->result_count > 0) printf("SET index_first=%s|%s\n", afe_index_result_name(&g->results[0]), g->results[0].path);
     }
     printf("SET rename_open=%d\n", a->dialogs.rename);
     printf("SET rename_target=%s\n", a->dialogs.target);

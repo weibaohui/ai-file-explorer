@@ -27,7 +27,7 @@ static bool touch(const char *path) {
 
 static int find_name(const afe_index_result *r, int n, const char *name) {
     int hit = 0;
-    for (int i = 0; i < n; i++) if (!strcmp(r[i].name, name)) hit++;
+    for (int i = 0; i < n; i++) if (!strcmp(afe_index_result_name(&r[i]), name)) hit++;
     return hit;
 }
 
@@ -97,7 +97,7 @@ int main(void) {
     CHECK(find_name(out, n, "Beta.MD") == 1);
     n = run_search(db, "DEEP", out, 512);
     CHECK(find_name(out, n, "deep.txt") == 1);
-    CHECK(!strcmp(out[0].name, "deep.txt"));
+    CHECK(!strcmp(afe_index_result_name(&out[0]), "deep.txt"));
     CHECK(strstr(out[0].path, "/sub/deep.txt") != NULL);
     n = run_search(db, "link", out, 512);
     CHECK(find_name(out, n, "linkname") == 1);
@@ -108,17 +108,17 @@ int main(void) {
     CHECK(find_name(out, n, "secret.txt") == (can_deny ? 0 : 1));
     /* 查询 foo 时精确命中必须排在前缀命中前面，即使前缀名字先进入目录。 */
     memset(out, 0, sizeof out);
-    snprintf(out[0].name, sizeof out[0].name, "stale");
+    snprintf(out[0].path, sizeof out[0].path, "stale");
     n = run_search(db, "foo", out, 1);
     CHECK(n == 1);
-    CHECK(!strcmp(out[0].name, "foo"));
+    CHECK(!strcmp(afe_index_result_name(&out[0]), "foo"));
     CHECK(out[0].match == 0);
     CHECK(strstr(out[0].path, "/foo") != NULL);
     n = run_search(db, "foo", out, 3);
     CHECK(n == 3);
-    CHECK(!strcmp(out[0].name, "foo") && out[0].match == 0);
-    CHECK(!strcmp(out[1].name, "foo") && out[1].match == 0 && strcmp(out[0].path, out[1].path) != 0);
-    CHECK(!strcmp(out[2].name, "foobar.txt") && out[2].match == 1);
+    CHECK(!strcmp(afe_index_result_name(&out[0]), "foo") && out[0].match == 0);
+    CHECK(!strcmp(afe_index_result_name(&out[1]), "foo") && out[1].match == 0 && strcmp(out[0].path, out[1].path) != 0);
+    CHECK(!strcmp(afe_index_result_name(&out[2]), "foobar.txt") && out[2].match == 1);
 
     CHECK(afe_index_save(db, file, false) == AFE_INDEX_OK);
     afe_index_meta meta;
@@ -148,6 +148,31 @@ int main(void) {
     n = run_search(exdb, "keep.txt", out, 512);
     CHECK(find_name(out, n, "keep.txt") == 1);
     afe_index_free(exdb);
+
+#ifdef __APPLE__
+    /* APFS 同前缀名字：扩展名也可能在第 512 字节之后。 */
+    char long_root[] = "/tmp/afe-index-long.XXXXXX", long_name[600] = "a";
+    CHECK(mkdtemp(long_root));
+    for (int i = 0; i < 170; i++) strcat(long_name, "文");
+    snprintf(p, sizeof p, "%s/%s", long_root, long_name);
+    CHECK(touch(p));
+    for (int i = 0; i < 10; i++) strcat(long_name, "文");
+    strcat(long_name, ".txt");
+    snprintf(p, sizeof p, "%s/%s", long_root, long_name);
+    CHECK(touch(p));
+    afe_index_db *long_db = afe_index_new(long_root);
+    CHECK(long_db && afe_index_build(long_db, NULL) == AFE_INDEX_OK);
+    CHECK(run_search(long_db, "a", out, 512) == 2);
+    CHECK(afe_index_save(long_db, saved, false) == AFE_INDEX_OK);
+    CHECK(afe_index_load(long_db, saved, &meta) == AFE_INDEX_OK);
+    CHECK(run_search(long_db, ".TXT", out, 512) == 1);
+    CHECK(!strcmp(afe_index_result_name(out), long_name));
+    afe_index_free(long_db);
+    CHECK(unlink(p) == 0);
+    long_name[511] = 0;
+    snprintf(p, sizeof p, "%s/%s", long_root, long_name);
+    CHECK(unlink(p) == 0 && rmdir(long_root) == 0 && unlink(saved) == 0);
+#endif
 
     /* 排除嵌套目录时，父记录里的目录名也必须同步去掉，否则搜索目录名还会命中已排除路径。 */
     char nest_root[] = "/tmp/afe-index-nest.XXXXXX";
