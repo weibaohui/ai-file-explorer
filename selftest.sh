@@ -1278,7 +1278,7 @@ if only_on indexloadio; then
     make_src
     rm -f "$SANDBOX/index-roots.txt" "$SANDBOX/index-excludes.txt" "$SANDBOX/settings.conf"; rm -rf "$SANDBOX/index-idx"
     out=$(run indexloadio "$SRC" 300)
-    check "$(setting "$out" index_restore)" "15" "旧索引和子目录暂不可读时，保留原有内存与磁盘快照"
+    check "$(setting "$out" index_restore)" "63" "旧索引暂不可读时保留快照，健康根不受影响，恢复后仅重建失败根"
 fi
 
 make_src

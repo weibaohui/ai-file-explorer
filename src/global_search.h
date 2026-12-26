@@ -28,6 +28,7 @@ typedef struct {
     bool identity_changed;
     bool incomplete;
     bool loaded;
+    double read_retry_ms;     /* 旧快照暂不可读，仅延后此根的自动维护 */
     uint64_t bytes;
     afe_index_meta meta;
 } afe_index_root;
