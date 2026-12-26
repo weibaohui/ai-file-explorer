@@ -320,7 +320,7 @@ static bool record_matches_refresh(const idx_rec *r, const char *arena,
                                    const char *const *rels, const bool *subtrees, int count) {
     for (int i = 0; i < count; i++) {
         const char *rel = rels[i] ? rels[i] : "";
-        bool subtree = !subtrees || subtrees[i];
+        bool subtree = subtrees && subtrees[i];
         if (subtree) {
             if (rel_matches_subtree(r, arena, rel)) return true;
         } else if (r->rel_len == strlen(rel) &&
@@ -343,6 +343,20 @@ static afe_index_db *clone_refresh(const afe_index_db *src, const char *const *r
     dst->last_full_sec = src->last_full_sec;
     dst->last_update_sec = src->last_update_sec;
     dst->incomplete = src->incomplete;
+    bool recursive = false;
+    for (int k = 0; subtrees && k < count; k++) recursive |= subtrees[k];
+    /* 普通文件事件只改变父目录的直接子项，按路径取旧记录即可。 */
+    if (!recursive) {
+        for (int k = 0; k < count; k++) {
+            const char *rel = rels[k] ? rels[k] : "";
+            int slot = find_live_slot(src, rel);
+            if (slot < 0 || find_live_slot(dst, rel) >= 0) continue;
+            const idx_rec *r = slot_rec(src, slot);
+            if (!add_record(dst, rel, r->mtime_ns, r->flags, src->arena + r->child_off,
+                            r->child_bytes, r->child_count)) goto fail;
+        }
+        return dst;
+    }
     for (int i = 0; i < src->rec_count; i++) {
         const idx_rec *r = &src->rec[i];
         if (rec_inactive(r)) continue;
@@ -352,13 +366,14 @@ static afe_index_db *clone_refresh(const afe_index_db *src, const char *const *r
         memcpy(rel, src->arena + r->rel_off, r->rel_len);
         rel[r->rel_len] = 0;
         const char *children = src->arena + r->child_off;
-        if (!add_record(dst, rel, r->mtime_ns, r->flags, children, r->child_bytes, r->child_count)) {
-            if (failed) *failed = true;
-            afe_index_free(dst);
-            return NULL;
-        }
+        if (!add_record(dst, rel, r->mtime_ns, r->flags, children, r->child_bytes, r->child_count))
+            goto fail;
     }
     return dst;
+fail:
+    if (failed) *failed = true;
+    afe_index_free(dst);
+    return NULL;
 }
 
 static afe_index_status filter_child_excludes(const afe_index_db *db, const char *rel,
@@ -808,27 +823,6 @@ static bool budget_exhausted(const walk_ctx *w) {
     return w->max_entries && w->entries_base + w->entries_added >= w->max_entries;
 }
 
-/* 增量预算算的是整根的总条目，不是这次任务从零开始数的新文件：
- * 先扣掉本次要替换/删除的记录，再把本次读到的子项加回去。 */
-static uint64_t refresh_entries_base(const afe_index_db *db, const char *const *rels,
-                                     const bool *subtrees, int count) {
-    uint64_t affected = 0;
-    for (int k = 0; k < count; k++) {
-        const char *rel = rels[k] ? rels[k] : "";
-        if (!subtrees || subtrees[k]) {
-            for (int i = 0; i < db->rec_count; i++) {
-                const idx_rec *r = &db->rec[i];
-                if (!rec_inactive(r) && rel_matches_subtree(r, db->arena, rel))
-                    affected += r->child_count;
-            }
-        } else {
-            int slot = find_live_slot(db, rel);
-            if (slot >= 0) affected += db->rec[db->slots[slot] - 1].child_count;
-        }
-    }
-    return db->live_entries >= affected ? db->live_entries - affected : 0;
-}
-
 static afe_index_status read_one(walk_ctx *w, const char *rel, int depth, bool recurse_new) {
     afe_index_db *db = w->db;
     if (afe_index_excluded(db, rel, w->opts)) return AFE_INDEX_OK;
@@ -1049,32 +1043,34 @@ afe_index_status afe_index_build(afe_index_db *db, const afe_index_opts *opts) {
 afe_index_status afe_index_refresh(afe_index_db *db, const char *const *rel_dirs,
                                    const bool *subtrees, int count, const afe_index_opts *opts) {
     if (!db) return AFE_INDEX_ERR_IO;
+    if (count < 0 || (count && !rel_dirs)) return AFE_INDEX_ERR_IO;
+    if (cancelled(opts)) return AFE_INDEX_ERR_CANCELLED;
     bool clone_failed = false;
     afe_index_db *fallback = clone_refresh(db, rel_dirs, subtrees, count, &clone_failed);
     if (clone_failed) return AFE_INDEX_ERR_NOMEM;
     walk_ctx w = {
         .db = db, .fallback = fallback, .opts = opts, .status = AFE_INDEX_OK,
-        .entries_base = refresh_entries_base(db, rel_dirs, subtrees, count),
         .max_entries = opts && opts->max_entries ? opts->max_entries : 0,
     };
     for (int i = 0; i < count; i++) {
         const char *rel = rel_dirs[i] ? rel_dirs[i] : "";
-        if (subtrees && subtrees[i]) {
-            if (!remove_subtree_records(db, rel)) {
-                afe_index_free(fallback);
-                return AFE_INDEX_ERR_NOMEM;
-            }
-            afe_index_status s = walk_dir(&w, rel, 0);
-            if (s != AFE_INDEX_OK) {
-                afe_index_free(fallback);
-                return s;
-            }
-        } else {
-            afe_index_status s = read_one(&w, rel, 0, true);
-            if (s != AFE_INDEX_OK) {
-                afe_index_free(fallback);
-                return s;
-            }
+        if (cancelled(opts)) { afe_index_free(fallback); return AFE_INDEX_ERR_CANCELLED; }
+        bool subtree = subtrees && subtrees[i];
+        if (subtree && !remove_subtree_records(db, rel)) {
+            afe_index_free(fallback);
+            return AFE_INDEX_ERR_NOMEM;
+        }
+        /* 每步以当前存活条目为准。子树已移除，浅刷新只扣本目录，重叠事件不重复扣减。 */
+        w.entries_added = 0;
+        w.entries_base = db->live_entries;
+        if (!subtree) {
+            int slot = find_live_slot(db, rel);
+            if (slot >= 0) w.entries_base -= slot_rec(db, slot)->child_count;
+        }
+        afe_index_status status = subtree ? walk_dir(&w, rel, 0) : read_one(&w, rel, 0, true);
+        if (status != AFE_INDEX_OK) {
+            afe_index_free(fallback);
+            return status;
         }
     }
     db->incomplete = w.incomplete ? true : db->incomplete;

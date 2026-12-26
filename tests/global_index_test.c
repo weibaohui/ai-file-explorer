@@ -228,6 +228,18 @@ int main(void) {
     CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
     CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK && !meta.needs_rebuild);
     CHECK(run_search(nest, "c.txt", out, 512) == 1);
+    /* 浅刷新不能把保留的后代从总预算中扣掉。 */
+    afe_index_opts limited = { .max_entries = afe_index_entry_count(nest) };
+    const char *twice[] = {"a", "a"};
+    bool direct[] = {false, false};
+    CHECK(afe_index_refresh(nest, twice, direct, 2, &limited) == AFE_INDEX_OK);
+    CHECK(!afe_index_incomplete(nest));
+    snprintf(np, sizeof np, "%s/a/added", nest_root);
+    CHECK(touch(np));
+    CHECK(afe_index_refresh(nest, parent_only, NULL, 1, &limited) == AFE_INDEX_OK);
+    CHECK(afe_index_entry_count(nest) <= limited.max_entries && afe_index_incomplete(nest));
+    CHECK(unlink(np) == 0);
+    CHECK(afe_index_load(nest, saved, &meta) == AFE_INDEX_OK);
     CHECK(afe_index_remove_subtree(nest, "a/b"));
     /* 显式删除仍要写墓碑，重载不能复活，兄弟目录也不受影响。 */
     CHECK(afe_index_save(nest, saved, true) == AFE_INDEX_OK);
