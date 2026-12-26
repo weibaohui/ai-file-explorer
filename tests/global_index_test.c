@@ -52,6 +52,14 @@ int main(void) {
     CHECK(mkdir(p, 0755) == 0);
     snprintf(p, sizeof p, "%s/sub/deep.txt", root);
     CHECK(touch(p));
+    snprintf(p, sizeof p, "%s/sub/x-rank", root);
+    CHECK(touch(p));
+    snprintf(p, sizeof p, "%s/sub/y-rank", root);
+    CHECK(touch(p));
+    snprintf(p, sizeof p, "%s/rank-more", root);
+    CHECK(touch(p));
+    snprintf(p, sizeof p, "%s/rank", root);
+    CHECK(touch(p));
     snprintf(p, sizeof p, "%s/sub/foo", root);
     CHECK(touch(p));
     snprintf(p, sizeof p, "%s/keepme", root);
@@ -109,6 +117,14 @@ int main(void) {
     CHECK(n == 1);
     CHECK(!strcmp(out[0].name, "foo"));
     CHECK(out[0].match == 0);
+
+    /* 子目录先入索引，两个子串会先占满名额，仍要让位给根目录的精确、前缀命中。 */
+    n = run_search(db, "RaNk", out, 2);
+    CHECK(n == 2 && !strcmp(out[0].name, "rank") && !strcmp(out[1].name, "rank-more"));
+    CHECK(out[0].match == 0 && out[1].match == 1);
+    n = run_search(db, "rank", out, 4);
+    CHECK(n == 4 && out[2].match == 2 && out[3].match == 2);
+    CHECK(find_name(out, n, "x-rank") == 1 && find_name(out, n, "y-rank") == 1);
 
     CHECK(afe_index_save(db, file, false) == AFE_INDEX_OK);
     afe_index_meta meta;
