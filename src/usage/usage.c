@@ -2765,6 +2765,10 @@ void usage_apply_result(usage_req *r, afe_job *j) {
         a->usage.db = r->db;
         r->db_owned = false;
     }
+    if (a->usage.db && a->usage.db->root[0])
+        snprintf(a->usage.db_root, sizeof a->usage.db_root, "%s", a->usage.db->root);
+    else
+        a->usage.db_root[0] = 0;
     a->usage.dbg_delta_pending = a->usage.db && a->usage.db->delta_pending;
     switch (r->kind) {
     case AFE_USAGE_JOB_COMPACT:
@@ -3002,7 +3006,7 @@ void afe_usage_note_removed(afe_app *a, const char *path) {
     if (def[0]) usage_dirty_add(a, def);
     const char *roots[] = {
         u->root, u->tree_root, u->tree_index_root, u->space_root,
-        u->db ? u->db->root : NULL,
+        u->db_root, u->active_job_root,
     };
     for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
         const char *root = roots[i];
@@ -3050,6 +3054,8 @@ void afe_usage_init(afe_app *a) {
     a->usage.tree_index_missing = false;
     a->usage.tree_root[0] = 0;
     a->usage.tree_index_root[0] = 0;
+    a->usage.db_root[0] = 0;
+    a->usage.active_job_root[0] = 0;
     a->usage.trash_job = NULL;
     a->usage.dirty_roots = NULL;
     a->usage.dirty_root_count = 0;

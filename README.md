@@ -462,8 +462,8 @@ macOS 的缩略图磁盘缓存放在 `~/Library/Caches/com.weibaohui.FileExplore
 - 动手前重新解析应用身份、重扫候选和共享引用，并逐项核对 `dev/ino`、真实路径、修改时间和已统计的大小；应用身份或任何一项变了就跳过该项。若 `.app` 本体无法移动，中止后续项，不先删它的缓存和偏好。
 - 先写操作日志再动手；日志路径不可写就不移动任何项目。写入顺序为先 `.app` 本体，再其他项；单项失败继续并逐项报告。
 - 运行中的应用只有在应用本体也被勾选时才礼貌退出（`SIGTERM`，不强杀）；精确匹配的用户 LaunchAgent 先用 `launchctl bootout gui/$UID/<label>` 注销，再移动 plist；共享 LaunchAgent 不自动卸载。
-- 受保护边界：`/System`、`/usr`、`/bin`、`/sbin`、`/etc`、`/dev`、`/private`、`/Library`、卷根、`.Trash`、`com.apple.*` 组件、当前用户主目录本身和 `~/Library`、`~/Applications` 根目录、`~/Documents`、`~/Desktop`、`~/Downloads`、`~/Pictures`、`~/Movies`、`~/Music`、`~/Public`，以及 SSH/GPG/AWS/Kubernetes/Docker 配置和 Keychains、Safari、Mail、Messages、Photos、Contacts、Calendars、Reminders、Accounts、Cookies 等敏感目录。符号链接不跟随；候选先 `realpath`，跳转到禁止根的直接拒绝。
-- 同一 `dev/ino` 只保留一项（硬链接不重复），父子重叠只留父项并合并标记；应用引用索引除 `/Applications`、`~/Applications`、`/System/Applications` 外，还包含本机挂载卷上浅扫到的 `.app` 和正在运行的非系统 `.app`，同 bundle ID 的其他副本、共享 helper 引用的项都标成共享并锁定。
+- 受保护边界：`/System`、`/usr`、`/bin`、`/sbin`、`/etc`、`/dev`、`/private`、`/Library`、卷根、`.Trash`、`com.apple.*` 组件、当前用户主目录本身和 `~/Library`、`~/Applications` 根目录、`~/Documents`、`~/Desktop`、`~/Downloads`、`~/Pictures`、`~/Movies`、`~/Music`、`~/Public`，以及 SSH/GPG/AWS/Kubernetes/Docker 配置、Keychains、Safari、Mail、Messages、Photos、Contacts、Calendars、Reminders、Accounts、Cookies、`~/Library/Mobile Documents`（iCloud Drive）和 `~/Library/CloudStorage` 等敏感目录。残留候选项不跟随符号链接；受保护判断会先 `realpath`，跳转到禁止根的直接拒绝。
+- 同一 `dev/ino` 只保留一项（硬链接不重复），父子重叠只留父项并合并标记；应用引用索引除 `/Applications`、`~/Applications`、`/System/Applications` 外，还包含本机挂载卷上浅扫到的 `.app`（含解析到真实包的 `.app` 符号链接）和正在运行的非系统 `.app`，同 bundle ID 的其他副本、共享 helper 引用的项都标成共享并锁定。
 - 扫描受 TCC/完全磁盘访问限制读不到目录时，面板标「扫描不完整」；`/Library` 等需要管理员权限的项只读展示并标「需管理员」。
 
 日志写在 `~/Library/Logs/FileExplorer/appclean.log`，每行一条 JSON（开始、计划、逐项结果、汇总）；清理成功后刷新受影响的页签，并把 usage 索引和全局文件名索引标脏。

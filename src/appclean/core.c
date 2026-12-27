@@ -183,6 +183,7 @@ static bool user_content_protected(const char *path, const char *home) {
         static const char *const sensitive[] = {
             "Photos", "Mail", "Messages", "Calendars", "Contacts", "Reminders",
             "Accounts", "Keychains", "Safari", "Cookies", "Suggestions",
+            "Mobile Documents", "CloudStorage",
             "Application Support/AddressBook", "Application Support/CallHistoryDB",
             "Application Support/MobileSync",
         };
@@ -1277,7 +1278,6 @@ static void add_app_body(scan_ctx *ctx) {
     int running = 0;
     if (ctx->env->ops.running_pids) {
         running = ctx->env->ops.running_pids(ctx->id->path, pids, 64, &includes_self);
-        if (running < 0) running = 0;
     }
     ctx->r->running_count = running;
     ctx->r->running_self = includes_self;
@@ -1825,6 +1825,8 @@ bool afe_appclean_execute(const afe_appclean_env *env, afe_appclean_result *work
         snprintf(abort_reason, sizeof abort_reason, "已取消");
     if (!abort_reason[0] && (env->cancelled && env->cancelled(env->progress_ctx)))
         snprintf(abort_reason, sizeof abort_reason, "已取消");
+    if (!abort_reason[0] && eligible > 0 && fresh.running_count < 0 && app_active)
+        snprintf(abort_reason, sizeof abort_reason, "无法确认应用运行状态");
     if (!abort_reason[0] && eligible > 0 && fresh.running_count > 0 && app_active) {
         if (!env->ops.quit_running)
             snprintf(abort_reason, sizeof abort_reason, "应用仍在运行，无法退出");

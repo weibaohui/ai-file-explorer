@@ -52,6 +52,7 @@ enum {
     AFE_USAGE_CHECK_CORRUPT = 1 << 20,
     AFE_USAGE_CHECK_IDLE_COMPACT = 1 << 21,
     AFE_USAGE_CHECK_NOTE_REMOVED = 1 << 22,
+    AFE_USAGE_CHECK_NOTE_REMOVED_ACTIVE = 1 << 23,
 };
 
 typedef struct {
@@ -173,6 +174,8 @@ typedef struct {
     bool tree_index_missing;
     char tree_root[AFE_PATH_MAX];  /* 这棵树的根路径（节点 0）：通常就是 root，旧面板下钻时可能是子目录 */
     char tree_index_root[AFE_PATH_MAX];  /* 这棵树对应的索引根（待删项记下来，删除后按根标脏） */
+    char db_root[AFE_PATH_MAX];    /* 主线程维护的已加载索引根快照，不读取工作线程的 db */
+    char active_job_root[AFE_PATH_MAX];  /* 主线程记住当前 usage 任务的目标根 */
     uint64_t tree_seq;            /* 每换一棵树加一，界面据此重置展开状态 */
     int sel_node;                 /* 选中的树节点，-1 没有 */
     int tree_cursor;              /* 树表的键盘游标（afe 节点下标），-1 没有 */

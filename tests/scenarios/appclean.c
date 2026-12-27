@@ -118,8 +118,163 @@ static bool appclean_sandbox_check(afe_app *a, const selftest_paths *paths,
     return true;
 }
 
+static int release_stage;
+static int release_checks;
+static int release_printed;
+static int release_cancel_printed;
+static int release_cancel_started;
+static int release_cancel_seen;
+static int release_cancel_checks;
+static volatile int release_block_started;
+static volatile int release_block_cancelled;
+
+static void release_block_work(afe_job *j) {
+    __atomic_add_fetch(&release_block_started, 1, __ATOMIC_RELAXED);
+    double start = afe_now_ms();
+    while (afe_now_ms() - start < 4000.0) {
+        if (!afe_job_pause_point(j)) {
+            __atomic_add_fetch(&release_block_cancelled, 1, __ATOMIC_RELAXED);
+            return;
+        }
+        usleep(2000);
+    }
+}
+
+static void release_block_done(afe_job *j) {
+    (void)j;
+}
+
+static bool selftest_appclean_release_cancel(cui_ctx *ui, afe_app *a, uint64_t frame,
+                                             const selftest_paths *paths) {
+    if (frame == 5) {
+        release_cancel_printed = 0;
+        release_cancel_started = 0;
+        release_cancel_seen = 0;
+        release_cancel_checks = 0;
+        release_stage = 0;
+        a->test.dump_after = 1000000;
+        const char *app = getenv("AFE_SELFTEST_APPCLEAN_APP");
+        char sandbox[PATH_MAX];
+        if (app && *app && appclean_sandbox_check(a, paths, sandbox, sizeof sandbox)) {
+            afe_appclean_open(a, app);
+            release_stage = 1;
+        } else {
+            release_stage = 3;
+            a->test.dump_after = frame + 2;
+        }
+    }
+    if (release_stage == 1) {
+        afe_appclean_state *s = &a->appclean;
+        if (s->has_result && !s->analyzing && !a->jobs && s->result.selected_count > 0) {
+            __atomic_store_n(&release_block_started, 0, __ATOMIC_RELAXED);
+            __atomic_store_n(&release_block_cancelled, 0, __ATOMIC_RELAXED);
+            for (int i = 0; i < 4; i++)
+                if (!afe_job_run(a, AFE_JOB_TRANSFER, release_block_work, release_block_done,
+                                 NULL, "release blocker"))
+                    break;
+            for (int i = 0; i < 1000 &&
+                            __atomic_load_n(&release_block_started, __ATOMIC_ACQUIRE) < 4; i++)
+                usleep(1000);
+            release_cancel_started = __atomic_load_n(&release_block_started, __ATOMIC_ACQUIRE);
+            afe_appclean_confirm_trash(a);
+            if (s->exec_job) {
+                double t0 = afe_now_ms();
+                afe_appclean_release(a);
+                double elapsed = afe_now_ms() - t0;
+                release_cancel_seen = __atomic_load_n(&release_block_cancelled, __ATOMIC_ACQUIRE);
+                release_cancel_checks = release_cancel_started == 4 &&
+                                        release_cancel_seen == 4 && elapsed < 1500.0;
+                release_stage = 2;
+                a->test.dump_after = frame + 2;
+            } else {
+                release_stage = 3;
+                a->test.dump_after = frame + 2;
+            }
+        }
+    }
+    if ((release_stage == 2 || release_stage == 3) && a->test.dumped && !release_cancel_printed) {
+        release_cancel_printed = 1;
+        printf("SET appclean_release_cancel=%d|%d|%d\n",
+               release_cancel_started, release_cancel_seen, release_cancel_checks);
+    }
+    cui_request_wakeup(ui, 0.02f);
+    return true;
+}
+
+static bool selftest_appclean_release(cui_ctx *ui, afe_app *a, uint64_t frame,
+                                      const selftest_paths *paths) {
+    if (frame == 5) {
+        release_stage = 0;
+        release_checks = 0;
+        release_printed = 0;
+        a->test.dump_after = 1000000;
+        const char *app = getenv("AFE_SELFTEST_APPCLEAN_APP");
+        char sandbox[PATH_MAX];
+        if (app && *app && appclean_sandbox_check(a, paths, sandbox, sizeof sandbox)) {
+            const char *home = getenv("AFE_APPCLEAN_HOME");
+            a->usage.meta.dirty = false;
+            a->usage.view_meta.dirty = false;
+            a->globalsearch.enabled = true;
+            a->globalsearch.root_count = 1;
+            snprintf(a->globalsearch.roots[0].path, sizeof a->globalsearch.roots[0].path,
+                     "%s", home ? home : "");
+            a->globalsearch.roots[0].available = true;
+            a->globalsearch.roots[0].identity_changed = false;
+            a->globalsearch.stat_events = 0;
+            a->globalsearch.dirty_count = 0;
+            afe_appclean_open(a, app);
+            release_stage = 1;
+        } else {
+            release_stage = 3;
+            a->test.dump_after = frame + 2;
+        }
+    }
+    if (release_stage == 1) {
+        afe_appclean_state *s = &a->appclean;
+        if (s->has_result && !s->analyzing && !a->jobs && s->result.selected_count > 0) {
+            afe_appclean_confirm_trash(a);
+            afe_job *job = s->exec_job;
+            bool finished = false;
+            for (int i = 0; job && i < 5000; i++) {
+                if (afe_job_state_of(job) == AFE_JOB_STATE_DONE) {
+                    finished = true;
+                    break;
+                }
+                nanosleep(&(struct timespec){0, 1000000}, NULL);
+            }
+            if (finished) {
+                char old_settings[PATH_MAX];
+                const char *settings_env = getenv("AFE_SETTINGS_FILE");
+                snprintf(old_settings, sizeof old_settings, "%s", settings_env ? settings_env : "");
+                setenv("AFE_SETTINGS_FILE", "/nonexistent-afe-appclean/settings.conf", 1);
+                afe_appclean_release(a);
+                if (old_settings[0]) setenv("AFE_SETTINGS_FILE", old_settings, 1);
+                else unsetenv("AFE_SETTINGS_FILE");
+                if (a->usage.meta.dirty && a->usage.view_meta.dirty &&
+                    a->globalsearch.stat_events > 0)
+                    release_checks = 1;
+                a->globalsearch.enabled = false;
+                a->globalsearch.root_count = 0;
+                a->globalsearch.dirty_count = 0;
+                a->globalsearch.stat_events = 0;
+                release_stage = 2;
+                a->test.dump_after = frame + 2;
+            }
+        }
+    }
+    if ((release_stage == 2 || release_stage == 3) && a->test.dumped && !release_printed) {
+        release_printed = 1;
+        printf("SET appclean_release=%d\n", release_checks);
+    }
+    cui_request_wakeup(ui, 0.02f);
+    return true;
+}
+
 bool selftest_appclean(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame,
                        const selftest_paths *paths) {
+    if (!strcmp(what, "appcleanreleasecancel"))
+        return selftest_appclean_release_cancel(ui, a, frame, paths);
+    if (!strcmp(what, "appcleanrelease")) return selftest_appclean_release(ui, a, frame, paths);
     if (strcmp(what, "appclean")) return false;
     static int stage, printed;
     static int app_i, cache_i, prefs_i, support_i, vendor_i, agent_i, group_i, container_i;

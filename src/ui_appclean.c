@@ -284,6 +284,11 @@ static void appclean_refresh_removed(afe_app *a, const char *removed) {
     }
 }
 
+static void appclean_note_moved(afe_app *a, const afe_appclean_item *item) {
+    afe_global_search_note_event(a, item->path, item->is_dir);
+    afe_usage_note_removed(a, item->path);
+}
+
 static void exec_done(afe_job *j) {
     appclean_exec_req *r = j->user;
     afe_app *a = r->a;
@@ -315,8 +320,7 @@ static void exec_done(afe_job *j) {
                 s->exec_ok++;
                 dst->selected = false;
                 any_ok = true;
-                afe_global_search_note_event(a, src->path, src->is_dir);
-                afe_usage_note_removed(a, src->path);
+                appclean_note_moved(a, src);
                 appclean_refresh_removed(a, src->path);
             } else if (src->result_status == AFE_APPCLEAN_STATUS_FAILED) {
                 s->exec_failed++;
@@ -392,7 +396,16 @@ void afe_appclean_init(afe_app *a) {
 
 void afe_appclean_release(afe_app *a) {
     if (!a) return;
-    if (a->appclean.exec_job) afe_job_cancel_and_wait(a->appclean.exec_job);
+    if (a->appclean.exec_job) {
+        afe_jobs_cancel_all(a);
+        afe_job_cancel_and_wait(a->appclean.exec_job);
+        appclean_exec_req *r = a->appclean.exec_job->user;
+        if (r && r->work.items) {
+            for (int i = 0; i < r->work.count; i++)
+                if (r->work.items[i].result_status == AFE_APPCLEAN_STATUS_OK)
+                    appclean_note_moved(a, &r->work.items[i]);
+        }
+    }
     if (a->appclean.icon_job) afe_job_detach(&a->appclean.icon_job);
     if (a->appclean.size_job) afe_job_detach(&a->appclean.size_job);
     if (a->appclean.job) afe_job_detach(&a->appclean.job);

@@ -1997,17 +1997,18 @@ fi
 
 # 遍历途中取消：已经打开的目录作废、不发布完成状态，也不留下完整的 meta。
 if only_on usagecancel; then
+    USAGE_CANCEL_ROOT=$SANDBOX/usage-cancel
     rm -f "$SANDBOX/usage.txt"
-    rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
-    mkdir -p "$USAGE_ROOT"
+    rm -rf "$USAGE_CANCEL_ROOT" "$USAGE_ROOT" "$SANDBOX/usage-idx"
+    mkdir -p "$USAGE_CANCEL_ROOT"
     i=0
     while [ "$i" -lt 3000 ]; do
         i=$((i + 1))
-        mkdir "$USAGE_ROOT/d$i"
-        : > "$USAGE_ROOT/d$i/a"
+        mkdir "$USAGE_CANCEL_ROOT/d$i"
+        : > "$USAGE_CANCEL_ROOT/d$i/a"
     done
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
-    out=$(run usagecancel "$USAGE_ROOT" 260)
+    out=$(run usagecancel "$USAGE_CANCEL_ROOT" 260)
     check "$(setting "$out" usage_scans)|$(usagef "$out" scan 4)" "0|0" \
           "扫描中途取消：不发布完成状态、不写完成计数"
     opens=$(usagef "$out" scan 1)
@@ -2017,6 +2018,7 @@ if only_on usagecancel; then
         bad "取消没有发生在遍历途中（打开了 ${opens:-0} 次）"
     fi
     check "$(usagef "$out" meta 1)" "0" "中途取消不留下完整的 meta"
+    check "$(usagef "$out" checks)" "8388608" "扫描进行中删除按活动根排队标脏"
 fi
 
 # 选中的卷根照常扫描（外置卷路径）：总量按卷内文件算，面板能列出卷里的目录。
@@ -5845,7 +5847,7 @@ APPCLEAN_APPS=$APPCLEAN_HOME/Applications
 APPCLEAN_APP=$APPCLEAN_APPS/CleanNotes.app
 APPCLEAN_LOG=$APPCLEAN/appclean.log
 APPCLEAN_TRASH=$APPCLEAN/trash
-if any_on appclean; then
+if any_on appclean appcleanrelease appcleanreleasecancel; then
     appclean_make_app() {
         mkdir -p "$1/Contents/MacOS"
         cat > "$1/Contents/Info.plist" <<EOF
@@ -5932,6 +5934,34 @@ check "$(grep -c '"event":"start"' "$APPCLEAN_LOG")|$(grep -c '"event":"plan"' "
 check "$(grep -c '"ok":5,"failed":0,"skipped":1' "$APPCLEAN_LOG")|$(grep -c 'com.acme.cleannotes.agent' "$APPCLEAN_LOG")" "1|2" "日志汇总和 LaunchAgent 标签都记下了"
 check "$(grep -c -e '/Documents/' -e 'Application Support/Acme' -e 'group.com.acme.cleannotes' "$APPCLEAN_LOG")" "0" "日志里没有未勾选的个人/共享/受保护路径"
 check "$(selected "$out")" "CleanReader.app " "清理后当前文件夹刷新，只剩未动的 CleanReader.app"
+
+if any_on appcleanrelease appcleanreleasecancel; then
+    APPCLEAN_REL=$SANDBOX/appclean-release
+    APPCLEAN_REL_HOME=$APPCLEAN_REL/home
+    APPCLEAN_REL_APPS=$APPCLEAN_REL_HOME/Applications
+    APPCLEAN_REL_APP=$APPCLEAN_REL_APPS/ReleaseNotes.app
+    mkdir -p "$APPCLEAN_REL_APPS" "$APPCLEAN_REL_HOME/Library/Caches/com.acme.releasenotes"
+    appclean_make_app "$APPCLEAN_REL_APP" com.acme.releasenotes ReleaseNotes
+    printf 'cache\n' > "$APPCLEAN_REL_HOME/Library/Caches/com.acme.releasenotes/cache.bin"
+    if only_on appcleanreleasecancel; then
+        out=$(AFE_APPCLEAN_HOME="$APPCLEAN_REL_HOME" AFE_APPCLEAN_INSTALLED_ROOTS="$APPCLEAN_REL_APPS" \
+              AFE_APPCLEAN_LOG="$APPCLEAN_REL/release-cancel.log" AFE_TRASH_DIR="$APPCLEAN_REL/release-cancel-trash" \
+              AFE_TEST_APPCLEAN_BOOTOUT=1 AFE_SELFTEST_APPCLEAN_APP="$APPCLEAN_REL_APP" \
+              AFE_SELFTEST_APPCLEAN_MUTATE="$APPCLEAN_REL_HOME/Library/Caches/com.acme.releasenotes/cache.bin" \
+              run appcleanreleasecancel "$APPCLEAN_REL_APPS" 180)
+        check "$(setting "$out" appclean_release_cancel)" "4|4|1" \
+              "退出等待清理任务前先全局取消排队的磁盘任务"
+    fi
+    if only_on appcleanrelease; then
+        out=$(AFE_APPCLEAN_HOME="$APPCLEAN_REL_HOME" AFE_APPCLEAN_INSTALLED_ROOTS="$APPCLEAN_REL_APPS" \
+              AFE_APPCLEAN_LOG="$APPCLEAN_REL/appclean.log" AFE_TRASH_DIR="$APPCLEAN_REL/trash" \
+              AFE_TEST_APPCLEAN_BOOTOUT=1 AFE_SELFTEST_APPCLEAN_APP="$APPCLEAN_REL_APP" \
+              AFE_SELFTEST_APPCLEAN_MUTATE="$APPCLEAN_REL_HOME/Library/Caches/com.acme.releasenotes/cache.bin" \
+              run appcleanrelease "$APPCLEAN_REL_APPS" 180)
+        check "$(setting "$out" appclean_release)" "1" \
+              "退出前已移动项目仍触发占用索引与全局搜索失效通知"
+    fi
+fi
 
 real_same "$(real_sum)" "截图场景也没动到用户真的配置文件" "截图场景动到用户真的配置文件了"
 echo

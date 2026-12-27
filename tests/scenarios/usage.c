@@ -149,9 +149,13 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
             }
             if (cancel) {
+                a->usage.level = 1;
+                snprintf(a->usage.root, sizeof a->usage.root, "%s", paths->in);
                 __atomic_store_n(&a->usage.dbg_hold_progress, 1, __ATOMIC_RELAXED);
                 __atomic_store_n(&a->usage.dbg_held, 0, __ATOMIC_RELAXED);
                 afe_usage_reanalyze(a);
+                a->usage.root[0] = 0;
+                a->usage.level = 0;
             }
         }
     }
@@ -188,6 +192,10 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (cancel && frame > 5) {
             if (phase == 0) {
                 if (__atomic_load_n(&a->usage.dbg_held, __ATOMIC_RELAXED)) {
+                    afe_usage_note_removed(a, paths->in);
+                    for (int i = 0; i < a->usage.dirty_root_count; i++)
+                        if (!strcmp(a->usage.dirty_roots[i], paths->in))
+                            a->usage.dbg_workspace_checks |= AFE_USAGE_CHECK_NOTE_REMOVED_ACTIVE;
                     __atomic_store_n(&a->usage.dbg_hold_progress, 0, __ATOMIC_RELAXED);
                     afe_usage_stop(a);
                     phase = 1;

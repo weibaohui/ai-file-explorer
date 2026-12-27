@@ -28,6 +28,47 @@
 #define APPCLEAN_SCAN_ROOTS_MAX 16
 #define APPCLEAN_IDENTITY_MAX_DEPTH 32
 
+typedef struct {
+    uint64_t dev, ino;
+} appclean_dir_id;
+
+typedef struct {
+    afe_appclean_identity *id;
+    appclean_dir_id *seen;
+    int count, cap;
+} appclean_identity_scan;
+
+typedef enum {
+    IDENTITY_DIR_NEW = 0,
+    IDENTITY_DIR_SEEN,
+    IDENTITY_DIR_UNAVAILABLE,
+} identity_dir_result;
+
+static identity_dir_result identity_dir_enter(appclean_identity_scan *scan, const char *path) {
+    if (!scan || !scan->id || !path || !*path) return IDENTITY_DIR_UNAVAILABLE;
+    struct stat st;
+    if (stat(path, &st) != 0) {
+        if (errno != ENOENT && errno != ENOTDIR) scan->id->helpers_incomplete = true;
+        return IDENTITY_DIR_UNAVAILABLE;
+    }
+    if (!S_ISDIR(st.st_mode)) return IDENTITY_DIR_UNAVAILABLE;
+    uint64_t dev = (uint64_t)st.st_dev, ino = (uint64_t)st.st_ino;
+    for (int i = 0; i < scan->count; i++)
+        if (scan->seen[i].dev == dev && scan->seen[i].ino == ino) return IDENTITY_DIR_SEEN;
+    if (scan->count == scan->cap) {
+        int ncap = scan->cap ? scan->cap * 2 : 32;
+        appclean_dir_id *grown = realloc(scan->seen, (size_t)ncap * sizeof *grown);
+        if (!grown) {
+            scan->id->helpers_incomplete = true;
+            return IDENTITY_DIR_UNAVAILABLE;
+        }
+        scan->seen = grown;
+        scan->cap = ncap;
+    }
+    scan->seen[scan->count++] = (appclean_dir_id){ dev, ino };
+    return IDENTITY_DIR_NEW;
+}
+
 static bool ci_eq(const char *a, const char *b) {
     if (!a || !b) return false;
     while (*a && *b) {
@@ -197,20 +238,22 @@ static bool helper_app_like(const char *name) {
            has_suffix_ci(name, ".plugin") || has_suffix_ci(name, ".systemextension");
 }
 
-static void scan_helpers_dir(afe_appclean_identity *id, const char *dir, int depth,
+static void scan_helpers_dir(appclean_identity_scan *scan, const char *dir, int depth,
                              bool with_signature);
-static void scan_bundle_slots(afe_appclean_identity *id, const char *bundle, int depth,
+static void scan_bundle_slots(appclean_identity_scan *scan, const char *bundle, int depth,
                               bool with_signature);
-static void scan_framework_slots(afe_appclean_identity *id, const char *framework, int depth,
+static void scan_framework_slots(appclean_identity_scan *scan, const char *framework, int depth,
                                  bool with_signature);
 
-static void scan_helper_bundle(afe_appclean_identity *id, const char *bundle_path,
+static void scan_helper_bundle(appclean_identity_scan *scan, const char *bundle_path,
                                const char *name, int depth, bool with_signature) {
-    if (!id || !bundle_path || !*bundle_path) return;
+    if (!scan || !scan->id || !bundle_path || !*bundle_path) return;
+    afe_appclean_identity *id = scan->id;
     if (depth > APPCLEAN_IDENTITY_MAX_DEPTH || id->helper_count >= AFE_APPCLEAN_MAX_HELPERS) {
         id->helpers_incomplete = true;
         return;
     }
+    if (identity_dir_enter(scan, bundle_path) != IDENTITY_DIR_NEW) return;
     afe_appclean_bundle_info info;
     if (afe_appclean_platform_read_bundle(bundle_path, &info)) {
         char display[AFE_NAME_MAX];
@@ -262,15 +305,17 @@ static void scan_helper_bundle(afe_appclean_identity *id, const char *bundle_pat
         }
     }
     if (has_suffix_ci(name, ".framework"))
-        scan_framework_slots(id, bundle_path, depth + 1, with_signature);
+        scan_framework_slots(scan, bundle_path, depth + 1, with_signature);
     else
-        scan_bundle_slots(id, bundle_path, depth + 1, with_signature);
+        scan_bundle_slots(scan, bundle_path, depth + 1, with_signature);
 }
 
-static void scan_direct_helpers(afe_appclean_identity *id, const char *dir, int depth,
+static void scan_direct_helpers(appclean_identity_scan *scan, const char *dir, int depth,
                                 bool with_signature) {
-    if (!id) return;
+    if (!scan || !scan->id) return;
+    afe_appclean_identity *id = scan->id;
     if (depth > APPCLEAN_IDENTITY_MAX_DEPTH) { id->helpers_incomplete = true; return; }
+    if (identity_dir_enter(scan, dir) != IDENTITY_DIR_NEW) return;
     DIR *d = opendir(dir);
     if (!d) {
         if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
@@ -297,12 +342,12 @@ static void scan_direct_helpers(afe_appclean_identity *id, const char *dir, int 
             id->helpers_incomplete = true;
             continue;
         }
-        scan_helper_bundle(id, child, de->d_name, depth, with_signature);
+        scan_helper_bundle(scan, child, de->d_name, depth, with_signature);
     }
     closedir(d);
 }
 
-static void scan_bundle_slots(afe_appclean_identity *id, const char *bundle, int depth,
+static void scan_bundle_slots(appclean_identity_scan *scan, const char *bundle, int depth,
                               bool with_signature) {
     static const char *const dirs[] = {
         "Contents/PlugIns", "Contents/XPCServices", "Contents/Library/LoginItems",
@@ -311,7 +356,7 @@ static void scan_bundle_slots(afe_appclean_identity *id, const char *bundle, int
     for (size_t i = 0; i < sizeof dirs / sizeof dirs[0]; i++) {
         char dir[AFE_PATH_MAX];
         appclean_path_join(dir, sizeof dir, bundle, dirs[i]);
-        scan_helpers_dir(id, dir, depth + 1, with_signature);
+        scan_helpers_dir(scan, dir, depth + 1, with_signature);
     }
     static const char *const direct[] = {
         "Contents/Resources", "Contents/Library", "Contents/Applications",
@@ -319,18 +364,26 @@ static void scan_bundle_slots(afe_appclean_identity *id, const char *bundle, int
     for (size_t i = 0; i < sizeof direct / sizeof direct[0]; i++) {
         char dir[AFE_PATH_MAX];
         appclean_path_join(dir, sizeof dir, bundle, direct[i]);
-        scan_direct_helpers(id, dir, depth + 1, with_signature);
+        scan_direct_helpers(scan, dir, depth + 1, with_signature);
     }
 }
 
-static void scan_framework_slots(afe_appclean_identity *id, const char *framework, int depth,
+static void scan_framework_slots(appclean_identity_scan *scan, const char *framework, int depth,
                                  bool with_signature) {
+    if (!scan || !scan->id) return;
+    afe_appclean_identity *id = scan->id;
     char versions[AFE_PATH_MAX];
     appclean_path_join(versions, sizeof versions, framework, "Versions");
+    identity_dir_result vr = identity_dir_enter(scan, versions);
+    if (vr == IDENTITY_DIR_SEEN) return;
+    if (vr != IDENTITY_DIR_NEW) {
+        scan_bundle_slots(scan, framework, depth, with_signature);
+        return;
+    }
     DIR *d = opendir(versions);
     if (!d) {
         if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
-        scan_bundle_slots(id, framework, depth, with_signature);
+        scan_bundle_slots(scan, framework, depth, with_signature);
         return;
     }
     for (;;) {
@@ -353,16 +406,18 @@ static void scan_framework_slots(afe_appclean_identity *id, const char *framewor
         for (size_t i = 0; i < sizeof slots / sizeof slots[0]; i++) {
             char slot[AFE_PATH_MAX];
             appclean_path_join(slot, sizeof slot, ver, slots[i]);
-            scan_helpers_dir(id, slot, depth + 1, with_signature);
+            scan_helpers_dir(scan, slot, depth + 1, with_signature);
         }
     }
     closedir(d);
 }
 
-static void scan_helpers_dir(afe_appclean_identity *id, const char *dir, int depth,
+static void scan_helpers_dir(appclean_identity_scan *scan, const char *dir, int depth,
                              bool with_signature) {
-    if (!id) return;
+    if (!scan || !scan->id) return;
+    afe_appclean_identity *id = scan->id;
     if (depth > APPCLEAN_IDENTITY_MAX_DEPTH) { id->helpers_incomplete = true; return; }
+    if (identity_dir_enter(scan, dir) != IDENTITY_DIR_NEW) return;
     DIR *d = opendir(dir);
     if (!d) {
         if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
@@ -389,16 +444,19 @@ static void scan_helpers_dir(afe_appclean_identity *id, const char *dir, int dep
                 id->helpers_incomplete = true;
                 continue;
             }
-            scan_helper_bundle(id, child, de->d_name, depth, with_signature);
+            scan_helper_bundle(scan, child, de->d_name, depth, with_signature);
             continue;
         }
-        scan_helpers_dir(id, child, depth + 1, with_signature);
+        scan_helpers_dir(scan, child, depth + 1, with_signature);
     }
     closedir(d);
 }
 
 static void scan_bundle_helpers(afe_appclean_identity *id, bool with_signature) {
-    scan_bundle_slots(id, id->path, 0, with_signature);
+    appclean_identity_scan scan = { .id = id };
+    if (identity_dir_enter(&scan, id->path) == IDENTITY_DIR_NEW)
+        scan_bundle_slots(&scan, id->path, 0, with_signature);
+    free(scan.seen);
 }
 
 bool appclean_read_identity(const char *app_path, afe_appclean_identity *out, bool with_signature) {
@@ -611,6 +669,20 @@ static void installed_add(installed_scan *s, const char *app_path) {
         snprintf(e->app_groups[e->app_group_count++], 256, "%s", id.app_groups[i]);
 }
 
+static void installed_add_resolved(installed_scan *s, const char *app_path, const struct stat *st) {
+    if (!st || !S_ISLNK(st->st_mode)) {
+        installed_add(s, app_path);
+        return;
+    }
+
+    char real[AFE_PATH_MAX];
+    if (!realpath(app_path, real) || !real[0]) {
+        installed_scan_incomplete(s, "无法解析已安装应用符号链接");
+        return;
+    }
+    installed_add(s, real);
+}
+
 static void scan_root(installed_scan *s, const char *root, bool nested) {
     if (!root || !*root) return;
     DIR *d = opendir(root);
@@ -633,10 +705,10 @@ static void scan_root(installed_scan *s, const char *root, bool nested) {
             if (errno != ENOENT && errno != ENOTDIR) installed_scan_incomplete(s, "无法读取应用条目");
             continue;
         }
-        if (!S_ISDIR(st.st_mode)) continue;
         if (appclean_ends_with_ci(de->d_name, ".app")) {
-            installed_add(s, path);
-        } else if (nested) {
+            if (!S_ISDIR(st.st_mode) && !S_ISLNK(st.st_mode)) continue;
+            installed_add_resolved(s, path, &st);
+        } else if (nested && S_ISDIR(st.st_mode)) {
             DIR *sub = opendir(path);
             if (!sub) {
                 if (errno != ENOENT && errno != ENOTDIR)
@@ -661,8 +733,8 @@ static void scan_root(installed_scan *s, const char *root, bool nested) {
                         installed_scan_incomplete(s, "无法读取应用条目");
                     continue;
                 }
-                if (!S_ISDIR(cst.st_mode)) continue;
-                installed_add(s, child);
+                if (!S_ISDIR(cst.st_mode) && !S_ISLNK(cst.st_mode)) continue;
+                installed_add_resolved(s, child, &cst);
             }
             closedir(sub);
         }
@@ -781,7 +853,7 @@ int appclean_scan_installed(const afe_appclean_env *env, const afe_appclean_iden
             for (int k = 0; k < running_count && !nested; k++)
                 if (k != i && appclean_path_within(running[i], running[k])) nested = true;
             if (nested) continue;
-            installed_add(&s, running[i]);
+            installed_add_resolved(&s, running[i], &st);
         }
     }
     free(running);

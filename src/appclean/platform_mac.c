@@ -405,9 +405,10 @@ static bool bundle_from_exec_path(const char *exec, char *out, size_t cap) {
 static int proc_all_pids(pid_t **out, bool *incomplete) {
     if (out) *out = NULL;
     if (incomplete) *incomplete = false;
+    errno = 0;
     int need = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
     if (need <= 0) {
-        if (need < 0 && incomplete) *incomplete = true;
+        if (incomplete) *incomplete = true;
         return 0;
     }
     for (int attempt = 0; attempt < 4; attempt++) {
@@ -422,10 +423,13 @@ static int proc_all_pids(pid_t **out, bool *incomplete) {
             return 0;
         }
         int bytes = (int)(cap * sizeof *pids);
+        errno = 0;
         int got = proc_listpids(PROC_ALL_PIDS, 0, pids, bytes);
         if (got <= 0) {
             free(pids);
-            if (got < 0 && incomplete) *incomplete = true;
+            if (got < 0 || errno != 0) {
+                if (incomplete) *incomplete = true;
+            }
             return 0;
         }
         int n = got / (int)sizeof(pid_t);
@@ -452,8 +456,13 @@ int afe_appclean_platform_running_apps(char (**out)[AFE_PATH_MAX], bool *incompl
         int pid = all[i];
         if (pid <= 0) continue;
         char exec[PROC_PIDPATHINFO_MAXSIZE];
+        errno = 0;
         int r = proc_pidpath(pid, exec, sizeof exec);
-        if (r <= 0) continue;
+        if (r <= 0) {
+            int err = errno;
+            if (err != ENOENT && err != ESRCH && incomplete) *incomplete = true;
+            continue;
+        }
         char bundle[AFE_PATH_MAX];
         if (!bundle_from_exec_path(exec, bundle, sizeof bundle)) continue;
         bool dup = false;
@@ -497,8 +506,17 @@ int afe_appclean_platform_running_pids(const char *app_path, int *pids, int cap,
         int pid = all[i];
         if (pid <= 0) continue;
         char exec[PROC_PIDPATHINFO_MAXSIZE];
+        errno = 0;
         int r = proc_pidpath(pid, exec, sizeof exec);
-        if (r <= 0 || !proc_path_in_bundle(exec, app_real)) continue;
+        if (r <= 0) {
+            int err = errno;
+            if (err != ENOENT && err != ESRCH) {
+                free(all);
+                return -1;
+            }
+            continue;
+        }
+        if (!proc_path_in_bundle(exec, app_real)) continue;
         if (pid == self) {
             if (includes_self) *includes_self = true;
             continue;
