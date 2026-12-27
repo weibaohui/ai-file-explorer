@@ -255,7 +255,22 @@ bool afe_appclean_path_protected(const char *path, const char *home, bool selfte
         size_t hn = strlen(home_norm);
         while (hn > 1 && home_norm[hn - 1] == '/') home_norm[--hn] = 0;
     }
-    if (resolved_home(home, home_buf, sizeof home_buf)) {
+    bool have_home_real = resolved_home(home, home_buf, sizeof home_buf);
+    if (strlen(norm) > 1) {
+        for (const char *p = strchr(norm + 1, '/'); p; p = strchr(p + 1, '/')) {
+            size_t len = (size_t)(p - norm);
+            char prefix[AFE_PATH_MAX];
+            if (len >= sizeof prefix) return true;
+            memcpy(prefix, norm, len);
+            prefix[len] = 0;
+            if ((home_norm[0] && appclean_path_within(home_norm, prefix)) ||
+                (have_home_real && appclean_path_within(home_buf, prefix)))
+                continue;
+            struct stat st;
+            if (lstat(prefix, &st) == 0 && S_ISLNK(st.st_mode)) return true;
+        }
+    }
+    if (have_home_real) {
         if ((home_norm[0] && user_content_protected(norm, home_norm)) ||
             user_content_protected(check, home_buf))
             return true;
@@ -314,6 +329,8 @@ void afe_appclean_default_env(afe_appclean_env *env) {
     const char *selftest = getenv("AFE_SELFTEST");
     env->selftest = selftest && *selftest;
     afe_appclean_platform_ops(&env->ops);
+    /* 显式给定了安装根时，按隔离夹具处理，不把本机正在运行的真实应用混进索引。 */
+    if (env->installed_roots[0]) env->ops.running_apps = NULL;
 }
 
 /* ------------------------------------------------------------------ */
@@ -377,6 +394,19 @@ static void result_recount(afe_appclean_result *r) {
             if (it->size_known) r->selected_bytes += it->size;
         }
     }
+}
+
+void afe_appclean_relock_incomplete(afe_appclean_result *r) {
+    if (!r || !r->incomplete) return;
+    for (int i = 0; i < r->count; i++) {
+        afe_appclean_item *it = &r->items[i];
+        if (it->is_app) continue;
+        it->shared = true;
+        it->locked = true;
+        it->confidence = AFE_APPCLEAN_CONF_SHARED;
+        it->selected = false;
+    }
+    result_recount(r);
 }
 
 typedef struct {
@@ -721,6 +751,37 @@ static bool name_has_id_prefix(const char *name, const char *id) {
     return strncmp(name, id, n) == 0 && name[n] == '.';
 }
 
+static bool byhost_owner(const char *filename, const char *id, size_t id_len) {
+    if (!filename || !id || !id_len) return false;
+    if (!strcmp(filename, id)) return true;
+    if (strncmp(filename, id, id_len) != 0 || filename[id_len] != '.') return false;
+    const char *host = filename + id_len + 1;
+    return *host && !strchr(host, '.');
+}
+
+static bool byhost_matches_id(scan_ctx *ctx, const char *filename, const char *id, bool *other_owner) {
+    if (byhost_owner(filename, id, strlen(id))) {
+        *other_owner = false;
+        return true;
+    }
+    for (int i = 0; i < ctx->installed_count; i++) {
+        const afe_appclean_installed *o = &ctx->installed[i];
+        if (installed_is_selected(o, ctx->id)) continue;
+        if (byhost_owner(filename, o->bundle_id, strlen(o->bundle_id))) {
+            *other_owner = true;
+            return false;
+        }
+        for (int h = 0; h < o->helper_count; h++) {
+            const afe_appclean_installed_helper *helper = &o->helpers[h];
+            if (byhost_owner(filename, helper->bundle_id, strlen(helper->bundle_id))) {
+                *other_owner = true;
+                return false;
+            }
+        }
+    }
+    return false;
+}
+
 static void scan_preferences_byhost(scan_ctx *ctx, const char *prefs_root) {
     char root[AFE_PATH_MAX];
     appclean_path_join(root, sizeof root, prefs_root, "ByHost");
@@ -732,18 +793,24 @@ static void scan_preferences_byhost(scan_ctx *ctx, const char *prefs_root) {
         if (!appclean_ends_with_ci(de->d_name, ".plist")) continue;
         char full[AFE_PATH_MAX];
         appclean_path_join(full, sizeof full, root, de->d_name);
+        char stem[AFE_NAME_MAX];
+        snprintf(stem, sizeof stem, "%s", de->d_name);
+        size_t stem_len = strlen(stem);
+        if (stem_len > 6 && appclean_ends_with_ci(stem, ".plist")) stem[stem_len - 6] = 0;
         const char *matched = NULL;
-        if (ctx->id->bundle_id[0] && name_has_id_prefix(de->d_name, ctx->id->bundle_id))
+        bool other_owner = false;
+        if (ctx->id->bundle_id[0] && byhost_matches_id(ctx, stem, ctx->id->bundle_id, &other_owner))
             matched = ctx->id->bundle_id;
-        for (int i = 0; !matched && i < ctx->id->helper_count; i++)
-            if (ctx->id->helpers[i].bundle_id[0] &&
-                name_has_id_prefix(de->d_name, ctx->id->helpers[i].bundle_id))
+        for (int i = 0; !matched && !other_owner && i < ctx->id->helper_count; i++) {
+            if (!ctx->id->helpers[i].bundle_id[0]) continue;
+            if (byhost_matches_id(ctx, stem, ctx->id->helpers[i].bundle_id, &other_owner))
                 matched = ctx->id->helpers[i].bundle_id;
-        if (!matched) continue;
+        }
+        if (!matched || other_owner) continue;
         cand_spec spec = {
             .path = full,
             .category = "偏好设置",
-            .evidence = "bundle ID 前缀匹配",
+            .evidence = "bundle ID 匹配",
             .matched_id = matched,
             .confidence = AFE_APPCLEAN_CONF_HIGH,
             .personal = true,
@@ -881,6 +948,25 @@ static void scan_launch_agents(scan_ctx *ctx, const char *root, bool admin) {
         if (program[0]) appclean_realpath_or_norm(program, program_real, sizeof program_real);
         bool program_in_app = program_real[0] && appclean_path_within(program_real, ctx->id->path);
         bool label_match = label_for_identity(ctx->id, label);
+        if (!program_in_app && label_match) {
+            for (int a = 0; a < ctx->installed_count; a++) {
+                const afe_appclean_installed *o = &ctx->installed[a];
+                if (installed_is_selected(o, ctx->id)) continue;
+                if (!strcmp(o->bundle_id, label) || name_has_id_prefix(label, o->bundle_id)) {
+                    label_match = false;
+                    break;
+                }
+                for (int h = 0; h < o->helper_count; h++) {
+                    const afe_appclean_installed_helper *helper = &o->helpers[h];
+                    if (!strcmp(helper->bundle_id, label) ||
+                        name_has_id_prefix(label, helper->bundle_id)) {
+                        label_match = false;
+                        break;
+                    }
+                }
+                if (!label_match) break;
+            }
+        }
         if (!program_in_app && !label_match) continue;
         if (admin) {
             cand_spec spec = {
@@ -903,13 +989,15 @@ static void scan_launch_agents(scan_ctx *ctx, const char *root, bool admin) {
             .path = full,
             .category = "登录项",
             .evidence = program_in_app ? "LaunchAgent 程序位于应用包内"
-                                       : "LaunchAgent 标签匹配 bundle ID",
+                                       : "LaunchAgent 标签匹配（程序不在应用内）",
             .matched_id = label,
             .launch_label = label,
             .launch_program = program_real,
             .confidence = program_in_app ? AFE_APPCLEAN_CONF_DEFINITE
-                                         : AFE_APPCLEAN_CONF_SPECULATIVE,
-            .bootout = true,
+                                         : AFE_APPCLEAN_CONF_SHARED,
+            .shared = !program_in_app,
+            .locked = !program_in_app,
+            .bootout = program_in_app,
         };
         add_candidate(ctx, &spec);
     }
@@ -1045,7 +1133,7 @@ static bool installed_references_id(const afe_appclean_installed *apps, int coun
         if (installed_is_selected(o, sel)) continue;
         if (strcmp(o->bundle_id, id) == 0) return true;
         for (int h = 0; h < o->helper_count; h++)
-            if (strcmp(o->helper_ids[h], id) == 0) return true;
+            if (strcmp(o->helpers[h].bundle_id, id) == 0) return true;
     }
     return false;
 }
@@ -1058,8 +1146,37 @@ static bool installed_references_label(const afe_appclean_installed *apps, int c
         if (installed_is_selected(o, sel)) continue;
         if (strcmp(o->bundle_id, label) == 0 || name_has_id_prefix(label, o->bundle_id)) return true;
         for (int h = 0; h < o->helper_count; h++) {
-            if (strcmp(o->helper_ids[h], label) == 0 ||
-                name_has_id_prefix(label, o->helper_ids[h]))
+            if (strcmp(o->helpers[h].bundle_id, label) == 0 ||
+                name_has_id_prefix(label, o->helpers[h].bundle_id))
+                return true;
+        }
+    }
+    return false;
+}
+
+static bool installed_references_item(const afe_appclean_installed *apps, int count,
+                                      const afe_appclean_identity *sel,
+                                      const afe_appclean_item *it) {
+    char path_real[AFE_PATH_MAX] = "";
+    if (!it->realpath[0] || !realpath(it->realpath, path_real))
+        snprintf(path_real, sizeof path_real, "%s", it->realpath[0] ? it->realpath : it->path);
+    for (int i = 0; i < count; i++) {
+        const afe_appclean_installed *o = &apps[i];
+        if (installed_is_selected(o, sel)) continue;
+        char app_real[AFE_PATH_MAX];
+        if (realpath(o->path, app_real) &&
+            (appclean_path_within(path_real, app_real) ||
+             appclean_path_within(app_real, path_real)))
+            return true;
+        for (int h = 0; h < o->helper_count; h++) {
+            const afe_appclean_installed_helper *helper = &o->helpers[h];
+            if ((it->matched_id[0] && !strcmp(helper->bundle_id, it->matched_id)) ||
+                (helper->dev && helper->ino && helper->dev == it->dev && helper->ino == it->ino))
+                return true;
+            char helper_real[AFE_PATH_MAX];
+            if (realpath(helper->path, helper_real) &&
+                (appclean_path_within(path_real, helper_real) ||
+                 appclean_path_within(helper_real, path_real)))
                 return true;
         }
     }
@@ -1074,6 +1191,8 @@ static void post_scan_shared(scan_ctx *ctx) {
         if (!shared && it->matched_id[0] &&
             installed_references_id(ctx->installed, ctx->installed_count, ctx->id, it->matched_id))
             shared = true;
+        if (!shared && !it->is_app)
+            shared = installed_references_item(ctx->installed, ctx->installed_count, ctx->id, it);
         if (!shared && it->launch_label[0] &&
             installed_references_label(ctx->installed, ctx->installed_count, ctx->id, it->launch_label))
             shared = true;
@@ -1227,8 +1346,13 @@ bool afe_appclean_analyze(const afe_appclean_env *env, const char *app_path, afe
 
     afe_appclean_installed *installed = NULL;
     bool install_incomplete = false;
-    int inst_count = appclean_scan_installed(env, &id, &installed, &install_incomplete);
-    if (install_incomplete) result_mark_incomplete(out, "已安装应用");
+    char install_why[256] = "";
+    int inst_count = appclean_scan_installed(env, &id, &installed, &install_incomplete,
+                                             install_why, sizeof install_why);
+    if (install_incomplete)
+        result_mark_incomplete(out, install_why[0] ? install_why : "已安装应用索引不完整");
+    if (id.helpers_incomplete)
+        result_mark_incomplete(out, "helper 扫描不完整");
     out->dbg_installed_apps = inst_count;
 
     scan_ctx ctx = {
@@ -1248,6 +1372,7 @@ bool afe_appclean_analyze(const afe_appclean_env *env, const char *app_path, afe
     }
     post_scan_shared(&ctx);
     eliminate_overlaps(out);
+    afe_appclean_relock_incomplete(out);
     if (out->count > 1) qsort(out->items, (size_t)out->count, sizeof *out->items, item_cmp);
     apply_defaults(out);
     out->dbg_name_matches = ctx.name_matches;
@@ -1262,6 +1387,7 @@ bool afe_appclean_analyze(const afe_appclean_env *env, const char *app_path, afe
 
 static bool measure_tree(const char *path, const afe_appclean_env *env, int depth,
                          uint64_t *bytes, bool *partial) {
+    if (env->cancelled && env->cancelled(env->progress_ctx)) return false;
     struct stat st;
     if (lstat(path, &st) != 0) {
         *partial = true;
@@ -1314,6 +1440,7 @@ bool afe_appclean_measure_sizes(const afe_appclean_env *env, afe_appclean_result
             it->size = bytes;
             it->size_known = true;
             if (partial) result_mark_incomplete(r, path);
+            afe_appclean_relock_incomplete(r);
         }
         if (env->progress) env->progress(env->progress_ctx, i + 1, r->count);
     }
@@ -1498,6 +1625,10 @@ static bool exec_check_item(const afe_appclean_env *env, const afe_appclean_resu
         snprintf(reason, cap, "已锁定");
         return false;
     }
+    if (fresh->incomplete && !snap->is_app) {
+        snprintf(reason, cap, "引用索引不完整");
+        return false;
+    }
     const afe_appclean_item *fi = NULL;
     for (int i = 0; i < fresh->count; i++) {
         if (!strcmp(fresh->items[i].path, snap->path)) {
@@ -1662,6 +1793,7 @@ bool afe_appclean_execute(const afe_appclean_env *env, afe_appclean_result *work
     char abort_reason[256] = "";
     bool cancelled = false;
     bool app_active = false;
+    bool app_preflight_failed = false;
     for (int i = 0; i < work->count; i++) {
         if (!sel[i]) continue;
         exec_plan *pl = &plans[i];
@@ -1678,13 +1810,17 @@ bool afe_appclean_execute(const afe_appclean_env *env, afe_appclean_result *work
         }
         active++;
         if (pl->snap.is_app && pl->skip) {
-            if (item_cancelled || cancelled)
-                snprintf(abort_reason, sizeof abort_reason, "已取消");
-            else
-                snprintf(abort_reason, sizeof abort_reason, "应用本体无法移动：%s", pl->reason);
-            break;
+            app_preflight_failed = true;
+            if (!abort_reason[0]) {
+                if (item_cancelled || cancelled)
+                    snprintf(abort_reason, sizeof abort_reason, "已取消");
+                else
+                    snprintf(abort_reason, sizeof abort_reason, "应用本体无法移动：%s", pl->reason);
+            }
         }
     }
+    if (app_preflight_failed && !abort_reason[0])
+        snprintf(abort_reason, sizeof abort_reason, "应用本体无法移动");
     if (!abort_reason[0] && cancelled)
         snprintf(abort_reason, sizeof abort_reason, "已取消");
     if (!abort_reason[0] && (env->cancelled && env->cancelled(env->progress_ctx)))
@@ -1848,6 +1984,11 @@ bool afe_appclean_execute(const afe_appclean_env *env, afe_appclean_result *work
                 copy_trunc(out->result_error, sizeof out->result_error, "移动前项目已变化");
                 skipped++;
                 log_write_item(log_fd, "result", i, &pl->snap, "skipped", "移动前项目已变化");
+                if (pl->snap.is_app) {
+                    app_failed = true;
+                    if (!app_fail_err[0])
+                        copy_trunc(app_fail_err, sizeof app_fail_err, "应用本体移动前已变化");
+                }
                 report_exec_progress(env, ++processed, selected_total);
                 continue;
             }

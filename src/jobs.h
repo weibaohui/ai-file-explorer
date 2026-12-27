@@ -92,6 +92,8 @@ void afe_job_set_target(afe_job *j, uint64_t uid, const char *path);
 const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous);
 bool afe_job_cancelled(const afe_job *j);
 void afe_job_cancel(afe_job *j);
+/* 请求取消并等到工作线程完全退出；正常退出前确保清理任务写完日志。 */
+void afe_job_cancel_and_wait(afe_job *j);
 /* 请求暂停 / 继续。暂停按队列限一个：同一组里已经有一个暂停（或正在暂停）的任务时返回 false。
  * 排队中、已经收尾的任务不能暂停。*/
 bool afe_job_pause(afe_job *j);

@@ -39,7 +39,7 @@ bool afe_appclean_platform_read_container_metadata(const char *plist_path, char 
                                                    afe_appclean_container_owner *owners, int max_owners,
                                                    int *owner_count);
 int afe_appclean_platform_running_pids(const char *app_path, int *pids, int cap, bool *includes_self);
-int afe_appclean_platform_running_apps(char paths[][AFE_PATH_MAX], int max);
+int afe_appclean_platform_running_apps(char (**paths)[AFE_PATH_MAX], bool *incomplete);
 int afe_appclean_platform_quit_running(const char *app_path, int wait_ms);
 bool afe_appclean_platform_bootout(const char *label, char *err, size_t cap);
 
@@ -53,14 +53,20 @@ void appclean_realpath_or_norm(const char *path, char *out, size_t cap);
 uint64_t appclean_now_ms(void);
 
 /* identity.c。 */
+typedef struct {
+    char bundle_id[256];
+    char path[AFE_PATH_MAX];
+    uint64_t dev, ino;
+} afe_appclean_installed_helper;
+
 typedef struct afe_appclean_installed {
+    afe_appclean_installed_helper *helpers;
     char path[AFE_PATH_MAX];
     char name[AFE_NAME_MAX];
     char bundle_id[256];
     char signing_id[256];
     char team_id[128];
     char vendor[128];
-    char helper_ids[AFE_APPCLEAN_INDEX_HELPERS][256];
     int helper_count;
     char app_groups[AFE_APPCLEAN_INDEX_GROUPS][256];
     int app_group_count;
@@ -69,7 +75,8 @@ typedef struct afe_appclean_installed {
 
 bool appclean_read_identity(const char *app_path, afe_appclean_identity *out, bool with_signature);
 int appclean_scan_installed(const afe_appclean_env *env, const afe_appclean_identity *selected,
-                            afe_appclean_installed **out, bool *incomplete);
+                            afe_appclean_installed **out, bool *incomplete,
+                            char *reason, size_t reason_cap);
 void appclean_installed_free(afe_appclean_installed *apps, int count);
 int appclean_container_metadata_verdict(const char *container_path, const afe_appclean_identity *app,
                                         const char *expected_id);

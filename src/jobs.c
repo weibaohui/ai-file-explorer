@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/resource.h>
+#include <time.h>
 #if defined(__APPLE__)
 #include <pthread/qos.h>
 #endif
@@ -179,6 +180,13 @@ void afe_job_cancel(afe_job *j) {
     pthread_cond_broadcast(&g_pause_cv);          /* 暂停中的工作线程也要醒过来收手 */
     pthread_mutex_unlock(&g_lock);
     if (j->app && j->app->ui) cui_request_wakeup(j->app->ui, WAKE_INTERVAL);
+}
+
+void afe_job_cancel_and_wait(afe_job *j) {
+    if (!j) return;
+    afe_job_cancel(j);
+    while (__atomic_load_n(&j->state, __ATOMIC_ACQUIRE) != AFE_JOB_STATE_DONE)
+        nanosleep(&(struct timespec){0, 1000000}, NULL);
 }
 
 bool afe_job_pause(afe_job *j) {

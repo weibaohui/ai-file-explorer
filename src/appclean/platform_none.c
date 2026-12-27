@@ -42,9 +42,9 @@ int afe_appclean_platform_running_pids(const char *app_path, int *pids, int cap,
     return 0;
 }
 
-int afe_appclean_platform_running_apps(char paths[][AFE_PATH_MAX], int max) {
-    (void)paths;
-    (void)max;
+int afe_appclean_platform_running_apps(char (**paths)[AFE_PATH_MAX], bool *incomplete) {
+    if (paths) *paths = NULL;
+    if (incomplete) *incomplete = false;
     return 0;
 }
 
@@ -64,6 +64,7 @@ void afe_appclean_platform_ops(afe_appclean_ops *ops) {
     if (!ops) return;
     memset(ops, 0, sizeof *ops);
     ops->running_pids = afe_appclean_platform_running_pids;
+    ops->running_apps = afe_appclean_platform_running_apps;
     ops->quit_running = afe_appclean_platform_quit_running;
     ops->bootout = afe_appclean_platform_bootout;
 }

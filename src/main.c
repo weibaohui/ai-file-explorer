@@ -199,6 +199,7 @@ int main(int argc, char **argv) {
     afe_openwith_release(&app);     /* 应用图标贴图也一样，得在 CUI 上下文销毁前放掉 */
     afe_thumbs_release(&app);       /* 缩略图缓存里的贴图一样 */
     afe_icons_release(&app);        /* 套餐贴图一样要在 CUI 上下文销毁前放掉 */
+    afe_appclean_release(&app);     /* 清理任务写完日志后，再在图形环境里放掉图标 */
     cui_app_destroy(ca);
     afe_app_free(&app);
     afe_res_set_total(afe_res_total());

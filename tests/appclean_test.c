@@ -22,6 +22,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/types.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -112,6 +113,22 @@ static void make_app(const char *path, const char *bundle_id, const char *name, 
     chmod(bin, 0755);
 }
 
+static void make_app_plist_only(const char *path, const char *bundle_id, const char *name) {
+    char plist[AFE_PATH_MAX], s[2048];
+    snprintf(plist, sizeof plist, "%s/Contents/Info.plist", path);
+    snprintf(s, sizeof s,
+             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+             "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+             "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+             "<plist version=\"1.0\"><dict>\n"
+             "  <key>CFBundleIdentifier</key><string>%s</string>\n"
+             "  <key>CFBundleName</key><string>%s</string>\n"
+             "  <key>CFBundleDisplayName</key><string>%s</string>\n"
+             "</dict></plist>\n",
+             bundle_id, name, name);
+    write_text(plist, s);
+}
+
 static void make_metadata(const char *container, const char *identifier, const char *team) {
     char path[AFE_PATH_MAX], s[2048];
     snprintf(path, sizeof path, "%s/.com.apple.containermanagerd.metadata.plist", container);
@@ -142,6 +159,60 @@ static void make_launch_agent(const char *plist_path, const char *label, const c
              "</dict></plist>\n",
              label, program);
     write_text(plist_path, s);
+}
+
+static void make_launch_agent_fields(const char *plist_path, const char *label,
+                                     const char *program, const char *arg0) {
+    char s[8192];
+    int off = snprintf(s, sizeof s,
+                       "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                       "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+                       "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+                       "<plist version=\"1.0\"><dict>\n"
+                       "  <key>Label</key><string>%s</string>\n",
+                       label);
+    if (program && *program)
+        off += snprintf(s + off, sizeof s - (size_t)off,
+                        "  <key>Program</key><string>%s</string>\n", program);
+    if (arg0 && *arg0)
+        off += snprintf(s + off, sizeof s - (size_t)off,
+                        "  <key>ProgramArguments</key><array><string>%s</string></array>\n",
+                        arg0);
+    snprintf(s + off, sizeof s - (size_t)off, "</dict></plist>\n");
+    write_text(plist_path, s);
+}
+
+static bool copy_file(const char *src, const char *dst) {
+    FILE *in = fopen(src, "rb");
+    if (!in) return false;
+    char dir[AFE_PATH_MAX];
+    parent_of(dst, dir, sizeof dir);
+    if (dir[0]) mkdirs(dir);
+    FILE *out = fopen(dst, "wb");
+    if (!out) {
+        fclose(in);
+        return false;
+    }
+    char buf[8192];
+    size_t got;
+    while ((got = fread(buf, 1, sizeof buf, in)) > 0) {
+        if (fwrite(buf, 1, got, out) != got) {
+            fclose(in);
+            fclose(out);
+            return false;
+        }
+    }
+    fclose(in);
+    bool ok = fclose(out) == 0;
+    return ok;
+}
+
+static void bump_mtime(const char *path) {
+    struct timespec ts[2];
+    if (clock_gettime(CLOCK_REALTIME, &ts[0]) != 0) return;
+    ts[1] = ts[0];
+    ts[1].tv_sec += 5;
+    (void)utimensat(AT_FDCWD, path, ts, 0);
 }
 
 typedef struct {
@@ -298,6 +369,10 @@ static struct {
     bool includes_self;
     int quit_return;
     bool bootout_fail;
+    int running_apps_count;
+    bool running_apps_incomplete;
+    char running_apps[64][AFE_PATH_MAX];
+    char quit_touch[AFE_PATH_MAX];
 } g;
 
 static void reset_fake(const fixture *f) {
@@ -352,11 +427,33 @@ static int fake_running(const char *path, int *pids, int cap, bool *includes_sel
     return g.running_count;
 }
 
+static int fake_running_apps(char (**paths)[AFE_PATH_MAX], bool *incomplete) {
+    if (paths) *paths = NULL;
+    if (incomplete) *incomplete = g.running_apps_incomplete;
+    if (g.running_apps_count <= 0) return 0;
+    char (*out)[AFE_PATH_MAX] = calloc((size_t)g.running_apps_count, sizeof *out);
+    if (!out) {
+        if (incomplete) *incomplete = true;
+        return 0;
+    }
+    for (int i = 0; i < g.running_apps_count; i++)
+        snprintf(out[i], AFE_PATH_MAX, "%s", g.running_apps[i]);
+    if (paths) *paths = out;
+    else free(out);
+    return g.running_apps_count;
+}
+
 static int fake_quit(const char *path, int wait_ms) {
     (void)path;
     (void)wait_ms;
     g.quit_calls++;
     record_event("quit");
+    if (g.quit_touch[0]) {
+        char marker[AFE_PATH_MAX];
+        snprintf(marker, sizeof marker, "%s/preflight-change.txt", g.quit_touch);
+        write_text(marker, "changed");
+        bump_mtime(g.quit_touch);
+    }
     return g.quit_return;
 }
 
@@ -656,6 +753,545 @@ static void test_shared_external_root(const char *root) {
     afe_appclean_result_free(&r);
     remove_tree(f.root);
 }
+
+static void test_byhost_full_ids(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "byhost", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char main_plist[AFE_PATH_MAX], editor_plist[AFE_PATH_MAX], helper_plist[AFE_PATH_MAX];
+    snprintf(main_plist, sizeof main_plist,
+             "%s/Library/Preferences/ByHost/com.acme.Notes.ABC.plist", f.home);
+    unlink(main_plist);
+    write_text(main_plist, "main");
+    snprintf(editor_plist, sizeof editor_plist,
+             "%s/Library/Preferences/ByHost/com.acme.Notes.Editor.ABC.plist", f.home);
+    write_text(editor_plist, "editor");
+    snprintf(helper_plist, sizeof helper_plist,
+             "%s/Library/Preferences/ByHost/com.acme.Notes.helper.ABC.plist", f.home);
+    write_text(helper_plist, "helper");
+    char editor_app[AFE_PATH_MAX];
+    join(editor_app, sizeof editor_app, f.apps, "Editor.app");
+    make_app(editor_app, "com.acme.Notes.Editor", "Editor", "1.0");
+
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    int main_item = find_item_exact(&r, main_plist);
+    CHECK(main_item >= 0);
+    if (main_item >= 0) CHECK(!strcmp(r.items[main_item].matched_id, "com.acme.Notes"));
+    int helper_item = find_item_exact(&r, helper_plist);
+    CHECK(helper_item >= 0);
+    if (helper_item >= 0)
+        CHECK(!strcmp(r.items[helper_item].matched_id, "com.acme.Notes.helper"));
+    CHECK(find_item_exact(&r, editor_plist) < 0);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_launch_agent_priority(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "agent-priority", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char agent_plist[AFE_PATH_MAX], program[AFE_PATH_MAX];
+    snprintf(agent_plist, sizeof agent_plist,
+             "%s/Library/LaunchAgents/com.acme.Notes.agent.plist", f.home);
+    snprintf(program, sizeof program, "%s/Contents/Helpers/notes-agent", f.app);
+
+    make_launch_agent_fields(agent_plist, "com.acme.Notes.agent", "/usr/bin/true", program);
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    int item = find_item_exact(&r, agent_plist);
+    CHECK(item >= 0);
+    if (item >= 0) {
+        CHECK(r.items[item].shared);
+        CHECK(r.items[item].locked);
+        CHECK(!r.items[item].selected);
+        CHECK(!r.items[item].needs_bootout);
+        CHECK(r.items[item].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    afe_appclean_result_free(&r);
+
+    make_launch_agent_fields(agent_plist, "com.acme.Notes.agent", program, "/usr/bin/true");
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    item = find_item_exact(&r, agent_plist);
+    CHECK(item >= 0);
+    if (item >= 0) {
+        CHECK(!r.items[item].shared);
+        CHECK(!r.items[item].locked);
+        CHECK(r.items[item].needs_bootout);
+        CHECK(r.items[item].selected);
+        CHECK(r.items[item].confidence == AFE_APPCLEAN_CONF_DEFINITE);
+        CHECK(strstr(r.items[item].launch_program, program) != NULL);
+    }
+    afe_appclean_result_free(&r);
+
+    char editor[AFE_PATH_MAX], editor_bin[AFE_PATH_MAX];
+    join(editor, sizeof editor, f.apps, "Editor.app");
+    make_app(editor, "com.acme.Notes.Editor", "Editor", "1.0");
+    snprintf(editor_bin, sizeof editor_bin, "%s/Contents/MacOS/Editor", editor);
+    make_launch_agent_fields(agent_plist, "com.acme.Notes.agent", editor_bin, program);
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    item = find_item_exact(&r, agent_plist);
+    CHECK(item >= 0);
+    if (item >= 0) {
+        CHECK(r.items[item].shared);
+        CHECK(r.items[item].locked);
+        CHECK(!r.items[item].selected);
+        CHECK(!r.items[item].needs_bootout);
+        CHECK(strstr(r.items[item].launch_program, "Editor.app") != NULL);
+    }
+    afe_appclean_result_free(&r);
+
+    char label_plist[AFE_PATH_MAX];
+    snprintf(label_plist, sizeof label_plist,
+             "%s/Library/LaunchAgents/com.acme.Notes.labelonly.plist", f.home);
+    make_launch_agent_fields(label_plist, "com.acme.Notes.labelonly", "/usr/bin/true", NULL);
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    item = find_item_exact(&r, label_plist);
+    CHECK(item >= 0);
+    if (item >= 0) {
+        CHECK(r.items[item].shared);
+        CHECK(r.items[item].locked);
+        CHECK(!r.items[item].selected);
+        CHECK(!r.items[item].needs_bootout);
+        CHECK(r.items[item].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    afe_appclean_result_free(&r);
+
+    char other_plist[AFE_PATH_MAX];
+    snprintf(other_plist, sizeof other_plist,
+             "%s/Library/LaunchAgents/com.acme.Notes.Editor.agent.plist", f.home);
+    make_launch_agent_fields(other_plist, "com.acme.Notes.Editor.agent", "/usr/bin/true", NULL);
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(find_item_exact(&r, other_plist) < 0);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_large_installed_index(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "large-installed", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char volume[AFE_PATH_MAX], copy_app[AFE_PATH_MAX];
+    snprintf(volume, sizeof volume, "%s/volume", f.root);
+    mkdirs(volume);
+    join(copy_app, sizeof copy_app, volume, "Notes.app");
+    make_app_plist_only(copy_app, "com.acme.Notes", "Notes");
+    size_t used = strlen(env.installed_roots);
+    snprintf(env.installed_roots + used, sizeof env.installed_roots - used, ":%s", volume);
+    for (int i = 0; i < 512; i++) {
+        char app[AFE_PATH_MAX], bid[64];
+        snprintf(app, sizeof app, "%s/Dummy%03d.app", f.apps, i);
+        snprintf(bid, sizeof bid, "com.acme.Dummy%03d", i);
+        make_app_plist_only(app, bid, "Dummy");
+    }
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(r.dbg_installed_apps == 515);
+    CHECK(!r.incomplete);
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(cache >= 0);
+    if (cache >= 0) {
+        CHECK(r.items[cache].shared);
+        CHECK(r.items[cache].locked);
+        CHECK(!r.items[cache].selected);
+        CHECK(r.items[cache].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    int app = find_item_exact(&r, f.app);
+    CHECK(app >= 0);
+    if (app >= 0) CHECK(r.items[app].selected);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_installed_helper_index(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "helper-index", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    for (int i = 0; i < 33; i++) {
+        char helper[AFE_PATH_MAX], bid[256], container[AFE_PATH_MAX];
+        snprintf(bid, sizeof bid, "com.acme.Notes.h%02d", i);
+        snprintf(helper, sizeof helper, "%s/Contents/XPCServices/H%02d.xpc", f.app, i);
+        make_app_plist_only(helper, bid, "H");
+        snprintf(container, sizeof container, "%s/Library/Containers/%s", f.home, bid);
+        mkdirs(container);
+    }
+    char big[AFE_PATH_MAX];
+    join(big, sizeof big, f.apps, "BigHelper.app");
+    make_app_plist_only(big, "com.acme.Other", "BigHelper");
+    for (int i = 0; i < 33; i++) {
+        char helper[AFE_PATH_MAX], bid[256];
+        snprintf(bid, sizeof bid, "com.acme.Notes.h%02d", i);
+        snprintf(helper, sizeof helper, "%s/Contents/XPCServices/H%02d.xpc", big, i);
+        make_app_plist_only(helper, bid, "H");
+    }
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(!r.incomplete);
+    for (int i = 0; i < 33; i++) {
+        char container[AFE_PATH_MAX];
+        snprintf(container, sizeof container, "%s/Library/Containers/com.acme.Notes.h%02d",
+                 f.home, i);
+        int item = find_item_exact(&r, container);
+        CHECK(item >= 0);
+        if (item >= 0) {
+            CHECK(r.items[item].shared);
+            CHECK(r.items[item].locked);
+            CHECK(!r.items[item].selected);
+            CHECK(r.items[item].confidence == AFE_APPCLEAN_CONF_SHARED);
+        }
+    }
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_installed_candidate_path_ref(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "path-ref", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char support[AFE_PATH_MAX], nested[AFE_PATH_MAX];
+    snprintf(support, sizeof support,
+             "%s/Library/Application Support/com.acme.Notes", f.home);
+    snprintf(nested, sizeof nested, "%s/NestedTool.app", support);
+    make_app_plist_only(nested, "com.acme.NestedTool", "NestedTool");
+    size_t used = strlen(env.installed_roots);
+    snprintf(env.installed_roots + used, sizeof env.installed_roots - used, ":%s", support);
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(r.dbg_installed_apps == 3);
+    int item = find_item_exact(&r, support);
+    CHECK(item >= 0);
+    if (item >= 0) {
+        CHECK(r.items[item].shared);
+        CHECK(r.items[item].locked);
+        CHECK(r.items[item].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    int app = find_item_exact(&r, f.app);
+    CHECK(app >= 0);
+    if (app >= 0) CHECK(r.items[app].selected);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_running_apps_index(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "running-index", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    env.ops.running_apps = fake_running_apps;
+    char rundir[AFE_PATH_MAX], copy_app[AFE_PATH_MAX];
+    snprintf(rundir, sizeof rundir, "%s/running", f.root);
+    mkdirs(rundir);
+    snprintf(copy_app, sizeof copy_app, "%s/NotesRunning.app", rundir);
+    make_app_plist_only(copy_app, "com.acme.Notes", "NotesRunning");
+    for (int i = 0; i < 39; i++)
+        snprintf(g.running_apps[i], AFE_PATH_MAX, "/nonexistent-runtime-%02d.app", i);
+    snprintf(g.running_apps[39], AFE_PATH_MAX, "%s", copy_app);
+    g.running_apps_count = 40;
+
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(!r.incomplete);
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(cache >= 0);
+    if (cache >= 0) {
+        CHECK(r.items[cache].shared);
+        CHECK(r.items[cache].locked);
+        CHECK(!r.items[cache].selected);
+    }
+    afe_appclean_result_free(&r);
+
+    g.running_apps_count = 0;
+    g.running_apps_incomplete = true;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(r.incomplete);
+    cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(cache >= 0);
+    if (cache >= 0) {
+        CHECK(r.items[cache].shared);
+        CHECK(r.items[cache].locked);
+        CHECK(!r.items[cache].selected);
+        CHECK(r.items[cache].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    afe_appclean_result_free(&r);
+
+    setenv("AFE_APPCLEAN_HOME", f.home, 1);
+    setenv("AFE_APPCLEAN_INSTALLED_ROOTS", f.apps, 1);
+    afe_appclean_env isolated;
+    afe_appclean_default_env(&isolated);
+    CHECK(isolated.ops.running_apps == NULL);
+    unsetenv("AFE_APPCLEAN_HOME");
+    unsetenv("AFE_APPCLEAN_INSTALLED_ROOTS");
+    remove_tree(f.root);
+}
+
+static void test_deep_nested_helpers(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "deep-helpers", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char framework[AFE_PATH_MAX], fw_plist[AFE_PATH_MAX], tool[AFE_PATH_MAX];
+    char bundle[AFE_PATH_MAX], agent[AFE_PATH_MAX], xpc[AFE_PATH_MAX], container[AFE_PATH_MAX];
+    snprintf(framework, sizeof framework,
+             "%s/Contents/Frameworks/Deep.framework", f.app);
+    snprintf(fw_plist, sizeof fw_plist, "%s/Versions/A/Resources/Info.plist", framework);
+    mkdirs(framework);
+    write_text(fw_plist,
+               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               "<plist version=\"1.0\"><dict>\n"
+               "  <key>CFBundleIdentifier</key><string>com.acme.Tools.DeepFramework</string>\n"
+               "  <key>CFBundleName</key><string>DeepFramework</string>\n"
+               "</dict></plist>\n");
+    snprintf(tool, sizeof tool, "%s/Versions/A/Helpers/DeepTool.app", framework);
+    make_app_plist_only(tool, "com.acme.Tools.DeepTool", "DeepTool");
+    snprintf(bundle, sizeof bundle, "%s/Contents/Helpers/Deep.bundle", tool);
+    make_app_plist_only(bundle, "com.acme.Tools.DeepBundle", "DeepBundle");
+    snprintf(agent, sizeof agent, "%s/Contents/Resources/DeepAgent.app", bundle);
+    make_app_plist_only(agent, "com.acme.Tools.DeepAgent", "DeepAgent");
+    snprintf(xpc, sizeof xpc, "%s/Contents/PlugIns/DeepX.xpc", agent);
+    make_app_plist_only(xpc, "com.acme.Tools.DeepX", "DeepX");
+    snprintf(container, sizeof container,
+             "%s/Library/Containers/com.acme.Tools.DeepX", f.home);
+    mkdirs(container);
+
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(!r.incomplete);
+    int deep = find_item_exact(&r, container);
+    CHECK(deep >= 0);
+    if (deep >= 0) {
+        CHECK(!strcmp(r.items[deep].matched_id, "com.acme.Tools.DeepX"));
+        CHECK(!r.items[deep].shared);
+        CHECK(!r.items[deep].locked);
+        CHECK(!r.items[deep].selected);
+        CHECK(r.items[deep].confidence == AFE_APPCLEAN_CONF_HIGH);
+    }
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(cache >= 0);
+    if (cache >= 0) {
+        CHECK(!r.items[cache].locked);
+        CHECK(r.items[cache].selected);
+    }
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_incomplete_index_conservative(const char *root) {
+    {
+        fixture f;
+        fixture_setup(&f, root, "incomplete-invalid", false, false);
+        reset_fake(&f);
+        afe_appclean_env env;
+        fixture_env(&f, &env);
+        char broken[AFE_PATH_MAX];
+        snprintf(broken, sizeof broken, "%s/Broken.app/Contents", f.apps);
+        mkdirs(broken);
+        afe_appclean_result r;
+        CHECK(afe_appclean_analyze(&env, f.app, &r));
+        CHECK(r.incomplete);
+        CHECK(r.incomplete_reason[0] != 0);
+        for (int i = 0; i < r.count; i++) {
+            const afe_appclean_item *it = &r.items[i];
+            if (it->is_app) continue;
+            CHECK(it->shared && it->locked && !it->selected);
+            CHECK(it->confidence == AFE_APPCLEAN_CONF_SHARED);
+        }
+        int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+        CHECK(cache >= 0);
+        if (cache >= 0) {
+            bool *sel = calloc((size_t)(r.count > 0 ? r.count : 1), sizeof *sel);
+            sel[cache] = true;
+            char summary[256], err[256];
+            (void)afe_appclean_execute(&env, &r, sel, summary, sizeof summary, err, sizeof err);
+            CHECK(g.trash_calls == 0);
+            CHECK(r.items[cache].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+            char cache_path[AFE_PATH_MAX];
+            snprintf(cache_path, sizeof cache_path,
+                     "%s/Library/Caches/com.acme.Notes/cache.bin", f.home);
+            CHECK(file_exists(cache_path));
+            free(sel);
+        }
+        afe_appclean_result_free(&r);
+        remove_tree(f.root);
+    }
+    {
+        fixture f;
+        fixture_setup(&f, root, "incomplete-helpers", false, false);
+        reset_fake(&f);
+        afe_appclean_env env;
+        fixture_env(&f, &env);
+        char many[AFE_PATH_MAX];
+        join(many, sizeof many, f.apps, "ManyHelper.app");
+        make_app_plist_only(many, "com.acme.Many", "ManyHelper");
+        for (int i = 0; i < 65; i++) {
+            char helper[AFE_PATH_MAX], bid[256];
+            snprintf(helper, sizeof helper, "%s/Contents/XPCServices/H%02d.xpc", many, i);
+            snprintf(bid, sizeof bid, "com.acme.Many.h%02d", i);
+            make_app_plist_only(helper, bid, "H");
+        }
+        afe_appclean_result r;
+        CHECK(afe_appclean_analyze(&env, f.app, &r));
+        CHECK(r.incomplete);
+        int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+        CHECK(cache >= 0);
+        if (cache >= 0) {
+            CHECK(r.items[cache].shared);
+            CHECK(r.items[cache].locked);
+            CHECK(!r.items[cache].selected);
+        }
+        afe_appclean_result_free(&r);
+        remove_tree(f.root);
+    }
+    {
+        fixture f;
+        fixture_setup(&f, root, "incomplete-roots", false, false);
+        reset_fake(&f);
+        afe_appclean_env env;
+        fixture_env(&f, &env);
+        env.installed_roots[0] = 0;
+        for (int i = 0; i < 17; i++) {
+            size_t used = strlen(env.installed_roots);
+            if (used > 0 && used + 1 < sizeof env.installed_roots)
+                env.installed_roots[used++] = ':';
+            snprintf(env.installed_roots + used, sizeof env.installed_roots - used, "%s", f.apps);
+        }
+        afe_appclean_result r;
+        CHECK(afe_appclean_analyze(&env, f.app, &r));
+        CHECK(r.incomplete);
+        int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+        CHECK(cache >= 0);
+        if (cache >= 0) {
+            CHECK(r.items[cache].shared);
+            CHECK(r.items[cache].locked);
+            CHECK(!r.items[cache].selected);
+        }
+        afe_appclean_result_free(&r);
+        remove_tree(f.root);
+    }
+}
+
+static void test_fifo_info_plist(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "fifo-plist", false, false);
+    reset_fake(&f);
+    char fifo_dir[AFE_PATH_MAX], fifo[AFE_PATH_MAX];
+    snprintf(fifo_dir, sizeof fifo_dir, "%s/Fifo.app/Contents", f.apps);
+    mkdirs(fifo_dir);
+    snprintf(fifo, sizeof fifo, "%s/Fifo.app/Contents/Info.plist", f.apps);
+    CHECK(mkfifo(fifo, 0600) == 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        alarm(5);
+        afe_appclean_env child_env;
+        fixture_env(&f, &child_env);
+        afe_appclean_result cr;
+        bool ok = afe_appclean_analyze(&child_env, f.app, &cr);
+        int code = 1;
+        if (ok && !cr.app_rejected && cr.incomplete) {
+            int cache = item_rel(&cr, &f, "Library/Caches/com.acme.Notes");
+            if (cache >= 0 && cr.items[cache].shared && cr.items[cache].locked &&
+                !cr.items[cache].selected)
+                code = 0;
+        }
+        afe_appclean_result_free(&cr);
+        _exit(code);
+    }
+    int status = 0;
+    pid_t waited = waitpid(pid, &status, 0);
+    CHECK(pid > 0 && waited == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
+    remove_tree(f.root);
+}
+
+static void test_intermediate_symlink(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "mid-symlink", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char caches[AFE_PATH_MAX], work[AFE_PATH_MAX], target[AFE_PATH_MAX], file[AFE_PATH_MAX];
+    snprintf(caches, sizeof caches, "%s/Library/Caches", f.home);
+    remove_tree(caches);
+    snprintf(work, sizeof work, "%s/WorkData", f.home);
+    snprintf(target, sizeof target, "%s/com.acme.Notes", work);
+    mkdirs(target);
+    snprintf(file, sizeof file, "%s/data.txt", target);
+    write_text(file, "user data");
+    CHECK(symlink(work, caches) == 0);
+    char candidate[AFE_PATH_MAX];
+    snprintf(candidate, sizeof candidate, "%s/com.acme.Notes", caches);
+    CHECK(afe_appclean_path_protected(candidate, f.home, false));
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(find_item_exact(&r, candidate) < 0);
+    CHECK(find_item_exact(&r, target) < 0);
+    int app = find_item_exact(&r, f.app);
+    CHECK(app >= 0);
+    if (app >= 0) CHECK(r.items[app].selected);
+    CHECK(file_exists(file));
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+#if defined(__APPLE__)
+static void test_helper_entitlements(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "helper-entitlements", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char helper[AFE_PATH_MAX], exe[AFE_PATH_MAX], ents[AFE_PATH_MAX];
+    snprintf(helper, sizeof helper, "%s/Contents/XPCServices/GroupHelper.xpc", f.app);
+    make_app(helper, "com.acme.Notes.GroupHelper", "GroupHelper", "1.0");
+    snprintf(exe, sizeof exe, "%s/Contents/MacOS/GroupHelper", helper);
+    CHECK(copy_file("/usr/bin/true", exe));
+    CHECK(chmod(exe, 0755) == 0);
+    snprintf(ents, sizeof ents, "%s/helper-entitlements.plist", f.root);
+    write_text(ents,
+               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               "<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" "
+               "\"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n"
+               "<plist version=\"1.0\"><dict>\n"
+               "  <key>com.apple.security.application-groups</key>\n"
+               "  <array><string>group.com.acme.shared</string></array>\n"
+               "</dict></plist>\n");
+    char cmd[AFE_PATH_MAX * 2];
+    snprintf(cmd, sizeof cmd,
+             "/usr/bin/codesign --force --sign - --entitlements '%s' '%s' >/dev/null 2>&1",
+             ents, helper);
+    int rc = system(cmd);
+    CHECK(rc != -1 && WIFEXITED(rc) && WEXITSTATUS(rc) == 0);
+    char group[AFE_PATH_MAX];
+    snprintf(group, sizeof group,
+             "%s/Library/Group Containers/group.com.acme.shared", f.home);
+    mkdirs(group);
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    bool have_group = false;
+    for (int i = 0; i < r.app.app_group_count; i++)
+        if (!strcmp(r.app.app_groups[i], "group.com.acme.shared")) have_group = true;
+    CHECK(have_group);
+    int item = find_item_exact(&r, group);
+    CHECK(item >= 0);
+    if (item >= 0) {
+        CHECK(r.items[item].shared);
+        CHECK(r.items[item].locked);
+        CHECK(r.items[item].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+#endif
 
 static void test_browser_detection(const char *root) {
     fixture f;
@@ -1094,6 +1730,143 @@ static void test_execute_identity_changed(const char *root) {
     remove_tree(f.root);
 }
 
+static int cancel_calls;
+static int cancel_after;
+
+static bool cancel_on_nth_call(void *ctx) {
+    (void)ctx;
+    cancel_calls++;
+    return cancel_calls >= cancel_after;
+}
+
+static void test_measure_cancel_recursion(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "measure-cancel", false, false);
+    reset_fake(&f);
+    char tree[AFE_PATH_MAX];
+    snprintf(tree, sizeof tree, "%s/tree/level1/level2/level3", f.root);
+    mkdirs(tree);
+    char file[AFE_PATH_MAX];
+    snprintf(file, sizeof file, "%s/one.txt", tree);
+    write_text(file, "one");
+    snprintf(file, sizeof file, "%s/two.txt", tree);
+    write_text(file, "two");
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    env.cancelled = cancel_on_nth_call;
+    cancel_calls = 0;
+    cancel_after = 2;
+    afe_appclean_result r;
+    afe_appclean_result_init(&r);
+    r.items = calloc(1, sizeof *r.items);
+    r.cap = 1;
+    r.count = 1;
+    CHECK(r.items != NULL);
+    if (r.items) {
+        snprintf(r.items[0].path, sizeof r.items[0].path, "%s", tree);
+        snprintf(r.items[0].realpath, sizeof r.items[0].realpath, "%s", tree);
+        r.items[0].is_dir = true;
+        r.items[0].confidence = AFE_APPCLEAN_CONF_HIGH;
+        CHECK(!afe_appclean_measure_sizes(&env, &r));
+        CHECK(cancel_calls >= 2);
+        CHECK(!r.items[0].size_known);
+    }
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_execute_app_preflight_failure(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "exec-app-preflight", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    int app = find_item_exact(&r, f.app);
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    int agent = item_rel(&r, &f, "Library/LaunchAgents/com.acme.Notes.agent.plist");
+    CHECK(app >= 0 && cache >= 0 && agent >= 0);
+    if (app < 0 || cache < 0 || agent < 0) {
+        afe_appclean_result_free(&r);
+        remove_tree(f.root);
+        return;
+    }
+    r.items[app].locked = true;
+    bool *sel = calloc((size_t)r.count, sizeof *sel);
+    build_selection(&r, sel, false);
+    sel[app] = true;
+    sel[cache] = true;
+    sel[agent] = true;
+    char summary[256], err[256];
+    bool ok = afe_appclean_execute(&env, &r, sel, summary, sizeof summary, err, sizeof err);
+    CHECK(!ok);
+    CHECK(g.trash_calls == 0);
+    CHECK(g.bootout_calls == 0);
+    CHECK(r.items[app].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+    CHECK(r.items[cache].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+    CHECK(r.items[agent].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+    CHECK(file_exists(f.app));
+    char p[AFE_PATH_MAX];
+    snprintf(p, sizeof p, "%s/Library/Caches/com.acme.Notes", f.home);
+    CHECK(file_exists(p));
+    snprintf(p, sizeof p, "%s/Library/LaunchAgents/com.acme.Notes.agent.plist", f.home);
+    CHECK(file_exists(p));
+    free(sel);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_execute_app_final_change(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "exec-app-final", false, false);
+    reset_fake(&f);
+    g.running_count = 1;
+    g.quit_return = 0;
+    snprintf(g.quit_touch, sizeof g.quit_touch, "%s", f.app);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    int app = find_item_exact(&r, f.app);
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(app >= 0 && cache >= 0);
+    if (app < 0 || cache < 0) {
+        afe_appclean_result_free(&r);
+        remove_tree(f.root);
+        return;
+    }
+    bool *sel = calloc((size_t)r.count, sizeof *sel);
+    build_selection(&r, sel, false);
+    sel[app] = true;
+    sel[cache] = true;
+    char summary[256], err[256];
+    bool ok = afe_appclean_execute(&env, &r, sel, summary, sizeof summary, err, sizeof err);
+    CHECK(!ok);
+    CHECK(g.quit_calls == 1);
+    CHECK(g.trash_calls == 0);
+    CHECK(r.items[app].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+    CHECK(r.items[cache].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+    CHECK(strstr(r.items[cache].result_error, "应用本体未能移动") != NULL);
+    CHECK(strstr(err, "应用本体") != NULL);
+    CHECK(file_exists(f.app));
+    char p[AFE_PATH_MAX];
+    snprintf(p, sizeof p, "%s/Library/Caches/com.acme.Notes", f.home);
+    CHECK(file_exists(p));
+    size_t log_len = 0;
+    char *log = read_file(f.log_path, &log_len);
+    CHECK(log != NULL && log_len > 0);
+    if (log) {
+        CHECK(strstr(log, "\"event\":\"summary\"") != NULL);
+        CHECK(strstr(log, "\"ok\":0") != NULL);
+        CHECK(strstr(log, "应用本体未能移动") != NULL);
+        free(log);
+    }
+    free(sel);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
 static void test_execute_running(const char *root) {
     {
         fixture f;
@@ -1328,7 +2101,10 @@ static int scan_mode(int argc, char **argv) {
     afe_appclean_default_env(&env);
     env.selftest = false;
     if (home) snprintf(env.home, sizeof env.home, "%s", home);
-    if (roots) snprintf(env.installed_roots, sizeof env.installed_roots, "%s", roots);
+    if (roots) {
+        snprintf(env.installed_roots, sizeof env.installed_roots, "%s", roots);
+        env.ops.running_apps = NULL;
+    }
     afe_appclean_result r;
     uint64_t t0 = now_ms();
     bool ok = afe_appclean_analyze(&env, app, &r);
@@ -1416,6 +2192,19 @@ int main(int argc, char **argv) {
     test_analyze_fixture(root);
     test_shared_sibling(root);
     test_shared_external_root(root);
+    test_byhost_full_ids(root);
+    test_launch_agent_priority(root);
+    test_large_installed_index(root);
+    test_installed_helper_index(root);
+    test_installed_candidate_path_ref(root);
+    test_running_apps_index(root);
+    test_deep_nested_helpers(root);
+    test_incomplete_index_conservative(root);
+    test_fifo_info_plist(root);
+    test_intermediate_symlink(root);
+#if defined(__APPLE__)
+    test_helper_entitlements(root);
+#endif
     test_browser_detection(root);
     test_resources_helper(root);
     test_rejected_system_app(root);
@@ -1426,6 +2215,9 @@ int main(int argc, char **argv) {
     test_execute_preflight_changes(root);
     test_execute_log_failure(root);
     test_execute_identity_changed(root);
+    test_measure_cancel_recursion(root);
+    test_execute_app_preflight_failure(root);
+    test_execute_app_final_change(root);
     test_execute_running(root);
     test_execute_bootout_failure(root);
     test_execute_cancel(root);

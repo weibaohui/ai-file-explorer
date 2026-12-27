@@ -51,6 +51,7 @@ enum {
     AFE_USAGE_CHECK_DELTA = 1 << 19,
     AFE_USAGE_CHECK_CORRUPT = 1 << 20,
     AFE_USAGE_CHECK_IDLE_COMPACT = 1 << 21,
+    AFE_USAGE_CHECK_NOTE_REMOVED = 1 << 22,
 };
 
 typedef struct {

@@ -207,6 +207,7 @@ static void size_done(afe_job *j) {
             snprintf(dst->incomplete_reason, sizeof dst->incomplete_reason, "%s",
                      r->result.incomplete_reason);
         }
+        afe_appclean_relock_incomplete(dst);
         appclean_recount(dst);
     }
     afe_appclean_result_free(&r->result);
@@ -260,7 +261,7 @@ static void exec_work(afe_job *j) {
     r->prog.j = j;
     r->prog.last = 0;
     afe_appclean_env env = r->env;
-    env.cancelled = job_cancelled_cb;
+    env.cancelled = progress_cancelled_cb;
     env.progress = size_progress_cb;
     env.progress_ctx = &r->prog;
     r->ok = afe_appclean_execute(&env, &r->work, r->selected, r->summary, sizeof r->summary,
@@ -287,6 +288,7 @@ static void exec_done(afe_job *j) {
     appclean_exec_req *r = j->user;
     afe_app *a = r->a;
     afe_appclean_state *s = &a->appclean;
+    if (!r->ok) afe_job_fail(j);
     if (s->exec_job != j) {
         afe_appclean_result_free(&r->work);
         free(r->selected);
@@ -390,6 +392,7 @@ void afe_appclean_init(afe_app *a) {
 
 void afe_appclean_release(afe_app *a) {
     if (!a) return;
+    if (a->appclean.exec_job) afe_job_cancel_and_wait(a->appclean.exec_job);
     if (a->appclean.icon_job) afe_job_detach(&a->appclean.icon_job);
     if (a->appclean.size_job) afe_job_detach(&a->appclean.size_job);
     if (a->appclean.job) afe_job_detach(&a->appclean.job);

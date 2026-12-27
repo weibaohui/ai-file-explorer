@@ -1,5 +1,8 @@
 #include "internal.h"
 
+#include <limits.h>
+#include <stdlib.h>
+
 /* 应用关联清理：打开面板 → 后台分析/大小统计 → 默认勾选与勾选限制 →
  * 执行前改动一项触发复核跳过 → 移到沙盒废纸篓 → 转储结果给 selftest.sh 核对。 */
 
@@ -17,10 +20,107 @@ static void appclean_append_bytes(const char *path, const char *text) {
     fclose(fp);
 }
 
+static bool appclean_has_dotdot(const char *path) {
+    if (!path) return true;
+    const char *p = path;
+    while (*p) {
+        while (*p == '/') p++;
+        if (!*p) break;
+        const char *start = p;
+        while (*p && *p != '/') p++;
+        if (p - start == 2 && start[0] == '.' && start[1] == '.') return true;
+    }
+    return false;
+}
+
+static bool appclean_resolve_path(const char *path, char *out, size_t cap) {
+    if (!path || path[0] != '/' || appclean_has_dotdot(path) || !out || cap == 0) return false;
+    char real[PATH_MAX];
+    if (realpath(path, real)) {
+        snprintf(out, cap, "%s", real);
+        return true;
+    }
+    char parent[PATH_MAX];
+    snprintf(parent, sizeof parent, "%s", path);
+    char *slash = strrchr(parent, '/');
+    if (!slash || slash == parent) return false;
+    *slash = 0;
+    const char *base = slash + 1;
+    if (!*base || !strcmp(base, ".") || !strcmp(base, "..") || appclean_has_dotdot(parent))
+        return false;
+    char parent_real[PATH_MAX];
+    if (!realpath(parent, parent_real)) return false;
+    snprintf(out, cap, "%s/%s", parent_real, base);
+    return true;
+}
+
+static bool appclean_path_within(const char *path, const char *root) {
+    if (!path || !*path || !root || !*root) return false;
+    size_t n = strlen(root);
+    while (n > 1 && root[n - 1] == '/') n--;
+    if (n == 1 && root[0] == '/') return path[0] == '/';
+    return !strncmp(path, root, n) && (path[n] == 0 || path[n] == '/');
+}
+
+static bool appclean_path_inside(const char *path, const char *root) {
+    char path_real[PATH_MAX], root_real[PATH_MAX];
+    if (!appclean_resolve_path(path, path_real, sizeof path_real) ||
+        !appclean_resolve_path(root, root_real, sizeof root_real))
+        return false;
+    return appclean_path_within(path_real, root_real);
+}
+
+static bool appclean_sandbox_check(afe_app *a, const selftest_paths *paths,
+                                   char *sandbox_out, size_t sandbox_cap) {
+    if (!a || !paths || !paths->in || !paths->in_src) return false;
+    const char *app = getenv("AFE_SELFTEST_APPCLEAN_APP");
+    const char *mutate = getenv("AFE_SELFTEST_APPCLEAN_MUTATE");
+    const char *home = getenv("AFE_APPCLEAN_HOME");
+    const char *roots = getenv("AFE_APPCLEAN_INSTALLED_ROOTS");
+    const char *log = getenv("AFE_APPCLEAN_LOG");
+    const char *trash = getenv("AFE_TRASH_DIR");
+    if (!app || !*app || !mutate || !*mutate || !home || !*home || !roots || !*roots ||
+        !log || !*log || !trash || !*trash)
+        return false;
+    if (!appclean_path_inside(afe_active(a)->dir.path, paths->in)) return false;
+
+    char in_real[PATH_MAX], roots_real[PATH_MAX], home_real[PATH_MAX];
+    if (!appclean_resolve_path(paths->in, in_real, sizeof in_real)) return false;
+    if (!appclean_resolve_path(roots, roots_real, sizeof roots_real) ||
+        strcmp(in_real, roots_real) != 0)
+        return false;
+    if (!appclean_resolve_path(home, home_real, sizeof home_real)) return false;
+    char parent[PATH_MAX];
+    if (!afe_path_parent(in_real, parent, sizeof parent) || strcmp(parent, home_real) != 0)
+        return false;
+    char sandbox[PATH_MAX];
+    if (!afe_path_parent(home_real, sandbox, sizeof sandbox) || strlen(sandbox) < 2)
+        return false;
+    if (!strcmp(sandbox, "/Users") || !strcmp(sandbox, "/Applications") ||
+        !strcmp(sandbox, "/Library") || !strcmp(sandbox, "/System") ||
+        !strcmp(sandbox, "/Volumes"))
+        return false;
+    const char *user_home = getenv("HOME");
+    if (user_home && *user_home) {
+        char user_home_real[PATH_MAX], user_parent[PATH_MAX];
+        if (appclean_resolve_path(user_home, user_home_real, sizeof user_home_real)) {
+            if (appclean_path_within(sandbox, user_home_real) ||
+                (afe_path_parent(user_home_real, user_parent, sizeof user_parent) &&
+                 !strcmp(sandbox, user_parent)))
+                return false;
+        }
+    }
+    if (!appclean_path_inside(app, in_real)) return false;
+    if (!appclean_path_inside(mutate, sandbox)) return false;
+    if (!appclean_path_inside(log, sandbox)) return false;
+    if (!appclean_path_inside(trash, sandbox)) return false;
+    if (sandbox_out && sandbox_cap) snprintf(sandbox_out, sandbox_cap, "%s", sandbox);
+    return true;
+}
+
 bool selftest_appclean(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame,
                        const selftest_paths *paths) {
     if (strcmp(what, "appclean")) return false;
-    (void)paths;
     static int stage, printed;
     static int app_i, cache_i, prefs_i, support_i, vendor_i, agent_i, group_i, container_i;
     static int counts_total, counts_selected, counts_shared, counts_locked, counts_definite, counts_high;
@@ -29,10 +129,14 @@ bool selftest_appclean(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
     static int toggle_prefs_on, toggle_prefs_off, toggle_vendor_stays_off;
     static int confirm_opened, exec_ok, exec_failed, exec_skipped;
     static int st_app, st_cache, st_logs, st_agent, st_vendor, st_support, st_prefs, st_group, st_container;
+    static bool sandbox_ok;
+    static char sandbox_root[PATH_MAX];
 
     if (frame == 5) {
         stage = 0;
         printed = 0;
+        sandbox_ok = false;
+        sandbox_root[0] = 0;
         app_i = cache_i = prefs_i = support_i = vendor_i = agent_i = group_i = container_i = -1;
         counts_total = counts_selected = counts_shared = counts_locked = 0;
         counts_definite = counts_high = 0;
@@ -44,10 +148,11 @@ bool selftest_appclean(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
         st_prefs = st_group = st_container = 0;
         a->test.dump_after = 1000000;
         const char *app = getenv("AFE_SELFTEST_APPCLEAN_APP");
-        if (app && *app) afe_appclean_open(a, app);
+        sandbox_ok = appclean_sandbox_check(a, paths, sandbox_root, sizeof sandbox_root);
+        if (sandbox_ok) afe_appclean_open(a, app);
     }
 
-    if (stage == 0) {
+    if (stage == 0 && sandbox_ok) {
         afe_appclean_state *s = &a->appclean;
         if (s->has_result && !s->analyzing && !s->sizes_running && !a->jobs &&
             !s->result.app_rejected && s->dbg_size_done == s->result.count) {
@@ -87,7 +192,10 @@ bool selftest_appclean(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame
             }
             afe_appclean_request_trash(a);
             confirm_opened = s->confirm_open ? 1 : 0;
-            appclean_append_bytes(getenv("AFE_SELFTEST_APPCLEAN_MUTATE"), "changed-after-size");
+            const char *mutate = getenv("AFE_SELFTEST_APPCLEAN_MUTATE");
+            if (sandbox_ok && mutate && *mutate &&
+                appclean_path_inside(mutate, sandbox_root))
+                appclean_append_bytes(mutate, "changed-after-size");
             afe_appclean_confirm_trash(a);
             stage = 1;
         }

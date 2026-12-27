@@ -3000,8 +3000,20 @@ void afe_usage_note_removed(afe_app *a, const char *path) {
     char def[AFE_PATH_MAX];
     usage_root(a, def, sizeof def);
     if (def[0]) usage_dirty_add(a, def);
+    const char *roots[] = {
+        u->root, u->tree_root, u->tree_index_root, u->space_root,
+        u->db ? u->db->root : NULL,
+    };
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+        const char *root = roots[i];
+        if (!root || !root[0]) continue;
+        if (path_within(path, root) || path_within(root, path))
+            usage_dirty_add(a, root);
+    }
     for (int i = 0; i < u->monitor_count; i++) {
-        if (u->monitors[i].path[0] && path_within(path, u->monitors[i].path))
+        if (u->monitors[i].path[0] &&
+            (path_within(path, u->monitors[i].path) ||
+             path_within(u->monitors[i].path, path)))
             usage_dirty_add(a, u->monitors[i].path);
     }
     usage_flush_dirty(a);

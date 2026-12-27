@@ -17,6 +17,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <libproc.h>
 #include <signal.h>
 #include <spawn.h>
@@ -71,7 +72,7 @@ static bool copy_file_bytes(const char *path, uint8_t **out, size_t *out_len) {
     *out = NULL;
     *out_len = 0;
     if (!path || !*path) return false;
-    int fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) return false;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
@@ -282,14 +283,16 @@ bool afe_appclean_platform_read_launch_agent(const char *plist_path, char *label
     CFDictionaryRef dict = (CFDictionaryRef)plist;
     if (label && label_cap) cf_string_value(dict, CFSTR("Label"), label, label_cap);
     bool got_program = false;
-    CFTypeRef args = CFDictionaryGetValue(dict, CFSTR("ProgramArguments"));
-    if (args && CFGetTypeID(args) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)args) > 0) {
-        CFTypeRef first = CFArrayGetValueAtIndex((CFArrayRef)args, 0);
-        if (first && CFGetTypeID(first) == CFStringGetTypeID() && program && program_cap)
-            got_program = cf_to_utf8((CFStringRef)first, program, program_cap);
-    }
-    if (!got_program && program && program_cap)
+    if (program && program_cap)
         got_program = cf_string_value(dict, CFSTR("Program"), program, program_cap);
+    if (!got_program) {
+        CFTypeRef args = CFDictionaryGetValue(dict, CFSTR("ProgramArguments"));
+        if (args && CFGetTypeID(args) == CFArrayGetTypeID() && CFArrayGetCount((CFArrayRef)args) > 0) {
+            CFTypeRef first = CFArrayGetValueAtIndex((CFArrayRef)args, 0);
+            if (first && CFGetTypeID(first) == CFStringGetTypeID() && program && program_cap)
+                got_program = cf_to_utf8((CFStringRef)first, program, program_cap);
+        }
+    }
     CFRelease(plist);
     return got_program || (label && label[0]);
 }
@@ -399,17 +402,53 @@ static bool bundle_from_exec_path(const char *exec, char *out, size_t cap) {
     return out[0] != 0;
 }
 
-int afe_appclean_platform_running_apps(char paths[][AFE_PATH_MAX], int max) {
-    if (!paths || max <= 0) return 0;
-    int list_max = proc_listallpids(NULL, 0);
-    if (list_max < 64) list_max = 4096;
-    list_max += 64;
-    int *all = malloc((size_t)list_max * sizeof *all);
-    if (!all) return 0;
-    int n = proc_listallpids(all, list_max * (int)sizeof *all);
-    if (n < 0) n = 0;
-    int count = 0;
-    for (int i = 0; i < n && count < max; i++) {
+static int proc_all_pids(pid_t **out, bool *incomplete) {
+    if (out) *out = NULL;
+    if (incomplete) *incomplete = false;
+    int need = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (need <= 0) {
+        if (need < 0 && incomplete) *incomplete = true;
+        return 0;
+    }
+    for (int attempt = 0; attempt < 4; attempt++) {
+        size_t cap = (size_t)need / sizeof(pid_t) + 64 + (size_t)attempt * 64;
+        if (cap > (size_t)INT_MAX / sizeof(pid_t)) {
+            if (incomplete) *incomplete = true;
+            return 0;
+        }
+        pid_t *pids = malloc(cap * sizeof *pids);
+        if (!pids) {
+            if (incomplete) *incomplete = true;
+            return 0;
+        }
+        int bytes = (int)(cap * sizeof *pids);
+        int got = proc_listpids(PROC_ALL_PIDS, 0, pids, bytes);
+        if (got <= 0) {
+            free(pids);
+            if (got < 0 && incomplete) *incomplete = true;
+            return 0;
+        }
+        int n = got / (int)sizeof(pid_t);
+        if (got < bytes) {
+            if (out) *out = pids;
+            else free(pids);
+            return n;
+        }
+        need = got + 64 * (int)sizeof(pid_t);
+        free(pids);
+    }
+    if (incomplete) *incomplete = true;
+    return 0;
+}
+
+int afe_appclean_platform_running_apps(char (**out)[AFE_PATH_MAX], bool *incomplete) {
+    if (out) *out = NULL;
+    if (incomplete) *incomplete = false;
+    pid_t *all = NULL;
+    int n = proc_all_pids(&all, incomplete);
+    char (*paths)[AFE_PATH_MAX] = NULL;
+    int count = 0, cap = 0;
+    for (int i = 0; i < n; i++) {
         int pid = all[i];
         if (pid <= 0) continue;
         char exec[PROC_PIDPATHINFO_MAXSIZE];
@@ -425,9 +464,21 @@ int afe_appclean_platform_running_apps(char paths[][AFE_PATH_MAX], int max) {
             }
         }
         if (dup) continue;
+        if (count == cap) {
+            int ncap = cap ? cap * 2 : 32;
+            char (*grown)[AFE_PATH_MAX] = realloc(paths, (size_t)ncap * sizeof *grown);
+            if (!grown) {
+                if (incomplete) *incomplete = true;
+                break;
+            }
+            paths = grown;
+            cap = ncap;
+        }
         snprintf(paths[count++], AFE_PATH_MAX, "%s", bundle);
     }
     free(all);
+    if (out) *out = paths;
+    else free(paths);
     return count;
 }
 
@@ -436,13 +487,10 @@ int afe_appclean_platform_running_pids(const char *app_path, int *pids, int cap,
     if (!app_path || !*app_path) return 0;
     char app_real[AFE_PATH_MAX];
     if (!realpath(app_path, app_real)) snprintf(app_real, sizeof app_real, "%s", app_path);
-    int max = proc_listallpids(NULL, 0);
-    if (max < 64) max = 4096;
-    max += 64;
-    int *all = malloc((size_t)max * sizeof *all);
-    if (!all) return 0;
-    int n = proc_listallpids(all, max * (int)sizeof *all);
-    if (n < 0) n = 0;
+    pid_t *all = NULL;
+    bool incomplete = false;
+    int n = proc_all_pids(&all, &incomplete);
+    if (incomplete) return -1;
     int count = 0;
     pid_t self = getpid();
     for (int i = 0; i < n; i++) {
@@ -455,28 +503,35 @@ int afe_appclean_platform_running_pids(const char *app_path, int *pids, int cap,
             if (includes_self) *includes_self = true;
             continue;
         }
-        if (pids && count < cap) pids[count++] = pid;
-        else count++;
+        if (pids && count < cap) pids[count] = pid;
+        count++;
     }
     free(all);
     return count;
 }
 
 int afe_appclean_platform_quit_running(const char *app_path, int wait_ms) {
-    int pids[256];
     bool includes_self = false;
-    int n = afe_appclean_platform_running_pids(app_path, pids, (int)(sizeof pids / sizeof pids[0]), &includes_self);
-    if (n > (int)(sizeof pids / sizeof pids[0])) n = (int)(sizeof pids / sizeof pids[0]);
-    for (int i = 0; i < n; i++) {
-        if (pids[i] > 0 && pids[i] != (int)getpid()) kill(pids[i], SIGTERM);
+    int total = afe_appclean_platform_running_pids(app_path, NULL, 0, &includes_self);
+    if (total < 0) return 1;
+    if (total > 0) {
+        int *pids = calloc((size_t)total, sizeof *pids);
+        if (!pids) return 1;
+        int n = afe_appclean_platform_running_pids(app_path, pids, total, &includes_self);
+        if (n < 0 || n > total) {
+            free(pids);
+            return 1;
+        }
+        for (int i = 0; i < n; i++) {
+            if (pids[i] > 0 && pids[i] != (int)getpid()) kill(pids[i], SIGTERM);
+        }
+        free(pids);
     }
     if (wait_ms < 0) wait_ms = 0;
     int remaining = 0;
     for (int waited = 0; waited <= wait_ms; waited += 50) {
-        remaining = 0;
-        for (int i = 0; i < n; i++) {
-            if (pids[i] > 0 && kill(pids[i], 0) == 0) remaining++;
-        }
+        remaining = afe_appclean_platform_running_pids(app_path, NULL, 0, &includes_self);
+        if (remaining < 0) return 1;
         if (!remaining) break;
         if (waited == wait_ms) break;
         usleep(50 * 1000);
@@ -554,5 +609,6 @@ void afe_appclean_platform_ops(afe_appclean_ops *ops) {
     memset(ops, 0, sizeof *ops);
     ops->bootout = afe_appclean_platform_bootout;
     ops->running_pids = afe_appclean_platform_running_pids;
+    ops->running_apps = afe_appclean_platform_running_apps;
     ops->quit_running = afe_appclean_platform_quit_running;
 }

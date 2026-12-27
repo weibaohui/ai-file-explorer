@@ -51,6 +51,7 @@ typedef struct {
     uint64_t dev, ino;
     afe_appclean_helper helpers[AFE_APPCLEAN_MAX_HELPERS];
     int helper_count;
+    bool helpers_incomplete;
     char app_groups[AFE_APPCLEAN_MAX_GROUPS][256];
     int app_group_count;
     char keychain_groups[AFE_APPCLEAN_MAX_GROUPS][256];
@@ -102,6 +103,7 @@ typedef struct {
     bool (*trash)(const char *path, char *err, size_t cap);
     bool (*bootout)(const char *label, char *err, size_t cap);
     int (*running_pids)(const char *app_path, int *pids, int cap, bool *includes_self);
+    int (*running_apps)(char (**paths)[AFE_PATH_MAX], bool *incomplete);
     int (*quit_running)(const char *app_path, int wait_ms);
 } afe_appclean_ops;
 
@@ -154,6 +156,7 @@ bool afe_appclean_parse_identity(const char *app_path, afe_appclean_identity *ou
 void afe_appclean_result_init(afe_appclean_result *r);
 void afe_appclean_result_free(afe_appclean_result *r);
 bool afe_appclean_result_copy(const afe_appclean_result *src, afe_appclean_result *dst);
+void afe_appclean_relock_incomplete(afe_appclean_result *r);
 bool afe_appclean_analyze(const afe_appclean_env *env, const char *app_path, afe_appclean_result *out);
 bool afe_appclean_measure_sizes(const afe_appclean_env *env, afe_appclean_result *r);
 bool afe_appclean_execute(const afe_appclean_env *env, afe_appclean_result *work,

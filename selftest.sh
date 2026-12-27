@@ -2042,6 +2042,25 @@ if only_on usagevolume; then
           "正常的卷扫描没有不完整标记"
 fi
 
+# 删除父目录后，位于其下的监控根和非默认卷索引根都要落盘 dirty：
+# 否则重新选择该卷时会读到旧汇总，还把它当成新鲜的。
+if only_on usagenoteremoved; then
+    USAGE_NR=$SANDBOX/usage-note-removed
+    rm -rf "$USAGE_NR" "$SANDBOX/usage-idx"
+    mkdir -p "$USAGE_NR/CleanNotes.app/Contents/Library"
+    head -c 4096 /dev/zero > "$USAGE_NR/CleanNotes.app/Contents/Library/data.bin"
+    printf '%s\tContents\n' "$USAGE_NR/CleanNotes.app/Contents" > "$SANDBOX/usage.txt"
+    printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
+    out=$(run usagenoteremoved "$USAGE_NR/CleanNotes.app/Contents/Library" 260)
+    check "$(usagef "$out" checks 1)" "4194304" \
+          "删除父目录后，监控根和非默认卷索引根都标为过期"
+    dirty_nr=$(grep -l '^dirty=1$' "$SANDBOX/usage-idx"/*.meta 2>/dev/null |
+        while IFS= read -r f; do grep -q "^root=$USAGE_NR/" "$f" && echo "$f"; done | wc -l | tr -d ' ')
+    check "$dirty_nr" "2" \
+          "两个索引的 meta 文件都落盘了 dirty 标记"
+    rm -f "$SANDBOX/usage.txt"
+fi
+
 out=$(run settab7 "$USAGE_ROOT" 240)
 check "$(setting "$out" set_tab)" "7" "设置里有「空间分析」一栏，点得到"
 rm -f "$SANDBOX/usage.txt"
