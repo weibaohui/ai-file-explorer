@@ -2994,6 +2994,23 @@ static void usage_flush_dirty(afe_app *a) {
     u->dirty_root_count = keep;
 }
 
+void afe_usage_note_removed(afe_app *a, const char *path) {
+    if (!a || !path || path[0] != '/') return;
+    afe_usage *u = &a->usage;
+    char def[AFE_PATH_MAX];
+    usage_root(a, def, sizeof def);
+    if (def[0]) usage_dirty_add(a, def);
+    for (int i = 0; i < u->monitor_count; i++) {
+        if (u->monitors[i].path[0] && path_within(path, u->monitors[i].path))
+            usage_dirty_add(a, u->monitors[i].path);
+    }
+    usage_flush_dirty(a);
+    u->meta.dirty = true;
+    u->view_meta.dirty = true;
+    u->view_meta.stale = true;
+    u->recon_stale = true;
+}
+
 void afe_usage_init(afe_app *a) {
     a->usage.dbg_compacts = 0;
     a->usage.compact_retry_at = 0;

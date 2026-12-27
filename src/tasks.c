@@ -36,7 +36,7 @@ bool afe_tasks_listed(afe_job_kind kind) {
     switch (kind) {
     case AFE_JOB_LOAD: case AFE_JOB_TRANSFER: case AFE_JOB_DELETE: case AFE_JOB_PROPS:
     case AFE_JOB_AI: case AFE_JOB_PREFLIGHT: case AFE_JOB_INDEX: case AFE_JOB_DUPE:
-    case AFE_JOB_SCAN: case AFE_JOB_USAGE:
+    case AFE_JOB_SCAN: case AFE_JOB_USAGE: case AFE_JOB_APPSCAN:
         return true;
     default:
         return false;                 /* 启动终端、快速预览、缩略图解码这类一闪而过的不进列表 */

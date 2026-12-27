@@ -161,7 +161,7 @@ static void parallel_task(void *ctx, int index) {
 
 int main(void) {
     static const char *names[] = { "LOAD", "TRANSFER", "DELETE", "LAUNCH", "QUICKLOOK",
-        "PROPS", "AI", "PREFLIGHT", "INDEX", "DUPE", "SCAN", "USAGE" };
+        "PROPS", "AI", "PREFLIGHT", "INDEX", "DUPE", "SCAN", "USAGE", "APPSCAN" };
     _Static_assert(sizeof names / sizeof *names == AFE_JOB_KIND_COUNT, "check new job kinds");
     for (int i = 0; i < AFE_JOB_KIND_COUNT; i++) {
         afe_job_info info = afe_job_describe(i);

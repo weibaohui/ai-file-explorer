@@ -76,6 +76,10 @@
 
 「文件 → 全局搜索…」（⌥⌘F，或工具栏放大镜）：默认关闭；在面板里显式添加要索引的卷或根目录后才建索引。搜索范围分当前目录和全盘，全盘只搜已授权根目录里的文件名。建索引和增量维护都在后台、可取消；面板显示进度，也能管理根目录、排除目录、重建和清理。接电源且空闲达到门限时才自动维护，事件丢失或权限变化会把索引标成不完整。只存路径和文件名，不读文件内容。细节见下面折叠的「全局文件名索引」。
 
+### 应用关联清理
+
+选中单个 `.app` 后右键「分析关联文件…」：后台只读分析应用身份、内嵌 helper、签名/Team ID、容器 metadata、用户 LaunchAgents 和固定的 `~/Library` 目录，按「确定 / 高可信 / 推测 / 共享风险」四级列出候选，带路径、类别、匹配证据和大小。逐项勾选后默认只移到废纸篓；不依赖 AI，`AFE_ENABLE_AI=OFF` 也能用。细节和安全边界见下面折叠的「应用关联清理」。
+
 ### AI 功能
 
 设置（⌘,）→「AI」打开「启用 AI 功能」，填 OpenAI 兼容接口（`/chat/completions`）的地址、模型和密钥，默认预填 MiniMax。默认关着，关着时一个请求都不发；技能只在本地读目录。
@@ -150,6 +154,8 @@ build/FileExplorer [要打开的文件夹]
 **AI 的 API 密钥默认存在 macOS 钥匙串里**（服务 `com.weibaohui.FileExplorer.ai`，账号 `ai.key`）；旧版本留在 `settings.conf` 里的明文会在启动时搬进钥匙串并从文件里删掉。`settings.conf` 的权限仍是 600；钥匙串不可用时会明确标成降级并退回 `settings.conf` 保存（设置框里有提示），功能照常。
 
 macOS 的缩略图磁盘缓存放在 `~/Library/Caches/com.weibaohui.FileExplorer/thumbnails/`，Linux 按 `XDG_CACHE_HOME` 放在系统缓存目录。`AFE_THUMB_CACHE_DIR` 可换成其他目录。
+
+应用关联清理的操作日志写在 `~/Library/Logs/FileExplorer/appclean.log`（JSONL，权限 600），逐项记录原路径、类别、证据、身份和结果。
 
 旧版本放在 `~/Library/Application Support/ai-file-explorer/`、后来放在 `~/.ai-file-explorer/`，换成这个版本以后第一次启动会自动整个搬过来，不用自己搬。
 
@@ -433,6 +439,36 @@ macOS 的缩略图磁盘缓存放在 `~/Library/Caches/com.weibaohui.FileExplore
 不跨卷、不跟随符号链接；授权根很多或 1M 级条目时，自动维护会按根串行跑，进度和取消在面板里；
 事件丢失后到下一次空闲重建之间，结果可能短暂不完整，面板和诊断会明确标成「不完整」；
 并发 `add_exclude` 与已经进入保存临界区之间仍有窄窗口，之后靠增量墓碑化；`flush_incomplete_pending_locked` 在 UI 线程逐根 `open+fsync`，根很多或磁盘忙时可能卡住一帧。
+
+</details>
+
+<details>
+<summary><b>应用关联清理</b></summary>
+
+在文件列表里选中一个 `.app`，右键「分析关联文件…」。面板先显示应用身份（图标、名称、路径、bundle ID、版本、签名 / Team ID；没有签名的显示「无签名」，ad-hoc 签名的标出来），然后在后台分析关联文件并统计大小。残留分析只访问固定用户目录，不递归全盘、不扫 `/private/var/folders`，也不依赖 Spotlight、全局索引或 AI；共享引用检查会浅扫 `/Volumes` 上本机挂载卷里的 `.app`，但不扫描卷里的残留数据。
+
+候选按证据分级：
+
+- **确定**：选中的 `.app` 本体；容器 metadata 中 identifier 与 owner 同时匹配的应用容器；程序路径确实落在当前应用包内的用户 LaunchAgent。
+- **高可信**：`Caches`、`Logs`、`Preferences`、`Saved Application State`、`WebKit`、`HTTPStorages`、`Application Scripts` 等精确 bundle ID / helper ID 匹配项，以及容器目录名匹配但缺 metadata 的容器。
+- **推测**：应用名、产品名、厂商目录名匹配的项；仅按 LaunchAgent 标签匹配的登录项。
+- **共享风险**：厂商目录下有多个产品、其他已安装或运行中的应用/helper 仍引用、浏览器配置目录、App Group 容器，以及 `/Library` 下的系统级候选。共享项默认锁定，不能勾选。
+
+默认勾选范围：只勾「确定 / 高可信」中非共享、非个人数据、非管理员权限的项。`Application Support/<bundle-id>` 可能放着用户配置（例如 Ghostty 的 `config.ghostty`），统一按个人数据默认不勾；容器、偏好设置、Application Scripts 也默认不勾，由用户逐项确认。`/Library` 下的 LaunchAgents、LaunchDaemons、Application Support、Preferences、PrivilegedHelperTools 只读展示为「需管理员」候选，本版不执行。
+
+执行与安全边界：
+
+- 只调用现有「移到废纸篓」，不永久删除、不清空废纸篓、不引入 root helper，也不做系统级清理；程序内没有撤销，需要找回时到 Finder 废纸篓里「放回原处」。
+- 动手前重新解析应用身份、重扫候选和共享引用，并逐项核对 `dev/ino`、真实路径、修改时间和已统计的大小；应用身份或任何一项变了就跳过该项。若 `.app` 本体无法移动，中止后续项，不先删它的缓存和偏好。
+- 先写操作日志再动手；日志路径不可写就不移动任何项目。写入顺序为先 `.app` 本体，再其他项；单项失败继续并逐项报告。
+- 运行中的应用只有在应用本体也被勾选时才礼貌退出（`SIGTERM`，不强杀）；精确匹配的用户 LaunchAgent 先用 `launchctl bootout gui/$UID/<label>` 注销，再移动 plist；共享 LaunchAgent 不自动卸载。
+- 受保护边界：`/System`、`/usr`、`/bin`、`/sbin`、`/etc`、`/dev`、`/private`、`/Library`、卷根、`.Trash`、`com.apple.*` 组件、当前用户主目录本身和 `~/Library`、`~/Applications` 根目录、`~/Documents`、`~/Desktop`、`~/Downloads`、`~/Pictures`、`~/Movies`、`~/Music`、`~/Public`，以及 SSH/GPG/AWS/Kubernetes/Docker 配置和 Keychains、Safari、Mail、Messages、Photos、Contacts、Calendars、Reminders、Accounts、Cookies 等敏感目录。符号链接不跟随；候选先 `realpath`，跳转到禁止根的直接拒绝。
+- 同一 `dev/ino` 只保留一项（硬链接不重复），父子重叠只留父项并合并标记；应用引用索引除 `/Applications`、`~/Applications`、`/System/Applications` 外，还包含本机挂载卷上浅扫到的 `.app` 和正在运行的非系统 `.app`，同 bundle ID 的其他副本、共享 helper 引用的项都标成共享并锁定。
+- 扫描受 TCC/完全磁盘访问限制读不到目录时，面板标「扫描不完整」；`/Library` 等需要管理员权限的项只读展示并标「需管理员」。
+
+日志写在 `~/Library/Logs/FileExplorer/appclean.log`，每行一条 JSON（开始、计划、逐项结果、汇总）；清理成功后刷新受影响的页签，并把 usage 索引和全局文件名索引标脏。
+
+未做（后续阶段）：root helper、`/Library` 提权清理、LaunchDaemons、系统扩展专用卸载流程、批量卸载、永久删除、清空废纸篓、程序内撤销 / 恢复、pkgutil receipts、Spotlight 补充。
 
 </details>
 

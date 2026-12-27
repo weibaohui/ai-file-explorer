@@ -104,6 +104,7 @@ set(AFE_SOURCES
   tests/scenarios/openwith.c
   tests/scenarios/properties.c
   tests/scenarios/tasks.c
+  tests/scenarios/appclean.c
   tests/scenarios/watch.c
   tests/scenarios/selection.c
   tests/scenarios/media.c
@@ -160,6 +161,9 @@ set(AFE_SOURCES
   src/folder_views.c
   src/drag.c
   src/global_search.c
+  src/appclean/core.c
+  src/appclean/identity.c
+  src/ui_appclean.c
   src/quicklook.c
   src/ui_quicklook.c
   src/thumb_cache.c
@@ -240,6 +244,7 @@ endif()
 
 if(APPLE)
   list(APPEND AFE_SOURCES src/platform/native_mac.m src/platform/media_mac.c src/platform/media_guard.c)
+  list(APPEND AFE_SOURCES src/appclean/platform_mac.c)
   set_source_files_properties(src/platform/native_mac.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
   if(AFE_ENABLE_AI)
     list(APPEND AFE_SOURCES src/platform/keychain_mac.m)
@@ -248,6 +253,7 @@ if(APPLE)
 else()
   # 剪贴板这类原生助手在别的平台上还没有实现：接口照常编进去，一调就返回失败（同 ai_http_none.c）
   list(APPEND AFE_SOURCES src/platform/native_none.c src/platform/media_none.c src/platform/media_guard.c)
+  list(APPEND AFE_SOURCES src/appclean/platform_none.c)
   if(AFE_ENABLE_AI)
     list(APPEND AFE_SOURCES src/platform/keychain_none.c)
   endif()
@@ -271,13 +277,29 @@ if(APPLE)
   target_link_libraries(FileExplorer PRIVATE "-framework CoreText")
   target_link_libraries(FileExplorer PRIVATE "-framework IOKit")
   target_link_libraries(FileExplorer PRIVATE "-framework UniformTypeIdentifiers")
-  if(AFE_ENABLE_AI)
-    target_link_libraries(FileExplorer PRIVATE "-framework Security")
-  endif()
+  # 应用清理读代码签名和 entitlements 用 Security（不随 AI 开关裁掉）
+  target_link_libraries(FileExplorer PRIVATE "-framework Security")
   # 系统菜单栏要 AppKit（native_mac.m）。快速预览的系统面板（QLPreviewPanel）不链接：Quartz 这把伞
   # 一带进来启动时就加载 QuickLookUI 一大串重框架，普通浏览被拖慢（框选自动滚动都滚不动了），
   # 所以 native_mac.m 在第一次按空格的时候才 dlopen 它
   target_link_libraries(FileExplorer PRIVATE "-framework Cocoa")
+endif()
+
+# 应用清理的核心逻辑、身份解析和平台层独立编译；不依赖 CUI 和 AI。
+add_executable(afe-appclean-test EXCLUDE_FROM_ALL
+  tests/appclean_test.c
+  src/appclean/core.c
+  src/appclean/identity.c
+  src/nav.c)
+target_include_directories(afe-appclean-test PRIVATE src)
+target_compile_options(afe-appclean-test PRIVATE -Wall -Wextra)
+target_link_libraries(afe-appclean-test PRIVATE yyjson)
+if(APPLE)
+  target_sources(afe-appclean-test PRIVATE src/appclean/platform_mac.c)
+  target_link_libraries(afe-appclean-test PRIVATE
+    "-framework CoreFoundation" "-framework Security")
+else()
+  target_sources(afe-appclean-test PRIVATE src/appclean/platform_none.c)
 endif()
 
 # macOS 打包成 .app，图标与 Info.plist 以后再补

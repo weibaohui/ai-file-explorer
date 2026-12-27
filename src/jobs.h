@@ -13,7 +13,7 @@ typedef void (*afe_job_done)(afe_job *j);   /* 界面线程接收或释放 user�
 
 typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK,
                AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT, AFE_JOB_INDEX, AFE_JOB_DUPE,
-               AFE_JOB_SCAN, AFE_JOB_USAGE, AFE_JOB_KIND_COUNT } afe_job_kind;
+               AFE_JOB_SCAN, AFE_JOB_USAGE, AFE_JOB_APPSCAN, AFE_JOB_KIND_COUNT } afe_job_kind;
 /* LAUNCH、QUICKLOOK、PROPS、AI、INDEX、DUPE、USAGE：状态栏不画（一闪而过，或者进度画在别处）。
  * SCAN：只读的后台扫描（收藏夹检查、终端检测、缩略图尺寸扫描……），进任务管理器但不暂停。*/
 
@@ -38,6 +38,7 @@ static inline afe_job_info afe_job_describe(int kind) {
         [AFE_JOB_DUPE]      = { "DUPE",      AFE_QUEUE_DISK },
         [AFE_JOB_SCAN]      = { "SCAN",      AFE_QUEUE_DISK },
         [AFE_JOB_USAGE]     = { "USAGE",     AFE_QUEUE_USAGE },
+        [AFE_JOB_APPSCAN]   = { "APPSCAN",   AFE_QUEUE_DISK },
     };
     if ((unsigned)kind >= AFE_JOB_KIND_COUNT) return (afe_job_info){ NULL, AFE_QUEUE_DISK };
     return table[kind];

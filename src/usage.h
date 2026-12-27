@@ -240,6 +240,7 @@ void afe_usage_reveal_selected(afe_app *a);
 void afe_usage_add_current(afe_app *a);                   /* 把当前页签的文件夹加成重点对象 */
 void afe_usage_remove_monitor(afe_app *a, int index);
 void afe_usage_refresh_view(afe_app *a);
+void afe_usage_note_removed(afe_app *a, const char *path);
 
 /* 空间分析工作区 */
 bool afe_usage_node_path(const afe_app *a, int node, char *out, size_t cap);

@@ -74,6 +74,13 @@ static void afe_ui_item_menu(cui_ctx *ui, afe_app *a, afe_pane *p, int item) {
         /* 属性：文件和文件夹都有（只选了一个的时候）。文件的大小自己就有，文件夹的要点了
          * 「计算大小」在后台数 */
         if (one && cui_menu_item(ui, "属性", .icon = CUI_ICON_INFO)) afe_properties(a);
+        if (one && p->dir.items[item].is_dir &&
+            afe_appclean_is_app_bundle_path(afe_entry_name(&p->dir, item)) &&
+            cui_menu_item(ui, "分析关联文件…", .icon = CUI_ICON_SEARCH)) {
+            char full[AFE_PATH_MAX];
+            afe_path_join(full, sizeof full, p->dir.path, afe_entry_name(&p->dir, item));
+            afe_appclean_open(a, full);
+        }
         cui_menu_separator(ui);
         /* 右键时这一行已经选中，下面的动作都作用在选中项上 */
         if (cui_menu_item(ui, "拷贝", .icon = CUI_ICON_COPY, .shortcut = K_CMD "C")) afe_clip_copy(a, false);

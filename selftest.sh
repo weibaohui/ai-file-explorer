@@ -5819,6 +5819,101 @@ EOF
     kill "$MOCKPID" 2>/dev/null; wait "$MOCKPID" 2>/dev/null
 fi
 
+echo "应用关联清理"
+APPCLEAN=$SANDBOX/appclean
+APPCLEAN_HOME=$APPCLEAN/home
+APPCLEAN_APPS=$APPCLEAN_HOME/Applications
+APPCLEAN_APP=$APPCLEAN_APPS/CleanNotes.app
+APPCLEAN_LOG=$APPCLEAN/appclean.log
+APPCLEAN_TRASH=$APPCLEAN/trash
+if any_on appclean; then
+    appclean_make_app() {
+        mkdir -p "$1/Contents/MacOS"
+        cat > "$1/Contents/Info.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>CFBundleIdentifier</key><string>$2</string>
+  <key>CFBundleName</key><string>$3</string>
+  <key>CFBundleDisplayName</key><string>$3</string>
+  <key>CFBundleExecutable</key><string>$3</string>
+  <key>CFBundleShortVersionString</key><string>1.0</string>
+  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+</dict></plist>
+EOF
+        printf '#!/bin/sh\nexit 0\n' > "$1/Contents/MacOS/$3"
+        chmod 755 "$1/Contents/MacOS/$3"
+    }
+    mkdir -p "$APPCLEAN_APPS"
+    appclean_make_app "$APPCLEAN_APP" com.acme.cleannotes CleanNotes
+    appclean_make_app "$APPCLEAN_APPS/CleanReader.app" com.acme.cleanreader CleanReader
+    mkdir -p "$APPCLEAN_HOME/Library/Application Support/com.acme.cleannotes" \
+             "$APPCLEAN_HOME/Library/Application Support/Acme/ReaderData" \
+             "$APPCLEAN_HOME/Library/Caches/com.acme.cleannotes" \
+             "$APPCLEAN_HOME/Library/Preferences" \
+             "$APPCLEAN_HOME/Library/Logs/com.acme.cleannotes" \
+             "$APPCLEAN_HOME/Library/Saved Application State/com.acme.cleannotes.savedState" \
+             "$APPCLEAN_HOME/Library/WebKit/com.acme.cleannotes" \
+             "$APPCLEAN_HOME/Library/Containers/com.acme.cleannotes" \
+             "$APPCLEAN_HOME/Library/Group Containers/group.com.acme.cleannotes" \
+             "$APPCLEAN_HOME/Library/LaunchAgents" \
+             "$APPCLEAN_HOME/Documents/com.acme.cleannotes" \
+             "$APPCLEAN_HOME/.ssh"
+    printf 'config\n' > "$APPCLEAN_HOME/Library/Application Support/com.acme.cleannotes/config.txt"
+    printf 'reader\n' > "$APPCLEAN_HOME/Library/Application Support/Acme/ReaderData/data.txt"
+    head -c 4096 /dev/zero > "$APPCLEAN_HOME/Library/Caches/com.acme.cleannotes/cache.bin"
+    printf 'prefs\n' > "$APPCLEAN_HOME/Library/Preferences/com.acme.cleannotes.plist"
+    printf 'run\n' > "$APPCLEAN_HOME/Library/Logs/com.acme.cleannotes/run.log"
+    printf 'state\n' > "$APPCLEAN_HOME/Library/Saved Application State/com.acme.cleannotes.savedState/state.bin"
+    printf 'webkit\n' > "$APPCLEAN_HOME/Library/WebKit/com.acme.cleannotes/wk.bin"
+    printf 'group\n' > "$APPCLEAN_HOME/Library/Group Containers/group.com.acme.cleannotes/shared.bin"
+    printf 'secret\n' > "$APPCLEAN_HOME/Documents/com.acme.cleannotes/secret.txt"
+    printf 'secret\n' > "$APPCLEAN_HOME/.ssh/id_rsa"
+    cat > "$APPCLEAN_HOME/Library/Containers/com.acme.cleannotes/.com.apple.containermanagerd.metadata.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>MCMMetadataIdentifier</key><string>com.acme.cleannotes</string>
+  <key>MCMMetadataInfo</key><dict>
+    <key>Owners</key><string>[{"teamIdentifier":"TEAM123456","signingIdentifier":"com.acme.cleannotes"}]</string>
+  </dict>
+</dict></plist>
+EOF
+    cat > "$APPCLEAN_HOME/Library/LaunchAgents/com.acme.cleannotes.agent.plist" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>Label</key><string>com.acme.cleannotes.agent</string>
+  <key>ProgramArguments</key><array><string>$APPCLEAN_APP/Contents/MacOS/CleanNotes</string></array>
+</dict></plist>
+EOF
+fi
+out=$(AFE_APPCLEAN_HOME="$APPCLEAN_HOME" AFE_APPCLEAN_INSTALLED_ROOTS="$APPCLEAN_APPS" \
+      AFE_APPCLEAN_LOG="$APPCLEAN_LOG" AFE_TRASH_DIR="$APPCLEAN_TRASH" \
+      AFE_TEST_APPCLEAN_BOOTOUT=1 AFE_SELFTEST_APPCLEAN_APP="$APPCLEAN_APP" \
+      AFE_SELFTEST_APPCLEAN_MUTATE="$APPCLEAN_HOME/Library/Caches/com.acme.cleannotes/cache.bin" \
+      run appclean "$APPCLEAN_APPS" 180)
+check "$(setting "$out" appclean_counts)" "11|6|2|2|3|6" "分析出应用本体、容器、缓存、偏好、日志、登录项和共享项，并按四级统计"
+check "$(setting "$out" appclean_defaults)" "1|1|0|0|0|1|0|0" "默认只勾确定/高可信且非个人、非共享、非管理员的项"
+check "$(setting "$out" appclean_toggle)" "1|0|1" "个人数据可以手动勾选再取消；共享项不能勾"
+check "$(setting "$out" appclean_confirm)" "1" "确认框打开后才执行"
+check "$(setting "$out" appclean_exec)" "5|0|1" "执行前被改过的缓存被复核跳过，其余 5 项移到废纸篓"
+check "$(setting "$out" appclean_status)" "1|2|1|1|0|0|0|0|0" "逐项状态：应用/日志/登录项成功，缓存跳过，未勾选项保持待处理"
+check "$([ -e "$APPCLEAN_APP" ] && echo yes || echo no)" "no" "应用本体已移走"
+check "$([ -e "$APPCLEAN_HOME/Library/Caches/com.acme.cleannotes/cache.bin" ] && echo yes || echo no)" "yes" "复核失败的缓存仍留原处"
+check "$([ -e "$APPCLEAN_HOME/Library/Logs/com.acme.cleannotes" ] && echo yes || echo no)|$([ -e "$APPCLEAN_HOME/Library/LaunchAgents/com.acme.cleannotes.agent.plist" ] && echo yes || echo no)" "no|no" "日志和登录项已移走"
+check "$([ -e "$APPCLEAN_HOME/Library/Application Support/Acme/ReaderData/data.txt" ] && echo yes || echo no)|$([ -e "$APPCLEAN_HOME/Library/Group Containers/group.com.acme.cleannotes/shared.bin" ] && echo yes || echo no)" "yes|yes" "共享厂商目录和 App Group 没动"
+check "$([ -e "$APPCLEAN_HOME/Library/Application Support/com.acme.cleannotes/config.txt" ] && echo yes || echo no)|$([ -e "$APPCLEAN_HOME/Library/Preferences/com.acme.cleannotes.plist" ] && echo yes || echo no)|$([ -e "$APPCLEAN_HOME/Library/Containers/com.acme.cleannotes/.com.apple.containermanagerd.metadata.plist" ] && echo yes || echo no)" "yes|yes|yes" "个人数据和应用容器没动"
+check "$([ -e "$APPCLEAN_HOME/Documents/com.acme.cleannotes/secret.txt" ] && echo yes || echo no)|$([ -e "$APPCLEAN_HOME/.ssh/id_rsa" ] && echo yes || echo no)" "yes|yes" "用户文档和 SSH 密钥没动"
+check "$([ -e "$APPCLEAN_TRASH/CleanNotes.app" ] && echo yes || echo no)|$([ -e "$APPCLEAN_TRASH/com.acme.cleannotes.agent.plist" ] && echo yes || echo no)" "yes|yes" "应用本体和登录项在废纸篓里"
+check "$(ls -A "$APPCLEAN_TRASH" 2>/dev/null | wc -l | tr -d ' ')" "5" "废纸篓里正好是移到废纸篓的 5 项"
+check "$(stat -f '%Lp' "$APPCLEAN_LOG" 2>/dev/null)" "600" "操作日志只有本人可读"
+check "$(grep -c '"event":"start"' "$APPCLEAN_LOG")|$(grep -c '"event":"plan"' "$APPCLEAN_LOG")|$(grep -c '"event":"result"' "$APPCLEAN_LOG")|$(grep -c '"event":"summary"' "$APPCLEAN_LOG")" "1|6|6|1" "操作日志先写开始和计划，再逐项记结果并收尾"
+check "$(grep -c '"ok":5,"failed":0,"skipped":1' "$APPCLEAN_LOG")|$(grep -c 'com.acme.cleannotes.agent' "$APPCLEAN_LOG")" "1|2" "日志汇总和 LaunchAgent 标签都记下了"
+check "$(grep -c -e '/Documents/' -e 'Application Support/Acme' -e 'group.com.acme.cleannotes' "$APPCLEAN_LOG")" "0" "日志里没有未勾选的个人/共享/受保护路径"
+check "$(selected "$out")" "CleanReader.app " "清理后当前文件夹刷新，只剩未动的 CleanReader.app"
+
 real_same "$(real_sum)" "截图场景也没动到用户真的配置文件" "截图场景动到用户真的配置文件了"
 echo
 echo "全部完成：通过 $pass 项，失败 $fail 项。截图在 $SHOTS${ONLY:+（AFE_ONLY=${ONLY}：只跑了匹配的场景）}"

@@ -46,6 +46,7 @@ void afe_app_init(afe_app *a, const char *start_path) {
     afe_folder_views_load(a);
     afe_bookmarks_load(a);           /* 上次拖到侧栏里的文件夹 */
     afe_usage_init(a);               /* 闲时占用索引：监控对象和默认根的 meta */
+    afe_appclean_init(a);            /* 应用清理：扫描/清理任务的环境和回调 */
 
     /* 上次开着的标签页原样恢复。启动时指定了要打开哪个文件夹的话，再在后面给它开一个
      * （和访达一样：原来开着的都留着，不然从终端打开一次，上次的标签页就被冲掉了）*/
@@ -74,6 +75,7 @@ void afe_app_free(afe_app *a) {
     afe_props_release(a);            /* 属性面板的后台任务 */
     afe_bmgr_release(a);             /* 收藏夹管理窗口里还在看的那个后台任务 */
     afe_ai_release(a);               /* AI：正在跑的请求、任务 */
+    afe_appclean_release(a);         /* 应用清理：叫停任务、释放图标和结果 */
     afe_usage_release(a);            /* 闲时占用索引：正在扫的话叫停 */
     afe_global_search_release(a);    /* 全局索引：叫停任务、停掉自己的监听 */
     afe_ext_update_release(&a->ext_update);
