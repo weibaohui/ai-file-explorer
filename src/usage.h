@@ -51,6 +51,9 @@ enum {
     AFE_USAGE_CHECK_DELTA = 1 << 19,
     AFE_USAGE_CHECK_CORRUPT = 1 << 20,
     AFE_USAGE_CHECK_IDLE_COMPACT = 1 << 21,
+    AFE_USAGE_CHECK_NOTE_REMOVED = 1 << 22,
+    AFE_USAGE_CHECK_NOTE_REMOVED_ACTIVE = 1 << 23,
+    AFE_USAGE_CHECK_NOTE_REMOVED_UNLOADED = 1 << 24,
 };
 
 typedef struct {
@@ -172,6 +175,8 @@ typedef struct {
     bool tree_index_missing;
     char tree_root[AFE_PATH_MAX];  /* 这棵树的根路径（节点 0）：通常就是 root，旧面板下钻时可能是子目录 */
     char tree_index_root[AFE_PATH_MAX];  /* 这棵树对应的索引根（待删项记下来，删除后按根标脏） */
+    char db_root[AFE_PATH_MAX];    /* 主线程维护的已加载索引根快照，不读取工作线程的 db */
+    char active_job_root[AFE_PATH_MAX];  /* 主线程记住当前 usage 任务的目标根 */
     uint64_t tree_seq;            /* 每换一棵树加一，界面据此重置展开状态 */
     int sel_node;                 /* 选中的树节点，-1 没有 */
     int tree_cursor;              /* 树表的键盘游标（afe 节点下标），-1 没有 */
@@ -240,6 +245,7 @@ void afe_usage_reveal_selected(afe_app *a);
 void afe_usage_add_current(afe_app *a);                   /* 把当前页签的文件夹加成重点对象 */
 void afe_usage_remove_monitor(afe_app *a, int index);
 void afe_usage_refresh_view(afe_app *a);
+void afe_usage_note_removed(afe_app *a, const char *path);
 
 /* 空间分析工作区 */
 bool afe_usage_node_path(const afe_app *a, int node, char *out, size_t cap);

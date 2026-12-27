@@ -259,6 +259,7 @@ static void status_jobs(cui_ctx *ui, afe_app *a) {
         if (j->kind == AFE_JOB_AI) continue;                   /* AI 的进度画在它自己的面板里 */
         if (j->kind == AFE_JOB_USAGE) continue;                /* 空间分析的进度画在它自己的面板里 */
         if (j->kind == AFE_JOB_DUPE) continue;                 /* 找重复的扫描也一样：进度和取消都在清理面板里 */
+        if (j->kind == AFE_JOB_APPSCAN) continue;              /* 应用清理的进度画在它自己的对话框里 */
         if (j->kind == AFE_JOB_LOAD) {
             cui_status_bar_text(ui, j->title, .icon = CUI_ICON_FOLDER);
             continue;

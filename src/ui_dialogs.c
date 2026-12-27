@@ -383,6 +383,7 @@ void afe_ui_dialogs(cui_ctx *ui, afe_app *a) {
     if (a->dialogs.props)      afe_ui_props_dialog(ui, a);    /* ui_props.c */
     if (a->tasks.open)          afe_ui_tasks_dialog(ui, a);    /* ui_tasks.c */
     if (a->dialogs.usage)      afe_ui_usage_dialog(ui, a);    /* ui_usage.c */
+    if (a->appclean.open)      afe_ui_appclean_dialog(ui, a);  /* ui_appclean.c */
     afe_ui_global_search_dialog(ui, a);                        /* ui_global_search.c */
     afe_ui_bookmarks(ui, a);            /* 「收藏夹」管理窗口（ui_bookmarks.c；没开就什么都不画）*/
     afe_ui_settings_dialog(ui, a);        /* ui_settings.c */

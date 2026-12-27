@@ -310,7 +310,7 @@ static void meta_load(const char *root, afe_usage_meta *m) {
     meta_path(root, path, sizeof path);
     FILE *fp = fopen(path, "r");
     if (!fp) return;
-    char line[512];
+    char line[AFE_PATH_MAX + 32];
     while (fgets(line, sizeof line, fp)) {
         char *eq = strchr(line, '=');
         if (!eq) continue;
@@ -332,6 +332,33 @@ static void meta_load(const char *root, afe_usage_meta *m) {
     }
     fclose(fp);
     m->present = m->last_complete > 0;
+}
+
+static bool meta_read_root(const char *path, char *root, size_t cap) {
+    if (!root || cap == 0) return false;
+    root[0] = 0;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return false;
+    }
+    FILE *fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        return false;
+    }
+    char line[AFE_PATH_MAX + 32];
+    while (fgets(line, sizeof line, fp)) {
+        if (strncmp(line, "root=", 5) != 0) continue;
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (line[5] == '/') snprintf(root, cap, "%s", line + 5);
+        break;
+    }
+    fclose(fp);
+    return root[0] != 0;
 }
 
 static bool meta_save(const char *root, afe_usage_meta *m) {
@@ -2765,6 +2792,10 @@ void usage_apply_result(usage_req *r, afe_job *j) {
         a->usage.db = r->db;
         r->db_owned = false;
     }
+    if (a->usage.db && a->usage.db->root[0])
+        snprintf(a->usage.db_root, sizeof a->usage.db_root, "%s", a->usage.db->root);
+    else
+        a->usage.db_root[0] = 0;
     a->usage.dbg_delta_pending = a->usage.db && a->usage.db->delta_pending;
     switch (r->kind) {
     case AFE_USAGE_JOB_COMPACT:
@@ -2974,6 +3005,28 @@ static void usage_dirty_add(afe_app *a, const char *root) {
     u->dirty_root_count++;
 }
 
+static void usage_dirty_add_saved(afe_app *a, const char *path) {
+    char dir[AFE_PATH_MAX];
+    usage_dir_path(dir, sizeof dir);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (;;) {
+        errno = 0;
+        struct dirent *de = readdir(d);
+        if (!de) break;
+        size_t n = strlen(de->d_name);
+        if (n <= 5 || strcmp(de->d_name + n - 5, ".meta")) continue;
+        char file[AFE_PATH_MAX];
+        int len = snprintf(file, sizeof file, "%s/%s", dir, de->d_name);
+        if (len < 0 || (size_t)len >= sizeof file) continue;
+        char root[AFE_PATH_MAX];
+        if (!meta_read_root(file, root, sizeof root)) continue;
+        if (path_within(path, root) || path_within(root, path))
+            usage_dirty_add(a, root);
+    }
+    closedir(d);
+}
+
 static void usage_flush_dirty(afe_app *a) {
     afe_usage *u = &a->usage;
     if (u->job || u->dirty_root_count <= 0) return;
@@ -2992,6 +3045,36 @@ static void usage_flush_dirty(afe_app *a) {
         }
     }
     u->dirty_root_count = keep;
+}
+
+void afe_usage_note_removed(afe_app *a, const char *path) {
+    if (!a || !path || path[0] != '/') return;
+    afe_usage *u = &a->usage;
+    char def[AFE_PATH_MAX];
+    usage_root(a, def, sizeof def);
+    if (def[0]) usage_dirty_add(a, def);
+    const char *roots[] = {
+        u->root, u->tree_root, u->tree_index_root, u->space_root,
+        u->db_root, u->active_job_root,
+    };
+    for (size_t i = 0; i < sizeof roots / sizeof roots[0]; i++) {
+        const char *root = roots[i];
+        if (!root || !root[0]) continue;
+        if (path_within(path, root) || path_within(root, path))
+            usage_dirty_add(a, root);
+    }
+    for (int i = 0; i < u->monitor_count; i++) {
+        if (u->monitors[i].path[0] &&
+            (path_within(path, u->monitors[i].path) ||
+             path_within(u->monitors[i].path, path)))
+            usage_dirty_add(a, u->monitors[i].path);
+    }
+    usage_dirty_add_saved(a, path);
+    usage_flush_dirty(a);
+    u->meta.dirty = true;
+    u->view_meta.dirty = true;
+    u->view_meta.stale = true;
+    u->recon_stale = true;
 }
 
 void afe_usage_init(afe_app *a) {
@@ -3021,6 +3104,8 @@ void afe_usage_init(afe_app *a) {
     a->usage.tree_index_missing = false;
     a->usage.tree_root[0] = 0;
     a->usage.tree_index_root[0] = 0;
+    a->usage.db_root[0] = 0;
+    a->usage.active_job_root[0] = 0;
     a->usage.trash_job = NULL;
     a->usage.dirty_roots = NULL;
     a->usage.dirty_root_count = 0;

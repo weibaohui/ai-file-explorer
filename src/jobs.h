@@ -13,7 +13,7 @@ typedef void (*afe_job_done)(afe_job *j);   /* 界面线程接收或释放 user�
 
 typedef enum { AFE_JOB_LOAD = 0, AFE_JOB_TRANSFER, AFE_JOB_DELETE, AFE_JOB_LAUNCH, AFE_JOB_QUICKLOOK,
                AFE_JOB_PROPS, AFE_JOB_AI, AFE_JOB_PREFLIGHT, AFE_JOB_INDEX, AFE_JOB_DUPE,
-               AFE_JOB_SCAN, AFE_JOB_USAGE, AFE_JOB_KIND_COUNT } afe_job_kind;
+               AFE_JOB_SCAN, AFE_JOB_USAGE, AFE_JOB_APPSCAN, AFE_JOB_KIND_COUNT } afe_job_kind;
 /* LAUNCH、QUICKLOOK、PROPS、AI、INDEX、DUPE、USAGE：状态栏不画（一闪而过，或者进度画在别处）。
  * SCAN：只读的后台扫描（收藏夹检查、终端检测、缩略图尺寸扫描……），进任务管理器但不暂停。*/
 
@@ -38,6 +38,7 @@ static inline afe_job_info afe_job_describe(int kind) {
         [AFE_JOB_DUPE]      = { "DUPE",      AFE_QUEUE_DISK },
         [AFE_JOB_SCAN]      = { "SCAN",      AFE_QUEUE_DISK },
         [AFE_JOB_USAGE]     = { "USAGE",     AFE_QUEUE_USAGE },
+        [AFE_JOB_APPSCAN]   = { "APPSCAN",   AFE_QUEUE_DISK },
     };
     if ((unsigned)kind >= AFE_JOB_KIND_COUNT) return (afe_job_info){ NULL, AFE_QUEUE_DISK };
     return table[kind];
@@ -91,6 +92,8 @@ void afe_job_set_target(afe_job *j, uint64_t uid, const char *path);
 const afe_job *afe_jobs_next(const afe_app *a, afe_job_kind kind, const afe_job *previous);
 bool afe_job_cancelled(const afe_job *j);
 void afe_job_cancel(afe_job *j);
+/* 请求取消并等到工作线程完全退出；正常退出前确保清理任务写完日志。 */
+void afe_job_cancel_and_wait(afe_job *j);
 /* 请求暂停 / 继续。暂停按队列限一个：同一组里已经有一个暂停（或正在暂停）的任务时返回 false。
  * 排队中、已经收尾的任务不能暂停。*/
 bool afe_job_pause(afe_job *j);

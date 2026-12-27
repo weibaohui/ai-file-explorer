@@ -25,6 +25,7 @@ static void usage_done(afe_job *j) {
     if (u->job == j) {
         u->job = NULL;
         u->job_kind = AFE_USAGE_JOB_NONE;
+        u->active_job_root[0] = 0;
     }
     if (!r->orphaned) usage_apply_result(r, j);
     usage_request_free(r);
@@ -40,5 +41,6 @@ bool usage_submit(afe_app *a, usage_req *r, const char *title) {
     a->usage.job->wake_ms = 2000;
     afe_job_set_detail(a->usage.job, r->kind == AFE_USAGE_JOB_VIEW ? r->path : r->root);
     a->usage.job_kind = r->kind;
+    snprintf(a->usage.active_job_root, sizeof a->usage.active_job_root, "%s", r->root);
     return true;
 }

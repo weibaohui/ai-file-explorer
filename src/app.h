@@ -25,6 +25,7 @@
 #include "tasks.h"
 #include "usage.h"
 #include "global_search.h"
+#include "appclean/appclean.h"
 #include <cui/cui_app.h>
 
 typedef struct afe_ai afe_ai;                 /* AI 文件管理的状态，定义在 src/ai/ai_internal.h */
@@ -77,6 +78,7 @@ struct afe_app {
     afe_task_state tasks;             /* 任务管理器：历史、面板开没开 */
     afe_usage usage;                  /* 闲时磁盘占用索引（usage.c） */
     afe_global_search globalsearch;   /* 可选的全局文件名索引（global_search.c） */
+    afe_appclean_state appclean;      /* 应用清理：关联分析、大小、移到废纸篓 */
     struct afe_ext_update *ext_update; /* 扩展 Release 更新的后台状态 */
 };
 

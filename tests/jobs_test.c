@@ -70,7 +70,7 @@ static void navigate(afe_job *j) {
 
 /* 暂停测试：工作函数每次检查点前加一，done 在界面线程上记一笔。 */
 typedef struct {
-    volatile int steps, stop, done;
+    volatile int steps, stop, done, finished;
 } pause_probe;
 
 static void probe_work(afe_job *j) {
@@ -80,6 +80,7 @@ static void probe_work(afe_job *j) {
         p->steps++;
         nanosleep(&(struct timespec){0, 2000000}, NULL);
     }
+    p->finished = 1;
 }
 
 static void probe_done(afe_job *j) {
@@ -161,7 +162,7 @@ static void parallel_task(void *ctx, int index) {
 
 int main(void) {
     static const char *names[] = { "LOAD", "TRANSFER", "DELETE", "LAUNCH", "QUICKLOOK",
-        "PROPS", "AI", "PREFLIGHT", "INDEX", "DUPE", "SCAN", "USAGE" };
+        "PROPS", "AI", "PREFLIGHT", "INDEX", "DUPE", "SCAN", "USAGE", "APPSCAN" };
     _Static_assert(sizeof names / sizeof *names == AFE_JOB_KIND_COUNT, "check new job kinds");
     for (int i = 0; i < AFE_JOB_KIND_COUNT; i++) {
         afe_job_info info = afe_job_describe(i);
@@ -215,6 +216,20 @@ int main(void) {
     __atomic_store_n(&gate, 1, __ATOMIC_RELEASE);
     poll_until(&drained, 68);
     CHECK(!app.jobs);
+
+    /* 退出前取消并等待：返回时工作线程已经收手，状态进入 DONE。 */
+    pause_probe cw = {0};
+    afe_job *cancel_wait_job = afe_job_run(&app, AFE_JOB_TRANSFER, probe_work, probe_done,
+                                           &cw, "cancel wait");
+    CHECK(cancel_wait_job);
+    wait_state(cancel_wait_job, AFE_JOB_STATE_RUNNING);
+    afe_job_cancel_and_wait(cancel_wait_job);
+    CHECK(afe_job_state_of(cancel_wait_job) == AFE_JOB_STATE_DONE);
+    CHECK(afe_job_cancelled(cancel_wait_job));
+    CHECK(cw.finished == 1);
+    poll_until((int *)&cw.done, 1);
+    CHECK(!app.jobs);
+    afe_job_cancel_and_wait(NULL);
 
     /* 暂停：到检查点停住，进度不再走；继续后接着跑。暂停中的任务不再申请唤醒。*/
     afe_jobs_set_recorder(record);

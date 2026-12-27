@@ -1,5 +1,48 @@
 #include "internal.h"
 
+static uint64_t usage_meta_hash(const char *s) {
+    uint64_t h = 1469598103934665603ull;
+    for (; *s; s++) {
+        h ^= (unsigned char)*s;
+        h *= 1099511628211ull;
+    }
+    return h;
+}
+
+/* 读某根路径落盘的 meta：1 已完成过扫描，2 带 dirty 标记。 */
+static int usage_meta_state(const char *root) {
+    const char *dir = getenv("AFE_USAGE_DIR");
+    if (!dir || !*dir) return 0;
+    char path[AFE_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%016llx.meta", dir,
+             (unsigned long long)usage_meta_hash(root));
+    FILE *fp = fopen(path, "r");
+    if (!fp) return 0;
+    char line[512];
+    bool present = false, dirty = false;
+    while (fgets(line, sizeof line, fp)) {
+        if (!strncmp(line, "last_complete=", 14) && strtoll(line + 14, NULL, 10) > 0)
+            present = true;
+        else if (!strncmp(line, "dirty=1", 7))
+            dirty = true;
+    }
+    fclose(fp);
+    return (present ? 1 : 0) | (dirty ? 2 : 0);
+}
+
+static bool usage_write_saved_meta(const char *root) {
+    const char *dir = getenv("AFE_USAGE_DIR");
+    if (!dir || !*dir) return false;
+    char path[AFE_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%016llx.meta", dir,
+             (unsigned long long)usage_meta_hash(root));
+    FILE *fp = fopen(path, "w");
+    if (!fp) return false;
+    int n = fprintf(fp, "version=1\nroot=%s\nlast_complete=1\nlast_full=1\ndirty=0\n", root);
+    bool ok = n > 0 && fclose(fp) == 0;
+    return ok;
+}
+
 static int analyzer_node_path(afe_app *a, const char *path) {
     for (int i = 0; i < a->usage.tree_count; i++) {
         char got[AFE_PATH_MAX];
@@ -58,6 +101,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool refresh_removed = !strcmp(what, "usagerefreshremoved");
     bool refresh_many = !strcmp(what, "usagerefreshmany");
     bool refresh_compact = !strcmp(what, "usagerefreshcompact");
+    bool note_removed = !strcmp(what, "usagenoteremoved");
     bool refresh = refresh_tree || refresh_file || refresh_removed ||
                    refresh_many || refresh_compact;
     bool tree_refresh = refresh_tree || refresh_many || refresh_compact;
@@ -83,7 +127,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_usage_open(a);
         } else {
             afe_settings_set(a, "usage.enabled", "1");
-            if (manual || cancel || volume_scan) {
+            if (manual || cancel || volume_scan || note_removed) {
                 usage_window_outside(a);
             } else if (view_only) {
                 usage_window_outside(a);
@@ -103,6 +147,13 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             }
             if (panel || analyzer || volume || volume_scan || refresh || ui_test) afe_usage_open(a);
             if (volume || volume_scan) afe_usage_set_volume_root(a, paths->in);
+            if (note_removed) {
+                char monitor[AFE_PATH_MAX];
+                if (afe_path_parent(paths->in, monitor, sizeof monitor)) {
+                    afe_usage_open(a);
+                    afe_usage_set_volume_root(a, monitor);
+                }
+            }
             if (manual) {
                 a->usage.dbg_scans = 0;
                 afe_usage_reanalyze(a);
@@ -111,9 +162,13 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     a->usage.job && afe_job_cancelled(a->usage.job) ? 1 : 0;
             }
             if (cancel) {
+                a->usage.level = 1;
+                snprintf(a->usage.root, sizeof a->usage.root, "%s", paths->in);
                 __atomic_store_n(&a->usage.dbg_hold_progress, 1, __ATOMIC_RELAXED);
                 __atomic_store_n(&a->usage.dbg_held, 0, __ATOMIC_RELAXED);
                 afe_usage_reanalyze(a);
+                a->usage.root[0] = 0;
+                a->usage.level = 0;
             }
         }
     }
@@ -130,7 +185,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (analyzer || volume)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
                     a->usage.tree_count > 0;
-        if (ready && frame > 10 && !analyzer && !view_only && !edges && !cancel && !volume_scan && !ui_test &&
+        if (ready && frame > 10 && !analyzer && !view_only && !edges && !cancel && !volume_scan &&
+            !ui_test && !note_removed &&
             (!refresh || (phase == 2 && !refresh_compact)))
             a->test.dump_after = frame + 2;
         if (ready && frame > 10 && analyzer && phase == 3)
@@ -149,6 +205,10 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         if (cancel && frame > 5) {
             if (phase == 0) {
                 if (__atomic_load_n(&a->usage.dbg_held, __ATOMIC_RELAXED)) {
+                    afe_usage_note_removed(a, paths->in);
+                    for (int i = 0; i < a->usage.dirty_root_count; i++)
+                        if (!strcmp(a->usage.dirty_roots[i], paths->in))
+                            a->usage.dbg_workspace_checks |= AFE_USAGE_CHECK_NOTE_REMOVED_ACTIVE;
                     __atomic_store_n(&a->usage.dbg_hold_progress, 0, __ATOMIC_RELAXED);
                     afe_usage_stop(a);
                     phase = 1;
@@ -171,6 +231,54 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 a->test.dump_after = frame + 2;
                 phase = 2;
             }
+        }
+        if (note_removed) {
+            /* 先分别给监控根 M 和非默认卷根 V 建好索引，再删父目录 P：
+             * P/Contents (M) 与 P/Contents/Library (V) 都必须落盘 dirty。 */
+            afe_usage *u = &a->usage;
+            char volume[AFE_PATH_MAX], monitor[AFE_PATH_MAX], deleted[AFE_PATH_MAX];
+            snprintf(volume, sizeof volume, "%s", paths->in);
+            bool ok_paths = afe_path_parent(volume, monitor, sizeof monitor) &&
+                            afe_path_parent(monitor, deleted, sizeof deleted);
+            if (ok_paths && phase == 0) {
+                if (!u->job && !strcmp(u->root, monitor)) {
+                    afe_usage_reanalyze(a);
+                    phase = 1;
+                }
+            } else if (ok_paths && phase == 1) {
+                if (!u->job && u->dbg_scans > 0 && !strcmp(u->tree_index_root, monitor) &&
+                    (usage_meta_state(monitor) & 1)) {
+                    afe_usage_set_volume_root(a, volume);
+                    phase = 2;
+                }
+            } else if (ok_paths && phase == 2) {
+                if (!u->job && !strcmp(u->root, volume)) {
+                    afe_usage_reanalyze(a);
+                    phase = 3;
+                }
+            } else if (ok_paths && phase == 3) {
+                if (!u->job && u->dbg_scans > 1 && !strcmp(u->tree_index_root, volume) &&
+                    (usage_meta_state(volume) & 1)) {
+                    char unloaded[AFE_PATH_MAX];
+                    snprintf(unloaded, sizeof unloaded, "%s/Unloaded", volume);
+                    bool fake = usage_write_saved_meta(unloaded);
+                    int before_u = usage_meta_state(unloaded) & 2;
+                    int before_m = usage_meta_state(monitor) & 2;
+                    int before_v = usage_meta_state(volume) & 2;
+                    afe_usage_note_removed(a, deleted);
+                    int after_m = usage_meta_state(monitor) & 2;
+                    int after_v = usage_meta_state(volume) & 2;
+                    int after_u = usage_meta_state(unloaded) & 2;
+                    if (fake && !before_u && !before_m && !before_v &&
+                        after_m && after_v && after_u)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_NOTE_REMOVED;
+                    if (fake && !before_u && after_u)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_NOTE_REMOVED_UNLOADED;
+                    phase = 4;
+                    a->test.dump_after = frame + 2;
+                }
+            }
+            if (phase < 4 && !u->job) cui_request_wakeup(ui, 0.02f);
         }
         if (firstrun) {
             if (phase == 0) {
