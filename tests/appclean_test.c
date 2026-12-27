@@ -1193,6 +1193,96 @@ static void test_helper_cycle(const char *root) {
     remove_tree(f.root);
 }
 
+static void test_alias_shared_helper(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "alias-shared-helper", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char owner[AFE_PATH_MAX], shared[AFE_PATH_MAX], plugins[AFE_PATH_MAX];
+    join(owner, sizeof owner, f.apps, "AliasOwner.app");
+    make_app_plist_only(owner, "com.acme.AliasOwner", "AliasOwner");
+    snprintf(shared, sizeof shared, "%s/Contents/XPCServices/SharedHelper.xpc", owner);
+    make_app_plist_only(shared, "com.acme.Notes", "SharedHelper");
+    snprintf(plugins, sizeof plugins, "%s/Contents/PlugIns", owner);
+    if (symlink("XPCServices/SharedHelper.xpc", plugins) != 0) {
+        CHECK(false);
+        remove_tree(f.root);
+        return;
+    }
+    afe_appclean_result owner_r;
+    CHECK(afe_appclean_analyze(&env, owner, &owner_r));
+    CHECK(!owner_r.incomplete);
+    CHECK(!owner_r.app.helpers_incomplete);
+    CHECK(owner_r.app.helper_count == 1);
+    if (owner_r.app.helper_count == 1)
+        CHECK(!strcmp(owner_r.app.helpers[0].bundle_id, "com.acme.Notes"));
+    afe_appclean_result_free(&owner_r);
+
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(!r.incomplete);
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(cache >= 0);
+    if (cache >= 0) {
+        CHECK(r.items[cache].shared);
+        CHECK(r.items[cache].locked);
+        CHECK(!r.items[cache].selected);
+        CHECK(r.items[cache].confidence == AFE_APPCLEAN_CONF_SHARED);
+    }
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
+static void test_framework_versions_permission(const char *root) {
+    fixture f;
+    fixture_setup(&f, root, "framework-perm", false, false);
+    reset_fake(&f);
+    afe_appclean_env env;
+    fixture_env(&f, &env);
+    char other[AFE_PATH_MAX], fw[AFE_PATH_MAX], fw_plist[AFE_PATH_MAX];
+    char versions[AFE_PATH_MAX], helper[AFE_PATH_MAX];
+    join(other, sizeof other, f.apps, "Other.app");
+    make_app(other, "com.acme.Other", "Other", "1.0");
+    snprintf(fw, sizeof fw, "%s/Contents/Frameworks/Fw.framework", other);
+    snprintf(fw_plist, sizeof fw_plist, "%s/Resources/Info.plist", fw);
+    write_text(fw_plist,
+               "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+               "<plist version=\"1.0\"><dict>\n"
+               "  <key>CFBundleIdentifier</key><string>com.acme.Other.Framework</string>\n"
+               "  <key>CFBundleName</key><string>Fw</string>\n"
+               "</dict></plist>\n");
+    snprintf(versions, sizeof versions, "%s/Versions", fw);
+    snprintf(helper, sizeof helper, "%s/A/XPCServices/H.xpc", versions);
+    make_app_plist_only(helper, "com.acme.Notes", "H");
+
+    CHECK(chmod(versions, 0444) == 0);
+    afe_appclean_result r;
+    CHECK(afe_appclean_analyze(&env, f.app, &r));
+    CHECK(r.incomplete);
+    int cache = item_rel(&r, &f, "Library/Caches/com.acme.Notes");
+    CHECK(cache >= 0);
+    if (cache >= 0) {
+        CHECK(r.items[cache].shared);
+        CHECK(r.items[cache].locked);
+        CHECK(!r.items[cache].selected);
+        bool *sel = calloc((size_t)(r.count > 0 ? r.count : 1), sizeof *sel);
+        sel[cache] = true;
+        char summary[256], err[256];
+        (void)afe_appclean_execute(&env, &r, sel, summary, sizeof summary, err, sizeof err);
+        CHECK(g.trash_calls == 0);
+        CHECK(r.items[cache].result_status == AFE_APPCLEAN_STATUS_SKIPPED);
+        char cache_path[AFE_PATH_MAX];
+        snprintf(cache_path, sizeof cache_path,
+                 "%s/Library/Caches/com.acme.Notes/cache.bin", f.home);
+        CHECK(file_exists(cache_path));
+        free(sel);
+    }
+    CHECK(chmod(versions, 0755) == 0);
+    afe_appclean_result_free(&r);
+    remove_tree(f.root);
+}
+
 static void test_incomplete_index_conservative(const char *root) {
     {
         fixture f;
@@ -2376,6 +2466,8 @@ int main(int argc, char **argv) {
     test_running_apps_index(root);
     test_deep_nested_helpers(root);
     test_helper_cycle(root);
+    test_alias_shared_helper(root);
+    test_framework_versions_permission(root);
     test_incomplete_index_conservative(root);
     test_fifo_info_plist(root);
     test_intermediate_symlink(root);

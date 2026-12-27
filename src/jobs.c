@@ -89,7 +89,7 @@ static void *thread_main(void *arg) {
             if (q->paused > 0) q->paused--;
         }
         q->busy--;
-        __atomic_store_n(&j->state, AFE_JOB_STATE_DONE, __ATOMIC_RELAXED);
+        __atomic_store_n(&j->state, AFE_JOB_STATE_DONE, __ATOMIC_RELEASE);
         j->next = g_done;
         g_done = j;
     }

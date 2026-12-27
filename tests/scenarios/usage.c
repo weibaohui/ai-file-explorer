@@ -30,6 +30,19 @@ static int usage_meta_state(const char *root) {
     return (present ? 1 : 0) | (dirty ? 2 : 0);
 }
 
+static bool usage_write_saved_meta(const char *root) {
+    const char *dir = getenv("AFE_USAGE_DIR");
+    if (!dir || !*dir) return false;
+    char path[AFE_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%016llx.meta", dir,
+             (unsigned long long)usage_meta_hash(root));
+    FILE *fp = fopen(path, "w");
+    if (!fp) return false;
+    int n = fprintf(fp, "version=1\nroot=%s\nlast_complete=1\nlast_full=1\ndirty=0\n", root);
+    bool ok = n > 0 && fclose(fp) == 0;
+    return ok;
+}
+
 static int analyzer_node_path(afe_app *a, const char *path) {
     for (int i = 0; i < a->usage.tree_count; i++) {
         char got[AFE_PATH_MAX];
@@ -246,13 +259,21 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             } else if (ok_paths && phase == 3) {
                 if (!u->job && u->dbg_scans > 1 && !strcmp(u->tree_index_root, volume) &&
                     (usage_meta_state(volume) & 1)) {
+                    char unloaded[AFE_PATH_MAX];
+                    snprintf(unloaded, sizeof unloaded, "%s/Unloaded", volume);
+                    bool fake = usage_write_saved_meta(unloaded);
+                    int before_u = usage_meta_state(unloaded) & 2;
                     int before_m = usage_meta_state(monitor) & 2;
                     int before_v = usage_meta_state(volume) & 2;
                     afe_usage_note_removed(a, deleted);
                     int after_m = usage_meta_state(monitor) & 2;
                     int after_v = usage_meta_state(volume) & 2;
-                    if (!before_m && !before_v && after_m && after_v)
+                    int after_u = usage_meta_state(unloaded) & 2;
+                    if (fake && !before_u && !before_m && !before_v &&
+                        after_m && after_v && after_u)
                         u->dbg_workspace_checks |= AFE_USAGE_CHECK_NOTE_REMOVED;
+                    if (fake && !before_u && after_u)
+                        u->dbg_workspace_checks |= AFE_USAGE_CHECK_NOTE_REMOVED_UNLOADED;
                     phase = 4;
                     a->test.dump_after = frame + 2;
                 }

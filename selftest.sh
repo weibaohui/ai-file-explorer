@@ -2054,12 +2054,12 @@ if only_on usagenoteremoved; then
     printf '%s\tContents\n' "$USAGE_NR/CleanNotes.app/Contents" > "$SANDBOX/usage.txt"
     printf 'statusbar=0\n' > "$SANDBOX/settings.conf"
     out=$(run usagenoteremoved "$USAGE_NR/CleanNotes.app/Contents/Library" 260)
-    check "$(usagef "$out" checks 1)" "4194304" \
-          "删除父目录后，监控根和非默认卷索引根都标为过期"
+    check "$(usagef "$out" checks 1)" "20971520" \
+          "删除父目录后，监控根、非默认卷根和未载入的磁盘索引根都标为过期"
     dirty_nr=$(grep -l '^dirty=1$' "$SANDBOX/usage-idx"/*.meta 2>/dev/null |
         while IFS= read -r f; do grep -q "^root=$USAGE_NR/" "$f" && echo "$f"; done | wc -l | tr -d ' ')
-    check "$dirty_nr" "2" \
-          "两个索引的 meta 文件都落盘了 dirty 标记"
+    check "$dirty_nr" "3" \
+          "三个索引的 meta 文件都落盘了 dirty 标记"
     rm -f "$SANDBOX/usage.txt"
 fi
 

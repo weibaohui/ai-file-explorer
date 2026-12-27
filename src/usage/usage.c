@@ -310,7 +310,7 @@ static void meta_load(const char *root, afe_usage_meta *m) {
     meta_path(root, path, sizeof path);
     FILE *fp = fopen(path, "r");
     if (!fp) return;
-    char line[512];
+    char line[AFE_PATH_MAX + 32];
     while (fgets(line, sizeof line, fp)) {
         char *eq = strchr(line, '=');
         if (!eq) continue;
@@ -332,6 +332,33 @@ static void meta_load(const char *root, afe_usage_meta *m) {
     }
     fclose(fp);
     m->present = m->last_complete > 0;
+}
+
+static bool meta_read_root(const char *path, char *root, size_t cap) {
+    if (!root || cap == 0) return false;
+    root[0] = 0;
+    int fd = open(path, O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode)) {
+        close(fd);
+        return false;
+    }
+    FILE *fp = fdopen(fd, "r");
+    if (!fp) {
+        close(fd);
+        return false;
+    }
+    char line[AFE_PATH_MAX + 32];
+    while (fgets(line, sizeof line, fp)) {
+        if (strncmp(line, "root=", 5) != 0) continue;
+        char *nl = strchr(line, '\n');
+        if (nl) *nl = 0;
+        if (line[5] == '/') snprintf(root, cap, "%s", line + 5);
+        break;
+    }
+    fclose(fp);
+    return root[0] != 0;
 }
 
 static bool meta_save(const char *root, afe_usage_meta *m) {
@@ -2978,6 +3005,28 @@ static void usage_dirty_add(afe_app *a, const char *root) {
     u->dirty_root_count++;
 }
 
+static void usage_dirty_add_saved(afe_app *a, const char *path) {
+    char dir[AFE_PATH_MAX];
+    usage_dir_path(dir, sizeof dir);
+    DIR *d = opendir(dir);
+    if (!d) return;
+    for (;;) {
+        errno = 0;
+        struct dirent *de = readdir(d);
+        if (!de) break;
+        size_t n = strlen(de->d_name);
+        if (n <= 5 || strcmp(de->d_name + n - 5, ".meta")) continue;
+        char file[AFE_PATH_MAX];
+        int len = snprintf(file, sizeof file, "%s/%s", dir, de->d_name);
+        if (len < 0 || (size_t)len >= sizeof file) continue;
+        char root[AFE_PATH_MAX];
+        if (!meta_read_root(file, root, sizeof root)) continue;
+        if (path_within(path, root) || path_within(root, path))
+            usage_dirty_add(a, root);
+    }
+    closedir(d);
+}
+
 static void usage_flush_dirty(afe_app *a) {
     afe_usage *u = &a->usage;
     if (u->job || u->dirty_root_count <= 0) return;
@@ -3020,6 +3069,7 @@ void afe_usage_note_removed(afe_app *a, const char *path) {
              path_within(u->monitors[i].path, path)))
             usage_dirty_add(a, u->monitors[i].path);
     }
+    usage_dirty_add_saved(a, path);
     usage_flush_dirty(a);
     u->meta.dirty = true;
     u->view_meta.dirty = true;

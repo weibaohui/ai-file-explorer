@@ -70,7 +70,7 @@ static void navigate(afe_job *j) {
 
 /* 暂停测试：工作函数每次检查点前加一，done 在界面线程上记一笔。 */
 typedef struct {
-    volatile int steps, stop, done;
+    volatile int steps, stop, done, finished;
 } pause_probe;
 
 static void probe_work(afe_job *j) {
@@ -80,6 +80,7 @@ static void probe_work(afe_job *j) {
         p->steps++;
         nanosleep(&(struct timespec){0, 2000000}, NULL);
     }
+    p->finished = 1;
 }
 
 static void probe_done(afe_job *j) {
@@ -225,6 +226,7 @@ int main(void) {
     afe_job_cancel_and_wait(cancel_wait_job);
     CHECK(afe_job_state_of(cancel_wait_job) == AFE_JOB_STATE_DONE);
     CHECK(afe_job_cancelled(cancel_wait_job));
+    CHECK(cw.finished == 1);
     poll_until((int *)&cw.done, 1);
     CHECK(!app.jobs);
     afe_job_cancel_and_wait(NULL);

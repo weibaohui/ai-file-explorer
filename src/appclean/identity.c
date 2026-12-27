@@ -35,7 +35,9 @@ typedef struct {
 typedef struct {
     afe_appclean_identity *id;
     appclean_dir_id *seen;
-    int count, cap;
+    int seen_count, seen_cap;
+    appclean_dir_id *identified;
+    int identified_count, identified_cap;
 } appclean_identity_scan;
 
 typedef enum {
@@ -44,29 +46,41 @@ typedef enum {
     IDENTITY_DIR_UNAVAILABLE,
 } identity_dir_result;
 
-static identity_dir_result identity_dir_enter(appclean_identity_scan *scan, const char *path) {
-    if (!scan || !scan->id || !path || !*path) return IDENTITY_DIR_UNAVAILABLE;
+static identity_dir_result identity_dir_enter(afe_appclean_identity *id, appclean_dir_id **seen,
+                                              int *count, int *cap, const char *path) {
+    if (!id || !seen || !count || !cap || !path || !*path) return IDENTITY_DIR_UNAVAILABLE;
     struct stat st;
     if (stat(path, &st) != 0) {
-        if (errno != ENOENT && errno != ENOTDIR) scan->id->helpers_incomplete = true;
+        if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
         return IDENTITY_DIR_UNAVAILABLE;
     }
     if (!S_ISDIR(st.st_mode)) return IDENTITY_DIR_UNAVAILABLE;
     uint64_t dev = (uint64_t)st.st_dev, ino = (uint64_t)st.st_ino;
-    for (int i = 0; i < scan->count; i++)
-        if (scan->seen[i].dev == dev && scan->seen[i].ino == ino) return IDENTITY_DIR_SEEN;
-    if (scan->count == scan->cap) {
-        int ncap = scan->cap ? scan->cap * 2 : 32;
-        appclean_dir_id *grown = realloc(scan->seen, (size_t)ncap * sizeof *grown);
+    for (int i = 0; i < *count; i++)
+        if ((*seen)[i].dev == dev && (*seen)[i].ino == ino) return IDENTITY_DIR_SEEN;
+    if (*count == *cap) {
+        int ncap = *cap ? *cap * 2 : 32;
+        appclean_dir_id *grown = realloc(*seen, (size_t)ncap * sizeof *grown);
         if (!grown) {
-            scan->id->helpers_incomplete = true;
+            id->helpers_incomplete = true;
             return IDENTITY_DIR_UNAVAILABLE;
         }
-        scan->seen = grown;
-        scan->cap = ncap;
+        *seen = grown;
+        *cap = ncap;
     }
-    scan->seen[scan->count++] = (appclean_dir_id){ dev, ino };
+    (*seen)[(*count)++] = (appclean_dir_id){ dev, ino };
     return IDENTITY_DIR_NEW;
+}
+
+static identity_dir_result scan_dir_enter(appclean_identity_scan *scan, const char *path) {
+    if (!scan || !scan->id) return IDENTITY_DIR_UNAVAILABLE;
+    return identity_dir_enter(scan->id, &scan->seen, &scan->seen_count, &scan->seen_cap, path);
+}
+
+static identity_dir_result scan_bundle_enter(appclean_identity_scan *scan, const char *path) {
+    if (!scan || !scan->id) return IDENTITY_DIR_UNAVAILABLE;
+    return identity_dir_enter(scan->id, &scan->identified, &scan->identified_count,
+                              &scan->identified_cap, path);
 }
 
 static bool ci_eq(const char *a, const char *b) {
@@ -253,7 +267,7 @@ static void scan_helper_bundle(appclean_identity_scan *scan, const char *bundle_
         id->helpers_incomplete = true;
         return;
     }
-    if (identity_dir_enter(scan, bundle_path) != IDENTITY_DIR_NEW) return;
+    if (scan_bundle_enter(scan, bundle_path) != IDENTITY_DIR_NEW) return;
     afe_appclean_bundle_info info;
     if (afe_appclean_platform_read_bundle(bundle_path, &info)) {
         char display[AFE_NAME_MAX];
@@ -315,7 +329,7 @@ static void scan_direct_helpers(appclean_identity_scan *scan, const char *dir, i
     if (!scan || !scan->id) return;
     afe_appclean_identity *id = scan->id;
     if (depth > APPCLEAN_IDENTITY_MAX_DEPTH) { id->helpers_incomplete = true; return; }
-    if (identity_dir_enter(scan, dir) != IDENTITY_DIR_NEW) return;
+    if (scan_dir_enter(scan, dir) != IDENTITY_DIR_NEW) return;
     DIR *d = opendir(dir);
     if (!d) {
         if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
@@ -374,7 +388,7 @@ static void scan_framework_slots(appclean_identity_scan *scan, const char *frame
     afe_appclean_identity *id = scan->id;
     char versions[AFE_PATH_MAX];
     appclean_path_join(versions, sizeof versions, framework, "Versions");
-    identity_dir_result vr = identity_dir_enter(scan, versions);
+    identity_dir_result vr = scan_dir_enter(scan, versions);
     if (vr == IDENTITY_DIR_SEEN) return;
     if (vr != IDENTITY_DIR_NEW) {
         scan_bundle_slots(scan, framework, depth, with_signature);
@@ -399,7 +413,11 @@ static void scan_framework_slots(appclean_identity_scan *scan, const char *frame
         char ver[AFE_PATH_MAX];
         appclean_path_join(ver, sizeof ver, versions, de->d_name);
         struct stat st;
-        if (lstat(ver, &st) != 0 || !S_ISDIR(st.st_mode)) continue;
+        if (lstat(ver, &st) != 0) {
+            if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
+            continue;
+        }
+        if (!S_ISDIR(st.st_mode)) continue;
         static const char *const slots[] = {
             "Helpers", "XPCServices", "PlugIns", "Frameworks", "Library/LoginItems",
         };
@@ -417,7 +435,7 @@ static void scan_helpers_dir(appclean_identity_scan *scan, const char *dir, int 
     if (!scan || !scan->id) return;
     afe_appclean_identity *id = scan->id;
     if (depth > APPCLEAN_IDENTITY_MAX_DEPTH) { id->helpers_incomplete = true; return; }
-    if (identity_dir_enter(scan, dir) != IDENTITY_DIR_NEW) return;
+    if (scan_dir_enter(scan, dir) != IDENTITY_DIR_NEW) return;
     DIR *d = opendir(dir);
     if (!d) {
         if (errno != ENOENT && errno != ENOTDIR) id->helpers_incomplete = true;
@@ -454,9 +472,10 @@ static void scan_helpers_dir(appclean_identity_scan *scan, const char *dir, int 
 
 static void scan_bundle_helpers(afe_appclean_identity *id, bool with_signature) {
     appclean_identity_scan scan = { .id = id };
-    if (identity_dir_enter(&scan, id->path) == IDENTITY_DIR_NEW)
+    if (scan_dir_enter(&scan, id->path) == IDENTITY_DIR_NEW)
         scan_bundle_slots(&scan, id->path, 0, with_signature);
     free(scan.seen);
+    free(scan.identified);
 }
 
 bool appclean_read_identity(const char *app_path, afe_appclean_identity *out, bool with_signature) {
