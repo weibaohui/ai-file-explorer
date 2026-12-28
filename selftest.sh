@@ -5169,13 +5169,29 @@ EOF
         rm -rf "$SANDBOX/extensions/skills" "$SANDBOX/skills"
         mkdir -p "$SANDBOX/extensions/skills"
         i=0
-        while [ "$i" -lt 40 ]; do
+        while [ "$i" -lt 32 ]; do
             d="$SANDBOX/extensions/skills/s$(printf '%02d' "$i")"
             mkdir -p "$d"
             printf '{"name":"技能%d"}\n' "$i" > "$d/manifest.json"
             printf '技能%d说明。\n' "$i" > "$d/SKILL.md"
             i=$((i + 1))
         done
+        mkdir -p "$SANDBOX/extensions/skills/s32-empty"
+        d="$SANDBOX/extensions/skills/s33-broken"
+        mkdir -p "$d"
+        printf '{"name":"缺说明"}\n' > "$d/manifest.json"
+        out=$(airun aiextskillslimit)
+        check "$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "32|0" \
+              "正好 32 个有效技能再加空目录和缺 SKILL.md 的目录：没有截断，不标 partial"
+        case "$(note_of "$out")" in
+            *"达到上限"*) bad "没有截断却提示达到上限（实际 $(note_of "$out")）" ;;
+            *) ok "没有截断时不提示达到上限" ;;
+        esac
+
+        d="$SANDBOX/extensions/skills/s32-valid"
+        mkdir -p "$d"
+        printf '{"name":"技能32"}\n' > "$d/manifest.json"
+        printf '技能32说明。\n' > "$d/SKILL.md"
         out=$(airun aiextskillslimit)
         check "$(setting "$out" ai.skills)|$(setting "$out" ai.partial)" "32|1" \
               "技能超过 32 个时保留排序后的前 32 个并标记达到上限"
