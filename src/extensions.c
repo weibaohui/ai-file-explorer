@@ -792,16 +792,29 @@ static bool ext_sha256_file(const char *path, char out[65]) {
     return true;
 }
 
+/* 自测注入：模拟 macOS 15 的规则——同父目录重命名目录也要求源目录自身可写。 */
+static bool ext_selftest_dir_rename_denied(const char *from) {
+    const char *strict = getenv("AFE_TEST_EXT_STRICT_DIR_RENAME");
+    if (!strict || !*strict) return false;
+    struct stat st;
+    if (lstat(from, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    if (st.st_mode & S_IWUSR) return false;
+    errno = EACCES;
+    return true;
+}
+
 static int ext_rename(const char *from, const char *to) {
     const char *fail = getenv("AFE_TEST_EXT_FAIL_RENAME");
     if (fail && *fail && strstr(from, fail)) {
         errno = EACCES;
         return -1;
     }
+    if (ext_selftest_dir_rename_denied(from)) return -1;
     return rename(from, to);
 }
 
 static int ext_rename_excl(const char *from, const char *to) {
+    if (ext_selftest_dir_rename_denied(from)) return -1;
 #if defined(__APPLE__)
     return renamex_np(from, to, RENAME_EXCL);
 #elif defined(__linux__) && defined(SYS_renameat2)
@@ -921,14 +934,28 @@ static bool ext_restore_copy(const char *backup, const char *dir) {
     if (rn <= 0 || rn >= (int)sizeof restore) return false;
     if (!mkdtemp(restore)) return false;
     bool ok = ext_copy_dir_children(backup, restore, 0);
-    if (ok && chmod(restore, st.st_mode & 07777) != 0) ok = false;
+    int fd = -1;
+    if (ok) {
+        fd = open(restore, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) ok = false;
+    }
     if (ok && ext_rename_excl(restore, dir) != 0) ok = false;
     if (!ok) {
-        /* 复制后可能已把临时目录改成备份的只读权限；先恢复 owner rwx 才能删干净。 */
-        (void)chmod(restore, 0700);
+        /* 清理前确保本次临时目录的 owner 读写执行权限，避免只读目录删不干净。 */
+        if (fd >= 0) {
+            (void)fchmod(fd, 0700);
+            close(fd);
+        } else {
+            (void)chmod(restore, 0700);
+        }
         remove_tmp_dir(restore);
+        return false;
     }
-    return ok;
+    /* 排他落位时保持 mkdtemp 的 0700，macOS 15 重命名只读源目录会 EACCES；
+     * 落位后通过已打开的目录 fd 恢复备份原权限，不跟随路径竞态。 */
+    (void)fchmod(fd, st.st_mode & 07777);
+    close(fd);
+    return true;
 }
 
 /* 自测注入：在 lstat 确认目标不存在之后、落位之前，模拟外部进程创建目标目录。 */

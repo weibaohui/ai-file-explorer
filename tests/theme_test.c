@@ -624,7 +624,8 @@ int main(void) {
         CHECK(chmod(backup, 0755) == 0);
     }
 
-    /* 备份根 0555 时复制恢复成功：新目录保留备份原权限，原备份权限和内容不变 */
+    /* 备份根 0555 时复制恢复成功：排他落位时临时目录保持 0700（模拟 macOS 15 规则），
+     * 落位后恢复备份原权限；原备份权限和内容不变 */
     {
         reset_ext();
         zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
@@ -635,11 +636,13 @@ int main(void) {
         CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_BACKUP_MODE", "0555", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_STRICT_DIR_RENAME", "1", 1) == 0);
         CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
         unsetenv("AFE_TEST_EXT_NO_SWAP");
         unsetenv("AFE_TEST_EXT_FAIL_RENAME");
         unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
         unsetenv("AFE_TEST_EXT_BACKUP_MODE");
+        unsetenv("AFE_TEST_EXT_STRICT_DIR_RENAME");
         CHECK(err_contains(err, "已从备份复制恢复"));
         CHECK(backup[0] != 0);
         char theme_dir[AFE_PATH_MAX * 2];
