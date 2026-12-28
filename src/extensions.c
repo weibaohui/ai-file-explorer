@@ -938,6 +938,16 @@ static void ext_selftest_restore_race(const char *dir) {
     (void)mkdir(dir, 0755);
 }
 
+/* 自测注入：给刚留下的备份目录改权限，用来复现只读备份根的恢复路径。 */
+static void ext_selftest_backup_mode(const char *backup) {
+    const char *mode = getenv("AFE_TEST_EXT_BACKUP_MODE");
+    if (!mode || !*mode) return;
+    char *end = NULL;
+    long value = strtol(mode, &end, 8);
+    if (end && end != mode && *end == 0 && value >= 0 && value <= 07777)
+        (void)chmod(backup, (mode_t)value);
+}
+
 static void ext_prune_backups(const char *root, const char *name, const char *keep) {
     DIR *dp = opendir(root);
     if (!dp) return;
@@ -1009,6 +1019,7 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
                 swapped = true;
                 /* target 现在装着旧目录；没能挪成备份也仍然可用，路径照实报出来。 */
                 if (ext_rename(target, backup_buf) != 0) snprintf(backup_buf, sizeof backup_buf, "%s", target);
+                ext_selftest_backup_mode(backup_buf);
             } else if (errno != ENOTSUP && errno != EINVAL && errno != EXDEV) {
                 ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
                 goto cleanup;
@@ -1020,6 +1031,7 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
                 ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
                 goto cleanup;
             }
+            ext_selftest_backup_mode(backup_buf);
             if (ext_rename(target, dir) != 0) {
                 int saved = errno;
                 bool restored = false, copied = false;

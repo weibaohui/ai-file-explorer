@@ -321,6 +321,12 @@ static bool no_restore_left(void) {
     return ok;
 }
 
+static int err_contains(const char *err, const char *want) {
+    if (strstr(err, want)) return 1;
+    fprintf(stderr, "unexpected error: %s\n", err[0] ? err : "(empty)");
+    return 0;
+}
+
 static void reset_ext(void) {
     char path[AFE_PATH_MAX * 2];
     DIR *dp = opendir(ext_root);
@@ -594,21 +600,20 @@ int main(void) {
         reset_ext();
         zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
         CHECK(write_zip(zip_path, e, 1));
-        char theme_dir[AFE_PATH_MAX * 2];
-        snprintf(theme_dir, sizeof theme_dir, "%s/theme", ext_root);
-        CHECK(chmod(theme_dir, 0555) == 0);
         char err[512] = "";
         char backup[AFE_PATH_MAX * 2] = "";
         CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_RESTORE_RACE", "dir", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_BACKUP_MODE", "0555", 1) == 0);
         CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
         unsetenv("AFE_TEST_EXT_NO_SWAP");
         unsetenv("AFE_TEST_EXT_FAIL_RENAME");
         unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
         unsetenv("AFE_TEST_EXT_RESTORE_RACE");
-        CHECK(strstr(err, "回滚失败") != NULL);
+        unsetenv("AFE_TEST_EXT_BACKUP_MODE");
+        CHECK(err_contains(err, "回滚失败"));
         CHECK(backup[0] != 0);
         CHECK(no_restore_left());
         struct stat st;
@@ -624,20 +629,21 @@ int main(void) {
         reset_ext();
         zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
         CHECK(write_zip(zip_path, e, 1));
-        char theme_dir[AFE_PATH_MAX * 2];
-        snprintf(theme_dir, sizeof theme_dir, "%s/theme", ext_root);
-        CHECK(chmod(theme_dir, 0555) == 0);
         char err[512] = "";
         char backup[AFE_PATH_MAX * 2] = "";
         CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
         CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_BACKUP_MODE", "0555", 1) == 0);
         CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
         unsetenv("AFE_TEST_EXT_NO_SWAP");
         unsetenv("AFE_TEST_EXT_FAIL_RENAME");
         unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
-        CHECK(strstr(err, "已从备份复制恢复") != NULL);
+        unsetenv("AFE_TEST_EXT_BACKUP_MODE");
+        CHECK(err_contains(err, "已从备份复制恢复"));
         CHECK(backup[0] != 0);
+        char theme_dir[AFE_PATH_MAX * 2];
+        snprintf(theme_dir, sizeof theme_dir, "%s/theme", ext_root);
         struct stat st;
         CHECK(stat(theme_dir, &st) == 0 && (st.st_mode & 07777) == 0555);
         CHECK(stat(backup, &st) == 0 && (st.st_mode & 07777) == 0555);
