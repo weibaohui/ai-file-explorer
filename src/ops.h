@@ -18,6 +18,24 @@ bool afe_op_name_ok(const char *name, char *err, size_t errcap);
 bool afe_op_trash(const char *path, char *err, size_t errcap);
 /* 在 dirfd（打开着的文件夹）里改名：目标已经有了就失败，绝不覆盖（给 AI 改名用，见 ops.c）*/
 bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, size_t errcap);
+typedef enum {
+    AFE_OP_OK = 0,
+    AFE_OP_REFUSED = 1,
+    AFE_OP_UNCERTAIN = 2,
+} afe_op_result;
+/* 按 expected 里的 dev/ino 打开并核对源，再做改后核验的排他改名。失败发生在动盘以前返回
+ * REFUSED；改名已成功但目标身份对不上时不猜源或目标哪一方被替换、不自动回滚，返回
+ * UNCERTAIN（err 留下源和目标名字，供人工恢复）。两个名字都是各自 dirfd 里的单层名字，
+ * 不跟随符号链接。 */
+afe_op_result afe_op_rename_verified_at(int fromdirfd, const char *from, int todirfd, const char *to,
+                                        const struct stat *expected, char *err, size_t errcap);
+/* 按 expected 里的 dev/ino 打开并核对目录、确认是空目录后收掉；收前先挪到临时名再次核对。
+ * 临时名身份对不上时不回滚；删除失败后恢复原名失败时保留临时名。两种情况都返回 UNCERTAIN，
+ * err 写明实际停留的位置并提示人工恢复。 */
+afe_op_result afe_op_rmdir_verified_at(int dirfd, const char *name, const struct stat *expected,
+                                       char *err, size_t errcap);
+/* 按名字打开一个目录（不跟随替身），只拿来拿目录 fd 做 *at 操作；不要求读权限。 */
+int afe_op_open_dir_at(int dirfd, const char *name);
 /* 打开文件不在这里：见 openwith.c 的 afe_open_with（按设置里的打开方式挑应用）*/
 bool afe_op_exists(const char *path);
 bool afe_op_is_dir(const char *path);
