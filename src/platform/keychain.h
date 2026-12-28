@@ -17,6 +17,5 @@ enum {
 int afe_keychain_get(const char *account, char *out, size_t cap);
 int afe_keychain_set(const char *account, const char *value);
 int afe_keychain_delete(const char *account);
-bool afe_keychain_available(void);
 
 #endif /* AFE_PLATFORM_KEYCHAIN_H */

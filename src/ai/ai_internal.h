@@ -325,6 +325,7 @@ struct afe_ai {                      /* 不透明的类型在 app.h 里已经声
     /* 操作记录历史与保守恢复：列表只读；详情按需读一份；恢复在后台跑 */
     afe_ai_jsum *jlist;
     int jlist_n;
+    int jlist_parsed;              /* 上一次列表重载实际解析了几份（自测用） */
     bool jlist_loaded, jlist_dirty;
     afe_ai_jview jview;
     afe_job *jhist_job;
@@ -375,6 +376,9 @@ int  afe_ai_plan_parse_organize(const char *text, const afe_ai_file *files, int 
                                 afe_ai_sugg *out, int max, char *err, size_t errcap);
 /* 名字能不能当文件名用：不能时 why 里说原因 */
 bool afe_ai_name_ok(const char *s, char *why, size_t cap);
+/* 记录里的单层名字/「文件夹/名字」拆开核对：不能是 . 或 ..、不能带多余斜杠和控制字符 */
+bool afe_ai_component_ok(const char *s);
+bool afe_ai_split_move_to(const char *to, char *dir, size_t dircap, char *name, size_t namecap);
 /* 文件的建议丢了扩展名、或者把扩展名写成了别的：换回原来的（文件夹没有扩展名的说法，原样保留）*/
 void afe_ai_op_fix_ext(afe_ai_op *op, uint8_t kind);
 /* 核对整个方案，有问题的那一条标出来、去掉勾选。
@@ -396,6 +400,12 @@ const char *afe_ai_conflict_name(int c);
  * 这里挡的是别的东西冒名，比如被换成fifo）。核对、执行用的都是它 */
 static inline bool afe_ai_rename_stat_ok(const struct stat *st) {
     return S_ISREG(st->st_mode) || S_ISDIR(st->st_mode);
+}
+
+/* 撤销收尾统一用这一套：还改着的（欠一次撤销）和撤销失败的都算数，别只看这一轮新失败的项 */
+static inline void afe_ai_undo_count(int status, int *left, int *failed) {
+    if (status == AFE_AI_S_DONE) (*left)++;
+    else if (status == AFE_AI_S_UNDO_FAILED) (*failed)++;
 }
 
 /* ------------------------------------------------------------------ */

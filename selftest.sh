@@ -5273,6 +5273,25 @@ EOF
     check "$(aimsg "$out")" "撤销了 4 项，1 项没改回去" "面板上说撤销了 4 项、1 项没改回去"
     check "$(sorted "$AISRC")|$(cat "$AISRC/a.txt")" "AI-a.txt README a.txt b.txt data.csv notes.md |别的程序刚建的文件" "占着原名的那个文件没有被盖掉，改过名的那个也还在"
     check "$(journals)" "undo_failed:1 undone:4 " "操作记录里也是这样"
+
+    echo "  立即撤销：记录里已有的撤销失败会让后续撤销保持部分完成"
+    make_ai; ai_settings mock-ok
+    out=$(export AFE_TEST_AI_EXEC_DELAY=1500; airun 'airename-sel+begin+start+confirm+origlast+undo+stop+undocall' 1800)
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)|$(aimsg "$out")" \
+          "partial 0 1|撤销了 4 项，1 项没改回去" "第一轮先拒 README 再叫停；第二轮撤完剩下 4 项，已有的 undo_failed 仍让顶层保持部分完成"
+    check "$(sorted "$AISRC")|$(cat "$AISRC/README")" "AI-README README a.txt b.txt data.csv notes.md |别的程序刚建的文件" "只有被拒的 README 还留在改完后的位置，占名的文件没有被盖掉"
+    check "$(journals)" "undo_failed:1 undone:4 " "操作记录里 1 项撤销失败、4 项已撤销"
+
+    echo "  立即撤销：核对以后源位置被换成替身时收手，不把替身改回原名"
+    make_ai; ai_settings mock-ok
+    out=$(export AFE_TEST_OPS_SWAP_SOURCE='AI-README'; airun 'airename-sel+begin+start+confirm+undo')
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)|$(aimsg "$out")" \
+          "partial 0 1|撤销了 4 项，1 项没改回去" "立即撤销也走同一套身份核对：被换掉的那一项拒绝，别的照常改回"
+    check "$(aiop "$out" 4)|$(sorted "$AISRC")" \
+          "action=rename from=README to=AI-README sel=1 conflict=none status=5 err=核对以后源位置被换掉了 why=-|.afe-swap-AI-README AI-README a.txt b.txt data.csv notes.md " \
+          "README 那一项留着原因，换进来的替身留在 AI-README，原来的文件在 .afe-swap-AI-README"
+    check "$(journals)" "undo_failed:1 undone:4 " "操作记录里 1 项撤销失败、4 项已撤销"
+
     make_ai; ai_settings mock-ok
     out=$(airun 'airename-sel+begin+start+confirm+undo+undocall' 1800)
     check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)|$(sorted "$AISRC")" "done 0 0|$AI_FILES" "撤销过一次再叫它撤销：什么都不发生"
@@ -5296,6 +5315,22 @@ EOF
     [ "$snap1" = "$snap0" ] && ok "读历史和详情没有改、删、建文件夹里的任何东西" || bad "读历史时文件夹被动了（${snap0} -> ${snap1}）"
     out=$(airun 'aijhist-open+pick+back')
     check "$(setting "$out" ai.jview)|$(setting "$out" ai.jhist)|$(mockreq)" "0|1|0" "点「返回」回到历史列表，仍然没有联网"
+
+    echo "  操作记录历史：按文件修改时间先取最新 50 份再解析"
+    make_ai; ai_settings mock-ok
+    rm -rf "$SANDBOX/ai-tasks"; mkdir -p "$SANDBOX/ai-tasks"
+    i=1; while [ "$i" -le 55 ]; do
+        n=$(printf '%02d' "$i")
+        t=$((56 - i))
+        printf '{"v":1,"id":"j%s","root":"%s","state":"done","time":%d,"ops":[]}\n' "$n" "$AISRC" "$t" > "$SANDBOX/ai-tasks/j$n.json"
+        touch -t "202001010000.$n" "$SANDBOX/ai-tasks/j$n.json"
+        i=$((i + 1))
+    done
+    mockclear
+    out=$(airun 'aijhist-open')
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jhistparsed)" "50|50" "历史列表只解析 50 份记录"
+    check "$(jhistf "$out" 0 name)|$(jhistf "$out" 49 name)" "j06.json|j55.json" "选的是 mtime 最新的 j06–j55（j01–j05 不解析），仍按记录时间倒序展示"
+    check "$(mockreq)" "0" "读历史不联网"
 
     echo "  保守恢复：把改好的文件名倒回去，全程本地"
     make_ai; ai_settings mock-ok; mockclear
@@ -5331,6 +5366,21 @@ EOF
     check "$(jhistf "$out" 0 state)|$(jhistf "$out" 0 undo_failed)|$(jhistf "$out" 0 undone)|$(jhistf "$out" 0 recoverable)" "partial|3|2|0" "历史摘要里的失败计数和状态也对得上"
     check "$(mockreq)" "0" "逐项拒绝和恢复都没有联网"
 
+    echo "  保守恢复改名：核对以后源位置被换成替身时收手，不把替身改回原名"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(seed_airun aijhist-seed 'aijhist-open+pick+recover+waitidle')
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 5" "先改名留下记录"
+    mockclear
+    out=$(export AFE_TEST_OPS_SWAP_SOURCE='AI-README'; airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(jhistf "$out" 0 state)|$(jhistf "$out" 0 undone)|$(jhistf "$out" 0 undo_failed)" \
+          "partial|partial|4|1" "核对以后 AI-README 被换掉：这一项拒绝，别的 4 项恢复，记录保持部分完成"
+    check "$(jopf "$out" 4 status)|$(joperr "$out" 4)" "5|核对以后源位置被换掉了" "被换掉的那一项写着原因"
+    check "$(sorted "$AISRC")|$(cat "$AISRC/AI-README")|$(cat "$AISRC/.afe-swap-AI-README")" \
+          ".afe-swap-AI-README AI-README a.txt b.txt data.csv notes.md |impostor|readme" \
+          "换进来的替身留在 AI-README，原来的文件在 .afe-swap-AI-README"
+    [ ! -e "$AISRC/README" ] && ok "README 没有被替身占回去" || bad "替身被改成了 README"
+    check "$(mockreq)" "0" "核对以后被换掉也没有联网"
+
     echo "  保守恢复 AI 整理：挪回去、收掉建出来的空文件夹"
     make_ai_dir; ai_settings mock-organize; mockclear
     out=$(seed_airun aijhist-seed-organize 'aijhist-open+pick+recover+waitidle')
@@ -5357,6 +5407,23 @@ EOF
     check "$(sorted "$AISRC")" "README a.txt b.txt data.csv link notes.md proj.backup sub 文档 " "挪走的都回原位，文件夹留着"
     check "$(sorted "$AISRC/文档")" "extra.txt " "别人放进文件夹里的东西原封不动"
     check "$(mockreq)" "0" "拒绝和恢复都没有联网"
+
+    echo "  保守恢复整理：核对以后目标文件夹被换成空文件夹时收手，不删换进来的那个"
+    make_ai_dir; ai_settings mock-organize; mockclear
+    out=$(seed_airun aijhist-seed-organize 'aijhist-open+pick+recover+waitidle')
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 3" "先整理留下记录"
+    orig_ino=$(stat -f '%i' "$AISRC/文档")
+    mockclear
+    out=$(export AFE_TEST_OPS_SWAP_DIR='文档'; airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(jhistf "$out" 0 state)|$(jhistf "$out" 0 undone)|$(jhistf "$out" 0 undo_failed)" \
+          "partial|partial|2|1" "核对以后「文档」被换掉：不删换进来的空文件夹，另外 2 项照常恢复"
+    check "$(jopf "$out" 0 status)|$(joperr "$out" 0)" "5|核对以后目标文件夹被换掉了" "收文件夹那一项写着原因"
+    check "$(stat -f '%i' "$AISRC/.afe-swap-文档")" "$orig_ino" "原来的空文件夹被挪到 .afe-swap-文档，没有删掉"
+    [ "$(stat -f '%i' "$AISRC/文档")" != "$orig_ino" ] && [ -z "$(ls -A "$AISRC/文档")" ] \
+        && ok "换进来的空文件夹留在「文档」里，原样没动" || bad "换进来的「文档」目录状态不对"
+    check "$(sorted "$AISRC")" ".afe-swap-文档 README a.txt b.txt data.csv link notes.md proj.backup sub 文档 " \
+          "文件都挪回原位，换进来的那个空文件夹也还在"
+    check "$(mockreq)" "0" "核对以后被换掉也没有联网"
 
     echo "  保守恢复：旧版 mkdir 记录没有目录身份，不能确认是建出来的那个，拒绝收掉"
     make_ai; ai_settings mock-ok

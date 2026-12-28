@@ -140,6 +140,7 @@ void afe_ai_dump(const afe_app *a) {
     set_int("ai.busy", afe_ai_busy(a));
     if (ai->jlist_loaded && ai->jlist_dirty) afe_ai_jhist_list_reload((afe_app *)a);
     set_int("ai.jhist", ai->jlist_n);
+    set_int("ai.jhistparsed", ai->jlist_parsed);
     for (int i = 0; i < ai->jlist_n; i++) {
         const afe_ai_jsum *e = &ai->jlist[i];
         printf("JHIST %d state=%s corrupt=%d ops=%d done=%d failed=%d skipped=%d undone=%d undo_failed=%d recoverable=%d name=%s root=%s\n",

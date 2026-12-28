@@ -38,6 +38,7 @@ typedef struct afe_ai_ex {
     int *conflict;  char (*why)[128];   /* 动手以前核对时新查出来的问题 */
     volatile int done;
     int ok, failed, skipped, review, recovery, stopped;
+    int final_undo_failed;               /* 撤销收尾时全部项的最终计数（含上一轮留下的 undo_failed） */
     int unsealed;
     char unsealed_reason[256];
     char error[256];
@@ -93,13 +94,15 @@ static bool journal_write(afe_ai_ex *x, const char *state) {
 /* 挪进去的那个文件夹现在能不能往里挪：得还是这个文件夹里的一个真文件夹。不能是替身（按完整路径挪会
  * 跟着替身走到别处去），也不能在别的卷上（挂载点：那样的「挪」其实是先拷贝再删源，挪完对不上身份、也没法撤销）。
  * 能挪返回 NULL，不能返回一句话。allow_missing：它还没有也算行（这一趟里排在前面的 mkdir 会先把它建好）*/
-static const char *move_target_why(int dfd, dev_t root_dev, const char *dir, bool allow_missing) {
+static const char *move_target_why(int dfd, dev_t root_dev, const char *dir, bool allow_missing,
+                                   struct stat *out) {
     struct stat sd;
     if (fstatat(dfd, dir, &sd, AT_SYMLINK_NOFOLLOW) != 0)
         return allow_missing ? NULL : "要挪进去的文件夹不存在（要建它的那一条没勾上，或者它被删了）";
     if (S_ISLNK(sd.st_mode)) return "目标文件夹变成了替身：不往替身里挪";
     if (!S_ISDIR(sd.st_mode)) return "目标文件夹已经不是文件夹了";
     if (sd.st_dev != root_dev) return "目标文件夹在别的卷上：不挪";
+    if (out) *out = sd;
     return NULL;
 }
 
@@ -169,23 +172,30 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
                     snprintf(e, sizeof e, "分析之后变过了");
                 } else {
                     /* 临挪再看一眼目标文件夹：核对到动手的这点工夫里，它可能被换成了替身、或变成了挂载点 */
-                    const char *w = move_target_why(dfd, root_dev, it->target_dir, false);
-                    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX];
-                    afe_path_join(src, sizeof src, x->root, it->from);
-                    afe_path_join(dst, sizeof dst, x->root, it->to);
+                    struct stat target_st;
+                    const char *w = move_target_why(dfd, root_dev, it->target_dir, false, &target_st);
+                    char dir[AFE_NAME_MAX], tname[AFE_NAME_MAX];
+                    char e2[128] = "";
                     if (w) {
                         status = AFE_AI_S_SKIPPED;
                         snprintf(e, sizeof e, "%s", w);
-                    } else if (!afe_op_move(src, dst, NULL, e, sizeof e)) {
-                        /* 不覆盖的挪（ops.c 的规矩：目标已存在一律失败；同卷走 RENAME_EXCL）。
-                         * 不把任务递给它：它会替这一项再记一次进度。跨卷（先拷贝再删源、要看着叫停信号的那条路）
-                         * 走不到——上面的核对已经把别的卷上的目标文件夹挡在外面了 */
-                        status = AFE_AI_S_FAILED;
-                    } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) != 0 ||
-                               st2.st_ino != st.st_ino || st2.st_dev != st.st_dev) {
-                        status = AFE_AI_S_FAILED;
-                        snprintf(e, sizeof e, "挪完以后核对不上");
-                        x->recovery = 1;
+                    } else if (!afe_ai_split_move_to(it->to, dir, sizeof dir, tname, sizeof tname) ||
+                               strcmp(dir, it->target_dir) != 0) {
+                        status = AFE_AI_S_SKIPPED;
+                        snprintf(e, sizeof e, "目标路径不合法");
+                    } else {
+                        int dirfd = afe_op_open_dir_at(dfd, dir);
+                        struct stat ds;
+                        if (dirfd < 0 || fstat(dirfd, &ds) != 0 ||
+                            ds.st_dev != target_st.st_dev || ds.st_ino != target_st.st_ino) {
+                            status = AFE_AI_S_SKIPPED;
+                            snprintf(e, sizeof e, "目标文件夹在核对以后被换掉了");
+                        } else if (!afe_op_rename_verified_at(dfd, it->from, dirfd, tname, &st, e2, sizeof e2)) {
+                            /* 按打开后的目录 fd 挪进去：不跟着核对以后才换进来的替身走，也不覆盖同名目标 */
+                            status = AFE_AI_S_FAILED;
+                            snprintf(e, sizeof e, "%s", e2);
+                        }
+                        if (dirfd >= 0) close(dirfd);
                     }
                 }
             }
@@ -197,7 +207,7 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             if (it->have_fp && !afe_ai_fp_matches(&st, &it->fp)) {
                 status = AFE_AI_S_SKIPPED;
                 snprintf(e, sizeof e, "分析之后变过了");
-            } else if (!afe_op_rename_at(dfd, it->from, it->to, e, sizeof e)) {
+            } else if (!afe_op_rename_verified_at(dfd, it->from, dfd, it->to, &st, e, sizeof e)) {
                 status = AFE_AI_S_FAILED;
             } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) != 0 || st2.st_ino != st.st_ino) {
                 status = AFE_AI_S_FAILED;
@@ -259,21 +269,34 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             /* 建出来的文件夹往回收：rmdir 只收得走空文件夹——里面的东西还没挪回去时它收不走，
              * 会标成没撤成（不硬删，不丢东西）。收以前先核对这还是不是当初建出来的那一个：
              * 位置上被换了别的空文件夹（这个被改名走了、又有人放了个新的）不收，说清楚 */
-            struct stat ms;
-            if (it->have_mk && (fstatat(dfd, it->to, &ms, AT_SYMLINK_NOFOLLOW) != 0 ||
-                                ms.st_dev != it->mk_dev || ms.st_ino != it->mk_ino)) {
+            struct stat expected;
+            memset(&expected, 0, sizeof expected);
+            expected.st_mode = S_IFDIR;
+            expected.st_dev = it->mk_dev;
+            expected.st_ino = it->mk_ino;
+            if (!it->have_mk) {
                 status = AFE_AI_S_UNDO_FAILED;
-                snprintf(e, sizeof e, "它已经不是建出来的那一个，没有收掉");
-            } else if (unlinkat(dfd, it->to, AT_REMOVEDIR) != 0) {
+                snprintf(e, sizeof e, "记录里没有目录身份，没有收掉");
+            } else if (!afe_op_rmdir_verified_at(dfd, it->to, &expected, e, sizeof e)) {
                 status = AFE_AI_S_UNDO_FAILED;
-                snprintf(e, sizeof e, errno == ENOTEMPTY ? "文件夹不是空的，里面的东西先挪回去" : "收不掉（%s）",
-                         strerror(errno));
             }
         } else if (it->action == AFE_AI_A_MOVE) {
             /* 挪出去的挪回来：对指纹（同卷挪动不改身份），原来的位置被占就停 */
-            if (fstatat(dfd, it->to, &st, AT_SYMLINK_NOFOLLOW) != 0) {
+            char dir[AFE_NAME_MAX], name[AFE_NAME_MAX];
+            int dirfd = -1;
+            if (!afe_ai_split_move_to(it->to, dir, sizeof dir, name, sizeof name)) {
+                status = AFE_AI_S_UNDO_FAILED;
+                snprintf(e, sizeof e, "记录里的路径不合法");
+            } else if ((dirfd = afe_op_open_dir_at(dfd, dir)) < 0) {
+                status = AFE_AI_S_UNDO_FAILED;
+                snprintf(e, sizeof e, "%s", errno == ENOENT ? "目标文件夹不在了" :
+                         (errno == ELOOP || errno == ENOTDIR) ? "目标文件夹变成了替身或不是文件夹" : "打不开目标文件夹");
+            } else if (fstatat(dirfd, name, &st, AT_SYMLINK_NOFOLLOW) != 0) {
                 status = AFE_AI_S_UNDO_FAILED;
                 snprintf(e, sizeof e, "不在了");
+            } else if (!afe_ai_rename_stat_ok(&st)) {
+                status = AFE_AI_S_UNDO_FAILED;
+                snprintf(e, sizeof e, "目标类型不对");
             } else {
                 afe_ai_fp_of(&st, &now);
                 if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
@@ -288,16 +311,16 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
                      * 挪回来得先拷贝再删源，不给任务递叫停信号的话中途停不下来——不挪，说清楚 */
                     status = AFE_AI_S_UNDO_FAILED;
                     snprintf(e, sizeof e, "它现在在别的卷上，没有挪回来");
-                } else {
-                    char src[AFE_PATH_MAX], dst[AFE_PATH_MAX];
-                    afe_path_join(src, sizeof src, x->root, it->to);
-                    afe_path_join(dst, sizeof dst, x->root, it->from);
-                    if (!afe_op_move(src, dst, NULL, e, sizeof e)) status = AFE_AI_S_UNDO_FAILED;
-                }
+                } else if (!afe_op_rename_verified_at(dirfd, name, dfd, it->from, &st, e, sizeof e))
+                    status = AFE_AI_S_UNDO_FAILED;
             }
+            if (dirfd >= 0) close(dirfd);
         } else if (fstatat(dfd, it->to, &st, AT_SYMLINK_NOFOLLOW) != 0) {
             status = AFE_AI_S_UNDO_FAILED;
             snprintf(e, sizeof e, "不在了");
+        } else if (!afe_ai_rename_stat_ok(&st)) {
+            status = AFE_AI_S_UNDO_FAILED;
+            snprintf(e, sizeof e, "目标类型不对");
         } else {
             afe_ai_fp_of(&st, &now);
             if (it->have_fp && !afe_ai_fp_same(&now, &it->fp)) {
@@ -307,7 +330,7 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
                        !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
                 status = AFE_AI_S_UNDO_FAILED;
                 snprintf(e, sizeof e, "原来的名字被占了");
-            } else if (!afe_op_rename_at(dfd, it->to, it->from, e, sizeof e)) {
+            } else if (!afe_op_rename_verified_at(dfd, it->to, dfd, it->from, &st, e, sizeof e)) {
                 status = AFE_AI_S_UNDO_FAILED;
             }
         }
@@ -319,12 +342,13 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         /* 单步写失败后停止动盘，但仍尝试封存实际进度，供重启后恢复。 */
         if (!undo_checkpoint(x, "undoing", "step")) break;
     }
-    int left = 0;                                      /* 叫停以后还没轮到的：顶层状态得停在部分完成，重启后还能接着恢复 */
+    int left = 0, undo_failed = 0;                     /* 还改着的（含叫停没轮到的）和撤销失败的一起算，重启后还能接着恢复 */
     for (int i = 0; i < x->n; i++) {
         int st = x->res[i].status >= 0 ? x->res[i].status : x->plan[i].status;
-        if (st == AFE_AI_S_DONE) left++;
+        afe_ai_undo_count(st, &left, &undo_failed);
     }
-    undo_checkpoint(x, (x->failed || left) ? "partial" : "undone", "finish");
+    x->final_undo_failed = undo_failed;
+    undo_checkpoint(x, (undo_failed || left) ? "partial" : "undone", "finish");
 }
 
 static void ex_work(afe_job *j) {
@@ -335,6 +359,7 @@ static void ex_work(afe_job *j) {
         snprintf(x->error, sizeof x->error, "打不开这个文件夹了（%s），什么都没有改", strerror(errno));
         for (int i = 0; i < x->n; i++) res_set(x, i, x->undo ? AFE_AI_S_UNDO_FAILED : AFE_AI_S_FAILED, x->error);
         x->failed = x->n;
+        if (x->undo) x->final_undo_failed = x->n;
         return;
     }
     if (x->undo) undo_rows(j, x, dfd);
@@ -419,13 +444,13 @@ static void ex_done(afe_job *j) {
             if (ai) ai->jlist_dirty = true;
             refresh_pane(a, t);
             if (x->undo) {
-                t->state = (x->failed || t->ok > 0 || x->unsealed) ? AFE_AI_PARTIAL : AFE_AI_DONE;
+                t->state = (x->final_undo_failed || t->ok > 0 || x->unsealed) ? AFE_AI_PARTIAL : AFE_AI_DONE;
                 if (x->unsealed)
                     snprintf(t->message, sizeof t->message, "撤销了 %d 项，%s", x->ok, x->unsealed_reason);
                 else if (x->stopped)
                     snprintf(t->message, sizeof t->message, "撤销叫停了，改回了 %d 项", x->ok);
-                else if (x->failed || t->ok > 0)
-                    snprintf(t->message, sizeof t->message, "撤销了 %d 项，%d 项没改回去", x->ok, x->failed);
+                else if (x->final_undo_failed || t->ok > 0)
+                    snprintf(t->message, sizeof t->message, "撤销了 %d 项，%d 项没改回去", x->ok, x->final_undo_failed);
                 else snprintf(t->message, sizeof t->message, "撤销了 %d 项", x->ok);
             } else if (x->recovery) {
                 t->state = AFE_AI_RECOVERY;

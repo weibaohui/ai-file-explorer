@@ -39,6 +39,63 @@
 #define CHUNK       (1u << 20)     /* 大文件每读写这么多检查一次取消 */
 #define MAX_DEPTH   128            /* 目录递归的最深层数（再深就报错，不爆栈）*/
 
+static bool op_one_name(const char *s) {
+    return s && *s && strcmp(s, ".") && strcmp(s, "..") && !strchr(s, '/');
+}
+
+/* 打开一个目录项只为核对身份，不读内容：macOS 的 O_EVTONLY 不需要读权限也不会卡在 FIFO 上。 */
+static int open_identity_at(int dirfd, const char *name, bool want_dir) {
+    int flags = O_CLOEXEC | O_NOFOLLOW;
+#if defined(__APPLE__)
+    flags |= O_EVTONLY;
+#elif defined(O_PATH)
+    flags |= O_PATH;
+#else
+    flags |= O_RDONLY | O_NONBLOCK;
+#endif
+    if (want_dir) {
+#ifdef O_DIRECTORY
+        flags |= O_DIRECTORY;
+#endif
+    }
+    return openat(dirfd, name, flags);
+}
+
+int afe_op_open_dir_at(int dirfd, const char *name) {
+    if (!op_one_name(name)) { errno = EINVAL; return -1; }
+    return open_identity_at(dirfd, name, true);
+}
+
+static int rename_excl_at(int fromfd, const char *from, int tofd, const char *to) {
+#if defined(__APPLE__)
+    return renameatx_np(fromfd, from, tofd, to, RENAME_EXCL);
+#else
+    struct stat st;
+    if (fstatat(tofd, to, &st, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return -1; }
+    return renameat(fromfd, from, tofd, to);
+#endif
+}
+
+/* 自测注入：在核对以后、动手以前把目录项换掉，验证后面的再次核对会收手并把换进来的项放回原处。 */
+static void selftest_swap_entry(int dirfd, const char *name, const char *env, bool want_dir) {
+    if (!getenv("AFE_SELFTEST")) return;
+    const char *want = getenv(env);
+    if (!want || strcmp(want, name)) return;
+    char aside[320];
+    if (snprintf(aside, sizeof aside, ".afe-swap-%s", name) >= (int)sizeof aside) return;
+    if (rename_excl_at(dirfd, name, dirfd, aside) != 0) return;
+    if (want_dir) {
+        (void)mkdirat(dirfd, name, 0700);
+    } else {
+        int fd = openat(dirfd, name, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+        if (fd >= 0) {
+            static const char text[] = "impostor\n";
+            if (write(fd, text, sizeof text - 1) < 0) {}
+            close(fd);
+        }
+    }
+}
+
 bool afe_op_exists(const char *path) {
     struct stat st;
     return path && *path && lstat(path, &st) == 0;
@@ -135,6 +192,134 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
     }
     return true;
 #endif
+}
+
+bool afe_op_rename_verified_at(int fromdirfd, const char *from, int todirfd, const char *to,
+                               const struct stat *expected, char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+#define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
+    if (!expected || !op_one_name(from) || !op_one_name(to)) { SAY("名字无效"); return false; }
+    if (strlen(from) > 255 || strlen(to) > 255) { SAY("名称太长"); return false; }
+    int sfd = open_identity_at(fromdirfd, from, S_ISDIR(expected->st_mode));
+    if (sfd < 0) { SAY("打不开要改名的项目（%s）", strerror(errno)); return false; }
+    struct stat seen;
+    int fr = fstat(sfd, &seen);
+    int ferr = errno;
+    close(sfd);
+    if (fr != 0) { SAY("打不开要改名的项目（%s）", strerror(ferr)); return false; }
+    if (seen.st_dev != expected->st_dev || seen.st_ino != expected->st_ino ||
+        (seen.st_mode & S_IFMT) != (expected->st_mode & S_IFMT)) {
+        SAY("它已经不是核对过的那一项");
+        return false;
+    }
+    struct stat at;
+    if (fstatat(fromdirfd, from, &at, AT_SYMLINK_NOFOLLOW) != 0 ||
+        at.st_dev != seen.st_dev || at.st_ino != seen.st_ino) {
+        SAY("核对以后源位置又变了");
+        return false;
+    }
+    selftest_swap_entry(fromdirfd, from, "AFE_TEST_OPS_SWAP_SOURCE", S_ISDIR(seen.st_mode));
+    if (rename_excl_at(fromdirfd, from, todirfd, to) != 0) {
+        if (errno == EEXIST) SAY("已经有同名的项目了");
+        else SAY("重命名失败：%s", strerror(errno));
+        return false;
+    }
+    struct stat moved;
+    if (fstatat(todirfd, to, &moved, AT_SYMLINK_NOFOLLOW) != 0 ||
+        moved.st_dev != seen.st_dev || moved.st_ino != seen.st_ino) {
+        char rerr[96] = "";
+        if (rename_excl_at(todirfd, to, fromdirfd, from) != 0)
+            snprintf(rerr, sizeof rerr, "，也没能放回原处（%s）", strerror(errno));
+        SAY("核对以后源位置被换掉了%s", rerr);
+        return false;
+    }
+    return true;
+#undef SAY
+}
+
+/* 返回 1 空、0 非空、-1 打不开 */
+static int dir_empty_fd(int fd) {
+    DIR *d = fdopendir(fd);
+    if (!d) { int e = errno; close(fd); errno = e; return -1; }
+    int empty = 1;
+    struct dirent *e;
+    while ((e = readdir(d))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        empty = 0;
+        break;
+    }
+    closedir(d);
+    return empty;
+}
+
+bool afe_op_rmdir_verified_at(int dirfd, const char *name, const struct stat *expected,
+                              char *err, size_t errcap) {
+    if (err && errcap) err[0] = 0;
+#define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
+    if (!expected || !op_one_name(name)) { SAY("名字无效"); return false; }
+    int fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+    if (fd < 0) {
+        if (errno == ELOOP || errno == ENOTDIR) SAY("目标已经不是文件夹了");
+        else SAY("打不开文件夹（%s）", strerror(errno));
+        return false;
+    }
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        int e = errno;
+        close(fd);
+        SAY("打不开文件夹（%s）", strerror(e));
+        return false;
+    }
+    if (!S_ISDIR(st.st_mode) || st.st_dev != expected->st_dev || st.st_ino != expected->st_ino) {
+        close(fd);
+        SAY("它已经不是建出来的那一个，没有收掉");
+        return false;
+    }
+    int empty = dir_empty_fd(fd);
+    if (empty < 0) {
+        SAY("打不开文件夹（%s）", strerror(errno));
+        return false;
+    }
+    if (!empty) {
+        SAY("文件夹不是空的，里面的东西先挪回去");
+        return false;
+    }
+    struct stat again;
+    if (fstatat(dirfd, name, &again, AT_SYMLINK_NOFOLLOW) != 0 ||
+        again.st_dev != st.st_dev || again.st_ino != st.st_ino) {
+        SAY("核对以后目标文件夹被换掉了，没有收掉");
+        return false;
+    }
+    selftest_swap_entry(dirfd, name, "AFE_TEST_OPS_SWAP_DIR", true);
+    static unsigned long long seq;
+    unsigned long long base = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);
+    char tmp[128];
+    bool moved = false;
+    int last_err = 0;
+    for (int attempt = 0; attempt < 64; attempt++) {
+        snprintf(tmp, sizeof tmp, ".afe-rm-%ld-%llu-%d", (long)getpid(), base, attempt);
+        if (rename_excl_at(dirfd, name, dirfd, tmp) == 0) { moved = true; break; }
+        last_err = errno;
+        if (last_err != EEXIST) break;
+    }
+    if (!moved) { SAY("收不掉（%s）", strerror(last_err ? last_err : EEXIST)); return false; }
+    struct stat moved_st;
+    if (fstatat(dirfd, tmp, &moved_st, AT_SYMLINK_NOFOLLOW) != 0 ||
+        moved_st.st_dev != st.st_dev || moved_st.st_ino != st.st_ino) {
+        char rerr[96] = "";
+        if (rename_excl_at(dirfd, tmp, dirfd, name) != 0)
+            snprintf(rerr, sizeof rerr, "，也没能放回原处（%s）", strerror(errno));
+        SAY("核对以后目标文件夹被换掉了%s", rerr);
+        return false;
+    }
+    if (unlinkat(dirfd, tmp, AT_REMOVEDIR) != 0) {
+        int e = errno;
+        (void)rename_excl_at(dirfd, tmp, dirfd, name);
+        SAY(e == ENOTEMPTY ? "文件夹不是空的，里面的东西先挪回去" : "收不掉（%s）", strerror(e));
+        return false;
+    }
+    return true;
+#undef SAY
 }
 
 bool afe_op_unique_name_ex(const char *dir, const char *base, afe_name_reserved_fn reserved, void *ctx,

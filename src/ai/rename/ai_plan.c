@@ -75,6 +75,26 @@ bool afe_ai_name_ok(const char *s, char *why, size_t cap) {
     return true;
 }
 
+bool afe_ai_component_ok(const char *s) {
+    if (!s || !*s) return false;
+    if (!strcmp(s, ".") || !strcmp(s, "..") || strchr(s, '/')) return false;
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++)
+        if (*p < 0x20 || *p == 0x7f) return false;
+    return true;
+}
+
+/* move 的 to 是「一层文件夹名/原名」：拆开并各自校验，不能带别的斜杠、不能是 . 或 .. */
+bool afe_ai_split_move_to(const char *to, char *dir, size_t dircap, char *name, size_t namecap) {
+    if (!to || !dir || !dircap || !name || !namecap) return false;
+    const char *slash = strchr(to, '/');
+    if (!slash || strchr(slash + 1, '/')) return false;
+    size_t dl = (size_t)(slash - to), nl = strlen(slash + 1);
+    if (!dl || !nl || dl >= dircap || nl >= namecap) return false;
+    memcpy(dir, to, dl); dir[dl] = 0;
+    memcpy(name, slash + 1, nl + 1);
+    return afe_ai_component_ok(dir) && afe_ai_component_ok(name);
+}
+
 void afe_ai_op_fix_ext(afe_ai_op *op, uint8_t kind) {
     if (kind == AFE_KIND_FOLDER) return;                  /* 文件夹：名字整个换，不补扩展名 */
     const char *fe = afe_name_ext(op->from);

@@ -26,6 +26,7 @@
  *   swap       方案出来以后、确认以前：把头一个文件的内容改掉（像别的程序动过它）。确认以后这一项该被跳过
  *   taken      方案出来以后、确认以前：在文件夹里放一个同名的文件。确认以后该停下来回到方案，什么也不改
  *   orig       改完以后：在文件夹里放一个文件，占着头一项原来的名字（配 undo：这一项该撤销不成，也不盖掉它）
+ *   origlast   改完以后：在文件夹里放一个文件，占着最后一项原来的名字（撤销时最先轮到的那一项）
  *   grab       改名进行中、已经改了一项以后：抢在第二项前面把它的目标名字占掉（配 AFE_TEST_AI_EXEC_DELAY）。
  *              这一项该改名失败，别的照改
  *   go         分析进行中在子文件夹里开一个新标签页（配会拖时间的假模型 mock-slow）：任务的范围不该跟着变
@@ -112,7 +113,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
      * 0 建好了清单，1 分析中，2 方案，3 改名中，4 改完了；没有任务也行的步骤是 -1 */
     static const char *const at2[] = { "confirm", "deselect", "edit", "editat", "reset", "swap", "taken", NULL };
     static const char *const at3[] = { "stop", "grab", "quit", NULL };
-    static const char *const at4[] = { "orig", "undo", "undocall", NULL };
+    static const char *const at4[] = { "orig", "origlast", "undo", "undocall", NULL };
     int need = !strcmp(st, "start") || !strcmp(st, "text") || !strcmp(st, "images") || !strcmp(st, "novision") ? 0
              : !strcmp(st, "ro") ? 0 : !strcmp(st, "go") ? 1 : !strncmp(st, "symdir:", 7) ? 2 : -1;
     for (int i = 0; need < 0 && at2[i]; i++) need = !strcmp(st, at2[i]) ? 2 : need;
@@ -140,7 +141,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
     else if (!strcmp(st, "deselect") || !strcmp(st, "edit") || !strcmp(st, "editat") || !strcmp(st, "reset") ||
              !strcmp(st, "swap") || !strcmp(st, "taken") || !strncmp(st, "symdir:", 7))
         ready = state == AFE_AI_REVIEWING && idle;
-    else if (!strcmp(st, "orig")) ready = result && idle && t && t->op_n > 0;
+    else if (!strcmp(st, "orig") || !strcmp(st, "origlast")) ready = result && idle && t && t->op_n > 0;
     else if (!strcmp(st, "grab")) { ready = state == AFE_AI_EXECUTING && done_items >= 1 && t && t->op_n > 1; wait = 2; }
     else if (!strcmp(st, "go")) ready = state == AFE_AI_ANALYZING;
     else if (!strcmp(st, "quit")) { ready = state == AFE_AI_EXECUTING && done_items >= 1; wait = 2; }
@@ -247,9 +248,10 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
                     if (colon) { *colon = 0; afe_ai_task_edited(a, atoi(item), colon + 1); }
                 }
             }
-        } else if (!strcmp(st, "orig") && t && t->op_n > 0) {
+        } else if ((!strcmp(st, "orig") || !strcmp(st, "origlast")) && t && t->op_n > 0) {
             char path[AFE_PATH_MAX];
-            afe_path_join(path, sizeof path, in, t->ops[0].from);
+            int oi = !strcmp(st, "origlast") ? t->op_n - 1 : 0;
+            afe_path_join(path, sizeof path, in, t->ops[oi].from);
             FILE *fp = fopen(path, "w");          /* 改完以后，别人在文件夹里放了一个文件，正好叫它原来的名字 */
             if (fp) { fputs("别的程序刚建的文件\n", fp); fclose(fp); }
         } else if (!strcmp(st, "grab") && t && t->op_n > 1) {

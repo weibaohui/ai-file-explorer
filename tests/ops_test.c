@@ -6,6 +6,7 @@
 #include "../src/jobs.h"
 #include <dirent.h>
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -167,6 +168,84 @@ int main(void) {
         snprintf(path, sizeof path, "trash/item %d.txt", i);
         CHECK(!access(path, F_OK));
     }
+
+    /* 核对身份以后才动盘：身份不对、目标已存在、核对后被换掉，都不能动错东西 */
+    CHECK(!mkdir("safe", 0700));
+    int sfd = open("safe", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    CHECK(sfd >= 0);
+    write_text("safe/a", "original");
+    struct stat sa, sb;
+    CHECK(!lstat("safe/a", &sa));
+    err[0] = 0;
+    CHECK(afe_op_rename_verified_at(sfd, "a", sfd, "b", &sa, err, sizeof err));
+    CHECK(!lstat("safe/b", &sb) && sb.st_ino == sa.st_ino && contains("safe/b", "original"));
+    CHECK(access("safe/a", F_OK) != 0);
+    write_text("safe/c", "c");
+    struct stat sc;
+    CHECK(!lstat("safe/c", &sc));
+    err[0] = 0;
+    CHECK(!afe_op_rename_verified_at(sfd, "c", sfd, "b", &sa, err, sizeof err));
+    CHECK(err[0] != 0 && contains("safe/c", "c") && contains("safe/b", "original"));
+    write_text("safe/d", "d");
+    struct stat sd;
+    CHECK(!lstat("safe/d", &sd));
+    err[0] = 0;
+    CHECK(!afe_op_rename_verified_at(sfd, "d", sfd, "b", &sd, err, sizeof err));
+    CHECK(strstr(err, "同名") && contains("safe/d", "d") && contains("safe/b", "original"));
+    CHECK(!symlink("a", "safe/link"));
+    struct stat sl;
+    CHECK(!lstat("safe/link", &sl));
+    err[0] = 0;
+    CHECK(!afe_op_rename_verified_at(sfd, "link", sfd, "link2", &sl, err, sizeof err));
+    CHECK(access("safe/link", F_OK) != 0 && access("safe/link2", F_OK) != 0);
+    /* 核对以后源被换掉：检测到、不改目标，并把换进来的项放回原名 */
+    CHECK(!setenv("AFE_SELFTEST", "1", 1));
+    CHECK(!setenv("AFE_TEST_OPS_SWAP_SOURCE", "d", 1));
+    err[0] = 0;
+    CHECK(!afe_op_rename_verified_at(sfd, "d", sfd, "e", &sd, err, sizeof err));
+    unsetenv("AFE_TEST_OPS_SWAP_SOURCE");
+    unsetenv("AFE_SELFTEST");
+    CHECK(strstr(err, "换掉") && access("safe/e", F_OK) != 0);
+    CHECK(contains("safe/d", "impostor\n") && contains("safe/.afe-swap-d", "d"));
+
+    CHECK(!mkdir("safe/empty", 0700));
+    struct stat st_empty;
+    CHECK(!lstat("safe/empty", &st_empty));
+    err[0] = 0;
+    CHECK(afe_op_rmdir_verified_at(sfd, "empty", &st_empty, err, sizeof err));
+    CHECK(access("safe/empty", F_OK) != 0);
+    CHECK(!mkdir("safe/full", 0700));
+    struct stat st_full;
+    CHECK(!lstat("safe/full", &st_full));
+    write_text("safe/full/keep", "keep");
+    err[0] = 0;
+    CHECK(!afe_op_rmdir_verified_at(sfd, "full", &st_full, err, sizeof err));
+    CHECK(strstr(err, "不是空的") && contains("safe/full/keep", "keep"));
+    CHECK(!mkdir("safe/swap", 0700));
+    struct stat st_swap;
+    CHECK(!lstat("safe/swap", &st_swap));
+    CHECK(!rename("safe/swap", "safe/swap-old") && !mkdir("safe/swap", 0700));
+    err[0] = 0;
+    CHECK(!afe_op_rmdir_verified_at(sfd, "swap", &st_swap, err, sizeof err));
+    CHECK(strstr(err, "建出来的那一个") && access("safe/swap", F_OK) == 0 &&
+          access("safe/swap-old", F_OK) == 0);
+    /* 核对以后目录被换掉：不删换进来的目录，把它放回原名 */
+    struct stat st_swap2;
+    CHECK(!lstat("safe/swap", &st_swap2));
+    CHECK(!setenv("AFE_SELFTEST", "1", 1));
+    CHECK(!setenv("AFE_TEST_OPS_SWAP_DIR", "swap", 1));
+    err[0] = 0;
+    CHECK(!afe_op_rmdir_verified_at(sfd, "swap", &st_swap2, err, sizeof err));
+    unsetenv("AFE_TEST_OPS_SWAP_DIR");
+    unsetenv("AFE_SELFTEST");
+    CHECK(strstr(err, "换掉") && access("safe/swap", F_OK) == 0 &&
+          access("safe/.afe-swap-swap", F_OK) == 0);
+    CHECK(!symlink("swap", "safe/dirlink"));
+    CHECK(afe_op_open_dir_at(sfd, "dirlink") < 0);
+    int sdir = afe_op_open_dir_at(sfd, "swap");
+    CHECK(sdir >= 0);
+    close(sdir);
+    close(sfd);
 
     CHECK(!chdir("/") && afe_op_delete(dir, NULL, err, sizeof err));
     puts("ops: OK");

@@ -176,25 +176,3 @@ int afe_keychain_delete(const char *account) {
     CFRelease(acct);
     return (st == errSecSuccess || st == errSecItemNotFound) ? AFE_KEYCHAIN_OK : AFE_KEYCHAIN_UNAVAILABLE;
 }
-
-bool afe_keychain_available(void) {
-    if (disabled()) return false;
-    const char *file = getenv("AFE_KEYCHAIN_FILE");
-    if (file && *file) return true;
-    /* 不为了探活弹窗：拿一项不存在的账号问一次，只认「没找到 / 成功」算可用 */
-    CFStringRef svc = cfstr(service()), acct = cfstr("__afe_probe__");
-    if (!svc || !acct) {
-        if (svc) CFRelease(svc);
-        if (acct) CFRelease(acct);
-        return false;
-    }
-    const void *keys[] = { kSecClass, kSecAttrService, kSecAttrAccount, kSecMatchLimit };
-    const void *vals[] = { kSecClassGenericPassword, svc, acct, kSecMatchLimitOne };
-    CFDictionaryRef q = CFDictionaryCreate(kCFAllocatorDefault, keys, vals, 4,
-                                           &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
-    OSStatus st = q ? SecItemCopyMatching(q, NULL) : errSecAllocate;
-    if (q) CFRelease(q);
-    CFRelease(svc);
-    CFRelease(acct);
-    return st == errSecSuccess || st == errSecItemNotFound;
-}

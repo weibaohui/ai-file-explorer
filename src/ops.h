@@ -18,6 +18,16 @@ bool afe_op_name_ok(const char *name, char *err, size_t errcap);
 bool afe_op_trash(const char *path, char *err, size_t errcap);
 /* 在 dirfd（打开着的文件夹）里改名：目标已经有了就失败，绝不覆盖（给 AI 改名用，见 ops.c）*/
 bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, size_t errcap);
+/* 按 expected 里的 dev/ino 打开并核对源，再做排他改名；源在核对以后被换掉时把换进来的项放回
+ * 原处并失败。两个名字都是各自 dirfd 里的单层名字，不跟随符号链接，不覆盖目标。 */
+bool afe_op_rename_verified_at(int fromdirfd, const char *from, int todirfd, const char *to,
+                               const struct stat *expected, char *err, size_t errcap);
+/* 按 expected 里的 dev/ino 打开并核对目录、确认是空目录后收掉；收前先挪到临时名再次核对，
+ * 避免删掉核对以后换进来的目录。 */
+bool afe_op_rmdir_verified_at(int dirfd, const char *name, const struct stat *expected,
+                              char *err, size_t errcap);
+/* 按名字打开一个目录（不跟随替身），只拿来拿目录 fd 做 *at 操作；不要求读权限。 */
+int afe_op_open_dir_at(int dirfd, const char *name);
 /* 打开文件不在这里：见 openwith.c 的 afe_open_with（按设置里的打开方式挑应用）*/
 bool afe_op_exists(const char *path);
 bool afe_op_is_dir(const char *path);

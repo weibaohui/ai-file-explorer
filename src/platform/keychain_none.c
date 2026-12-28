@@ -15,5 +15,3 @@ int afe_keychain_delete(const char *account) {
     (void)account;
     return AFE_KEYCHAIN_UNAVAILABLE;
 }
-
-bool afe_keychain_available(void) { return false; }

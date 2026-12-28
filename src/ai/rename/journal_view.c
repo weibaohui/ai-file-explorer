@@ -2,7 +2,7 @@
  * journal_view.c —— AI 操作记录的只读历史（~/.FileExplorer/ai-tasks 下的 JSON）
  *
  * 这里只读文件、只解析 JSON，不动任何磁盘上的项目，也不发请求。列表只留摘要（状态、
- * 各项计数），点开某一份才读它的 ops 明细。JSON 坏了或者格式不对的记录照样列出来，
+ * 各项计数），按文件修改时间先取最新 50 份再解析，点开某一份才读它的 ops 明细。JSON 坏了或者格式不对的记录照样列出来，
  * 标成「损坏」，但不允许恢复。
  *
  * 恢复的处理在 recover.c；这里只判断一份记录能不能保守恢复，并把原因说清楚。
@@ -301,6 +301,20 @@ static void free_list(afe_ai *ai) {
     free(ai->jlist);
     ai->jlist = NULL;
     ai->jlist_n = 0;
+    ai->jlist_parsed = 0;
+}
+
+typedef struct jhist_cand {
+    char file[AFE_PATH_MAX];
+    char name[64];
+    long mtime;
+} jhist_cand;
+
+static int by_mtime_desc(const void *pa, const void *pb) {
+    const jhist_cand *a = pa, *b = pb;
+    if (a->mtime != b->mtime) return a->mtime < b->mtime ? 1 : -1;
+    int c = strcmp(a->name, b->name);
+    return c > 0 ? -1 : c < 0 ? 1 : 0;
 }
 
 void afe_ai_jhist_list_reload(afe_app *a) {
@@ -311,7 +325,7 @@ void afe_ai_jhist_list_reload(afe_app *a) {
     if (!afe_ai_journal_dir(dir, sizeof dir)) { ai->jlist_loaded = true; ai->jlist_dirty = false; return; }
     DIR *d = opendir(dir);
     if (!d) { ai->jlist_loaded = true; ai->jlist_dirty = false; return; }
-    afe_ai_jsum *tmp = NULL;
+    jhist_cand *cand = NULL;
     int n = 0, cap = 0;
     struct dirent *e;
     while ((e = readdir(d))) {
@@ -320,29 +334,43 @@ void afe_ai_jhist_list_reload(afe_app *a) {
         if (n == cap) {
             int nc = cap ? cap * 2 : 16;
             if (nc > 512) break;
-            afe_ai_jsum *nt = realloc(tmp, (size_t)nc * sizeof *nt);
+            jhist_cand *nt = realloc(cand, (size_t)nc * sizeof *nt);
             if (!nt) break;
-            tmp = nt;
+            cand = nt;
             cap = nc;
         }
-        afe_ai_jsum s;
-        memset(&s, 0, sizeof s);
-        snprintf(s.file, sizeof s.file, "%s/%s", dir, e->d_name);
-        snprintf(s.name, sizeof s.name, "%s", e->d_name);
-        size_t idlen = l - 5;
-        if (idlen >= sizeof s.id) idlen = sizeof s.id - 1;
-        memcpy(s.id, e->d_name, idlen);
-        s.id[idlen] = 0;
+        jhist_cand *c = &cand[n];
+        snprintf(c->file, sizeof c->file, "%s/%s", dir, e->d_name);
+        snprintf(c->name, sizeof c->name, "%s", e->d_name);
+        c->mtime = 0;
         struct stat st;
-        if (lstat(s.file, &st) == 0) s.mtime = (long)st.st_mtime;
-        (void)parse_file(s.file, &s, NULL, NULL);
-        tmp[n++] = s;
+        if (lstat(c->file, &st) == 0) c->mtime = (long)st.st_mtime;
+        n++;
     }
     closedir(d);
-    if (tmp && n > 1) qsort(tmp, (size_t)n, sizeof *tmp, by_time_desc);
-    if (n > AFE_AI_JHIST_MAX) n = AFE_AI_JHIST_MAX;
-    ai->jlist = tmp;
-    ai->jlist_n = n;
+    /* 先按文件 mtime 取最新的 N 份再解析：列表最多展示 N 份，没必要把几百份旧记录全读一遍 */
+    if (cand && n > 1) qsort(cand, (size_t)n, sizeof *cand, by_mtime_desc);
+    int parse_n = n > AFE_AI_JHIST_MAX ? AFE_AI_JHIST_MAX : n;
+    afe_ai_jsum *list = parse_n ? calloc((size_t)parse_n, sizeof *list) : NULL;
+    int parsed = 0;
+    for (int i = 0; i < parse_n && list; i++) {
+        afe_ai_jsum *s = &list[i];
+        snprintf(s->file, sizeof s->file, "%s", cand[i].file);
+        snprintf(s->name, sizeof s->name, "%s", cand[i].name);
+        size_t l = strlen(cand[i].name);
+        size_t idlen = l > 5 ? l - 5 : 0;
+        if (idlen >= sizeof s->id) idlen = sizeof s->id - 1;
+        memcpy(s->id, cand[i].name, idlen);
+        s->id[idlen] = 0;
+        s->mtime = cand[i].mtime;
+        (void)parse_file(s->file, s, NULL, NULL);
+        parsed++;
+    }
+    free(cand);
+    if (list && parsed > 1) qsort(list, (size_t)parsed, sizeof *list, by_time_desc);
+    ai->jlist = list;
+    ai->jlist_n = parsed;
+    ai->jlist_parsed = parsed;
     ai->jlist_loaded = true;
     ai->jlist_dirty = false;
 }
