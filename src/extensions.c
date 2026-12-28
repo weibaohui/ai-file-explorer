@@ -827,12 +827,26 @@ static void ext_backup_path(const char *want, char *out, size_t cap) {
 
 static bool ext_copy_tree(const char *src, const char *dst, int depth);
 
+static struct dirent *ext_selftest_readdir(DIR *dp, const char *src) {
+    const char *fail = getenv("AFE_TEST_EXT_READDIR_FAIL");
+    if (fail && *fail && strstr(src, fail)) {
+        errno = EIO;
+        return NULL;
+    }
+    return readdir(dp);
+}
+
 static bool ext_copy_dir_children(const char *src, const char *dst, int depth) {
     DIR *dp = opendir(src);
     if (!dp) return false;
     bool ok = true;
-    struct dirent *de;
-    while ((de = readdir(dp)) != NULL) {
+    for (;;) {
+        errno = 0;
+        struct dirent *de = ext_selftest_readdir(dp, src);
+        if (!de) {
+            if (errno != 0) ok = false;
+            break;
+        }
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
         char from[AFE_PATH_MAX * 2], to[AFE_PATH_MAX * 2];
         if (snprintf(from, sizeof from, "%s/%s", src, de->d_name) >= (int)sizeof from ||
@@ -909,7 +923,11 @@ static bool ext_restore_copy(const char *backup, const char *dir) {
     bool ok = ext_copy_dir_children(backup, restore, 0);
     if (ok && chmod(restore, st.st_mode & 07777) != 0) ok = false;
     if (ok && ext_rename_excl(restore, dir) != 0) ok = false;
-    if (!ok) remove_tmp_dir(restore);
+    if (!ok) {
+        /* 复制后可能已把临时目录改成备份的只读权限；先恢复 owner rwx 才能删干净。 */
+        (void)chmod(restore, 0700);
+        remove_tmp_dir(restore);
+    }
     return ok;
 }
 
