@@ -27,6 +27,7 @@ typedef struct afe_ai_rec {
     afe_ai_joprec *ops;
     int n;
     int ok, failed, stopped;
+    int uncertain;
     bool journal_failed;
     char final_state[24];
     char message[256];
@@ -56,7 +57,8 @@ static bool save_journal(afe_ai_rec *x, const char *state) {
     return ok;
 }
 
-/* 尝试倒回一项。返回 AFE_AI_S_UNDONE 或 AFE_AI_S_UNDO_FAILED，失败原因写进 why */
+/* 尝试倒回一项。返回 AFE_AI_S_UNDONE 或 AFE_AI_S_UNDO_FAILED；helper 返回 AFE_OP_UNCERTAIN
+ * 时置 x->uncertain，调用方停止余下项。 */
 static int recover_one(afe_ai_rec *x, int dfd, dev_t root_dev, int i, char *why, size_t cap) {
     afe_ai_joprec *op = &x->ops[i];
     struct stat st, st2;
@@ -71,7 +73,9 @@ static int recover_one(afe_ai_rec *x, int dfd, dev_t root_dev, int i, char *why,
             snprintf(why, cap, "原来的名字被占了");
             return AFE_AI_S_UNDO_FAILED;
         }
-        if (!afe_op_rename_verified_at(dfd, op->to, dfd, op->from, &st, why, cap))
+        afe_op_result r = afe_op_rename_verified_at(dfd, op->to, dfd, op->from, &st, why, cap);
+        if (r == AFE_OP_UNCERTAIN) x->uncertain = 1;
+        if (r != AFE_OP_OK)
             return AFE_AI_S_UNDO_FAILED;
         return AFE_AI_S_UNDONE;
     }
@@ -104,9 +108,10 @@ static int recover_one(afe_ai_rec *x, int dfd, dev_t root_dev, int i, char *why,
         if (!afe_ai_fp_matches(&st, &op->fp)) { close(dirfd); snprintf(why, cap, "指纹变了（挪完以后又变过了）"); return AFE_AI_S_UNDO_FAILED; }
         if (fstatat(dfd, op->from, &st2, AT_SYMLINK_NOFOLLOW) == 0) { close(dirfd); snprintf(why, cap, "原来的位置被占了"); return AFE_AI_S_UNDO_FAILED; }
         if (st.st_dev != root_dev) { close(dirfd); snprintf(why, cap, "它现在在别的卷上，没有挪回来"); return AFE_AI_S_UNDO_FAILED; }
-        bool ok = afe_op_rename_verified_at(dirfd, name, dfd, op->from, &st, why, cap);
+        afe_op_result r = afe_op_rename_verified_at(dirfd, name, dfd, op->from, &st, why, cap);
         close(dirfd);
-        if (!ok) return AFE_AI_S_UNDO_FAILED;
+        if (r == AFE_OP_UNCERTAIN) x->uncertain = 1;
+        if (r != AFE_OP_OK) return AFE_AI_S_UNDO_FAILED;
         return AFE_AI_S_UNDONE;
     }
     if (op->action == AFE_AI_A_MKDIR) {
@@ -121,7 +126,9 @@ static int recover_one(afe_ai_rec *x, int dfd, dev_t root_dev, int i, char *why,
         struct stat expected = st;
         expected.st_dev = op->mk_dev;
         expected.st_ino = op->mk_ino;
-        if (!afe_op_rmdir_verified_at(dfd, op->to, &expected, why, cap))
+        afe_op_result r = afe_op_rmdir_verified_at(dfd, op->to, &expected, why, cap);
+        if (r == AFE_OP_UNCERTAIN) x->uncertain = 1;
+        if (r != AFE_OP_OK)
             return AFE_AI_S_UNDO_FAILED;
         return AFE_AI_S_UNDONE;
     }
@@ -163,6 +170,7 @@ static void rec_work(afe_job *j) {
         return;
     }
     int processed = 0;
+    char stop_msg[200] = "";
     for (int i = x->n - 1; i >= 0; i--) {
         afe_ai_joprec *op = &x->ops[i];
         if (op->status != AFE_AI_S_DONE || !recoverable_action(op->action)) continue;
@@ -182,10 +190,14 @@ static void rec_work(afe_job *j) {
         }
         processed++;
         afe_job_add(j, 0, 1);
-        if (!save_journal(x, "undoing")) {
-            x->journal_failed = true;
-            snprintf(x->message, sizeof x->message, "恢复做了一半，操作记录写不进去了（%.150s）", x->error);
-            snprintf(x->final_state, sizeof x->final_state, "undoing");
+        if (x->uncertain)
+            snprintf(stop_msg, sizeof stop_msg, "%.180s", why[0] ? why : "状态不确定，需要人工恢复");
+        if (!save_journal(x, "undoing") || x->uncertain) {
+            if (!x->uncertain) {
+                x->journal_failed = true;
+                snprintf(x->message, sizeof x->message, "恢复做了一半，操作记录写不进去了（%.150s）", x->error);
+                snprintf(x->final_state, sizeof x->final_state, "undoing");
+            }
             break;
         }
     }
@@ -193,7 +205,9 @@ static void rec_work(afe_job *j) {
     if (x->journal_failed) return;
     int left = 0, failed = 0;
     final_counts(x, &left, &failed);
-    if (x->stopped) {
+    if (x->uncertain) {
+        snprintf(x->message, sizeof x->message, "%s", stop_msg[0] ? stop_msg : "状态不确定，需要人工恢复");
+    } else if (x->stopped) {
         snprintf(x->message, sizeof x->message, "恢复叫停了，恢复了 %d 项，%d 项没有动", x->ok, left);
     } else if (x->failed && x->ok) {
         snprintf(x->message, sizeof x->message, "恢复了 %d 项，%d 项被拒绝", x->ok, x->failed);
@@ -209,7 +223,13 @@ static void rec_work(afe_job *j) {
         snprintf(x->final_state, sizeof x->final_state, "%s", state);
     } else {
         snprintf(x->final_state, sizeof x->final_state, "undoing");
-        snprintf(x->message, sizeof x->message, "恢复了 %d 项，但操作记录没有写成（%.120s）", x->ok, x->error);
+        if (x->uncertain) {
+            char prior[200];
+            snprintf(prior, sizeof prior, "%s", x->message);
+            snprintf(x->message, sizeof x->message, "%.110s；操作记录没有写成（%.80s）", prior, x->error);
+        } else {
+            snprintf(x->message, sizeof x->message, "恢复了 %d 项，但操作记录没有写成（%.120s）", x->ok, x->error);
+        }
     }
 }
 

@@ -7,11 +7,15 @@
  * 卷内废纸篓建不出来时明确报错，不做半吊子的复制删除。
  * 跨卷的"移动"则是先完整拷贝过去、确认成功，再删源文件。
  */
-#if !defined(_POSIX_C_SOURCE)
-#define _POSIX_C_SOURCE 200809L
+/* Linux 的 O_PATH 由 _GNU_SOURCE 暴露；必须在第一个系统头文件之前定义。 */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
 #endif
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE
+#endif
+#if !defined(_POSIX_C_SOURCE)
+#define _POSIX_C_SOURCE 200809L
 #endif
 
 #include "ops.h"
@@ -36,6 +40,10 @@
 #include <sys/mount.h>
 #include <unistd.h>
 
+#if defined(__linux__) && !defined(O_PATH)
+#error "Linux build must expose O_PATH for permission-independent identity checks"
+#endif
+
 #define CHUNK       (1u << 20)     /* 大文件每读写这么多检查一次取消 */
 #define MAX_DEPTH   128            /* 目录递归的最深层数（再深就报错，不爆栈）*/
 
@@ -43,11 +51,12 @@ static bool op_one_name(const char *s) {
     return s && *s && strcmp(s, ".") && strcmp(s, "..") && !strchr(s, '/');
 }
 
-/* 打开一个目录项只为核对身份，不读内容：macOS 的 O_EVTONLY 不需要读权限也不会卡在 FIFO 上。 */
+/* 打开一个目录项只为核对身份，不读内容：macOS 目录用 O_SEARCH、文件用 O_EVTONLY（不会卡在
+ * FIFO 上）；Linux 用 O_PATH，不要求读权限。 */
 static int open_identity_at(int dirfd, const char *name, bool want_dir) {
     int flags = O_CLOEXEC | O_NOFOLLOW;
 #if defined(__APPLE__)
-    flags |= O_EVTONLY;
+    flags |= want_dir ? O_SEARCH : O_EVTONLY;
 #elif defined(O_PATH)
     flags |= O_PATH;
 #else
@@ -76,7 +85,7 @@ static int rename_excl_at(int fromfd, const char *from, int tofd, const char *to
 #endif
 }
 
-/* 自测注入：在核对以后、动手以前把目录项换掉，验证后面的再次核对会收手并把换进来的项放回原处。 */
+/* 自测注入：在核对以后把目录项换掉，验证后面的核验会收手且不把换进来的项当原项处理。 */
 static void selftest_swap_entry(int dirfd, const char *name, const char *env, bool want_dir) {
     if (!getenv("AFE_SELFTEST")) return;
     const char *want = getenv(env);
@@ -94,6 +103,34 @@ static void selftest_swap_entry(int dirfd, const char *name, const char *env, bo
             close(fd);
         }
     }
+}
+
+/* 自测注入：在排他改名成功后把目标换掉，模拟另一个进程移走原项并放进新项。 */
+static void selftest_swap_target(int todirfd, const char *to) {
+    if (!getenv("AFE_SELFTEST")) return;
+    const char *want = getenv("AFE_TEST_OPS_SWAP_TARGET");
+    if (!want || strcmp(want, to)) return;
+    char aside[320];
+    if (snprintf(aside, sizeof aside, ".afe-swap-%s", to) >= (int)sizeof aside) return;
+    if (rename_excl_at(todirfd, to, todirfd, aside) != 0) return;
+    int fd = openat(todirfd, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        static const char text[] = "impostor\n";
+        if (write(fd, text, sizeof text - 1) < 0) {}
+        close(fd);
+    }
+}
+
+/* 自测注入：目录已移到临时名、身份复核通过后，模拟并发写入并占住原名。 */
+static void selftest_rmdir_fail_restore(int dirfd, const char *tmp, const char *name) {
+    if (!getenv("AFE_SELFTEST")) return;
+    const char *want = getenv("AFE_TEST_OPS_RMDIR_FAIL_RESTORE");
+    if (!want || strcmp(want, name)) return;
+    char path[AFE_PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/extra", tmp) >= (int)sizeof path) return;
+    int fd = openat(dirfd, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
+    if (mkdirat(dirfd, name, 0700) != 0 && errno != EEXIST) {}
 }
 
 bool afe_op_exists(const char *path) {
@@ -194,46 +231,60 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
 #endif
 }
 
-bool afe_op_rename_verified_at(int fromdirfd, const char *from, int todirfd, const char *to,
-                               const struct stat *expected, char *err, size_t errcap) {
+afe_op_result afe_op_rename_verified_at(int fromdirfd, const char *from, int todirfd, const char *to,
+                                        const struct stat *expected, char *err, size_t errcap) {
     if (err && errcap) err[0] = 0;
 #define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
-    if (!expected || !op_one_name(from) || !op_one_name(to)) { SAY("名字无效"); return false; }
-    if (strlen(from) > 255 || strlen(to) > 255) { SAY("名称太长"); return false; }
+    if (!expected || !op_one_name(from) || !op_one_name(to)) { SAY("名字无效"); return AFE_OP_REFUSED; }
+    if (strlen(from) > 255 || strlen(to) > 255) { SAY("名称太长"); return AFE_OP_REFUSED; }
     int sfd = open_identity_at(fromdirfd, from, S_ISDIR(expected->st_mode));
-    if (sfd < 0) { SAY("打不开要改名的项目（%s）", strerror(errno)); return false; }
     struct stat seen;
-    int fr = fstat(sfd, &seen);
-    int ferr = errno;
-    close(sfd);
-    if (fr != 0) { SAY("打不开要改名的项目（%s）", strerror(ferr)); return false; }
+    if (sfd >= 0) {
+        int fr = fstat(sfd, &seen);
+        int ferr = errno;
+        close(sfd);
+        if (fr != 0) { SAY("打不开要改名的项目（%s）", strerror(ferr)); return AFE_OP_REFUSED; }
+    } else {
+        int oerr = errno;
+#if defined(__APPLE__)
+        /* macOS 没有 O_PATH：读/执行权限都没有的文件用 fstatat 按不跟随替身核对。
+         * 改前还会再核对一次，改后按 expected 的 inode 复核，对不上不会当成功。 */
+        if (oerr == EACCES || oerr == EPERM) {
+            if (fstatat(fromdirfd, from, &seen, AT_SYMLINK_NOFOLLOW) != 0) {
+                SAY("打不开要改名的项目（%s）", strerror(errno));
+                return AFE_OP_REFUSED;
+            }
+            if (S_ISLNK(seen.st_mode)) { SAY("要改名的项目是替身"); return AFE_OP_REFUSED; }
+            oerr = 0;
+        }
+#endif
+        if (oerr != 0) { SAY("打不开要改名的项目（%s）", strerror(oerr)); return AFE_OP_REFUSED; }
+    }
     if (seen.st_dev != expected->st_dev || seen.st_ino != expected->st_ino ||
         (seen.st_mode & S_IFMT) != (expected->st_mode & S_IFMT)) {
         SAY("它已经不是核对过的那一项");
-        return false;
+        return AFE_OP_REFUSED;
     }
     struct stat at;
     if (fstatat(fromdirfd, from, &at, AT_SYMLINK_NOFOLLOW) != 0 ||
         at.st_dev != seen.st_dev || at.st_ino != seen.st_ino) {
         SAY("核对以后源位置又变了");
-        return false;
+        return AFE_OP_REFUSED;
     }
     selftest_swap_entry(fromdirfd, from, "AFE_TEST_OPS_SWAP_SOURCE", S_ISDIR(seen.st_mode));
     if (rename_excl_at(fromdirfd, from, todirfd, to) != 0) {
         if (errno == EEXIST) SAY("已经有同名的项目了");
         else SAY("重命名失败：%s", strerror(errno));
-        return false;
+        return AFE_OP_REFUSED;
     }
+    selftest_swap_target(todirfd, to);
     struct stat moved;
     if (fstatat(todirfd, to, &moved, AT_SYMLINK_NOFOLLOW) != 0 ||
         moved.st_dev != seen.st_dev || moved.st_ino != seen.st_ino) {
-        char rerr[96] = "";
-        if (rename_excl_at(todirfd, to, fromdirfd, from) != 0)
-            snprintf(rerr, sizeof rerr, "，也没能放回原处（%s）", strerror(errno));
-        SAY("核对以后源位置被换掉了%s", rerr);
-        return false;
+        SAY("源 %s → 目标 %s 身份不符，未回滚，需人工恢复", from, to);
+        return AFE_OP_UNCERTAIN;
     }
-    return true;
+    return AFE_OP_OK;
 #undef SAY
 }
 
@@ -252,43 +303,43 @@ static int dir_empty_fd(int fd) {
     return empty;
 }
 
-bool afe_op_rmdir_verified_at(int dirfd, const char *name, const struct stat *expected,
-                              char *err, size_t errcap) {
+afe_op_result afe_op_rmdir_verified_at(int dirfd, const char *name, const struct stat *expected,
+                                       char *err, size_t errcap) {
     if (err && errcap) err[0] = 0;
 #define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
-    if (!expected || !op_one_name(name)) { SAY("名字无效"); return false; }
+    if (!expected || !op_one_name(name)) { SAY("名字无效"); return AFE_OP_REFUSED; }
     int fd = openat(dirfd, name, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (fd < 0) {
         if (errno == ELOOP || errno == ENOTDIR) SAY("目标已经不是文件夹了");
         else SAY("打不开文件夹（%s）", strerror(errno));
-        return false;
+        return AFE_OP_REFUSED;
     }
     struct stat st;
     if (fstat(fd, &st) != 0) {
         int e = errno;
         close(fd);
         SAY("打不开文件夹（%s）", strerror(e));
-        return false;
+        return AFE_OP_REFUSED;
     }
     if (!S_ISDIR(st.st_mode) || st.st_dev != expected->st_dev || st.st_ino != expected->st_ino) {
         close(fd);
         SAY("它已经不是建出来的那一个，没有收掉");
-        return false;
+        return AFE_OP_REFUSED;
     }
     int empty = dir_empty_fd(fd);
     if (empty < 0) {
         SAY("打不开文件夹（%s）", strerror(errno));
-        return false;
+        return AFE_OP_REFUSED;
     }
     if (!empty) {
         SAY("文件夹不是空的，里面的东西先挪回去");
-        return false;
+        return AFE_OP_REFUSED;
     }
     struct stat again;
     if (fstatat(dirfd, name, &again, AT_SYMLINK_NOFOLLOW) != 0 ||
         again.st_dev != st.st_dev || again.st_ino != st.st_ino) {
         SAY("核对以后目标文件夹被换掉了，没有收掉");
-        return false;
+        return AFE_OP_REFUSED;
     }
     selftest_swap_entry(dirfd, name, "AFE_TEST_OPS_SWAP_DIR", true);
     static unsigned long long seq;
@@ -302,23 +353,27 @@ bool afe_op_rmdir_verified_at(int dirfd, const char *name, const struct stat *ex
         last_err = errno;
         if (last_err != EEXIST) break;
     }
-    if (!moved) { SAY("收不掉（%s）", strerror(last_err ? last_err : EEXIST)); return false; }
+    if (!moved) { SAY("收不掉（%s）", strerror(last_err ? last_err : EEXIST)); return AFE_OP_REFUSED; }
     struct stat moved_st;
     if (fstatat(dirfd, tmp, &moved_st, AT_SYMLINK_NOFOLLOW) != 0 ||
         moved_st.st_dev != st.st_dev || moved_st.st_ino != st.st_ino) {
-        char rerr[96] = "";
-        if (rename_excl_at(dirfd, tmp, dirfd, name) != 0)
-            snprintf(rerr, sizeof rerr, "，也没能放回原处（%s）", strerror(errno));
-        SAY("核对以后目标文件夹被换掉了%s", rerr);
-        return false;
+        SAY("临时名 %s → 目标 %s 身份不符，未回滚，需人工恢复", tmp, name);
+        return AFE_OP_UNCERTAIN;
     }
+    selftest_rmdir_fail_restore(dirfd, tmp, name);
     if (unlinkat(dirfd, tmp, AT_REMOVEDIR) != 0) {
         int e = errno;
-        (void)rename_excl_at(dirfd, tmp, dirfd, name);
-        SAY(e == ENOTEMPTY ? "文件夹不是空的，里面的东西先挪回去" : "收不掉（%s）", strerror(e));
-        return false;
+        if (rename_excl_at(dirfd, tmp, dirfd, name) == 0) {
+            SAY(e == ENOTEMPTY ? "文件夹不是空的，里面的东西先挪回去" : "收不掉（%s）", strerror(e));
+            return AFE_OP_REFUSED;
+        }
+        int re = errno;
+        SAY("目录停在 %s：收不掉（%s），恢复失败（%s），需人工恢复", tmp,
+            e == ENOTEMPTY ? "目录非空" : strerror(e),
+            re == EEXIST ? "原名被占" : strerror(re));
+        return AFE_OP_UNCERTAIN;
     }
-    return true;
+    return AFE_OP_OK;
 #undef SAY
 }
 

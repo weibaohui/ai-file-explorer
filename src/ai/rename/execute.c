@@ -39,6 +39,7 @@ typedef struct afe_ai_ex {
     volatile int done;
     int ok, failed, skipped, review, recovery, stopped;
     int final_undo_failed;               /* 撤销收尾时全部项的最终计数（含上一轮留下的 undo_failed） */
+    int uncertain;                       /* 有一项已动盘但状态不确定：停止余下操作，要求人工恢复 */
     int unsealed;
     char unsealed_reason[256];
     char error[256];
@@ -190,10 +191,13 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
                             ds.st_dev != target_st.st_dev || ds.st_ino != target_st.st_ino) {
                             status = AFE_AI_S_SKIPPED;
                             snprintf(e, sizeof e, "目标文件夹在核对以后被换掉了");
-                        } else if (!afe_op_rename_verified_at(dfd, it->from, dirfd, tname, &st, e2, sizeof e2)) {
+                        } else {
+                            afe_op_result r = afe_op_rename_verified_at(dfd, it->from, dirfd, tname,
+                                                                        &st, e2, sizeof e2);
                             /* 按打开后的目录 fd 挪进去：不跟着核对以后才换进来的替身走，也不覆盖同名目标 */
-                            status = AFE_AI_S_FAILED;
+                            status = r == AFE_OP_OK ? AFE_AI_S_DONE : AFE_AI_S_FAILED;
                             snprintf(e, sizeof e, "%s", e2);
+                            if (r == AFE_OP_UNCERTAIN) { x->uncertain = 1; x->recovery = 1; }
                         }
                         if (dirfd >= 0) close(dirfd);
                     }
@@ -207,12 +211,19 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             if (it->have_fp && !afe_ai_fp_matches(&st, &it->fp)) {
                 status = AFE_AI_S_SKIPPED;
                 snprintf(e, sizeof e, "分析之后变过了");
-            } else if (!afe_op_rename_verified_at(dfd, it->from, dfd, it->to, &st, e, sizeof e)) {
-                status = AFE_AI_S_FAILED;
-            } else if (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) != 0 || st2.st_ino != st.st_ino) {
-                status = AFE_AI_S_FAILED;
-                snprintf(e, sizeof e, "改完以后核对不上");
-                x->recovery = 1;
+            } else {
+                afe_op_result r = afe_op_rename_verified_at(dfd, it->from, dfd, it->to, &st, e, sizeof e);
+                status = r == AFE_OP_OK ? AFE_AI_S_DONE : AFE_AI_S_FAILED;
+                if (r == AFE_OP_UNCERTAIN) {
+                    x->uncertain = 1;
+                    x->recovery = 1;
+                } else if (r == AFE_OP_OK &&
+                           (fstatat(dfd, it->to, &st2, AT_SYMLINK_NOFOLLOW) != 0 ||
+                            st2.st_dev != st.st_dev || st2.st_ino != st.st_ino)) {
+                    status = AFE_AI_S_FAILED;
+                    snprintf(e, sizeof e, "改完以后核对不上");
+                    x->recovery = 1;
+                }
             }
         }
         res_set(x, i, status, e);
@@ -222,13 +233,28 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         x->done++;
         afe_job_add(j, 0, 1);
         if (status == AFE_AI_S_SKIPPED) continue;
-        if (x->recovery || !journal_write(x, "executing")) {
-            /* 操作记录跟不上实际进度了：立刻停手，剩下的都不做 */
-            x->recovery = 1;
-            char e[256];
-            snprintf(e, sizeof e, "改到一半，操作记录写不进去了：%.160s", x->error);
-            snprintf(x->error, sizeof x->error, "%s", e);
+        bool stopping = x->recovery || x->uncertain;
+        if (stopping) {
             for (int k = i + 1; k < x->n; k++) { res_set(x, k, AFE_AI_S_SKIPPED, "前面的停了，没有做"); x->skipped++; }
+        }
+        bool journaled = journal_write(x, "executing");
+        if (stopping || !journaled) {
+            /* 磁盘状态不确定，或者操作记录跟不上实际进度：立刻停手，剩下的都不做 */
+            x->recovery = 1;
+            char reason[240];
+            if (stopping) {
+                const char *why = e[0] ? e : (x->uncertain ? "状态不确定，需要人工恢复" : "改到一半核对不上，需要人工恢复");
+                if (journaled)
+                    snprintf(reason, sizeof reason, "%.220s", why);
+                else
+                    snprintf(reason, sizeof reason, "%.150s；操作记录也没写进去（%.40s）", why, x->error);
+            } else {
+                snprintf(reason, sizeof reason, "改到一半，操作记录写不进去了：%.160s", x->error);
+            }
+            snprintf(x->error, sizeof x->error, "%s", reason);
+            if (!stopping) {
+                for (int k = i + 1; k < x->n; k++) { res_set(x, k, AFE_AI_S_SKIPPED, "前面的停了，没有做"); x->skipped++; }
+            }
             break;
         }
     }
@@ -254,6 +280,7 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     if (!undo_checkpoint(x, "undoing", "start")) return;
     struct stat rs;
     dev_t root_dev = fstat(dfd, &rs) == 0 ? rs.st_dev : 0;
+    char uncertain_why[256] = "";
     for (int i = x->n - 1; i >= 0; i--) {
         afe_ai_item *it = &x->plan[i];                 /* 计划按原执行顺序排，撤销从最后改的那一项往回改 */
         struct stat st, st2;
@@ -277,8 +304,10 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
             if (!it->have_mk) {
                 status = AFE_AI_S_UNDO_FAILED;
                 snprintf(e, sizeof e, "记录里没有目录身份，没有收掉");
-            } else if (!afe_op_rmdir_verified_at(dfd, it->to, &expected, e, sizeof e)) {
-                status = AFE_AI_S_UNDO_FAILED;
+            } else {
+                afe_op_result r = afe_op_rmdir_verified_at(dfd, it->to, &expected, e, sizeof e);
+                status = r == AFE_OP_OK ? AFE_AI_S_UNDONE : AFE_AI_S_UNDO_FAILED;
+                if (r == AFE_OP_UNCERTAIN) x->uncertain = 1;
             }
         } else if (it->action == AFE_AI_A_MOVE) {
             /* 挪出去的挪回来：对指纹（同卷挪动不改身份），原来的位置被占就停 */
@@ -311,8 +340,12 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
                      * 挪回来得先拷贝再删源，不给任务递叫停信号的话中途停不下来——不挪，说清楚 */
                     status = AFE_AI_S_UNDO_FAILED;
                     snprintf(e, sizeof e, "它现在在别的卷上，没有挪回来");
-                } else if (!afe_op_rename_verified_at(dirfd, name, dfd, it->from, &st, e, sizeof e))
-                    status = AFE_AI_S_UNDO_FAILED;
+                } else {
+                    afe_op_result r = afe_op_rename_verified_at(dirfd, name, dfd, it->from,
+                                                                 &st, e, sizeof e);
+                    status = r == AFE_OP_OK ? AFE_AI_S_UNDONE : AFE_AI_S_UNDO_FAILED;
+                    if (r == AFE_OP_UNCERTAIN) x->uncertain = 1;
+                }
             }
             if (dirfd >= 0) close(dirfd);
         } else if (fstatat(dfd, it->to, &st, AT_SYMLINK_NOFOLLOW) != 0) {
@@ -330,8 +363,11 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
                        !(st2.st_ino == st.st_ino && st2.st_dev == st.st_dev)) {
                 status = AFE_AI_S_UNDO_FAILED;
                 snprintf(e, sizeof e, "原来的名字被占了");
-            } else if (!afe_op_rename_verified_at(dfd, it->to, dfd, it->from, &st, e, sizeof e)) {
-                status = AFE_AI_S_UNDO_FAILED;
+            } else {
+                afe_op_result r = afe_op_rename_verified_at(dfd, it->to, dfd, it->from,
+                                                             &st, e, sizeof e);
+                status = r == AFE_OP_OK ? AFE_AI_S_UNDONE : AFE_AI_S_UNDO_FAILED;
+                if (r == AFE_OP_UNCERTAIN) x->uncertain = 1;
             }
         }
         res_set(x, i, status, e);
@@ -339,8 +375,12 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         else x->failed++;
         x->done++;
         afe_job_add(j, 0, 1);
-        /* 单步写失败后停止动盘，但仍尝试封存实际进度，供重启后恢复。 */
-        if (!undo_checkpoint(x, "undoing", "step")) break;
+        /* 状态不确定或单步写失败后停止动盘，仍尝试封存实际进度，供人工/重启恢复。 */
+        bool saved = undo_checkpoint(x, "undoing", "step");
+        if (x->uncertain && saved)
+            snprintf(uncertain_why, sizeof uncertain_why, "%.220s",
+                     x->res[i].error[0] ? x->res[i].error : "状态不确定，需要人工恢复");
+        if (x->uncertain || !saved) break;
     }
     int left = 0, undo_failed = 0;                     /* 还改着的（含叫停没轮到的）和撤销失败的一起算，重启后还能接着恢复 */
     for (int i = 0; i < x->n; i++) {
@@ -349,6 +389,8 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     }
     x->final_undo_failed = undo_failed;
     undo_checkpoint(x, (undo_failed || left) ? "partial" : "undone", "finish");
+    if (uncertain_why[0] && !x->unsealed)
+        snprintf(x->error, sizeof x->error, "%s", uncertain_why);
 }
 
 static void ex_work(afe_job *j) {
@@ -357,9 +399,19 @@ static void ex_work(afe_job *j) {
     int dfd = open(x->root, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (dfd < 0) {
         snprintf(x->error, sizeof x->error, "打不开这个文件夹了（%s），什么都没有改", strerror(errno));
-        for (int i = 0; i < x->n; i++) res_set(x, i, x->undo ? AFE_AI_S_UNDO_FAILED : AFE_AI_S_FAILED, x->error);
-        x->failed = x->n;
-        if (x->undo) x->final_undo_failed = x->n;
+        int left = 0, undo_failed = 0;
+        for (int i = 0; i < x->n; i++) {
+            if (x->undo && x->plan[i].status != AFE_AI_S_DONE) continue;
+            res_set(x, i, x->undo ? AFE_AI_S_UNDO_FAILED : AFE_AI_S_FAILED, x->error);
+        }
+        if (x->undo) {
+            for (int i = 0; i < x->n; i++) {
+                int st = x->res[i].status >= 0 ? x->res[i].status : x->plan[i].status;
+                afe_ai_undo_count(st, &left, &undo_failed);
+            }
+            x->final_undo_failed = undo_failed;
+        }
+        x->failed = x->undo ? undo_failed : x->n;
         return;
     }
     if (x->undo) undo_rows(j, x, dfd);
@@ -447,6 +499,9 @@ static void ex_done(afe_job *j) {
                 t->state = (x->final_undo_failed || t->ok > 0 || x->unsealed) ? AFE_AI_PARTIAL : AFE_AI_DONE;
                 if (x->unsealed)
                     snprintf(t->message, sizeof t->message, "撤销了 %d 项，%s", x->ok, x->unsealed_reason);
+                else if (x->uncertain)
+                    snprintf(t->message, sizeof t->message, "撤销了 %d 项，%d 项没改回去；%.150s",
+                             x->ok, x->final_undo_failed, x->error);
                 else if (x->stopped)
                     snprintf(t->message, sizeof t->message, "撤销叫停了，改回了 %d 项", x->ok);
                 else if (x->final_undo_failed || t->ok > 0)
