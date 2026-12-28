@@ -656,6 +656,106 @@ int main(void) {
         CHECK(chmod(backup, 0755) == 0);
     }
 
+    /* 恢复含非空 0555 子目录的备份：先以 0700 建目标目录、复制子项，再恢复源权限 */
+    {
+        reset_ext();
+        char ro[AFE_PATH_MAX * 2];
+        snprintf(ro, sizeof ro, "%s/theme/ro", ext_root);
+        CHECK(mkdir(ro, 0755) == 0);
+        write_text("theme/ro/keep.txt", "nested");
+        CHECK(chmod(ro, 0555) == 0);
+        zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, e, 1));
+        char err[512] = "";
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
+        CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        unsetenv("AFE_TEST_EXT_NO_SWAP");
+        unsetenv("AFE_TEST_EXT_FAIL_RENAME");
+        unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
+        CHECK(err_contains(err, "已从备份复制恢复"));
+        CHECK(backup[0] != 0);
+        char theme_ro[AFE_PATH_MAX * 2 + 32], backup_ro[AFE_PATH_MAX * 2 + 32];
+        snprintf(theme_ro, sizeof theme_ro, "%s/theme/ro", ext_root);
+        snprintf(backup_ro, sizeof backup_ro, "%s/ro", backup);
+        struct stat st;
+        CHECK(stat(theme_ro, &st) == 0 && (st.st_mode & 07777) == 0555);
+        CHECK(content_is("theme/ro/keep.txt", "nested"));
+        CHECK(stat(backup_ro, &st) == 0 && (st.st_mode & 07777) == 0555);
+        CHECK(backup_content_is(backup, "ro/keep.txt", "nested"));
+        CHECK(chmod(theme_ro, 0755) == 0);
+        CHECK(chmod(backup_ro, 0755) == 0);
+    }
+
+    /* 含非空 0555 子目录时落位失败：清理必须能进入只读子目录且不留残余 */
+    {
+        reset_ext();
+        char ro[AFE_PATH_MAX * 2];
+        snprintf(ro, sizeof ro, "%s/theme/ro", ext_root);
+        CHECK(mkdir(ro, 0755) == 0);
+        write_text("theme/ro/keep.txt", "nested");
+        CHECK(chmod(ro, 0555) == 0);
+        zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, e, 1));
+        char err[512] = "";
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_RESTORE_RACE", "dir", 1) == 0);
+        CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        unsetenv("AFE_TEST_EXT_NO_SWAP");
+        unsetenv("AFE_TEST_EXT_FAIL_RENAME");
+        unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
+        unsetenv("AFE_TEST_EXT_RESTORE_RACE");
+        CHECK(err_contains(err, "回滚失败"));
+        CHECK(backup[0] != 0);
+        CHECK(no_restore_left());
+        CHECK(is_dir("theme"));
+        CHECK(!exists("theme/ro/keep.txt"));
+        char backup_ro[AFE_PATH_MAX * 2 + 32];
+        snprintf(backup_ro, sizeof backup_ro, "%s/ro", backup);
+        struct stat st;
+        CHECK(stat(backup_ro, &st) == 0 && (st.st_mode & 07777) == 0555);
+        CHECK(backup_content_is(backup, "ro/keep.txt", "nested"));
+        CHECK(chmod(backup_ro, 0755) == 0);
+    }
+
+    /* 落位后发现权限恢复失败：内容已恢复，单独报告权限恢复失败并保留备份与副本 */
+    {
+        reset_ext();
+        zent e[] = { { "theme/new.json", "{\"id\":\"new\"}", 12, 0, 0, 0100644, 0, 0 } };
+        CHECK(write_zip(zip_path, e, 1));
+        char err[512] = "";
+        char backup[AFE_PATH_MAX * 2] = "";
+        CHECK(setenv("AFE_TEST_EXT_NO_SWAP", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RENAME", ".theme.new-", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_ROLLBACK", "1", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_BACKUP_MODE", "0555", 1) == 0);
+        CHECK(setenv("AFE_TEST_EXT_FAIL_RESTORE_PERM", "1", 1) == 0);
+        CHECK(!afe_ext_install_zip_ex(zip_path, true, backup, sizeof backup, err, sizeof err));
+        unsetenv("AFE_TEST_EXT_NO_SWAP");
+        unsetenv("AFE_TEST_EXT_FAIL_RENAME");
+        unsetenv("AFE_TEST_EXT_FAIL_ROLLBACK");
+        unsetenv("AFE_TEST_EXT_BACKUP_MODE");
+        unsetenv("AFE_TEST_EXT_FAIL_RESTORE_PERM");
+        CHECK(err_contains(err, "内容已恢复"));
+        CHECK(err_contains(err, "权限恢复失败"));
+        CHECK(strstr(err, "Operation not permitted") != NULL);
+        CHECK(backup[0] != 0);
+        char theme_dir[AFE_PATH_MAX * 2];
+        snprintf(theme_dir, sizeof theme_dir, "%s/theme", ext_root);
+        struct stat st;
+        CHECK(stat(theme_dir, &st) == 0 && (st.st_mode & 07777) == 0700);
+        CHECK(content_is("theme/keep.txt", "keep"));
+        CHECK(stat(backup, &st) == 0 && (st.st_mode & 07777) == 0555);
+        CHECK(backup_content_is(backup, "keep.txt", "keep"));
+        CHECK(chmod(theme_dir, 0755) == 0);
+        CHECK(chmod(backup, 0755) == 0);
+    }
+
     /* 失败重试不动已经保留的备份；成功后才清理旧的 */
     {
         reset_ext();
