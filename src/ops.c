@@ -38,6 +38,12 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <sys/mount.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
+#endif
 #include <unistd.h>
 
 #if defined(__linux__) && !defined(O_PATH)
@@ -75,13 +81,47 @@ int afe_op_open_dir_at(int dirfd, const char *name) {
     return open_identity_at(dirfd, name, true);
 }
 
+static bool rename_missing_primitive(int e) {
+#ifdef EOPNOTSUPP
+    return e == ENOSYS || e == EINVAL || e == EOPNOTSUPP;
+#else
+    return e == ENOSYS || e == EINVAL;
+#endif
+}
+
+/* 自测注入：在调用排他改名原语之前，模拟另一个进程占住目标名。
+ * 若实现退回可覆盖的普通 rename，目标会被覆盖，测试会失败。 */
+static void selftest_race_target(int tofd, const char *to) {
+    if (!getenv("AFE_SELFTEST")) return;
+    const char *want = getenv("AFE_TEST_OPS_RACE_TARGET");
+    if (!want || strcmp(want, to)) return;
+    int fd = openat(tofd, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        static const char text[] = "target-created-by-racer\n";
+        if (write(fd, text, sizeof text - 1) < 0) {}
+        close(fd);
+    }
+}
+
+static bool selftest_no_excl_primitive(void) {
+    if (!getenv("AFE_SELFTEST") || !getenv("AFE_TEST_OPS_NO_RENAME_EXCL")) return false;
+    errno = ENOSYS;
+    return true;
+}
+
 static int rename_excl_at(int fromfd, const char *from, int tofd, const char *to) {
 #if defined(__APPLE__)
+    selftest_race_target(tofd, to);
+    if (selftest_no_excl_primitive()) return -1;
     return renameatx_np(fromfd, from, tofd, to, RENAME_EXCL);
+#elif defined(__linux__) && defined(SYS_renameat2)
+    selftest_race_target(tofd, to);
+    if (selftest_no_excl_primitive()) return -1;
+    return (int)syscall(SYS_renameat2, fromfd, from, tofd, to, RENAME_NOREPLACE);
 #else
-    struct stat st;
-    if (fstatat(tofd, to, &st, AT_SYMLINK_NOFOLLOW) == 0) { errno = EEXIST; return -1; }
-    return renameat(fromfd, from, tofd, to);
+    (void)fromfd; (void)from; (void)tofd; (void)to;
+    errno = ENOSYS;
+    return -1;
 #endif
 }
 
@@ -131,6 +171,21 @@ static void selftest_rmdir_fail_restore(int dirfd, const char *tmp, const char *
     int fd = openat(dirfd, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd >= 0) close(fd);
     if (mkdirat(dirfd, name, 0700) != 0 && errno != EEXIST) {}
+}
+
+/* 自测注入：目录已移到临时名、身份复核通过后，模拟另一个进程移走真实目录并在临时名放非空替身。 */
+static void selftest_rmdir_swap_temp(int dirfd, const char *tmp, const char *name) {
+    if (!getenv("AFE_SELFTEST")) return;
+    const char *want = getenv("AFE_TEST_OPS_RMDIR_SWAP_TEMP");
+    if (!want || strcmp(want, name)) return;
+    char aside[320];
+    if (snprintf(aside, sizeof aside, ".afe-swap-%s", tmp) >= (int)sizeof aside) return;
+    if (rename_excl_at(dirfd, tmp, dirfd, aside) != 0) return;
+    if (mkdirat(dirfd, tmp, 0700) != 0) return;
+    char path[AFE_PATH_MAX];
+    if (snprintf(path, sizeof path, "%s/extra", tmp) >= (int)sizeof path) return;
+    int fd = openat(dirfd, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd >= 0) close(fd);
 }
 
 bool afe_op_exists(const char *path) {
@@ -210,25 +265,15 @@ bool afe_op_rename_at(int dirfd, const char *from, const char *to, char *err, si
         return false;
     }
     if (strlen(to) > 255) { snprintf(err, errcap, "名称太长"); return false; }
-#if defined(__APPLE__)
-    if (renameatx_np(dirfd, from, dirfd, to, RENAME_EXCL) != 0) {
-        if (errno == EEXIST) snprintf(err, errcap, "已经有同名的项目了");
-        else snprintf(err, errcap, "重命名失败：%s", strerror(errno));
+    if (rename_excl_at(dirfd, from, dirfd, to) != 0) {
+        int e = errno;
+        if (e == EEXIST) snprintf(err, errcap, "已经有同名的项目了");
+        else if (e == ENAMETOOLONG) snprintf(err, errcap, "名称太长");
+        else if (rename_missing_primitive(e)) snprintf(err, errcap, "不支持不覆盖的改名（%s）", strerror(e));
+        else snprintf(err, errcap, "重命名失败：%s", strerror(e));
         return false;
     }
     return true;
-#else
-    /* 别的系统没有 RENAME_EXCL：退回到「查一遍再改名」，这条缝只能先留着 */
-    if (fstatat(dirfd, to, &(struct stat){0}, AT_SYMLINK_NOFOLLOW) == 0) {
-        snprintf(err, errcap, "已经有同名的项目了");
-        return false;
-    }
-    if (renameat(dirfd, from, dirfd, to) != 0) {
-        snprintf(err, errcap, "重命名失败：%s", strerror(errno));
-        return false;
-    }
-    return true;
-#endif
 }
 
 afe_op_result afe_op_rename_verified_at(int fromdirfd, const char *from, int todirfd, const char *to,
@@ -236,7 +281,6 @@ afe_op_result afe_op_rename_verified_at(int fromdirfd, const char *from, int tod
     if (err && errcap) err[0] = 0;
 #define SAY(...) do { if (err && errcap) snprintf(err, errcap, __VA_ARGS__); } while (0)
     if (!expected || !op_one_name(from) || !op_one_name(to)) { SAY("名字无效"); return AFE_OP_REFUSED; }
-    if (strlen(from) > 255 || strlen(to) > 255) { SAY("名称太长"); return AFE_OP_REFUSED; }
     int sfd = open_identity_at(fromdirfd, from, S_ISDIR(expected->st_mode));
     struct stat seen;
     if (sfd >= 0) {
@@ -273,8 +317,11 @@ afe_op_result afe_op_rename_verified_at(int fromdirfd, const char *from, int tod
     }
     selftest_swap_entry(fromdirfd, from, "AFE_TEST_OPS_SWAP_SOURCE", S_ISDIR(seen.st_mode));
     if (rename_excl_at(fromdirfd, from, todirfd, to) != 0) {
-        if (errno == EEXIST) SAY("已经有同名的项目了");
-        else SAY("重命名失败：%s", strerror(errno));
+        int e = errno;
+        if (e == EEXIST) SAY("已经有同名的项目了");
+        else if (e == ENAMETOOLONG) SAY("名称太长");
+        else if (rename_missing_primitive(e)) SAY("不支持不覆盖的改名（%s）", strerror(e));
+        else SAY("重命名失败：%s", strerror(e));
         return AFE_OP_REFUSED;
     }
     selftest_swap_target(todirfd, to);
@@ -353,7 +400,11 @@ afe_op_result afe_op_rmdir_verified_at(int dirfd, const char *name, const struct
         last_err = errno;
         if (last_err != EEXIST) break;
     }
-    if (!moved) { SAY("收不掉（%s）", strerror(last_err ? last_err : EEXIST)); return AFE_OP_REFUSED; }
+    if (!moved) {
+        if (rename_missing_primitive(last_err)) SAY("不支持不覆盖的改名（%s）", strerror(last_err));
+        else SAY("收不掉（%s）", strerror(last_err ? last_err : EEXIST));
+        return AFE_OP_REFUSED;
+    }
     struct stat moved_st;
     if (fstatat(dirfd, tmp, &moved_st, AT_SYMLINK_NOFOLLOW) != 0 ||
         moved_st.st_dev != st.st_dev || moved_st.st_ino != st.st_ino) {
@@ -361,10 +412,18 @@ afe_op_result afe_op_rmdir_verified_at(int dirfd, const char *name, const struct
         return AFE_OP_UNCERTAIN;
     }
     selftest_rmdir_fail_restore(dirfd, tmp, name);
+    selftest_rmdir_swap_temp(dirfd, tmp, name);
     if (unlinkat(dirfd, tmp, AT_REMOVEDIR) != 0) {
         int e = errno;
+        struct stat cur;
+        if (fstatat(dirfd, tmp, &cur, AT_SYMLINK_NOFOLLOW) != 0 ||
+            cur.st_dev != st.st_dev || cur.st_ino != st.st_ino || !S_ISDIR(cur.st_mode)) {
+            SAY("删除失败后临时名 %s 身份复核不符，未回滚到 %s，需人工恢复", tmp, name);
+            return AFE_OP_UNCERTAIN;
+        }
         if (rename_excl_at(dirfd, tmp, dirfd, name) == 0) {
-            SAY(e == ENOTEMPTY ? "文件夹不是空的，里面的东西先挪回去" : "收不掉（%s）", strerror(e));
+            if (e == ENOTEMPTY) SAY("文件夹不是空的，里面的东西先挪回去");
+            else SAY("收不掉（%s）", strerror(e));
             return AFE_OP_REFUSED;
         }
         int re = errno;
@@ -408,14 +467,33 @@ bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap
     return afe_op_unique_name_ex(dir, base, NULL, NULL, out, cap);
 }
 
-/* 同名预检和实际移动之间目标仍可能出现，不能让 rename 静默覆盖。 */
+/* 同名预检和实际移动之间目标仍可能出现，不能让 rename 静默覆盖。
+ * 自测注入：在调用排他移动原语之前，模拟另一个进程占住目标。 */
+static void selftest_race_target_path(const char *dst) {
+    if (!getenv("AFE_SELFTEST")) return;
+    const char *want = getenv("AFE_TEST_OPS_RACE_TARGET_PATH");
+    if (!want || strcmp(want, dst)) return;
+    int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
+    if (fd >= 0) {
+        static const char text[] = "target-created-by-racer\n";
+        if (write(fd, text, sizeof text - 1) < 0) {}
+        close(fd);
+    }
+}
+
 static int move_exclusive(const char *src, const char *dst) {
 #if defined(__APPLE__)
+    selftest_race_target_path(dst);
+    if (selftest_no_excl_primitive()) return -1;
     return renamex_np(src, dst, RENAME_EXCL);
+#elif defined(__linux__) && defined(SYS_renameat2)
+    selftest_race_target_path(dst);
+    if (selftest_no_excl_primitive()) return -1;
+    return (int)syscall(SYS_renameat2, AT_FDCWD, src, AT_FDCWD, dst, RENAME_NOREPLACE);
 #else
-    /* 没有排他改名的系统尽量缩短检查与移动之间的间隔。 */
-    if (afe_op_exists(dst)) { errno = EEXIST; return -1; }
-    return rename(src, dst);
+    (void)src; (void)dst;
+    errno = ENOSYS;
+    return -1;
 #endif
 }
 

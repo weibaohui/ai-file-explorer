@@ -377,7 +377,7 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         afe_job_add(j, 0, 1);
         /* 状态不确定或单步写失败后停止动盘，仍尝试封存实际进度，供人工/重启恢复。 */
         bool saved = undo_checkpoint(x, "undoing", "step");
-        if (x->uncertain && saved)
+        if (x->uncertain)
             snprintf(uncertain_why, sizeof uncertain_why, "%.220s",
                      x->res[i].error[0] ? x->res[i].error : "状态不确定，需要人工恢复");
         if (x->uncertain || !saved) break;
@@ -389,7 +389,7 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
     }
     x->final_undo_failed = undo_failed;
     undo_checkpoint(x, (undo_failed || left) ? "partial" : "undone", "finish");
-    if (uncertain_why[0] && !x->unsealed)
+    if (uncertain_why[0])
         snprintf(x->error, sizeof x->error, "%s", uncertain_why);
 }
 
@@ -497,8 +497,13 @@ static void ex_done(afe_job *j) {
             refresh_pane(a, t);
             if (x->undo) {
                 t->state = (x->final_undo_failed || t->ok > 0 || x->unsealed) ? AFE_AI_PARTIAL : AFE_AI_DONE;
-                if (x->unsealed)
-                    snprintf(t->message, sizeof t->message, "撤销了 %d 项，%s", x->ok, x->unsealed_reason);
+                if (x->unsealed) {
+                    if (x->uncertain)
+                        snprintf(t->message, sizeof t->message, "撤销了 %d 项，%d 项没改回去；%.110s；%.120s",
+                                 x->ok, x->final_undo_failed, x->error, x->unsealed_reason);
+                    else
+                        snprintf(t->message, sizeof t->message, "撤销了 %d 项，%s", x->ok, x->unsealed_reason);
+                }
                 else if (x->uncertain)
                     snprintf(t->message, sizeof t->message, "撤销了 %d 项，%d 项没改回去；%.150s",
                              x->ok, x->final_undo_failed, x->error);
@@ -634,7 +639,10 @@ void afe_ai_task_undo(afe_app *a) {
         it->mk_ino = op->mk_ino;
         it->have_mk = op->have_mk;
     }
-    for (int i = 0; i < x->n; i++) x->res[i].status = -1;      /* -1：这一趟没碰它，结果保持原样 */
+    for (int i = 0; i < x->n; i++) {
+        x->res[i].status = -1;                                 /* -1：这一趟没碰它，结果保持原样 */
+        snprintf(x->res[i].error, sizeof x->res[i].error, "%s", t->ops[x->plan[i].op].error);
+    }
     launch(a, x, t->kind == AFE_AI_TASK_ORGANIZE ? "AI 正在撤销整理" : "AI 正在撤销改名", -1,
            "起不了后台任务，撤销没有做，稍后再试");
 }

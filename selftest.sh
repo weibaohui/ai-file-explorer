@@ -5326,6 +5326,27 @@ EOF
     [ ! -e "$AISRC/AI-README" ] && ok "AI-README 没有被替身占回去" || bad "AI-README 被替身占回去了"
     check "$(journals)" "done:4 undo_failed:1 " "操作记录里 1 项撤销失败，余下 4 项仍是改好、可再撤销"
 
+    echo "  立即撤销：再次撤销保留上一次不确定项的错误和人工恢复位置"
+    make_ai; ai_settings mock-ok
+    out=$(export AFE_TEST_OPS_SWAP_SOURCE='AI-README'; airun 'airename-sel+begin+start+confirm+undo+undo')
+    check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)|$(aimsg "$out")" \
+          "partial 0 1|撤销了 4 项，1 项没改回去" \
+          "第二次撤销撤掉余下 4 项，不确定项仍让任务保持部分完成"
+    check "$(journals)|$(sorted "$AISRC")" \
+          "undo_failed:1 undone:4 |.afe-swap-AI-README README a.txt b.txt data.csv notes.md " \
+          "第二次撤销成功 4 项，原文件与替身位置不变"
+    check "$(sed -n 's/^ *"error": "\(.*\)",*$/\1/p' "$SANDBOX/ai-tasks/"*.json | grep -F '源 AI-README → 目标 README 身份不符，未回滚，需人工恢复' | wc -l | tr -d ' ')" \
+          "1" "第二次撤销落盘仍保留上一次不确定项的错误和人工恢复位置"
+
+    echo "  立即撤销：核对不确定与日志写失败同时发生时仍报告不确定位置"
+    for stage in step finish; do
+        make_ai; ai_settings mock-ok
+        out=$(export AFE_TEST_UNDO_FAIL="$stage" AFE_TEST_OPS_SWAP_SOURCE='AI-README'; airun 'airename-sel+begin+start+confirm+undo')
+        check "$(aist "$out" state) $(aist "$out" ok) $(aist "$out" failed)|$(aimsg "$out")" \
+              "partial 4 1|撤销了 0 项，1 项没改回去；源 AI-README → 目标 README 身份不符，未回滚，需人工恢复；操作记录写入失败（自测注入的写入失败）" \
+              "撤销不确定且日志 ${stage} 写失败：同时报告不确定位置和日志失败"
+    done
+
     echo "  立即撤销：根目录打不开时只把还改着的项算失败，已撤销的项保持撤销"
     make_ai; ai_settings mock-ok
     out=$(export AFE_TEST_AI_EXEC_DELAY=1500 AFE_WATCH=0; airun 'airename-sel+begin+start+confirm+undo+stop+rootro+undo' 1800)
