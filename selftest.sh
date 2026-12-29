@@ -165,6 +165,7 @@ run() {
     AFE_USAGE_TEST_DELTA_MAX_OPS=${AFE_USAGE_TEST_DELTA_MAX_OPS:-} \
     AFE_USAGE_TEST_DELTA_MAX_BYTES=${AFE_USAGE_TEST_DELTA_MAX_BYTES:-} \
     AFE_USAGE_TEST_EXPECT=${AFE_USAGE_TEST_EXPECT:-} AFE_DIAGNOSTICS=${AFE_DIAGNOSTICS:-} \
+    AFE_USAGE_TEST_DROP_DELTA=${AFE_USAGE_TEST_DROP_DELTA:-} \
     AFE_INDEX_DIR=$SANDBOX/index-idx AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt \
     AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt AFE_INDEX_POWER=1 AFE_INDEX_IDLE_SEC=3600 \
     CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} \
@@ -1800,7 +1801,7 @@ fi
 
 # 局部刷新的增量落盘、断电恢复和坏记录拒收：夹具沿用 refresh 的目录树，
 # .delta/.idx 直接用文本行核对，看并回前后的记录有没有按预期增删。
-if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagedeltalimit usagedeltafail usagerecover usagecheck usagecheckcorrupt usagelegacy; then
+if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagedeltalimit usagedeltafail usagesyncparent usagerecover usagecheck usagecheckcorrupt usagelegacy; then
     rm -f "$SANDBOX/usage.txt"
     if only_on usagereanalyze; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -1895,7 +1896,8 @@ if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagedeltalimit us
         unset AFE_USAGE_TEST_DELTA_MAX_OPS AFE_DIAGNOSTICS
         check "$(usagef "$out" delta_limit 2)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
               "$delta_ops|1|0" "达到精确操作数上限立即整理，增量不残留"
-        check "$(usagef "$out" partial 1)|$(usagef "$out" refresh_checks 1)" "1|4096" \
+        check "$(usagef "$out" partial 1)|$(usagef "$out" refresh_checks 1)|$(usagef "$out" refresh_open 1)" \
+              "1|4096|1" \
               "上限整理没有丢掉局部刷新或重新加载整份索引"
         check "$(sed -n 's/^afe usage full reason=\([^ ]*\).*/\1/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
               "delta-limit" "上限整理写入统一 usage.full 诊断"
@@ -2003,7 +2005,8 @@ PY
             || bad "整理写盘失败破坏了旧索引"
         check "$(usagef "$out" delta_limit 2)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
               "$delta_ops|0|1" "整理写盘失败保留增量且不误报刷新失败"
-        check "$(usagef "$out" partial 1)|$(usagef "$out" refresh_checks 1)" "1|4096" \
+        check "$(usagef "$out" partial 1)|$(usagef "$out" refresh_checks 1)|$(usagef "$out" refresh_open 1)" \
+              "1|4096|1" \
               "I/O 故障后内存视图仍是已保存的新结果"
         usage_clean_settings
         AFE_USAGE_TEST_EXPECT=before; export AFE_USAGE_TEST_EXPECT
@@ -2031,6 +2034,52 @@ PY
         check "$(usagef "$out" refresh_checks 1)" "33554432" "同代号整理崩溃后重放增量仍得到正确结果"
         [ -e "$delta_file" ] && bad "同代号整理崩溃恢复退出后增量还在" \
             || ok "同代号整理崩溃恢复退出后增量并回"
+
+        # 全量提交失败时不能把未提交的新扫描元数据发布到内存
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA/sub" "$USAGE_ROOT/dirB"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_refresh_seed
+        head -c 40000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        AFE_USAGE_TEST_FAIL=compact-write; export AFE_USAGE_TEST_FAIL
+        out=$(run_force usagereanalyze "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_FAIL
+        check "$(usagef "$out" meta 3)" "50000" "全量提交失败不发布未提交的新扫描元数据"
+    fi
+    if only_on usagesyncparent; then
+        # fold 删除 .delta 后的父目录同步失败必须报错；重试时 .delta 已缺失也要补做同步
+        for drop in 0 1; do
+            rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+            usage_seed_pending
+            idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+            delta_file=${idx_file%.idx}.delta
+            touch "$USAGE_ROOT"
+            usage_clean_settings
+            if [ "$drop" = 1 ]; then
+                AFE_USAGE_TEST_DROP_DELTA=$delta_file; export AFE_USAGE_TEST_DROP_DELTA
+            fi
+            AFE_USAGE_TEST_FAIL=delta-sync-parent; export AFE_USAGE_TEST_FAIL
+            out=$(run_force usagesyncparent "$USAGE_ROOT" 220)
+            unset AFE_USAGE_TEST_FAIL
+            [ "$drop" = 1 ] && unset AFE_USAGE_TEST_DROP_DELTA
+            check "$(usagef "$out" scan 4)|$(usagef "$out" delta_pending)" "0|1" \
+                  "fold 同步父目录失败时报告失败并保留待重试状态（drop=${drop}）"
+            [ ! -e "$delta_file" ] && ok "fold 同步父目录失败后 .delta 已移除（drop=${drop}）" \
+                || bad "fold 同步父目录失败后 .delta 仍在（drop=${drop}）"
+        done
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        usage_seed_pending
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        touch "$USAGE_ROOT"
+        usage_clean_settings
+        AFE_USAGE_TEST_DROP_DELTA=$delta_file; export AFE_USAGE_TEST_DROP_DELTA
+        out=$(run_force usagesyncparent "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_DROP_DELTA
+        check "$(usagef "$out" scan 4)|$(usagef "$out" delta_pending)" "1|0" \
+              "重试时 .delta 已缺失也能同步父目录并完成扫描"
     fi
     if only_on usagerecover; then
         for crash_point in full-before-commit full-after-commit; do
@@ -2077,8 +2126,11 @@ PY
         sed -n '1s/^S\t//p' "$idx_file" > "$SANDBOX/snapshot"
         printf 'D\t%s\t0\t777' "$USAGE_ROOT/dirA" >> "$idx_file"
         rm -f "$delta_file"
-        awk -F'\t' -v p="$USAGE_ROOT/dirB" '$1=="D" && $2==p {
+        awk -F'\t' -v p="$USAGE_ROOT/dirB" -v pr="$USAGE_ROOT" '
+            $1=="D" && $2==p {
             printf "D\t%s\t%s\t22222\t%s\t%s\t%s\t%s\n", $2, $3, $5, $6, $7, $8
+        } $1=="D" && $2==pr {
+            printf "D\t%s\t%s\t42222\t%s\t%s\t%s\t%s\n", $2, $3, $5, $6, $7, $8
         }' "$idx_file" > "$SANDBOX/delta.body"
         if [ -s "$SANDBOX/snapshot" ]; then
             awk -v generation="$(cat "$SANDBOX/snapshot")" \

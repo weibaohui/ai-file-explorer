@@ -1143,6 +1143,11 @@ static bool db_delta_limit_hit(const afe_usage_db *db) {
     return db->delta_bytes >= max_bytes || db->delta_ops >= max_ops;
 }
 
+static bool db_sync_delta_parent(const char *dfile) {
+    if (usage_test_fail("delta-sync-parent")) return false;
+    return afe_user_data_sync_parent(dfile);
+}
+
 /* 非全量重扫要在 .idx 后面接着追加；先把还没并回去的 .delta 原样追加到 .idx 再删掉。
  * 中途断电时 .delta 还在，重放一遍是幂等的。 */
 static bool db_delta_fold(const char *root, afe_usage_db *db, delta_io *out) {
@@ -1151,7 +1156,10 @@ static bool db_delta_fold(const char *root, afe_usage_db *db, delta_io *out) {
     idx_path(root, file, sizeof file);
     delta_path(root, dfile, sizeof dfile);
     FILE *src = fopen(dfile, "rb");
-    if (!src) return true;                     /* 没有 .delta：不用并 */
+    if (!src) {
+        /* 上次 unlink 成功但目录同步失败时重试：.delta 已不在，也要确认删除已持久化 */
+        return errno == ENOENT ? db_sync_delta_parent(dfile) : false;
+    }
     if (!db_truncate_partial_tail(file)) { fclose(src); return false; }
     FILE *dst = fopen(file, "ab");
     if (!dst) { fclose(src); return false; }
@@ -1186,8 +1194,7 @@ static bool db_delta_fold(const char *root, afe_usage_db *db, delta_io *out) {
     }
     if (!ok) return false;
     if (unlink(dfile) != 0 && errno != ENOENT) return false;
-    (void)afe_user_data_sync_parent(dfile);
-    return true;
+    return db_sync_delta_parent(dfile);
 }
 
 /* ------------------------------------------------------------------ */
@@ -2054,6 +2061,7 @@ out:
     ino_free(&c.inos);
     bool compacted = false;
     if (r->finished) {
+        afe_usage_meta saved_meta = r->meta;
         int64_t previous_full = r->meta.last_full;
         r->meta.last_complete = now_sec();
         if (r->force_full) r->meta.last_full = r->meta.last_complete;
@@ -2085,7 +2093,7 @@ out:
         if (diag) r->full_compact_ms += now_ms() - c0;
         if (!compacted) {
             c.db->generation = old_generation;
-            r->meta.dirty = was_dirty;
+            r->meta = saved_meta;
             r->failed = true;
         } else if (!meta_save(r->root, &r->meta)) {
             r->meta.dirty = was_dirty;
