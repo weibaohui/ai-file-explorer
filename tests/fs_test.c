@@ -187,6 +187,7 @@ static int check_cleanup_case(char *executable, char *mode, enum cleanup_case ex
     CHECK(!read_failed && waited == pid);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1);
     CHECK(used > 1 && !read_overflow);
+    path[used] = 0;
     char *stage = memchr(path, '\n', used);
     char expected[64];
     snprintf(expected, sizeof expected, "\ncleanup-test-reached:%d\n", expected_mode);
