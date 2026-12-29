@@ -9,16 +9,81 @@
 /* 无窗口测试。构造固定的目录快照，日期按本地时间解释。 */
 #include "../src/fs.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
 
 #define CHECK(expr) do { if (!(expr)) { fprintf(stderr, "line %d: %s\n", __LINE__, #expr); return 1; } } while (0)
+
+static char tmp[] = "/tmp/afe-fs-test.XXXXXX";
+static char saved_cwd[AFE_PATH_MAX];
+static bool fixture_created;
+static bool saved_cwd_valid;
+static bool fail_root_rmdir_once;
+static enum {
+    TEST_CLEANUP_NONE,
+    TEST_CLEANUP_SETUP,
+    TEST_CLEANUP_ASSERT,
+    TEST_CLEANUP_CLEANUP,
+} cleanup_test_mode;
+
+static int remove_tree(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
+    if (!S_ISDIR(st.st_mode)) {
+        if (unlink(path) != 0 && errno != ENOENT) return -1;
+        return 0;
+    }
+    DIR *dir = opendir(path);
+    if (!dir) {
+        (void)chmod(path, 0700);
+        dir = opendir(path);
+    }
+    if (!dir) return -1;
+    int rc = 0;
+    for (;;) {
+        errno = 0;
+        struct dirent *entry = readdir(dir);
+        if (!entry) {
+            if (errno) rc = -1;
+            break;
+        }
+        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
+        char child[AFE_PATH_MAX];
+        int len = snprintf(child, sizeof child, "%s/%s", path, entry->d_name);
+        if (len < 0 || (size_t)len >= sizeof child || remove_tree(child) != 0) rc = -1;
+    }
+    if (closedir(dir) != 0) rc = -1;
+    if (rc != 0) return -1;
+    if (fail_root_rmdir_once && !strcmp(path, tmp)) {
+        fail_root_rmdir_once = false;
+        errno = EIO;
+        return -1;
+    } else if (rmdir(path) != 0 && errno != ENOENT) {
+        return -1;
+    }
+    return 0;
+}
+
+static int cleanup_fixture(void) {
+    if (!fixture_created) return 0;
+    if (saved_cwd_valid && chdir(saved_cwd) != 0) return -1;
+    if (remove_tree(tmp) != 0) return -1;
+    fixture_created = false;
+    return 0;
+}
+
+static void cleanup_fixture_at_exit(void) {
+    if (cleanup_fixture() != 0)
+        fprintf(stderr, "temporary fixture cleanup failed: %s: %s\n", tmp, strerror(errno));
+}
 
 static uint32_t stat_nsec(const struct stat *st) {
 #if defined(__APPLE__)
@@ -59,15 +124,76 @@ static bool view_index_consistent(const afe_dir *d) {
     return true;
 }
 
-int main(void) {
-    char saved_cwd[AFE_PATH_MAX];
+static int check_cleanup_case(char *executable, char *mode) {
+    int fds[2];
+    CHECK(pipe(fds) == 0);
+    pid_t pid = fork();
+    if (pid == 0) {
+        close(fds[0]);
+        if (dup2(fds[1], STDOUT_FILENO) < 0) _exit(127);
+        close(fds[1]);
+        char *args[] = {executable, mode, NULL};
+        execvp(executable, args);
+        _exit(127);
+    }
+    if (pid < 0) {
+        close(fds[0]);
+        close(fds[1]);
+    }
+    CHECK(pid >= 0);
+    close(fds[1]);
+    char path[AFE_PATH_MAX + 1];
+    size_t used = 0;
+    bool read_failed = false;
+    while (used < sizeof path - 1) {
+        ssize_t count = read(fds[0], path + used, sizeof path - 1 - used);
+        if (count > 0) {
+            used += (size_t)count;
+            continue;
+        }
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) read_failed = true;
+        break;
+    }
+    int status;
+    bool read_overflow = used == sizeof path - 1;
+    while (read_overflow) {
+        char discard[128];
+        ssize_t count = read(fds[0], discard, sizeof discard);
+        if (count > 0) continue;
+        if (count < 0 && errno == EINTR) continue;
+        if (count < 0) read_failed = true;
+        break;
+    }
+    close(fds[0]);
+    pid_t waited;
+    do {
+        waited = waitpid(pid, &status, 0);
+    } while (waited < 0 && errno == EINTR);
+    CHECK(!read_failed && waited == pid);
+    CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1);
+    CHECK(used > 1 && !read_overflow && path[used - 1] == '\n');
+    used--;
+    path[used] = 0;
+    struct stat st;
+    errno = 0;
+    CHECK(lstat(path, &st) != 0 && errno == ENOENT);
+    return 0;
+}
+
+static int run_tests(char *executable) {
     CHECK(getcwd(saved_cwd, sizeof saved_cwd));
+    saved_cwd_valid = true;
     const char *old_home = getenv("HOME");
     char saved_home[AFE_PATH_MAX];
     if (old_home) snprintf(saved_home, sizeof saved_home, "%s", old_home);
 
-    char tmp[] = "/tmp/afe-fs-test.XXXXXX";
     CHECK(mkdtemp(tmp) != NULL);
+    fixture_created = true;
+    if (cleanup_test_mode != TEST_CLEANUP_NONE) {
+        printf("%s\n", tmp);
+        CHECK(fflush(stdout) == 0);
+    }
     char root[AFE_PATH_MAX];
     CHECK(realpath(tmp, root) != NULL);
     char home_dir[AFE_PATH_MAX], work_dir[AFE_PATH_MAX], project_dir[AFE_PATH_MAX];
@@ -78,7 +204,7 @@ int main(void) {
     snprintf(a_dir, sizeof a_dir, "%s/a", work_dir);
     snprintf(ab_dir, sizeof ab_dir, "%s/a/b", work_dir);
     CHECK(mkdir(home_dir, 0700) == 0);
-    CHECK(mkdir(work_dir, 0700) == 0);
+    CHECK(cleanup_test_mode != TEST_CLEANUP_SETUP && mkdir(work_dir, 0700) == 0);
     CHECK(mkdir(project_dir, 0700) == 0);
     CHECK(mkdir(a_dir, 0700) == 0);
     CHECK(mkdir(ab_dir, 0700) == 0);
@@ -86,6 +212,7 @@ int main(void) {
     CHECK(touch(file_path));
     CHECK(setenv("HOME", home_dir, 1) == 0);
     CHECK(chdir(project_dir) == 0);
+    CHECK(cleanup_test_mode != TEST_CLEANUP_ASSERT);
 
     afe_dir reload = {0};
     CHECK(afe_dir_load(&reload, ".", -1) == AFE_LOAD_OK);
@@ -816,5 +943,28 @@ int main(void) {
     CHECK(big.cache_valid && big.view_count == BIG);
     free(big.items);
     free(big.names);
+    if (cleanup_test_mode == TEST_CLEANUP_NONE) {
+        CHECK(check_cleanup_case(executable, "--cleanup-setup-failure") == 0);
+        CHECK(check_cleanup_case(executable, "--cleanup-assert-failure") == 0);
+        CHECK(check_cleanup_case(executable, "--cleanup-retry") == 0);
+    }
+    if (cleanup_test_mode == TEST_CLEANUP_CLEANUP) fail_root_rmdir_once = true;
+    CHECK(cleanup_fixture() == 0);
+    struct stat st;
+    errno = 0;
+    CHECK(lstat(tmp, &st) != 0 && errno == ENOENT);
     return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 2) {
+        if (!strcmp(argv[1], "--cleanup-setup-failure")) cleanup_test_mode = TEST_CLEANUP_SETUP;
+        else if (!strcmp(argv[1], "--cleanup-assert-failure")) cleanup_test_mode = TEST_CLEANUP_ASSERT;
+        else if (!strcmp(argv[1], "--cleanup-retry")) cleanup_test_mode = TEST_CLEANUP_CLEANUP;
+        else return 2;
+    } else if (argc != 1) {
+        return 2;
+    }
+    CHECK(atexit(cleanup_fixture_at_exit) == 0);
+    return run_tests(argv[0]);
 }
