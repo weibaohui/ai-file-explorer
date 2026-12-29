@@ -27,7 +27,7 @@ static char saved_cwd[AFE_PATH_MAX];
 static bool fixture_created;
 static bool saved_cwd_valid;
 static bool fail_root_rmdir_once;
-static enum {
+static enum cleanup_case {
     TEST_CLEANUP_NONE,
     TEST_CLEANUP_SETUP,
     TEST_CLEANUP_ASSERT,
@@ -43,25 +43,34 @@ static int remove_tree(const char *path) {
     }
     DIR *dir = opendir(path);
     if (!dir) {
+        int open_errno = errno;
         (void)chmod(path, 0700);
         dir = opendir(path);
+        if (!dir) errno = open_errno;
     }
     if (!dir) return -1;
-    int rc = 0;
+    int saved_errno = 0;
     for (;;) {
         errno = 0;
         struct dirent *entry = readdir(dir);
         if (!entry) {
-            if (errno) rc = -1;
+            if (errno) saved_errno = errno;
             break;
         }
         if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
         char child[AFE_PATH_MAX];
         int len = snprintf(child, sizeof child, "%s/%s", path, entry->d_name);
-        if (len < 0 || (size_t)len >= sizeof child || remove_tree(child) != 0) rc = -1;
+        if (len < 0 || (size_t)len >= sizeof child) {
+            if (!saved_errno) saved_errno = ENAMETOOLONG;
+        } else if (remove_tree(child) != 0 && !saved_errno) {
+            saved_errno = errno ? errno : EIO;
+        }
     }
-    if (closedir(dir) != 0) rc = -1;
-    if (rc != 0) return -1;
+    if (closedir(dir) != 0 && !saved_errno) saved_errno = errno;
+    if (saved_errno) {
+        errno = saved_errno;
+        return -1;
+    }
     if (fail_root_rmdir_once && !strcmp(path, tmp)) {
         fail_root_rmdir_once = false;
         errno = EIO;
@@ -70,6 +79,11 @@ static int remove_tree(const char *path) {
         return -1;
     }
     return 0;
+}
+
+static int mark_cleanup_case(void) {
+    printf("cleanup-test-reached:%d\n", cleanup_test_mode);
+    return fflush(stdout);
 }
 
 static int cleanup_fixture(void) {
@@ -124,7 +138,7 @@ static bool view_index_consistent(const afe_dir *d) {
     return true;
 }
 
-static int check_cleanup_case(char *executable, char *mode) {
+static int check_cleanup_case(char *executable, char *mode, enum cleanup_case expected_mode) {
     int fds[2];
     CHECK(pipe(fds) == 0);
     pid_t pid = fork();
@@ -172,9 +186,12 @@ static int check_cleanup_case(char *executable, char *mode) {
     } while (waited < 0 && errno == EINTR);
     CHECK(!read_failed && waited == pid);
     CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 1);
-    CHECK(used > 1 && !read_overflow && path[used - 1] == '\n');
-    used--;
-    path[used] = 0;
+    CHECK(used > 1 && !read_overflow);
+    char *stage = memchr(path, '\n', used);
+    char expected[64];
+    snprintf(expected, sizeof expected, "\ncleanup-test-reached:%d\n", expected_mode);
+    CHECK(stage && !strcmp(stage, expected));
+    *stage = 0;
     struct stat st;
     errno = 0;
     CHECK(lstat(path, &st) != 0 && errno == ENOENT);
@@ -204,6 +221,7 @@ static int run_tests(char *executable) {
     snprintf(a_dir, sizeof a_dir, "%s/a", work_dir);
     snprintf(ab_dir, sizeof ab_dir, "%s/a/b", work_dir);
     CHECK(mkdir(home_dir, 0700) == 0);
+    if (cleanup_test_mode == TEST_CLEANUP_SETUP) CHECK(mark_cleanup_case() == 0);
     CHECK(cleanup_test_mode != TEST_CLEANUP_SETUP && mkdir(work_dir, 0700) == 0);
     CHECK(mkdir(project_dir, 0700) == 0);
     CHECK(mkdir(a_dir, 0700) == 0);
@@ -212,6 +230,7 @@ static int run_tests(char *executable) {
     CHECK(touch(file_path));
     CHECK(setenv("HOME", home_dir, 1) == 0);
     CHECK(chdir(project_dir) == 0);
+    if (cleanup_test_mode == TEST_CLEANUP_ASSERT) CHECK(mark_cleanup_case() == 0);
     CHECK(cleanup_test_mode != TEST_CLEANUP_ASSERT);
 
     afe_dir reload = {0};
@@ -944,11 +963,16 @@ static int run_tests(char *executable) {
     free(big.items);
     free(big.names);
     if (cleanup_test_mode == TEST_CLEANUP_NONE) {
-        CHECK(check_cleanup_case(executable, "--cleanup-setup-failure") == 0);
-        CHECK(check_cleanup_case(executable, "--cleanup-assert-failure") == 0);
-        CHECK(check_cleanup_case(executable, "--cleanup-retry") == 0);
+        CHECK(check_cleanup_case(executable, "--cleanup-setup-failure", TEST_CLEANUP_SETUP) == 0);
+        CHECK(check_cleanup_case(executable, "--cleanup-assert-failure", TEST_CLEANUP_ASSERT) == 0);
+        CHECK(check_cleanup_case(executable, "--cleanup-retry", TEST_CLEANUP_CLEANUP) == 0);
     }
-    if (cleanup_test_mode == TEST_CLEANUP_CLEANUP) fail_root_rmdir_once = true;
+    if (cleanup_test_mode == TEST_CLEANUP_CLEANUP) {
+        fail_root_rmdir_once = true;
+        CHECK(cleanup_fixture() != 0);
+        CHECK(mark_cleanup_case() == 0);
+        return 1;
+    }
     CHECK(cleanup_fixture() == 0);
     struct stat st;
     errno = 0;
