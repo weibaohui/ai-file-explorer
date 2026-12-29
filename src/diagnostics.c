@@ -61,6 +61,7 @@ typedef struct {
 typedef struct {
     uint64_t seq;
     double at_ms;
+    char reason[16];
     double scan_ms, load_ms, write_ms, compact_ms, total_ms;
     int records;
     uint64_t load_bytes, write_bytes, compact_bytes;
@@ -384,9 +385,9 @@ void afe_diag_usage_partial(double scan_ms, double merge_ms, double write_ms, do
     pthread_mutex_unlock(&g_lock);
 }
 
-void afe_diag_usage_full(double scan_ms, double load_ms, double write_ms, double compact_ms,
-                         double total_ms, int records, uint64_t load_bytes, uint64_t write_bytes,
-                         uint64_t compact_bytes, bool updated) {
+void afe_diag_usage_full(const char *reason, double scan_ms, double load_ms, double write_ms,
+                         double compact_ms, double total_ms, int records, uint64_t load_bytes,
+                         uint64_t write_bytes, uint64_t compact_bytes, bool updated) {
     if (!afe_diagnostics()) return;
     pthread_mutex_lock(&g_lock);
     if (!g_finished) {
@@ -404,6 +405,7 @@ void afe_diag_usage_full(double scan_ms, double load_ms, double write_ms, double
             .compact_bytes = compact_bytes,
             .updated = updated,
         };
+        snprintf(e.reason, sizeof e.reason, "%s", reason ? reason : "");
         g_fulls[g_full_head] = e;
         g_full_head = (g_full_head + 1) % DIAG_HISTORY;
         if (g_full_count < DIAG_HISTORY) g_full_count++;
@@ -996,11 +998,12 @@ void afe_diag_finish(void) {
             const full_event *e = &g_fulls[ring_index(g_full_head, g_full_count,
                                                       DIAG_HISTORY, i)];
             if (i) jb_printf(&out, ",");
-            jb_printf(&out, "{\"seq\":%llu,\"at_ms\":%.3f,\"records\":%d,\"scan_ms\":%.3f,"
+            jb_printf(&out, "{\"seq\":%llu,\"at_ms\":%.3f,\"reason\":\"%s\",\"records\":%d,"
+                      "\"scan_ms\":%.3f,"
                       "\"load_ms\":%.3f,\"write_ms\":%.3f,\"compact_ms\":%.3f,\"total_ms\":%.3f,"
                       "\"load_bytes\":%llu,\"write_bytes\":%llu,\"compact_bytes\":%llu,"
                       "\"updated\":%s}",
-                      (unsigned long long)e->seq, clean_ms(e->at_ms), e->records,
+                      (unsigned long long)e->seq, clean_ms(e->at_ms), e->reason, e->records,
                       clean_ms(e->scan_ms), clean_ms(e->load_ms), clean_ms(e->write_ms),
                       clean_ms(e->compact_ms), clean_ms(e->total_ms),
                       (unsigned long long)e->load_bytes,

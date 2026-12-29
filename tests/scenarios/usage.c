@@ -85,7 +85,8 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     if (strncmp(what, "usage", 5)) return false;
     bool view_check = !strcmp(what, "usagecheck");
     bool view_corrupt = !strcmp(what, "usagecheckcorrupt");
-    bool view_only = view_check || view_corrupt;
+    bool view_recovery = !strcmp(what, "usagerecover");
+    bool view_only = view_check || view_corrupt || view_recovery;
     bool panel = !strcmp(what, "usagepanel") || view_only;
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
@@ -101,10 +102,11 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
     bool refresh_removed = !strcmp(what, "usagerefreshremoved");
     bool refresh_many = !strcmp(what, "usagerefreshmany");
     bool refresh_compact = !strcmp(what, "usagerefreshcompact");
+    bool refresh_limit = !strcmp(what, "usagedeltalimit") || !strcmp(what, "usagedeltafail");
     bool note_removed = !strcmp(what, "usagenoteremoved");
     bool refresh = refresh_tree || refresh_file || refresh_removed ||
-                   refresh_many || refresh_compact;
-    bool tree_refresh = refresh_tree || refresh_many || refresh_compact;
+                   refresh_many || refresh_compact || refresh_limit;
+    bool tree_refresh = refresh_tree || refresh_many || refresh_compact || refresh_limit;
     bool edges = !strcmp(what, "usageedges");
     bool cancel = !strcmp(what, "usagecancel");
     bool ui_test = !strcmp(what, "usageui");
@@ -127,7 +129,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             afe_usage_open(a);
         } else {
             afe_settings_set(a, "usage.enabled", "1");
-            if (manual || cancel || volume_scan || note_removed) {
+            if (manual || cancel || volume_scan || note_removed || refresh_limit) {
                 usage_window_outside(a);
             } else if (view_only) {
                 usage_window_outside(a);
@@ -173,6 +175,36 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         }
     }
     if (!a->test.dumped) {
+        if (refresh_limit) {
+            if (frame > 20 && phase == 0 && !a->usage.job && a->usage.view_state == 2) {
+                afe_usage *u = &a->usage;
+                char dir_a[AFE_PATH_MAX];
+                snprintf(dir_a, sizeof dir_a, "%s/dirA", paths->in);
+                int node = analyzer_node_path(a, dir_a);
+                if (node >= 0) {
+                    char file[AFE_PATH_MAX], dir[AFE_PATH_MAX];
+                    snprintf(file, sizeof file, "%s/dirA/sub/b.bin", paths->in);
+                    unlink(file);
+                    snprintf(dir, sizeof dir, "%s/dirA/sub", paths->in);
+                    (void)rmdir(dir);
+                    u->sel_node = node;
+                    afe_usage_refresh_node(a, node);
+                    phase = 1;
+                } else {
+                    phase = 2;
+                    a->test.dump_after = frame + 2;
+                }
+            } else if (phase == 1 && !a->usage.job && !a->usage.refreshing) {
+                afe_usage *u = &a->usage;
+                if (u->tree_count > 0 && u->tree[0].bytes == 30000u &&
+                    u->tree[0].files == 2 && u->tree[0].dirs == 2)
+                    u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_TREE;
+                phase = 2;
+                a->test.dump_after = frame + 2;
+            }
+            if (a->usage.job || a->usage.view_state == 1) cui_request_wakeup(ui, 0.02f);
+            return true;
+        }
         bool ready = !a->usage.job;
         if (firstrun)
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 && phase == 2;
@@ -186,7 +218,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             ready = ready && a->dialogs.usage && a->usage.view_state == 2 &&
                     a->usage.tree_count > 0;
         if (ready && frame > 10 && !analyzer && !view_only && !edges && !cancel && !volume_scan &&
-            !ui_test && !note_removed &&
+            !ui_test && !note_removed && !view_recovery &&
             (!refresh || (phase == 2 && !refresh_compact)))
             a->test.dump_after = frame + 2;
         if (ready && frame > 10 && analyzer && phase == 3)
@@ -439,7 +471,31 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             int ndir_a = analyzer_node_path(a, dir_a);
             int ndir_b = analyzer_node_path(a, dir_b);
             int nsub = analyzer_node_path(a, sub);
-            if (view_check) {
+            if (view_recovery) {
+                const char *expect = getenv("AFE_USAGE_TEST_EXPECT");
+                bool after = expect && !strcmp(expect, "after");
+                bool legacy = expect && !strcmp(expect, "legacy");
+                bool folded = expect && !strcmp(expect, "folded");
+                bool ok = ndir_a >= 0 && ndir_b >= 0 && u->tree[ndir_b].bytes == 10000u && nsub < 0;
+                if (after) {
+                    ok = ok && u->tree[ndir_a].bytes == 40000u &&
+                         u->tree[ndir_a].files == 1 && u->tree[ndir_a].dirs == 0 &&
+                         !u->dbg_delta_pending;
+                } else if (legacy) {
+                    ok = ok && u->tree[0].bytes == 10000u && u->tree[0].files == 1 &&
+                         u->tree[0].dirs == 2 && u->tree[ndir_a].bytes == 0 &&
+                         u->dbg_delta_pending;
+                } else if (folded) {
+                    ok = ndir_a >= 0 && ndir_b >= 0 && nsub < 0 &&
+                         u->tree[ndir_a].bytes == 20000u && u->tree[ndir_b].bytes == 22222u &&
+                         !u->dbg_delta_pending;
+                } else {
+                    ok = ok && u->tree[0].bytes == 30000u && u->tree[0].files == 2 &&
+                         u->tree[0].dirs == 2 && u->tree[ndir_a].bytes == 20000u &&
+                         u->dbg_delta_pending;
+                }
+                if (ok) u->dbg_workspace_checks |= AFE_USAGE_CHECK_RECOVERY;
+            } else if (view_check) {
                 bool ok = u->tree[0].bytes == 10005u && u->tree[0].files == 2 &&
                           u->tree[0].dirs == 2 && ndir_a >= 0 &&
                           u->tree[ndir_a].bytes == 5u && u->tree[ndir_a].files == 1 &&
@@ -545,6 +601,11 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                     bool compact_ok = u->tree[0].bytes == 30000u && u->tree[0].files == 2 &&
                                       u->tree[0].dirs == 2 && u->dbg_refresh_open_calls == 1;
                     if (compact_ok) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_TREE;
+                }
+                if (refresh_limit) {
+                    bool limit_ok = u->tree[0].bytes == 30000u && u->tree[0].files == 2 &&
+                                    u->tree[0].dirs == 2 && u->dbg_refresh_open_calls == 1;
+                    if (limit_ok) u->dbg_workspace_checks |= AFE_USAGE_CHECK_REFRESH_TREE;
                 }
             }
             phase = 2;

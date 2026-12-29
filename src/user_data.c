@@ -101,3 +101,24 @@ bool afe_user_data_end(FILE *fp, const char *file, const char *tmp) {
     unlink(tmp);
     return false;
 }
+
+bool afe_user_data_sync_parent(const char *file) {
+    char dir[AFE_PATH_MAX];
+    if (!file || !afe_path_parent(file, dir, sizeof dir)) return false;
+    int fd = open(dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    bool ok = fsync(fd) == 0;
+    if (close(fd) != 0) ok = false;
+    return ok;
+}
+
+bool afe_user_data_end_durable(FILE *fp, const char *file, const char *tmp) {
+    if (!fp) return false;
+    bool ok = !ferror(fp) && fflush(fp) == 0 && fsync(fileno(fp)) == 0;
+    if (fclose(fp) != 0) ok = false;
+    if (!ok || rename(tmp, file) != 0) {
+        unlink(tmp);
+        return false;
+    }
+    return afe_user_data_sync_parent(file);
+}

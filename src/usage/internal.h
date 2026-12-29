@@ -32,6 +32,10 @@ typedef struct {
     uint64_t old_bytes, old_disk;
     uint32_t old_files, old_dirs;
     bool index_updated;
+    bool compact_failed;
+    uint64_t delta_bytes;
+    int delta_ops;
+    bool delta_compacted;
     double partial_scan_ms, partial_merge_ms, partial_compact_ms, partial_load_ms, partial_total_ms;
     double partial_write_ms, partial_read_ms;
     int partial_scanned, partial_records;

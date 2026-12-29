@@ -148,8 +148,9 @@ real_same() {
 run() {
     if [ "${AFE_SEED_FORCE:-0}" != 1 ] && ! only_on "$1"; then : > "$SKIPF"; echo "VIEW 0 0 0 0 0"; return 0; fi
     rm -f "$SKIPF"
+    : > "$SANDBOX/run-exit"
     [ "${KEEP_SESSION:-0}" = 0 ] && rm -f "$SANDBOX/session.txt"
-    AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
+    (AFE_SELFTEST=$1 AFE_SELFTEST_IN=$2 AFE_SELFTEST_ARG=$DST AFE_HIDDEN=1 AFE_DUMP_VIEW=1 \
     AFE_BOOKMARKS_FILE=$SANDBOX/bookmarks.txt AFE_SETTINGS_FILE=$SANDBOX/settings.conf \
     AFE_SESSION_FILE=$SANDBOX/session.txt AFE_PALETTE_FILE=$SANDBOX/theme-colors.conf AFE_SELFTEST_FAV=$SANDBOX/fav \
     AFE_AI_TASKS_DIR=$SANDBOX/ai-tasks \
@@ -160,9 +161,14 @@ run() {
     AFE_ICONS_DIR=$SANDBOX/icons \
     AFE_USAGE_LIST=$SANDBOX/usage.txt AFE_USAGE_DIR=$SANDBOX/usage-idx \
     AFE_USAGE_ROOT=$SANDBOX/usage-root AFE_USAGE_POWER=1 AFE_USAGE_IDLE_SEC=0 \
+    AFE_USAGE_TEST_CRASH=${AFE_USAGE_TEST_CRASH:-} AFE_USAGE_TEST_FAIL=${AFE_USAGE_TEST_FAIL:-} \
+    AFE_USAGE_TEST_DELTA_MAX_OPS=${AFE_USAGE_TEST_DELTA_MAX_OPS:-} \
+    AFE_USAGE_TEST_DELTA_MAX_BYTES=${AFE_USAGE_TEST_DELTA_MAX_BYTES:-} \
+    AFE_USAGE_TEST_EXPECT=${AFE_USAGE_TEST_EXPECT:-} AFE_DIAGNOSTICS=${AFE_DIAGNOSTICS:-} \
     AFE_INDEX_DIR=$SANDBOX/index-idx AFE_INDEX_ROOTS=$SANDBOX/index-roots.txt \
     AFE_INDEX_EXCLUDES=$SANDBOX/index-excludes.txt AFE_INDEX_POWER=1 AFE_INDEX_IDLE_SEC=3600 \
-    CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} 2>/dev/null | sed -n '/^VIEW/,$p'
+    CUI_SCREENSHOT_FRAMES=${3:-90} "$APP" --hidden --shot "$SHOTS/${5:-$1}.png" ${4-"$2"} \
+        2>"$SANDBOX/run-stderr.log" || printf '%s\n' "$?" > "$SANDBOX/run-exit") | sed -n '/^VIEW/,$p'
 }   # 第 5 个参数给了，截图就叫这个名字（同一个场景换主题再截一张时用）
 # 前置场景：下游任一场景被选中时照常启动它；它自己没被选中时把 SKIPF 留着，跳过它的核对。
 seed_run() {
@@ -171,6 +177,7 @@ seed_run() {
     (export AFE_SEED_FORCE=1; run "$scene" "$@")
     if ! only_on "$scene"; then : > "$SKIPF"; fi
 }
+run_force() { (export AFE_SEED_FORCE=1; run "$@"); }
 marks()   { echo "$1" | sed -n '/^BM /p' | tr '\n' ' '; }    # 转储里的收藏夹
 setting() { echo "$1" | sed -n "s/^SET $2=//p"; }              # 转储里的某一项设置
 tcf() { echo "$1" | sed -n 's/^SET thumbcache=//p' | tr ' ' '\n' | sed -n "s/^${2}://p"; }   # 磁盘缩略图缓存的一项计数
@@ -1793,7 +1800,7 @@ fi
 
 # 局部刷新的增量落盘、断电恢复和坏记录拒收：夹具沿用 refresh 的目录树，
 # .delta/.idx 直接用文本行核对，看并回前后的记录有没有按预期增删。
-if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagecheck usagecheckcorrupt; then
+if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagedeltalimit usagedeltafail usagerecover usagecheck usagecheckcorrupt usagelegacy; then
     rm -f "$SANDBOX/usage.txt"
     if only_on usagereanalyze; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -1834,7 +1841,9 @@ if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagecheck usagech
         head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
         head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
         usage_refresh_seed
+        AFE_DIAGNOSTICS=1; export AFE_DIAGNOSTICS
         out=$(run usagerefreshcompact "$USAGE_ROOT" 400)
+        unset AFE_DIAGNOSTICS
         check "$(usagef "$out" refresh_checks 1)" "2101248" \
               "刷新走增量，空闲一到增量自动并回索引"
         compacts=$(usagef "$out" compacts)
@@ -1842,6 +1851,255 @@ if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagecheck usagech
         check "$(usagef "$out" delta_pending)" "0" "整理完没有残留增量"
         [ -e "$SANDBOX/usage-idx"/*.delta ] 2>/dev/null && bad "空闲整理后 .delta 还在" \
             || ok "空闲整理删掉了 .delta"
+        check "$(sed -n 's/^afe usage full reason=\([^ ]*\).*/\1/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "idle" "空闲整理写入统一 usage.full 诊断"
+    fi
+    usage_clean_settings() { printf 'statusbar=0\n' > "$SANDBOX/settings.conf"; }
+    usage_seed_refresh() {
+        rm -f "$SANDBOX/settings.conf"
+        printf 'statusbar=0\nusage.enabled=1\nusage.window=00:00-00:00\nusage.stale_days=7\n' \
+            > "$SANDBOX/settings.conf"
+        out=$(run_force usagerefresh "$USAGE_ROOT" 220)
+        out=$(run_force usagerefresh "$USAGE_ROOT" 220)
+        usage_clean_settings
+    }
+    usage_limit_fixture() {
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        mkdir -p "$USAGE_ROOT/dirA/sub" "$USAGE_ROOT/dirB"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+        head -c 20000 /dev/zero > "$USAGE_ROOT/dirA/sub/b.bin"
+        head -c 10000 /dev/zero > "$USAGE_ROOT/dirB/c.bin"
+        usage_seed_refresh
+    }
+    usage_delta_limit_probe() {
+        usage_limit_fixture
+        delta_bytes=$(usagef "$out" delta_limit 1)
+        delta_ops=$(usagef "$out" delta_limit 2)
+        delta_bytes=${delta_bytes:-0}
+        delta_ops=${delta_ops:-0}
+        [ "$delta_ops" -gt 0 ] && [ "$delta_bytes" -gt 0 ] \
+            && ok "阈值测试先取得精确增量字节数与条数" || bad "没有取得增量字节数或条数"
+    }
+    usage_seed_pending() {
+        AFE_USAGE_TEST_CRASH=delta-saved; export AFE_USAGE_TEST_CRASH
+        usage_limit_fixture
+        unset AFE_USAGE_TEST_CRASH
+        usage_clean_settings
+    }
+    if only_on usagedeltalimit; then
+        usage_delta_limit_probe
+        usage_limit_fixture
+        AFE_USAGE_TEST_DELTA_MAX_OPS=$delta_ops; export AFE_USAGE_TEST_DELTA_MAX_OPS
+        AFE_DIAGNOSTICS=json; export AFE_DIAGNOSTICS
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_OPS AFE_DIAGNOSTICS
+        check "$(usagef "$out" delta_limit 2)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
+              "$delta_ops|1|0" "达到精确操作数上限立即整理，增量不残留"
+        check "$(usagef "$out" partial 1)|$(usagef "$out" refresh_checks 1)" "1|4096" \
+              "上限整理没有丢掉局部刷新或重新加载整份索引"
+        check "$(sed -n 's/^afe usage full reason=\([^ ]*\).*/\1/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "delta-limit" "上限整理写入统一 usage.full 诊断"
+        check "$(python3 - "$SANDBOX/run-stderr.log" <<'PY'
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if line.startswith("AFE_DIAG_JSON "):
+        doc = json.loads(line[len("AFE_DIAG_JSON "):])
+        print(",".join(e.get("reason", "") for e in doc["usage"]["full"]))
+        break
+PY
+)" "delta-limit" "JSON usage.full 带 reason"
+
+        usage_limit_fixture
+        AFE_USAGE_TEST_DELTA_MAX_OPS=$((delta_ops + 1)); export AFE_USAGE_TEST_DELTA_MAX_OPS
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_OPS
+        check "$(usagef "$out" delta_limit 2)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
+              "$delta_ops|0|1" "未达到操作数上限时保留增量"
+
+        usage_limit_fixture
+        AFE_USAGE_TEST_DELTA_MAX_BYTES=$delta_bytes; export AFE_USAGE_TEST_DELTA_MAX_BYTES
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_BYTES
+        check "$(usagef "$out" delta_limit 1)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
+              "$delta_bytes|1|0" "达到精确字节上限立即整理，增量不残留"
+
+        usage_limit_fixture
+        AFE_USAGE_TEST_DELTA_MAX_BYTES=$((delta_bytes + 1)); export AFE_USAGE_TEST_DELTA_MAX_BYTES
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_BYTES
+        check "$(usagef "$out" delta_limit 1)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
+              "$delta_bytes|0|1" "未达到字节上限时保留增量"
+
+        usage_limit_fixture
+        AFE_USAGE_TEST_DELTA_MAX_OPS=$delta_ops AFE_USAGE_TEST_CRASH=delta-after-compact
+        export AFE_USAGE_TEST_DELTA_MAX_OPS AFE_USAGE_TEST_CRASH
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_OPS AFE_USAGE_TEST_CRASH
+        check "$(cat "$SANDBOX/run-exit")" "86" "上限整理提交后崩溃点真实中止进程"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        [ ! -e "$delta_file" ] && ok "整理提交后增量已删除" || bad "整理提交后增量仍在"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "30000" "整理后的索引在崩溃前已原子落盘"
+
+        usage_limit_fixture
+        AFE_USAGE_TEST_CRASH=delta-saved; export AFE_USAGE_TEST_CRASH
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_CRASH
+        check "$(cat "$SANDBOX/run-exit")" "86" "跨刷新累加夹具先留下旧增量"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        [ -s "$delta_file" ] && ok "跨刷新夹具保留待并回增量" || bad "跨刷新夹具没有旧增量"
+        AFE_USAGE_TEST_DELTA_MAX_OPS=$((delta_ops + 1)); export AFE_USAGE_TEST_DELTA_MAX_OPS
+        AFE_DIAGNOSTICS=1; export AFE_DIAGNOSTICS
+        out=$(run_force usagedeltalimit "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_OPS AFE_DIAGNOSTICS
+        next_ops=$(usagef "$out" delta_limit 2); next_ops=${next_ops:-0}
+        [ "$next_ops" -gt "$delta_ops" ] && ok "旧增量与新操作合并计入上限（旧 ${delta_ops}，新 ${next_ops}）" \
+            || bad "旧增量没有计入上限（旧 ${delta_ops}，新 ${next_ops}）"
+        check "$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" "1|0" \
+              "旧增量累加达到上限后立即整理"
+        check "$(sed -n 's/^afe usage full reason=\([^ ]*\).*/\1/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "delta-limit" "跨刷新累加上限整理写入统一 usage.full 诊断"
+    fi
+    if only_on usagedeltafail; then
+        usage_delta_limit_probe
+        usage_limit_fixture
+        AFE_USAGE_TEST_CRASH=delta-saved; export AFE_USAGE_TEST_CRASH
+        out=$(run_force usagedeltafail "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_CRASH
+        check "$(cat "$SANDBOX/run-exit")" "86" "阈值整理前崩溃点真实中止进程"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        [ -s "$delta_file" ] && ok "崩溃前增量已耐久保存" || bad "崩溃后没有可恢复增量"
+        usage_clean_settings
+        AFE_USAGE_TEST_EXPECT=before; export AFE_USAGE_TEST_EXPECT
+        AFE_DIAGNOSTICS=json; export AFE_DIAGNOSTICS
+        out=$(run_force usagerecover "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_EXPECT AFE_DIAGNOSTICS
+        check "$(usagef "$out" refresh_checks 1)" "33554432" "阈值整理前崩溃后重放增量恢复局部刷新"
+        check "$(sed -n 's/^afe usage full reason=\([^ ]*\).*/\1/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "exit" "只读恢复结束退出整理写入统一 usage.full 诊断"
+        check "$(python3 - "$SANDBOX/run-stderr.log" <<'PY'
+import json, sys
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    if line.startswith("AFE_DIAG_JSON "):
+        doc = json.loads(line[len("AFE_DIAG_JSON "):])
+        print(",".join(e.get("reason", "") for e in doc["usage"]["full"]))
+        break
+PY
+)" "exit" "JSON usage.full 带退出整理 reason"
+        [ -e "$delta_file" ] && bad "恢复退出后增量没有并回索引" || ok "恢复退出把增量并回索引"
+
+        usage_limit_fixture
+        cp "$SANDBOX/usage-idx"/*.idx "$SANDBOX/old.idx"
+        AFE_USAGE_TEST_DELTA_MAX_OPS=$delta_ops AFE_USAGE_TEST_FAIL=compact-write
+        export AFE_USAGE_TEST_DELTA_MAX_OPS AFE_USAGE_TEST_FAIL
+        out=$(run_force usagedeltafail "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_OPS AFE_USAGE_TEST_FAIL
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        cmp -s "$SANDBOX/old.idx" "$idx_file" && ok "整理写盘失败不替换旧索引" \
+            || bad "整理写盘失败破坏了旧索引"
+        check "$(usagef "$out" delta_limit 2)|$(usagef "$out" delta_limit 3)|$(usagef "$out" delta_pending)" \
+              "$delta_ops|0|1" "整理写盘失败保留增量且不误报刷新失败"
+        check "$(usagef "$out" partial 1)|$(usagef "$out" refresh_checks 1)" "1|4096" \
+              "I/O 故障后内存视图仍是已保存的新结果"
+        usage_clean_settings
+        AFE_USAGE_TEST_EXPECT=before; export AFE_USAGE_TEST_EXPECT
+        out=$(run_force usagerecover "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_EXPECT
+        check "$(usagef "$out" refresh_checks 1)" "33554432" "整理 I/O 故障后旧索引加增量仍能恢复"
+        [ -e "$delta_file" ] && bad "I/O 故障恢复退出后增量还在" || ok "I/O 故障恢复退出后增量并回"
+
+        usage_limit_fixture
+        AFE_USAGE_TEST_DELTA_MAX_OPS=$delta_ops AFE_USAGE_TEST_CRASH=compact-before-delta-remove
+        export AFE_USAGE_TEST_DELTA_MAX_OPS AFE_USAGE_TEST_CRASH
+        out=$(run_force usagedeltafail "$USAGE_ROOT" 260)
+        unset AFE_USAGE_TEST_DELTA_MAX_OPS AFE_USAGE_TEST_CRASH
+        check "$(cat "$SANDBOX/run-exit")" "86" "同代号整理提交后崩溃点真实中止进程"
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        check "$(awk -F'\t' -v p="$USAGE_ROOT" '$1=="D" && $2==p {print $4}' "$idx_file")" \
+              "30000" "同代号整理提交后新索引已落盘"
+        [ -s "$delta_file" ] && ok "同代号整理提交后增量还在，用于验证重放幂等" \
+            || bad "同代号整理提交后增量被提前删除"
+        usage_clean_settings
+        AFE_USAGE_TEST_EXPECT=before; export AFE_USAGE_TEST_EXPECT
+        out=$(run_force usagerecover "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_EXPECT
+        check "$(usagef "$out" refresh_checks 1)" "33554432" "同代号整理崩溃后重放增量仍得到正确结果"
+        [ -e "$delta_file" ] && bad "同代号整理崩溃恢复退出后增量还在" \
+            || ok "同代号整理崩溃恢复退出后增量并回"
+    fi
+    if only_on usagerecover; then
+        for crash_point in full-before-commit full-after-commit; do
+            rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+            usage_seed_pending
+            idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+            delta_file=${idx_file%.idx}.delta
+            [ -s "$delta_file" ] && ok "$crash_point 夹具增量已落盘" || bad "$crash_point 缺少旧增量夹具"
+            cp "$idx_file" "$SANDBOX/old.idx"
+            cp "$delta_file" "$SANDBOX/old.delta"
+            head -c 40000 /dev/zero > "$USAGE_ROOT/dirA/a.bin"
+            usage_clean_settings
+            AFE_USAGE_TEST_CRASH=$crash_point; export AFE_USAGE_TEST_CRASH
+            out=$(run_force usagereanalyze "$USAGE_ROOT" 260)
+            unset AFE_USAGE_TEST_CRASH
+            check "$(cat "$SANDBOX/run-exit")" "86" "$crash_point 崩溃点真实中止进程"
+            idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+            delta_file=${idx_file%.idx}.delta
+            if [ "$crash_point" = full-before-commit ]; then
+                cmp -s "$SANDBOX/old.idx" "$idx_file" && cmp -s "$SANDBOX/old.delta" "$delta_file" \
+                    && ok "全量提交前崩溃保留旧索引及增量" || bad "全量提交前崩溃破坏旧快照"
+            else
+                head -n 1 "$idx_file" | grep -q '^S	' && ok "全量提交后崩溃已有新快照代号" \
+                    || bad "全量提交后没有原子新快照"
+                [ -s "$delta_file" ] && ok "旧增量仍在，用于验证不会误放" || bad "缺少旧增量夹具"
+            fi
+            expect=before
+            [ "$crash_point" = full-after-commit ] && expect=after
+            usage_clean_settings
+            AFE_USAGE_TEST_EXPECT=$expect; export AFE_USAGE_TEST_EXPECT
+            out=$(run_force usagerecover "$USAGE_ROOT" 220)
+            unset AFE_USAGE_TEST_EXPECT
+            check "$(usagef "$out" refresh_checks 1)" "33554432" \
+                  "$crash_point 后按提交边界恢复，旧增量不会污染新快照"
+            [ -e "$delta_file" ] && bad "$crash_point 恢复退出后增量仍在" \
+                || ok "$crash_point 恢复退出后增量已并回"
+        done
+
+        # 非全量追加前先截掉断电留下的索引残行，避免下一条记录粘在残行上
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        usage_seed_pending
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        sed -n '1s/^S\t//p' "$idx_file" > "$SANDBOX/snapshot"
+        printf 'D\t%s\t0\t777' "$USAGE_ROOT/dirA" >> "$idx_file"
+        rm -f "$delta_file"
+        awk -F'\t' -v p="$USAGE_ROOT/dirB" '$1=="D" && $2==p {
+            printf "D\t%s\t%s\t22222\t%s\t%s\t%s\t%s\n", $2, $3, $5, $6, $7, $8
+        }' "$idx_file" > "$SANDBOX/delta.body"
+        if [ -s "$SANDBOX/snapshot" ]; then
+            awk -v generation="$(cat "$SANDBOX/snapshot")" \
+                'NR==1 { print "S\t" generation } { print }' "$SANDBOX/delta.body" > "$delta_file"
+        else
+            cp "$SANDBOX/delta.body" "$delta_file"
+        fi
+        touch "$USAGE_ROOT"
+        usage_clean_settings
+        AFE_USAGE_TEST_CRASH=scan-after-fold; export AFE_USAGE_TEST_CRASH
+        out=$(run_force usage "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_CRASH
+        check "$(cat "$SANDBOX/run-exit")" "86" "非全量追加后崩溃点真实中止进程"
+        [ ! -e "$delta_file" ] && ok "并回增量后 .delta 已删除" || bad "并回增量后 .delta 还在"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT/dirB" '$1=="D" && $2==p && $4=="22222" {n++} END {print n+0}' "$idx_file")" \
+              "1" "断电残行不污染并回后的增量记录"
+        usage_clean_settings
+        AFE_USAGE_TEST_EXPECT=folded; export AFE_USAGE_TEST_EXPECT
+        out=$(run_force usagerecover "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_EXPECT
+        check "$(usagef "$out" refresh_checks 1)" "33554432" "截掉残行后恢复视图能读到并回的增量"
     fi
     usage_check_fixture() {
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -1866,10 +2124,16 @@ if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagecheck usagech
         usage_check_fixture
         rm -f "$delta_file"
         rm -rf "$USAGE_ROOT/dirA/sub"   # 删除已经发生：断电前局部刷新只写下了增量
+        sed -n '1s/^S	//p' "$idx_file" > "$SANDBOX/snapshot"
         awk -F'\t' -v pa="$USAGE_ROOT/dirA" -v pr="$USAGE_ROOT" '
             $1=="D" && $2==pa { printf "D\t%s\t%s\t5\t%s\t1\t0\t%s\n", $2, $3, $5, $8 }
             $1=="D" && $2==pr { printf "D\t%s\t%s\t10005\t%s\t2\t2\t%s\n", $2, $3, $5, $8 }
         ' "$idx_file" > "$delta_file"
+        if [ -s "$SANDBOX/snapshot" ]; then
+            awk -v generation="$(cat "$SANDBOX/snapshot")" \
+                'NR==1 { print "S\t" generation } { print }' "$delta_file" > "$SANDBOX/delta.new"
+            mv "$SANDBOX/delta.new" "$delta_file"
+        fi
         printf 'I\t%s\n' "$USAGE_ROOT/dirA/sub" >> "$delta_file"
         printf 'I\t%s' "$USAGE_ROOT/dirB" >> "$delta_file"   # 断电残行：没有换行，不能生效
         out=$(run usagecheck "$USAGE_ROOT" 220)
@@ -1897,6 +2161,30 @@ if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagecheck usagech
         [ -e "$delta_file" ] && bad "损坏索引场景不该有增量" || ok "损坏索引场景没有增量"
         check "$(awk -F'\t' -v p="$USAGE_ROOT/dirB" '$1=="D" && $2==p && $4=="10000" {n++} END {print n+0}' "$idx_file")" \
               "1" "坏掉的新值没有盖掉原来的记录"
+    fi
+    if only_on usagelegacy; then
+        usage_seed_pending
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        sed '1{/^S	/d;}' "$idx_file" > "$SANDBOX/legacy.idx"
+        mv "$SANDBOX/legacy.idx" "$idx_file"
+        head -n 1 "$idx_file" | grep -q '^S	' && bad "旧版夹具仍有快照代号" \
+            || ok "旧版夹具没有快照代号"
+        printf 'I\t%s\n' "$USAGE_ROOT/dirA/sub" > "$delta_file"
+        awk -F'\t' -v pa="$USAGE_ROOT/dirA" -v pr="$USAGE_ROOT" '
+            $1=="D" && $2==pa { printf "D\t%s\t%s\t0\t%s\t0\t0\t%s\n", $2, $3, $5, $8 }
+            $1=="D" && $2==pr { printf "D\t%s\t%s\t10000\t%s\t1\t2\t%s\n", $2, $3, $5, $8 }
+        ' "$idx_file" >> "$delta_file"
+        head -n 1 "$delta_file" | grep -q '^S	' && bad "旧版增量夹具有快照代号" \
+            || ok "旧版增量夹具没有快照代号"
+        rm -rf "$USAGE_ROOT/dirA/sub"
+        AFE_USAGE_TEST_EXPECT=legacy; export AFE_USAGE_TEST_EXPECT
+        out=$(run_force usagerecover "$USAGE_ROOT" 220)
+        unset AFE_USAGE_TEST_EXPECT
+        check "$(usagef "$out" refresh_checks 1)" "33554432" "旧版无代号索引与增量仍能重放恢复"
+        [ -e "$delta_file" ] && bad "旧版恢复退出后增量还在" || ok "旧版恢复退出后增量已并回"
+        head -n 1 "$idx_file" | grep -q '^S	' && ok "旧版恢复后写出新快照代号" \
+            || bad "旧版恢复后仍没有快照代号"
     fi
 fi
 

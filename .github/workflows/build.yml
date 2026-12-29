@@ -83,12 +83,13 @@ jobs:
         run: |
           cmake --build build --target afe-fs-test afe-jobs-test afe-theme-test \
             afe-thumb-cache-test afe-media-guard-test afe-photos-test afe-index-test \
-            afe-appclean-test
+            afe-appclean-test afe-user-data-test
           ./build/afe-index-test
           ./build/afe-photos-test
           ./build/afe-thumb-cache-test
           ./build/afe-media-guard-test
           ./build/afe-appclean-test
+          ./build/afe-user-data-test
           ./build/afe-jobs-test
           TZ=Asia/Shanghai ./build/afe-fs-test
           TZ=America/New_York ./build/afe-fs-test

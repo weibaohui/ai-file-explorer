@@ -85,6 +85,10 @@ if(APPLE)
   target_include_directories(afe-theme-test PRIVATE src)
 endif()
 
+add_executable(afe-user-data-test EXCLUDE_FROM_ALL tests/user_data_test.c src/user_data.c)
+target_compile_definitions(afe-user-data-test PRIVATE fsync=afe_test_fsync)
+target_include_directories(afe-user-data-test PRIVATE "${CUI_DIR}/include")
+
 if(APPLE)
   add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c src/diagnostics.c)
   target_compile_definitions(afe-ops-test PRIVATE renamex_np=afe_test_renamex unlink=afe_test_unlink)
