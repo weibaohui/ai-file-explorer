@@ -124,6 +124,12 @@ static bool pending_add(afe_pane *p, const char *name, uint32_t flags, double no
         mark_dirty(p, now, false);
         return true;
     }
+    /* 这一轮防抖已经决定整目录重载（节流、丢事件、根变化）：后续名字并进同一次重载，
+     * 不再累计节流计数，也不继续攒名字。 */
+    if (p->watch_fallback) {
+        mark_dirty(p, now, false);
+        return false;
+    }
     if (p->watch_n == WATCH_PENDING_MAX) {
         g_throttled++;
         afe_pane_watch_clear(p);

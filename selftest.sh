@@ -372,6 +372,7 @@ check "$(setting "$out" watchthrottle_bound)" "0|1" "4096 个待补名字不节�
 check "$(setting "$out" watchthrottle_first)" "1|1|1|3" "超限后一次节流对应一次整目录回退，原因是 3"
 check "$(setting "$out" watchthrottle_dup)" "0|0|1" "同一名字重复 5000 次不涨节流，仍走增量 patch"
 check "$(setting "$out" watchthrottle_second)" "1|1|1|3" "下一批超限又恰好记一次，没有丢"
+check "$(setting "$out" watchthrottle_reload_gen)" "1|1" "两次整目录重载都真正发起并完成"
 check "$(setting "$out" watchthrottle_intact)" "1" "节流回退后目录快照完整"
 check "$(setting "$out" watch_fallback_reason)" "3" "最终回退原因仍是节流"
 check "$(selected "$out")" "sub a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "节流回退后列表内容不变"

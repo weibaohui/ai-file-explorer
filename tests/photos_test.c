@@ -85,7 +85,10 @@ int main(void) {
     CHECK(!b->photos->layout.valid && b->photos->count == 6 && b->photos->scan == 1);
     CHECK(b->photos->sizes[0].w == 10 && b->photos->sizes[1].w == 0 &&
           b->photos->sizes[2].w == 30 && b->photos->sizes[3].w == 40);
-    CHECK(!b->photos->sizes[4].w && !b->photos->sizes[5].w);
+    CHECK(b->photos->sizes[0].h == 20 && b->photos->sizes[1].h == 0 &&
+          b->photos->sizes[2].h == 60 && b->photos->sizes[3].h == 80);
+    CHECK(!b->photos->sizes[4].w && !b->photos->sizes[4].h &&
+          !b->photos->sizes[5].w && !b->photos->sizes[5].h);
 
     /* 有删除时按 remap 压缩，替换项清零，扫描位置按存活旧下标重算。 */
     for (int i = 0; i < 6; i++)
@@ -104,7 +107,10 @@ int main(void) {
     CHECK(!b->photos->layout.valid && b->photos->count == 6 && b->photos->scan == 2);
     CHECK(b->photos->sizes[0].w == 1 && b->photos->sizes[1].w == 3 &&
           b->photos->sizes[2].w == 0 && b->photos->sizes[3].w == 6);
-    CHECK(!b->photos->sizes[4].w && !b->photos->sizes[5].w);
+    CHECK(b->photos->sizes[0].h == 2 && b->photos->sizes[1].h == 6 &&
+          b->photos->sizes[2].h == 0 && b->photos->sizes[3].h == 12);
+    CHECK(!b->photos->sizes[4].w && !b->photos->sizes[4].h &&
+          !b->photos->sizes[5].w && !b->photos->sizes[5].h);
 
     /* 删掉已扫描的首项后，存活旧项前移，扫描位置跟着减一。 */
     const afe_patch_plan drop_first = {.status = AFE_PATCH_REMOVED, .item = 0, .old_size = 1};

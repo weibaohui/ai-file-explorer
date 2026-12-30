@@ -1470,7 +1470,7 @@ bool afe_dir_rebuild_cancelable(afe_dir *d, afe_sort_key key, bool desc, const c
     d->view_count = n;
     row_of_ensure(d);
     if (d->row_of) {
-        for (int i = 0; i < d->count; i++) d->row_of[i] = -1;
+        for (int i = 0; i < d->row_of_cap; i++) d->row_of[i] = -1;
         for (int i = 0; i < n; i++) if (d->view[i] >= 0 && d->view[i] < d->count) d->row_of[d->view[i]] = i;
     }
     d->view_revision++;
@@ -1798,10 +1798,11 @@ bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
     }
     d->cache_valid = false;
 
-    /* 小批量且没有删除：纯新增保持视图有序；混合替换/新增会先删旧行，
-     * 中间态会短暂无序，不能继续用二分插入。 */
+    /* 小批量且没有删除：纯新增直接追加；只有一个替换时先删旧行再插入，剩余视图仍有序。
+     * 多个替换或新增与替换混合时，所有替换项的排序键都已提前改过，旧视图此时可能
+     * 不再有序，不能继续用二分插入，交给下面的归并路径。 */
     if (removes == 0 && adds + replaces <= 32 &&
-        (adds == 0 || replaces == 0)) {
+        (replaces == 0 || (adds == 0 && replaces == 1))) {
         int item = old_count;
         for (int i = 0; i < n; i++) {
             afe_patch_status status = plans[i].status;
@@ -1866,6 +1867,8 @@ bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
     d->view = d->view_tmp;
     d->view_tmp = old_view;
     d->view_count = k;
+    /* 净删后超出新 d->count 的尾部槽位必须一起清掉，保持 row_of[k] == -1 (k >= count)；
+     * 否则下一次小批量新增读到残留旧行号，会误删视图里的无关条目。 */
     row_of_ensure_to(d, old_count + adds > d->count ? old_count + adds : d->count);
     for (int r = 0; r < d->row_of_cap; r++) d->row_of[r] = -1;
     for (int r = 0; r < d->view_count; r++) {

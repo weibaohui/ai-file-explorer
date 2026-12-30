@@ -37,7 +37,8 @@ static void print_row(const char *group, const char *op, const char *mode, int e
                       double *values, int count) {
     qsort(values, (size_t)count, sizeof *values, cmp_double);
     printf("%s,%s,%d,%d,%s,%.3f,%.3f,%.3f,%.3f\n", group, op, entries, batch, mode,
-           values[count / 2], percentile(values, count, 0.95), values[0], values[count - 1]);
+           percentile(values, count, 0.5), percentile(values, count, 0.95), values[0],
+           values[count - 1]);
 }
 
 static int cmp_remove_desc(const void *left, const void *right) {
@@ -167,13 +168,46 @@ static int apply_batch(afe_dir *d, const char **names, const afe_child_stat *sta
                                      NULL, true, NULL, remap);
 }
 
-static int check_dir(const afe_dir *d, int want) {
+/* 名字索引不要求每批都有（小目录或刚好未建）；校验所有条目名字存在且可被 plan_child 定位。 */
+static int check_names(afe_dir *d) {
+    for (int i = 0; i < d->count; i++) {
+        const char *name = afe_entry_name(d, i);
+        if (!name || !*name) return 0;
+        afe_child_stat cs;
+        afe_patch_plan plan;
+        memset(&cs, 0, sizeof cs);
+        cs.exists = true;
+        cs.st.st_mode = S_IFREG | 0644;
+        if (afe_dir_patch_plan_child(d, name, &cs, false, &plan) != AFE_PATCH_REPLACED ||
+            plan.item != i)
+            return 0;
+    }
+    return 1;
+}
+
+/* 校验批量/逐项结果与整表重排、名字查找完全一致，并保持 row_of 尾部为 -1 不变量。 */
+static int check_dir(afe_dir *d, int want) {
     if (d->count != want || d->view_count != want) return 0;
     for (int r = 0; r < d->view_count; r++) {
         int it = d->view[r];
         if (it < 0 || it >= d->count || d->row_of[it] != r) return 0;
     }
-    return 1;
+    for (int k = d->count; k < d->row_of_cap; k++)
+        if (d->row_of[k] != -1) return 0;
+    if (!afe_dir_patch_apply_begin(d) || !check_names(d)) return 0;
+    int n = d->view_count;
+    int *view = malloc((size_t)(n > 0 ? n : 1) * sizeof *view);
+    int *row = malloc((size_t)(d->count > 0 ? d->count : 1) * sizeof *row);
+    if (!view || !row) { free(view); free(row); return 0; }
+    if (n > 0) memcpy(view, d->view, (size_t)n * sizeof *view);
+    if (d->count > 0) memcpy(row, d->row_of, (size_t)d->count * sizeof *row);
+    afe_dir_rebuild_view(d, AFE_SORT_SIZE, false, NULL, true, NULL);
+    int ok = d->view_count == n &&
+             (n == 0 || !memcmp(view, d->view, (size_t)n * sizeof *view)) &&
+             (d->count == 0 || !memcmp(row, d->row_of, (size_t)d->count * sizeof *row));
+    free(view);
+    free(row);
+    return ok;
 }
 
 static void run_dir_case(int count, int batch, op_kind op, const char *op_name, int repeats) {
@@ -258,6 +292,11 @@ static void run_photo_case(int count, int batch, op_kind op, const char *op_name
     for (int old = 0, w = 0; old < count; old++) {
         remap[old] = gone[old] ? -1 : w++;
     }
+    int want_scan = op == OP_ADD ? count : op == OP_REMOVE ? want : count;
+    if (op == OP_REPLACE) {
+        for (int i = 0; i < batch; i++)
+            if (plans[i].item >= 0 && plans[i].item < want_scan) want_scan = plans[i].item;
+    }
     for (int mode = 0; mode < 2; mode++) {
         double *out = mode == 0 ? legacy : batched;
         for (int r = 0; r < repeats; r++) {
@@ -291,7 +330,27 @@ static void run_photo_case(int count, int batch, op_kind op, const char *op_name
                 afe_photos_patch_batch(&pane, count, remap, plans, batch);
             }
             double elapsed = afe_now_ms() - t0;
-            if (!pane.photos || pane.photos->count != want) {
+            bool intact = pane.photos && pane.photos->count == want &&
+                          pane.photos->scan == want_scan && !pane.photos->layout.valid;
+            for (int i = 0; intact && i < want; i++) {
+                afe_photo_size got = pane.photos->sizes[i];
+                uint32_t ew = 0, eh = 0;
+                if (op == OP_ADD) {
+                    if (i < count) { ew = (uint32_t)(100 + i % 5); eh = 100; }
+                } else if (op == OP_REMOVE) {
+                    int old = -1;
+                    for (int o = 0; o < count; o++)
+                        if (remap[o] == i) { old = o; break; }
+                    if (old >= 0) { ew = (uint32_t)(100 + old % 5); eh = 100; }
+                } else {
+                    bool replaced = false;
+                    for (int k = 0; k < batch; k++)
+                        if (plans[k].item == i) replaced = true;
+                    if (!replaced) { ew = (uint32_t)(100 + i % 5); eh = 100; }
+                }
+                if (got.w != ew || got.h != eh) intact = false;
+            }
+            if (!intact) {
                 fprintf(stderr, "patch bench: photos %s %s n=%d m=%d failed\n",
                         op_name, mode == 0 ? "legacy" : "batch", count, batch);
                 exit(1);

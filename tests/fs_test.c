@@ -876,7 +876,7 @@ int main(void) {
                                    &b2_remove_plan) == AFE_PATCH_REMOVED);
     CHECK(afe_dir_patch_apply_batch(&b2, &b2_net_remove, &b2_remove_stat, &b2_remove_plan, 1,
                                     AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
-    CHECK(b2.row_of[b2.count] == -1);
+    for (int k = b2.count; k < b2.row_of_cap; k++) CHECK(b2.row_of[k] == -1);
     CHECK(view_matches_rebuild(&b2, AFE_SORT_SIZE, true, NULL, true, NULL));
 
     const char *b2_net_add = "net-add";
@@ -986,6 +986,45 @@ int main(void) {
     CHECK(tie_seen == 5);
     afe_dir_free(&tie);
 
+    /* 多个替换同时改排序键：所有替换项的键都提前改过，旧视图此时可能不再有序；
+     * 逐项二分插入会排错结果，必须交给归并路径。 */
+    char ord_path[AFE_PATH_MAX], ord_file[AFE_PATH_MAX];
+    snprintf(ord_path, sizeof ord_path, "%s/batch-replaces", work_dir);
+    CHECK(mkdir(ord_path, 0700) == 0);
+    for (int i = 0; i < 3; i++) {
+        snprintf(ord_file, sizeof ord_file, "%s/r%d", ord_path, i);
+        CHECK(touch(ord_file));
+    }
+    afe_dir ord = {0};
+    CHECK(afe_dir_load(&ord, ord_path, -1) == AFE_LOAD_OK);
+    CHECK(ord.count == 3);
+    /* 固定按下标铺大小：升序视图 [1,0,2]。改键后旧视图 [1(6),0(9),2(3)] 不再有序，
+     * 逐项二分插入会得到 [2,0,1]，正确归并结果应是 [2,1,0]。 */
+    ord.items[0].size = 9;
+    ord.items[1].size = 0;
+    ord.items[2].size = 11;
+    afe_dir_rebuild_view(&ord, AFE_SORT_SIZE, false, NULL, true, NULL);
+    CHECK(ord.view_count == 3 && ord.view[0] == 1 && ord.view[1] == 0 && ord.view[2] == 2);
+    const char *ord_rep_names[2] = {afe_entry_name(&ord, 1), afe_entry_name(&ord, 2)};
+    afe_child_stat ord_stats[2];
+    afe_patch_plan ord_plans[2];
+    fake_child_stat(&ord_stats[0], true, S_IFREG | 0644, 6, 1700035000);
+    fake_child_stat(&ord_stats[1], true, S_IFREG | 0644, 3, 1700036000);
+    CHECK(afe_dir_patch_plan_child(&ord, ord_rep_names[0], &ord_stats[0], false,
+                                   &ord_plans[0]) == AFE_PATCH_REPLACED);
+    CHECK(ord_plans[0].item == 1);
+    CHECK(afe_dir_patch_plan_child(&ord, ord_rep_names[1], &ord_stats[1], false,
+                                   &ord_plans[1]) == AFE_PATCH_REPLACED);
+    CHECK(ord_plans[1].item == 2);
+    int ord_remap[3] = {0, 1, 2};
+    unsigned ord_rev = ord.view_revision;
+    CHECK(afe_dir_patch_apply_batch(&ord, ord_rep_names, ord_stats, ord_plans, 2,
+                                    AFE_SORT_SIZE, false, NULL, true, NULL, ord_remap));
+    CHECK(ord.view_count == 3 && ord.view[0] == 2 && ord.view[1] == 1 && ord.view[2] == 0);
+    CHECK(ord.view_revision != ord_rev);
+    CHECK(view_matches_rebuild(&ord, AFE_SORT_SIZE, false, NULL, true, NULL));
+    afe_dir_free(&ord);
+
     /* 失败必须原子：非法计划、相对日期跨午夜时条目表和视图都不动。 */
     uint64_t b2_before = dir_fingerprint(&b2);
     afe_patch_plan b2_bad[2];
@@ -1062,6 +1101,7 @@ int main(void) {
     CHECK(afe_dir_patch_apply_batch(&be, &be_first, &be_stat, &be_plan, 1,
                                     AFE_SORT_NAME, false, NULL, true, NULL, be_remap));
     CHECK(be.count == 0 && be.view_count == 0);
+    CHECK(be.row_of_cap == 0 || be.row_of[0] == -1);
     afe_dir_free(&be);
 
     /* 同名路径换了一个目录（新 inode）：旧快照不能继续往上补。 */
