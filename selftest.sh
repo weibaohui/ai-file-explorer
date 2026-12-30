@@ -373,6 +373,19 @@ fi
 check "$(setting "$out" watch_fallback_reason)" "1" "回退原因记的是事件丢失"
 check "$(selected "$out")" "sub a.txt b.txt link lost.txt script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "丢事件之前写进去的文件也在重读后出现了"
 
+echo "自动刷新（watchthrottle）：合并上限触发节流回退，计数不丢不重"
+make_src
+out=$(run watchthrottle "$SRC" 400)
+check "$(setting "$out" watchthrottle_bound)" "0|1" "4096 个待补名字不节流，第 4097 个才记一次"
+check "$(setting "$out" watchthrottle_first)" "1|1|1|3" "超限后一次节流对应一次整目录回退，原因是 3"
+check "$(setting "$out" watchthrottle_dup)" "0|0|1" "同一名字重复 5000 次不涨节流，仍走增量 patch"
+check "$(setting "$out" watchthrottle_second)" "1|1|1|3" "下一批超限又恰好记一次，没有丢"
+check "$(setting "$out" watchthrottle_reload_gen)" "1|1" "两次整目录重载都真正发起"
+check "$(setting "$out" watchthrottle_load_commit)" "1|1" "两次整目录重载结果都真正提交"
+check "$(setting "$out" watchthrottle_intact)" "1" "节流回退后目录快照完整"
+check "$(setting "$out" watch_fallback_reason)" "3" "最终回退原因仍是节流"
+check "$(selected "$out")" "sub a.txt b.txt link script.sh 报告.pdf 文件 2.txt 文件 10.txt 照片.jpg " "节流回退后列表内容不变"
+
 echo "自动刷新（watchbulk）：批量改名一个事件批次里同时处理旧名和新名"
 make_src
 out=$(run watchbulk "$SRC" 400)

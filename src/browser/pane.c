@@ -217,6 +217,7 @@ static void load_done(afe_job *j) {
         bool changed = p->sort != r->sort || p->sort_desc != r->desc || p->show_hidden != r->show_hidden ||
                        strcmp(p->query, r->query) || p->filter_revision != r->filter_revision;
         if (columns_filter_dirty) changed = true;
+        if (a->test.enabled) a->test.load_commits++;
         finish_load(a, p, afe_pane_index(a, p), &r->select, changed);
     }
     afe_dir_free(&r->dir);
@@ -347,18 +348,6 @@ void afe_pane_watch_clear(afe_pane *p) {
     p->watch_fallback_reason = 0;
 }
 
-typedef struct {
-    int plan;
-    int item;
-} afe_remove_ref;
-
-/* 删除必须按条目下标从大到小做：先删小的会让后面计划里的下标全部错位。 */
-static int remove_ref_desc(const void *pa, const void *pb) {
-    const afe_remove_ref *a = pa, *b = pb;
-    if (a->item != b->item) return a->item < b->item ? 1 : -1;
-    return a->plan - b->plan;
-}
-
 bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
                              const uint32_t *flags, const afe_child_stat *stats, int n) {
     if (p->loading || n <= 0) return false;
@@ -372,107 +361,53 @@ bool afe_pane_apply_children(afe_app *a, afe_pane *p, const char *const *names,
     afe_photos_cancel(a, p);
 
     if (!afe_dir_patch_apply_begin(&p->dir)) return false;
+    int old_count = p->dir.count;
+    int *remap = xmalloc((size_t)(old_count ? old_count : 1) * sizeof *remap);
     afe_patch_plan *plans = xmalloc((size_t)n * sizeof *plans);
-
+    bool changed = false;
     for (int i = 0; i < n; i++) {
         bool removed_hint = (flags[i] & AFE_WATCH_CHILD_REMOVE) != 0;
         afe_patch_status status = afe_dir_patch_plan_child(&p->dir, names[i], &stats[i],
                                                            removed_hint, &plans[i]);
         if (status == AFE_PATCH_FALLBACK) {
+            free(remap);
             free(plans);
             return false;
         }
+        if (status != AFE_PATCH_UNCHANGED) changed = true;
+    }
+    if (!changed) {
+        free(remap);
+        free(plans);
+        return true;
     }
 
-    /* 新增/替换只追加或原地改，按计划顺序即可；删除按条目下标降序。 */
-    int *order = xmalloc((size_t)n * sizeof *order);
-    afe_remove_ref *removes = xmalloc((size_t)n * sizeof *removes);
-    int on = 0, rn = 0;
-    for (int i = 0; i < n; i++) {
-        if (plans[i].status == AFE_PATCH_REMOVED) {
-            removes[rn].plan = i;
-            removes[rn].item = plans[i].item;
-            rn++;
-        } else {
-            order[on++] = i;
-        }
+    int old_cursor = p->sel.cursor;
+    int cursor_row0 = old_cursor >= 0 ? afe_view_row_of_item(&p->dir, old_cursor) : -1;
+    /* 条目表、名字索引和视图索引一次改完；失败就整页退回重读，不留半份状态。 */
+    if (!afe_dir_patch_apply_batch(&p->dir, names, stats, plans, n,
+                                   p->sort, p->sort_desc, p->query, p->show_hidden,
+                                   &p->filter, remap)) {
+        free(remap);
+        free(plans);
+        return false;
     }
-    qsort(removes, (size_t)rn, sizeof *removes, remove_ref_desc);
-    for (int i = 0; i < rn; i++) order[on++] = removes[i].plan;
-    free(removes);
 
     /* 条目下标要挪了，这个页签上框选记的旧下标不能再用来恢复选择。 */
     if (a->mq.base && a->mq.pane == p->uid) afe_marquee_abort(a);
-    afe_dir_name_index_drop(&p->dir);
-    /* 小批量逐项挪视图；上百个变更时整份重排一次更快，也不占后台索引。 */
-    bool rebuild_view = n >= 32 && p->dir.count <= 4096;
-    int cursor_item0 = p->sel.cursor;
-    int cursor_row0 = cursor_item0 >= 0 ? afe_view_row_of_item(&p->dir, cursor_item0) : -1;
-    bool changed = false;
-    for (int oi = 0; oi < on; oi++) {
-        int i = order[oi];
-        const afe_patch_plan *plan = &plans[i];
-        int cursor = p->sel.cursor;
-        int cursor_row = -1;
-        if (!rebuild_view && plan->status == AFE_PATCH_REMOVED && cursor == plan->item)
-            cursor_row = afe_view_row_of_item(&p->dir, cursor);
-
-        afe_patch_status status = afe_dir_patch_apply_plan(&p->dir, names[i],
-                                                           &stats[i], plan);
-        if (status == AFE_PATCH_FALLBACK) {
-            free(order);
-            free(plans);
-            return false;
-        }
-        if (status == AFE_PATCH_UNCHANGED) continue;
-        changed = true;
-        int item = status == AFE_PATCH_ADDED ? p->dir.count - 1 : plan->item;
-        afe_photos_patch(p, status, item);
-        if (status == AFE_PATCH_ADDED) {
-            afe_selection_item_added(p, item);
-        } else if (status == AFE_PATCH_REMOVED) {
-            afe_selection_item_removed(p, item, plan->old_size);
-            if (!rebuild_view) {
-                if (!afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
-                                        p->show_hidden, &p->filter)) {
-                    free(order);
-                    free(plans);
-                    return false;
-                }
-                if (cursor == item && cursor_row >= 0) {
-                    if (cursor_row >= p->dir.view_count) cursor_row = p->dir.view_count - 1;
-                    p->sel.cursor = cursor_row >= 0 ? p->dir.view[cursor_row] : -1;
-                    p->sel.anchor = p->sel.cursor;
-                }
-            }
-            continue;
-        } else {
-            afe_selection_item_replaced(p, item, plan->old_size);
-        }
-        if (!rebuild_view &&
-            !afe_dir_view_patch(&p->dir, status, item, p->sort, p->sort_desc, p->query,
-                                p->show_hidden, &p->filter)) {
-            free(order);
-            free(plans);
-            return false;
-        }
-    }
-    free(order);
-    free(plans);
-    if (!changed) return true;
-
-    if (rebuild_view) {
-        afe_dir_rebuild_view(&p->dir, p->sort, p->sort_desc, p->query,
-                             p->show_hidden, &p->filter);
-        if (p->sel.cursor < 0 && cursor_row0 >= 0 && p->dir.view_count > 0) {
-            if (cursor_row0 >= p->dir.view_count) cursor_row0 = p->dir.view_count - 1;
-            p->sel.cursor = p->dir.view[cursor_row0];
-            p->sel.anchor = p->sel.cursor;
-        }
+    afe_selection_patch_batch(p, old_count, remap, plans, n);
+    afe_photos_patch_batch(p, old_count, remap, plans, n);
+    bool cursor_removed = old_cursor >= 0 &&
+                          (old_cursor >= old_count || remap[old_cursor] < 0);
+    if (cursor_removed && cursor_row0 >= 0 && p->dir.view_count > 0) {
+        int row = cursor_row0 < p->dir.view_count ? cursor_row0 : p->dir.view_count - 1;
+        p->sel.cursor = p->sel.anchor = p->dir.view[row];
     }
     afe_pane_fix_cursor(p);
     p->ctx_row = -1;
     p->scroll_to_cursor = true;
+    free(remap);
+    free(plans);
     return true;
 }
 

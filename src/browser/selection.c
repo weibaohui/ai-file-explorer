@@ -78,6 +78,70 @@ void afe_selection_item_replaced(afe_pane *p, int item, uint64_t old_size) {
     s->bytes = s->bytes - old_size + p->dir.items[item].size;
 }
 
+/* 批量补丁后一次挪好选中标记、光标、锚点和选中字节数，不再逐项 memmove。 */
+void afe_selection_patch_batch(afe_pane *p, int old_count, const int *remap,
+                               const afe_patch_plan *plans, int n) {
+    afe_sel *s = &p->sel;
+    int new_count = p->dir.count;
+    bool had_flags = s->flags != NULL;
+    int old_cap = s->cap;
+    bool has_removes = false;
+    int count_delta = 0;
+    int64_t bytes_delta = 0;
+    for (int i = 0; i < n; i++) {
+        const afe_patch_plan *plan = &plans[i];
+        if (plan->status == AFE_PATCH_REMOVED) has_removes = true;
+        if (plan->status != AFE_PATCH_REMOVED && plan->status != AFE_PATCH_REPLACED) continue;
+        int old_item = plan->item;
+        if (!had_flags || old_item < 0 || old_item >= old_cap || !s->flags[old_item]) continue;
+        if (plan->status == AFE_PATCH_REMOVED) {
+            count_delta--;
+            bytes_delta -= (int64_t)plan->old_size;
+        } else {
+            int item = old_item < old_count ? remap[old_item] : -1;
+            if (item >= 0 && item < new_count)
+                bytes_delta += (int64_t)p->dir.items[item].size - (int64_t)plan->old_size;
+        }
+    }
+    if (!has_removes) {
+        /* 新增/替换不挪旧下标：选中标记原地不动，只补新条目和选中字节数。 */
+        sel_reserve(s, new_count);
+        if (!had_flags) {
+            if (new_count > 0) memset(s->flags, 0, (size_t)new_count * sizeof *s->flags);
+        } else {
+            if (old_cap < old_count)
+                memset(s->flags + old_cap, 0, (size_t)(old_count - old_cap) * sizeof *s->flags);
+            if (new_count > old_count)
+                memset(s->flags + old_count, 0,
+                       (size_t)(new_count - old_count) * sizeof *s->flags);
+        }
+        s->count += count_delta;
+        if (s->count < 0) s->count = 0;
+        int64_t bytes = (int64_t)s->bytes + bytes_delta;
+        s->bytes = bytes > 0 ? (uint64_t)bytes : 0;
+        return;
+    }
+    int old_cursor = s->cursor, old_anchor = s->anchor;
+    sel_reserve(s, new_count);
+    if (!had_flags && new_count > 0) memset(s->flags, 0, (size_t)new_count * sizeof *s->flags);
+    int last = 0;
+    for (int old = 0; old < old_count; old++) {
+        int item = remap[old];
+        if (item < 0) continue;
+        bool selected = had_flags && old < old_cap && s->flags[old];
+        s->flags[item] = selected;
+        if (item + 1 > last) last = item + 1;
+    }
+    if (new_count > last)
+        memset(s->flags + last, 0, (size_t)(new_count - last) * sizeof *s->flags);
+    s->count += count_delta;
+    if (s->count < 0) s->count = 0;
+    int64_t bytes = (int64_t)s->bytes + bytes_delta;
+    s->bytes = bytes > 0 ? (uint64_t)bytes : 0;
+    s->cursor = old_cursor >= 0 ? (old_cursor < old_count ? remap[old_cursor] : -1) : -1;
+    s->anchor = old_anchor >= 0 ? (old_anchor < old_count ? remap[old_anchor] : -1) : -1;
+}
+
 void afe_selection_prune_to_view(afe_pane *p) {
     for (int i = 0; i < p->dir.count; i++)
         if (p->sel.flags[i] && afe_view_row_of_item(&p->dir, i) < 0)

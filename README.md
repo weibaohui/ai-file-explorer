@@ -632,6 +632,7 @@ AFE_BENCH_MODE=batch ./tests/bench.sh        # 10k 打开后的批量拷贝、�
 AFE_BENCH_MODE=watch ./tests/bench.sh        # FSEvents 高频变更；先做小批量 I/O
 cmake --build build --target afe-index-bench && ./build/afe-index-bench 100000   # 建/存/读/查询/增量/RSS/磁盘
 ./build/afe-index-bench 1000000              # 1M 条目；会临时创建并清理合成夹具
+cmake --build build --target afe-patch-bench && ./build/afe-patch-bench 3   # 10k/50k/100k 项下逐项与批量补丁对比
 AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
 AFE_BENCH_MODE=watch AFE_BENCH_TIMEOUT=120 AFE_BENCH_PHASE_TIMEOUT_MS=12000 ./tests/bench.sh
 AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/bench.sh
@@ -641,6 +642,8 @@ AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/
 重复扫描固定在 `a_batch/dupe` 里运行，并输出遍历、哈希和逐字节核对三个阶段。监听模式在本次运行
 专属目录里做 create/rename/delete，输出事件数、合并后重扫数和去抖耗时。JSON 里的 CPU 字段是
 进程基线扣减后的值，同时保留基线、总量和 `cpu_valid`；环境元数据包含 `startup_kind`。
+`afe-patch-bench` 只在内存里造目录快照，对比逐项补丁（旧路径）和批量补丁在 1000/4096 项
+事件批次下的界面线程耗时，并单独量连续多批新增和照片尺寸表重排，不受磁盘和监听噪声影响。
 
 `thumb` 模式复用 8 张图片夹具；第一次进程填充磁盘缓存，后续进程在同一个缓存目录里重启命中。
 它会核对冷写/热读计数，输出缩略图阶段耗时、磁盘缓存计数、帧 P95/max 和 RSS/footprint。这组基准至少

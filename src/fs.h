@@ -178,6 +178,17 @@ afe_patch_status afe_dir_patch_plan_child(afe_dir *d, const char *name,
                                           afe_patch_plan *plan);
 afe_patch_status afe_dir_patch_apply_plan(afe_dir *d, const char *name,
                                           const afe_child_stat *cs, const afe_patch_plan *plan);
+/* 批量应用已经规划好的子项变化：新增按 plans 顺序追加，替换原地改，删除一次压缩条目表，
+ * 名字索引和视图索引各扫一遍。remap 至少 old_count 个元素，返回每个旧条目的新下标
+ * （删除的是 -1）。返回 false 表示不能安全增量应用（例如相对日期跨午夜、缺少视图或
+ * 计划非法），调用方要整目录重读；返回 false 时条目表和视图索引保持原样，
+ * 名字索引仍是原条目的有效映射（调用 begin 时可能按原条目重建过）。 */
+bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
+                               const afe_child_stat *stats,
+                               const afe_patch_plan *plans, int n,
+                               afe_sort_key key, bool desc, const char *query,
+                               bool show_hidden, const afe_filter *filter,
+                               int *remap);
 void afe_dir_name_index_drop(afe_dir *d);
 /* 一次事件批次共用同一个目录句柄：begin 核对目录身份，之后逐个补，最后 end。 */
 typedef struct { int fd; } afe_patch_ctx;
