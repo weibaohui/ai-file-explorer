@@ -81,12 +81,40 @@ static void usage_window_outside(afe_app *a) {
     afe_settings_set(a, "usage.window", win);
 }
 
+/* 把 .delta 第一行的快照代号改成 0（真实代号永不为 0），保持长度不变以便只改头部。 */
+static bool poison_delta_generation(const char *root) {
+    const char *dir = getenv("AFE_USAGE_DIR");
+    if (!dir || !*dir) return false;
+    char path[AFE_PATH_MAX];
+    snprintf(path, sizeof path, "%s/%016llx.delta", dir,
+             (unsigned long long)usage_meta_hash(root));
+    FILE *fp = fopen(path, "r+b");
+    if (!fp) return false;
+    char line[64];
+    bool ok = false;
+    if (fgets(line, sizeof line, fp)) {
+        char *nl = strchr(line, '\n');
+        size_t len = nl ? (size_t)(nl - line) + 1 : 0;
+        if (!strncmp(line, "S\t", 2) && len >= 6 && len <= 32) {
+            char repl[64];
+            int n = snprintf(repl, sizeof repl, "S\t%0*llu\n", (int)(len - 3), 0ull);
+            if (n > 0 && (size_t)n == len && fseek(fp, 0, SEEK_SET) == 0 &&
+                fwrite(repl, 1, len, fp) == len)
+                ok = true;
+        }
+    }
+    if (fclose(fp) != 0) ok = false;
+    return ok;
+}
+
 bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, const selftest_paths *paths) {
     if (strncmp(what, "usage", 5)) return false;
     bool view_check = !strcmp(what, "usagecheck");
     bool view_corrupt = !strcmp(what, "usagecheckcorrupt");
     bool view_recovery = !strcmp(what, "usagerecover");
-    bool view_only = view_check || view_corrupt || view_recovery;
+    bool gen_load = !strcmp(what, "usagegenload");
+    bool gen_fold = !strcmp(what, "usagegenfold");
+    bool view_only = view_check || view_corrupt || view_recovery || gen_load || gen_fold;
     bool panel = !strcmp(what, "usagepanel") || view_only;
     bool manual = !strcmp(what, "usagemanual");
     bool analyzer = !strcmp(what, "usageanalyzer");
@@ -480,7 +508,7 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             phase = 1;
             a->test.dump_after = frame + 2;
         }
-        if (view_only && ready && phase == 0 && frame > 20) {
+        if (view_only && !gen_fold && ready && phase == 0 && frame > 20) {
             afe_usage *u = &a->usage;
             char dir_a[AFE_PATH_MAX], dir_b[AFE_PATH_MAX], sub[AFE_PATH_MAX];
             snprintf(dir_a, sizeof dir_a, "%s/dirA", paths->in);
@@ -516,6 +544,14 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                          u->dbg_delta_pending;
                 }
                 if (ok) u->dbg_workspace_checks |= AFE_USAGE_CHECK_RECOVERY;
+            } else if (gen_load) {
+                bool ok = ndir_a >= 0 && ndir_b >= 0 && nsub >= 0 &&
+                          u->tree[0].bytes == 30005u && u->tree[0].files == 3 &&
+                          u->tree[0].dirs == 3 && u->tree[ndir_a].bytes == 20005u &&
+                          u->tree[ndir_a].files == 2 && u->tree[ndir_a].dirs == 1 &&
+                          u->tree[ndir_b].bytes == 10000u && u->tree[nsub].bytes == 20000u &&
+                          !u->dbg_delta_pending;
+                if (ok) u->dbg_workspace_checks |= AFE_USAGE_CHECK_RECOVERY;
             } else if (view_check) {
                 bool ok = u->tree[0].bytes == 10005u && u->tree[0].files == 2 &&
                           u->tree[0].dirs == 2 && ndir_a >= 0 &&
@@ -534,6 +570,43 @@ bool selftest_usage(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             }
             phase = 1;
             a->test.dump_after = frame + 2;
+        }
+        if (gen_fold) {
+            afe_usage *u = &a->usage;
+            char dir_a[AFE_PATH_MAX], dir_b[AFE_PATH_MAX], sub[AFE_PATH_MAX];
+            snprintf(dir_a, sizeof dir_a, "%s/dirA", paths->in);
+            snprintf(dir_b, sizeof dir_b, "%s/dirB", paths->in);
+            snprintf(sub, sizeof sub, "%s/dirA/sub", paths->in);
+            int ndir_a = analyzer_node_path(a, dir_a);
+            int ndir_b = analyzer_node_path(a, dir_b);
+            int nsub = analyzer_node_path(a, sub);
+            if (phase == 0 && ready && frame > 20) {
+                /* 先确认兼容代际的增量已经加载进内存，再把磁盘上的 .delta 改成不兼容代际 */
+                bool loaded = u->tree[0].bytes == 42222u && ndir_b >= 0 &&
+                              u->tree[ndir_b].bytes == 22222u && u->dbg_delta_pending;
+                bool poisoned = loaded && poison_delta_generation(paths->in);
+                if (poisoned) {
+                    __atomic_store_n(&a->usage.last_input_ms, (int64_t)afe_now_ms(),
+                                     __ATOMIC_RELAXED);
+                    afe_usage_set_window(a, "00:00-00:00");
+                    afe_usage_tick(ui, a);
+                    phase = 1;
+                } else {
+                    phase = 2;
+                    a->test.dump_after = frame + 2;
+                }
+            } else if (phase == 1 && !u->job && u->roster_index > 0 && u->view_state == 2) {
+                bool ok = u->dbg_scans >= 1 && u->tree[0].bytes == 30005u &&
+                          u->tree[0].files == 3 && u->tree[0].dirs == 3 &&
+                          ndir_a >= 0 && u->tree[ndir_a].bytes == 20005u &&
+                          ndir_b >= 0 && u->tree[ndir_b].bytes == 10000u &&
+                          nsub >= 0 && u->tree[nsub].bytes == 20000u &&
+                          !u->dbg_delta_pending;
+                if (ok) u->dbg_workspace_checks |= AFE_USAGE_CHECK_RECOVERY;
+                phase = 2;
+                a->test.dump_after = frame + 2;
+            }
+            if (u->job || phase == 0 || phase == 1) cui_request_wakeup(ui, 0.02f);
         }
         if (refresh && ready && phase == 0 && frame > 40) {
             afe_usage *u = &a->usage;

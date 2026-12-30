@@ -720,6 +720,45 @@ static bool parse_u64_field(const char *s, uint64_t max, uint64_t *out) {
     return true;
 }
 
+typedef enum {
+    USAGE_HDR_NONE,     /* 不是快照代号头：旧版文件的第一条记录 */
+    USAGE_HDR_VALID,    /* S\t<十进制代号>\n */
+    USAGE_HDR_INVALID,  /* 以 S\t 开头，但代号缺失/非法，或第一行没有换行 */
+} usage_hdr_state;
+
+/* 解析第一行是否是快照代号头。line 已去掉行尾换行，terminated 表示原来以换行结束。
+ * 不以 "S\t" 开头时返回 NONE，调用方把这一行当普通记录处理。 */
+static usage_hdr_state usage_header_parse(const char *line, size_t len, bool terminated,
+                                          uint64_t *generation) {
+    if (generation) *generation = 0;
+    if (!line || len < 2 || line[0] != 'S' || line[1] != '\t') return USAGE_HDR_NONE;
+    if (!terminated) return USAGE_HDR_INVALID;
+    uint64_t gen = 0;
+    if (!parse_u64_field(line + 2, UINT64_MAX, &gen)) return USAGE_HDR_INVALID;
+    if (generation) *generation = gen;
+    return USAGE_HDR_VALID;
+}
+
+/* .delta 只重放到同一代快照上；旧版没有代号头的增量只能配无代号旧索引（generation==0）。 */
+static bool usage_delta_compatible(usage_hdr_state hdr, uint64_t delta_generation,
+                                   uint64_t snapshot_generation) {
+    if (hdr == USAGE_HDR_INVALID) return false;
+    if (hdr == USAGE_HDR_NONE) return snapshot_generation == 0;
+    return delta_generation == snapshot_generation;
+}
+
+static void usage_diag_delta_drop(const char *entry, usage_hdr_state hdr,
+                                  uint64_t delta_generation, uint64_t snapshot_generation) {
+    if (!afe_diagnostics()) return;
+    const char *reason = hdr == USAGE_HDR_INVALID ? "invalid-header" :
+                         hdr == USAGE_HDR_NONE ? "missing-header" : "generation-mismatch";
+    fprintf(stderr,
+            "afe usage delta drop entry=%s reason=%s delta_generation=%llu "
+            "snapshot_generation=%llu\n",
+            entry, reason, (unsigned long long)delta_generation,
+            (unsigned long long)snapshot_generation);
+}
+
 static bool db_parse_record(afe_usage_db *db, char *line) {
     char *f[7];
     int k = 1;
@@ -747,14 +786,16 @@ static bool db_parse_record(afe_usage_db *db, char *line) {
 }
 
 static bool db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes, bool delta,
-                    int *out_ops) {
+                    int *out_ops, usage_hdr_state *out_hdr, uint64_t *out_hdr_gen) {
     db->loaded = true;
     if (out_bytes) *out_bytes = 0;
     if (out_ops) *out_ops = 0;
+    if (out_hdr) *out_hdr = USAGE_HDR_NONE;
+    if (out_hdr_gen) *out_hdr_gen = 0;
     FILE *fp = fopen(file, "r");
     if (!fp) return delta;
-    bool compatible = true;
-    bool saw_header = false;
+    bool compatible = !delta;
+    bool saw_line = false;
     bool diag = afe_diagnostics();
     double t0 = diag ? now_ms() : 0;
     uint64_t total = 0;
@@ -762,25 +803,27 @@ static bool db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes, boo
     size_t cap = 0;
     ssize_t n;
     while ((n = getline(&line, &cap, fp)) >= 0) {
-        bool first_line = total == 0;
+        bool first_line = !saw_line;
+        saw_line = true;
         total += (uint64_t)n;
         bool had_nl = n > 0 && line[n - 1] == '\n';
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
-        if (!had_nl) break;                 /* 写到一半留下的残行：丢掉 */
-        if (n < 3) {
-            if (delta && !saw_header && db->generation != 0) compatible = false;
-            continue;
-        }
-        if (first_line && line[0] == 'S' && line[1] == '\t') {
+        if (first_line) {
             uint64_t generation = 0;
-            bool valid = parse_u64_field(line + 2, UINT64_MAX, &generation);
-            saw_header = true;
-            if (delta) compatible = valid && generation == db->generation;
-            else if (valid) db->generation = generation;
-            continue;
+            usage_hdr_state hdr = usage_header_parse(line, (size_t)n, had_nl, &generation);
+            if (hdr == USAGE_HDR_NONE) {
+                if (delta) compatible = usage_delta_compatible(hdr, 0, db->generation);
+            } else {
+                if (out_hdr) *out_hdr = hdr;
+                if (out_hdr_gen) *out_hdr_gen = generation;
+                if (delta) compatible = usage_delta_compatible(hdr, generation, db->generation);
+                else if (hdr == USAGE_HDR_VALID) db->generation = generation;
+                if (!had_nl) break;
+                continue;
+            }
         }
-        if (delta && !saw_header && db->generation != 0) compatible = false;
-        if (!compatible) continue;
+        if (!had_nl) break;                 /* 写到一半留下的残行：丢掉 */
+        if (delta && !compatible) continue;
         if (delta && out_ops && (line[0] == 'I' || line[0] == 'D')) (*out_ops)++;
         if (line[0] == 'I' && line[1] == '\t') {
             const char *path = line + 2;
@@ -793,6 +836,7 @@ static bool db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes, boo
     }
     free(line);
     fclose(fp);
+    if (delta && !saw_line) compatible = usage_delta_compatible(USAGE_HDR_NONE, 0, db->generation);
     if (out_bytes) *out_bytes = total;
     if (diag) afe_diag_io_read(total, now_ms() - t0);
     return compatible;
@@ -812,15 +856,19 @@ static void db_use_root(afe_usage_db *db, const char *root, uint64_t *out_bytes)
     idx_path(root, file, sizeof file);
     delta_path(root, dfile, sizeof dfile);
     uint64_t total = 0, bytes = 0;
-    (void)db_load(db, file, &bytes, false, NULL);
+    (void)db_load(db, file, &bytes, false, NULL, NULL, NULL);
     total += bytes;
     int delta_ops = 0;
-    bool delta_compatible = db_load(db, dfile, &bytes, true, &delta_ops);
+    usage_hdr_state delta_hdr = USAGE_HDR_NONE;
+    uint64_t delta_generation = 0;
+    bool delta_compatible = db_load(db, dfile, &bytes, true, &delta_ops,
+                                    &delta_hdr, &delta_generation);
     total += bytes;
     db->delta_bytes = bytes;
     db->delta_ops = delta_ops;
     db->delta_pending = delta_compatible && access(dfile, F_OK) == 0;
     if (!delta_compatible) {
+        usage_diag_delta_drop("load", delta_hdr, delta_generation, db->generation);
         if (unlink(dfile) == 0) (void)afe_user_data_sync_parent(dfile);
         db->delta_bytes = 0;
         db->delta_ops = 0;
@@ -834,7 +882,33 @@ static void db_reload_root(afe_usage_db *db, const char *root) {
     db_use_root(db, root, NULL);
 }
 
-/* 追加前把断电留下的半行截掉：.idx 是按行解析的，残行没有换行时下一条记录会粘在上面。 */
+/* 只认完整行：返回最后一个换行之后的字节数（没有完整行时为 0）。
+ * 断电留下的残行没有换行，不能原样传给下一次追加或重放。 */
+static bool usage_complete_tail(int fd, off_t size, off_t *out_cut) {
+    *out_cut = 0;
+    if (size <= 0) return true;
+    char buf[4096];
+    off_t at = size;
+    while (at > 0) {
+        off_t want = at > (off_t)sizeof buf ? (off_t)sizeof buf : at;
+        at -= want;
+        if (pread(fd, buf, (size_t)want, at) != want) return false;
+        for (off_t i = want - 1; i >= 0; i--) {
+            if (buf[i] == '\n') {
+                *out_cut = at + i + 1;
+                return true;
+            }
+        }
+    }
+    return true;
+}
+
+/* 追加前把断电留下的半行截掉：.idx 是按行解析的，残行没有换行时下一条记录会粘在上面。
+ *
+ * ftruncate 成功是分界点：一旦它返回 0，磁盘上的文件已经改变，后面的 fsync/close 失败
+ * 不能让调用方当作「还没截断」去重试——下次再进来看不到残行，也不会再 fsync。此时只记
+ * 诊断并仍按截断完成返回，随后追加结束时的 fsync 会把截断和追加一起落盘；只有查找残行
+ * 或 ftruncate 本身失败才返回 false，这时文件内容没有改变。 */
 static bool db_truncate_partial_tail(const char *file) {
     int fd = open(file, O_RDWR);
     if (fd < 0) return errno == ENOENT;
@@ -843,31 +917,25 @@ static bool db_truncate_partial_tail(const char *file) {
         close(fd);
         return false;
     }
-    off_t size = st.st_size;
     off_t cut = 0;
-    bool found = size == 0;
-    char buf[4096];
-    off_t at = size;
-    while (!found && at > 0) {
-        off_t want = at > (off_t)sizeof buf ? (off_t)sizeof buf : at;
-        at -= want;
-        if (pread(fd, buf, (size_t)want, at) != want) {
-            close(fd);
-            return false;
-        }
-        for (off_t i = want - 1; i >= 0; i--) {
-            if (buf[i] == '\n') {
-                cut = at + i + 1;
-                found = true;
-                break;
-            }
-        }
+    if (!usage_complete_tail(fd, st.st_size, &cut)) {
+        close(fd);
+        return false;
     }
     bool ok = true;
-    if (cut < size) {
-        if (ftruncate(fd, cut) != 0 || fsync(fd) != 0) ok = false;
+    bool truncated = false;
+    if (cut < st.st_size) {
+        if (ftruncate(fd, cut) == 0) {
+            truncated = true;
+            if (usage_test_fail("truncate-fsync") || fsync(fd) != 0) {
+                if (afe_diagnostics())
+                    fprintf(stderr, "afe usage truncate fsync=failed committed=1\n");
+            }
+        } else {
+            ok = false;
+        }
     }
-    if (close(fd) != 0) ok = false;
+    if (close(fd) != 0 && !truncated) ok = false;
     return ok;
 }
 
@@ -1008,25 +1076,43 @@ static void delta_free(usage_delta *d) {
 
 /* 只认完整行：断电留下的残行不往前传，免得下次补个换行把残行拼成完整记录 */
 static bool delta_scan_tail(FILE *fp, long long *cut) {
-    *cut = 0;
-    if (fseek(fp, 0, SEEK_END) != 0) return false;
-    long long size = ftell(fp);
-    if (size < 0) return false;
-    char buf[4096];
-    long long at = size;
-    while (at > 0) {
-        long long want = at > (long long)sizeof buf ? (long long)sizeof buf : at;
-        at -= want;
-        if (fseek(fp, at, SEEK_SET) != 0) return false;
-        if (fread(buf, 1, (size_t)want, fp) != (size_t)want) return false;
-        for (long long i = want - 1; i >= 0; i--) {
-            if (buf[i] == '\n') {
-                *cut = at + i + 1;
-                return true;
-            }
-        }
-    }
+    int fd = fileno(fp);
+    if (fd < 0) return false;
+    struct stat st;
+    if (fstat(fd, &st) != 0) return false;
+    off_t c = 0;
+    if (!usage_complete_tail(fd, st.st_size, &c)) return false;
+    *cut = (long long)c;
     return true;
+}
+
+/* 从流开头读快照代号头（只认第一行）；body_start 返回头部之后正文的偏移，
+ * 没有合法头部时为 0，调用方从文件开头处理正文。 */
+static usage_hdr_state usage_read_header(FILE *fp, uint64_t *generation, long long *body_start) {
+    if (generation) *generation = 0;
+    if (body_start) *body_start = 0;
+    char *line = NULL;
+    size_t cap = 0;
+    ssize_t n = getline(&line, &cap, fp);
+    if (n < 0) {
+        free(line);
+        return USAGE_HDR_NONE;
+    }
+    bool had_nl = n > 0 && line[n - 1] == '\n';
+    while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
+    usage_hdr_state hdr = usage_header_parse(line, (size_t)n, had_nl, generation);
+    free(line);
+    if (hdr != USAGE_HDR_VALID) {
+        if (generation) *generation = 0;
+        return hdr;
+    }
+    long long pos = ftell(fp);
+    if (pos < 0) {
+        if (generation) *generation = 0;
+        return USAGE_HDR_INVALID;
+    }
+    if (body_start) *body_start = pos;
+    return hdr;
 }
 
 static bool delta_copy(FILE *src, FILE *dst, long long start, long long bytes, delta_io *out) {
@@ -1068,21 +1154,12 @@ static bool db_delta_write(const char *root, afe_usage_db *db, const usage_delta
     FILE *old = fopen(dfile, "rb");
     bool ok = true;
     if (old) {
-        char old_header[64];
-        bool compatible = db->generation == 0;
+        uint64_t old_generation = 0;
         long long start = 0;
-        if (fgets(old_header, sizeof old_header, old) && !strncmp(old_header, "S\t", 2)) {
-            char *nl = strchr(old_header, '\n');
-            if (nl) {
-                *nl = 0;
-                uint64_t generation = 0;
-                compatible = parse_u64_field(old_header + 2, UINT64_MAX, &generation) &&
-                             generation == db->generation;
-                start = ftell(old);
-            } else {
-                compatible = false;
-            }
-        }
+        usage_hdr_state hdr = usage_read_header(old, &old_generation, &start);
+        bool compatible = usage_delta_compatible(hdr, old_generation, db->generation);
+        if (!compatible)
+            usage_diag_delta_drop("write", hdr, old_generation, db->generation);
         long long cut = 0;
         if (compatible && start >= 0 && delta_scan_tail(old, &cut) && cut >= start)
             ok = delta_copy(old, fp, start, cut - start, out);
@@ -1160,28 +1237,26 @@ static bool db_delta_fold(const char *root, afe_usage_db *db, delta_io *out) {
         /* 上次 unlink 成功但目录同步失败时重试：.delta 已不在，也要确认删除已持久化 */
         return errno == ENOENT ? db_sync_delta_parent(dfile) : false;
     }
+    uint64_t delta_generation = 0;
+    long long start = 0;
+    usage_hdr_state hdr = usage_read_header(src, &delta_generation, &start);
+    if (!usage_delta_compatible(hdr, delta_generation, db->generation)) {
+        fclose(src);
+        usage_diag_delta_drop("fold", hdr, delta_generation, db->generation);
+        if (unlink(dfile) == 0) (void)afe_user_data_sync_parent(dfile);
+        /* 内存里的记录可能来自刚被丢弃的旧增量；按磁盘上的 .idx 重新加载，
+         * 避免把旧代际的数据再压回索引。 */
+        db_reload_root(db, root);
+        return true;
+    }
     if (!db_truncate_partial_tail(file)) { fclose(src); return false; }
     FILE *dst = fopen(file, "ab");
     if (!dst) { fclose(src); return false; }
     bool diag = afe_diagnostics();
     double r0 = diag ? now_ms() : 0;
-    bool ok = true;
-    long long start = 0;
-    char header[64];
-    if (fgets(header, sizeof header, src) && !strncmp(header, "S\t", 2)) {
-        char *nl = strchr(header, '\n');
-        uint64_t generation = 0;
-        bool valid = nl != NULL;
-        if (valid) {
-            *nl = 0;
-            valid = parse_u64_field(header + 2, UINT64_MAX, &generation);
-        }
-        ok = valid && generation == db->generation;
-        start = ok ? ftell(src) : 0;
-    }
     long long cut = 0;
-    ok = ok && start >= 0 && delta_scan_tail(src, &cut) && cut >= start &&
-         delta_copy(src, dst, start, cut - start, out);
+    bool ok = start >= 0 && delta_scan_tail(src, &cut) && cut >= start &&
+              delta_copy(src, dst, start, cut - start, out);
     if (diag) out->read_ms = now_ms() - r0;
     double w0 = diag ? now_ms() : 0;
     if (fflush(dst) != 0 || fsync(fileno(dst)) != 0) ok = false;
