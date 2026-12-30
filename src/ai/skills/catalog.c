@@ -167,8 +167,11 @@ static bool load_single_skill(afe_skill_catalog *ai, int subfd, const char *slug
         for (int i = 0; i < ai->skill_n; i++)
             if (ai->skills[i].pack_idx < 0 && !strcmp(ai->skills[i].slug, slug)) return false;
     }
-    /* 满额就先返回：不再读 manifest/SKILL.md，免得超限目录里的特殊文件拖住扫描。 */
-    if (ai->skill_n >= SKILL_MAX) {
+    /* 满额时还要核实这个目录是不是真能加载成技能：空目录、坏 manifest 或缺
+     * SKILL.md 的目录没有漏掉任何有效技能，不能标 partial。已经因容量漏掉过
+     * 有效技能后就不必再读后面的候选；afe_ext_read_at 不阻塞特殊文件。 */
+    bool capped = ai->skill_n >= SKILL_MAX;
+    if (capped && ai->partial) {
         if (full) *full = true;
         return false;
     }
@@ -231,6 +234,10 @@ static bool load_single_skill(afe_skill_catalog *ai, int subfd, const char *slug
     afe_ai_cut_utf8(sk->prompt, sizeof sk->prompt);
     if (!sk->prompt[0]) return false;                 /* 没有任务说明的技能不成菜单 */
 
+    if (capped) {
+        if (full) *full = true;
+        return false;
+    }
     ai->skills[ai->skill_n++] = tmp;
     return true;
 }

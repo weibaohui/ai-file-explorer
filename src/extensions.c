@@ -1,6 +1,9 @@
 /*
  * extensions.c —— 扩展目录的路径、安全的文件读取和 Release 更新
  */
+#if defined(__linux__) && !defined(_GNU_SOURCE)
+#define _GNU_SOURCE 1
+#endif
 #if !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -26,6 +29,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#if defined(__linux__)
+#include <sys/syscall.h>
+#ifndef RENAME_NOREPLACE
+#define RENAME_NOREPLACE (1 << 0)
+#endif
+#endif
 #include <sys/time.h>
 #include <time.h>
 #include <yyjson.h>
@@ -115,7 +124,9 @@ bool afe_ext_read_at(int dirfd, const char *name, char *out, size_t cap, size_t 
     if (len) *len = 0;
     if (dirfd < 0 || !name || !*name || strchr(name, '/') || !strcmp(name, ".") || !strcmp(name, "..")) return false;
     if (!out || cap < 2) return false;
-    int fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+    /* O_NONBLOCK 只影响 FIFO 等特殊文件：打开后 fstat 确认是普通文件才读，
+     * 避免超限目录里的 FIFO 把扫描卡住。 */
+    int fd = openat(dirfd, name, O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK);
     if (fd < 0) return false;
     struct stat st;
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 ||
@@ -348,6 +359,8 @@ static bool remove_tree(const char *root) {
     struct stat st;
     if (lstat(root, &st) != 0) return errno == ENOENT;
     if (!S_ISDIR(st.st_mode)) return unlink(root) == 0;
+    /* 待删目录可能是只读的；先补齐 owner rwx，才能进入并删除其中的子项。 */
+    if ((st.st_mode & 0700) != 0700 && chmod(root, (st.st_mode & 07777) | 0700) != 0) return false;
     DIR *dp = opendir(root);
     if (!dp) return false;
     struct dirent *de;
@@ -781,13 +794,39 @@ static bool ext_sha256_file(const char *path, char out[65]) {
     return true;
 }
 
+/* 自测注入：模拟 macOS 15 的规则——同父目录重命名目录也要求源目录自身可写。 */
+static bool ext_selftest_dir_rename_denied(const char *from) {
+    const char *strict = getenv("AFE_TEST_EXT_STRICT_DIR_RENAME");
+    if (!strict || !*strict) return false;
+    struct stat st;
+    if (lstat(from, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
+    if (st.st_mode & S_IWUSR) return false;
+    errno = EACCES;
+    return true;
+}
+
 static int ext_rename(const char *from, const char *to) {
     const char *fail = getenv("AFE_TEST_EXT_FAIL_RENAME");
     if (fail && *fail && strstr(from, fail)) {
         errno = EACCES;
         return -1;
     }
+    if (ext_selftest_dir_rename_denied(from)) return -1;
     return rename(from, to);
+}
+
+static int ext_rename_excl(const char *from, const char *to) {
+    if (ext_selftest_dir_rename_denied(from)) return -1;
+#if defined(__APPLE__)
+    return renamex_np(from, to, RENAME_EXCL);
+#elif defined(__linux__) && defined(SYS_renameat2)
+    return (int)syscall(SYS_renameat2, AT_FDCWD, from, AT_FDCWD, to, RENAME_NOREPLACE);
+#else
+    (void)from;
+    (void)to;
+    errno = ENOSYS;
+    return -1;
+#endif
 }
 
 static void ext_backup_path(const char *want, char *out, size_t cap) {
@@ -799,6 +838,41 @@ static void ext_backup_path(const char *want, char *out, size_t cap) {
         if (lstat(out, &st) != 0) return;
     }
     snprintf(out, cap, "%s", want);
+}
+
+static bool ext_copy_tree(const char *src, const char *dst, int depth);
+
+static struct dirent *ext_selftest_readdir(DIR *dp, const char *src) {
+    const char *fail = getenv("AFE_TEST_EXT_READDIR_FAIL");
+    if (fail && *fail && strstr(src, fail)) {
+        errno = EIO;
+        return NULL;
+    }
+    return readdir(dp);
+}
+
+static bool ext_copy_dir_children(const char *src, const char *dst, int depth) {
+    DIR *dp = opendir(src);
+    if (!dp) return false;
+    bool ok = true;
+    for (;;) {
+        errno = 0;
+        struct dirent *de = ext_selftest_readdir(dp, src);
+        if (!de) {
+            if (errno != 0) ok = false;
+            break;
+        }
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char from[AFE_PATH_MAX * 2], to[AFE_PATH_MAX * 2];
+        if (snprintf(from, sizeof from, "%s/%s", src, de->d_name) >= (int)sizeof from ||
+            snprintf(to, sizeof to, "%s/%s", dst, de->d_name) >= (int)sizeof to ||
+            !ext_copy_tree(from, to, depth + 1)) {
+            ok = false;
+            break;
+        }
+    }
+    closedir(dp);
+    return ok;
 }
 
 /* 回滚改名失败时的兜底：把旧目录按原样复制回原位，至少让扩展还能用。 */
@@ -814,23 +888,9 @@ static bool ext_copy_tree(const char *src, const char *dst, int depth) {
         return symlink(target, dst) == 0;
     }
     if (S_ISDIR(st.st_mode)) {
-        if (mkdir(dst, st.st_mode & 07777) != 0) return false;
-        DIR *dp = opendir(src);
-        if (!dp) return false;
-        bool ok = true;
-        struct dirent *de;
-        while ((de = readdir(dp)) != NULL) {
-            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-            char from[AFE_PATH_MAX * 2], to[AFE_PATH_MAX * 2];
-            if (snprintf(from, sizeof from, "%s/%s", src, de->d_name) >= (int)sizeof from ||
-                snprintf(to, sizeof to, "%s/%s", dst, de->d_name) >= (int)sizeof to ||
-                !ext_copy_tree(from, to, depth + 1)) {
-                ok = false;
-                break;
-            }
-        }
-        closedir(dp);
-        return ok;
+        if (mkdir(dst, 0700) != 0) return false;
+        if (!ext_copy_dir_children(src, dst, depth)) return false;
+        return chmod(dst, st.st_mode & 07777) == 0;
     }
     if (!S_ISREG(st.st_mode)) return false;
     int in = open(src, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
@@ -865,6 +925,74 @@ static bool ext_copy_tree(const char *src, const char *dst, int depth) {
     if (close(out) != 0) ok = false;
     close(in);
     return ok;
+}
+
+typedef enum {
+    EXT_RESTORE_FAILED = 0,
+    EXT_RESTORE_OK,
+    EXT_RESTORE_PERM_FAILED,
+} ext_restore_result;
+
+/* 回滚复制：先独占创建本次自己的临时目录，复制完整后再排他放回目标位置。
+ * 失败只清理本次创建的临时目录，不删除预先存在的同名路径，也不覆盖并发出现的目录。 */
+static ext_restore_result ext_restore_copy(const char *backup, const char *dir, int *perm_error) {
+    if (perm_error) *perm_error = 0;
+    struct stat st;
+    if (lstat(backup, &st) != 0 || !S_ISDIR(st.st_mode)) return EXT_RESTORE_FAILED;
+    char restore[AFE_PATH_MAX * 2 + 64];
+    int rn = snprintf(restore, sizeof restore, "%s.restore-%ld-XXXXXX", backup, (long)getpid());
+    if (rn <= 0 || rn >= (int)sizeof restore) return EXT_RESTORE_FAILED;
+    if (!mkdtemp(restore)) return EXT_RESTORE_FAILED;
+    bool ok = ext_copy_dir_children(backup, restore, 0);
+    int fd = -1;
+    if (ok) {
+        fd = open(restore, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
+        if (fd < 0) ok = false;
+    }
+    if (ok && ext_rename_excl(restore, dir) != 0) ok = false;
+    if (!ok) {
+        /* 清理前确保本次临时目录的 owner 读写执行权限，避免只读目录删不干净。 */
+        if (fd >= 0) {
+            (void)fchmod(fd, 0700);
+            close(fd);
+        } else {
+            (void)chmod(restore, 0700);
+        }
+        remove_tmp_dir(restore);
+        return EXT_RESTORE_FAILED;
+    }
+    /* 排他落位时保持 mkdtemp 的 0700，macOS 15 重命名只读源目录会 EACCES；
+     * 落位后通过已打开的目录 fd 恢复备份原权限，不跟随路径竞态。 */
+    ext_restore_result result = EXT_RESTORE_OK;
+    int saved_perm_error = 0;
+    const char *fail_perm = getenv("AFE_TEST_EXT_FAIL_RESTORE_PERM");
+    if (fail_perm && *fail_perm) {
+        saved_perm_error = EPERM;
+        result = EXT_RESTORE_PERM_FAILED;
+    } else if (fchmod(fd, st.st_mode & 07777) != 0) {
+        saved_perm_error = errno;
+        result = EXT_RESTORE_PERM_FAILED;
+    }
+    close(fd);
+    if (perm_error) *perm_error = saved_perm_error;
+    return result;
+}
+
+/* 自测注入：在 lstat 确认目标不存在之后、落位之前，模拟外部进程创建目标目录。 */
+static void ext_selftest_restore_race(const char *dir) {
+    const char *want = getenv("AFE_TEST_EXT_RESTORE_RACE");
+    if (!want || strcmp(want, "dir")) return;
+    (void)mkdir(dir, 0755);
+}
+
+/* 自测注入：给刚留下的备份目录改权限，用来复现只读备份根的恢复路径。 */
+static void ext_selftest_backup_mode(const char *backup) {
+    const char *mode = getenv("AFE_TEST_EXT_BACKUP_MODE");
+    if (!mode || !*mode) return;
+    char *end = NULL;
+    long value = strtol(mode, &end, 8);
+    if (end && end != mode && *end == 0 && value >= 0 && value <= 07777)
+        (void)chmod(backup, (mode_t)value);
 }
 
 static void ext_prune_backups(const char *root, const char *name, const char *keep) {
@@ -913,7 +1041,10 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
         ext_set_error(error, error_cap, "扩展目录路径太长");
         return false;
     }
-    if (backup_path && *backup_path)
+    const char *test_backup = getenv("AFE_TEST_EXT_BACKUP");
+    if (test_backup && *test_backup)
+        snprintf(backup_buf, sizeof backup_buf, "%s", test_backup);
+    else if (backup_path && *backup_path)
         snprintf(backup_buf, sizeof backup_buf, "%s", backup_path);
     char wanted_backup[AFE_PATH_MAX * 2];
     snprintf(wanted_backup, sizeof wanted_backup, "%s", backup_buf);
@@ -935,6 +1066,7 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
                 swapped = true;
                 /* target 现在装着旧目录；没能挪成备份也仍然可用，路径照实报出来。 */
                 if (ext_rename(target, backup_buf) != 0) snprintf(backup_buf, sizeof backup_buf, "%s", target);
+                ext_selftest_backup_mode(backup_buf);
             } else if (errno != ENOTSUP && errno != EINVAL && errno != EXDEV) {
                 ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
                 goto cleanup;
@@ -946,32 +1078,30 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
                 ext_set_error(error, error_cap, "替换扩展目录失败：%s", strerror(errno));
                 goto cleanup;
             }
+            ext_selftest_backup_mode(backup_buf);
             if (ext_rename(target, dir) != 0) {
                 int saved = errno;
                 bool restored = false, copied = false;
+                ext_restore_result copy_result = EXT_RESTORE_FAILED;
+                int perm_error = 0;
                 if (!getenv("AFE_TEST_EXT_FAIL_ROLLBACK") && ext_rename(backup_buf, dir) == 0) {
                     restored = true;
                 } else if (lstat(dir, &st) != 0) {
-                    /* 先复制进独占的临时目录，成功后再换回目标位置；失败只清理临时目录。 */
-                    char restore[AFE_PATH_MAX * 2 + 32];
-                    int rn = snprintf(restore, sizeof restore, "%s.restore-%ld", backup_buf,
-                                      (long)getpid());
-                    if (rn > 0 && rn < (int)sizeof restore) {
-                        if (ext_copy_tree(backup_buf, restore, 0)) {
-                            if (ext_rename(restore, dir) == 0) {
-                                restored = true;
-                                copied = true;
-                            } else {
-                                remove_tmp_dir(restore);
-                            }
-                        } else {
-                            remove_tmp_dir(restore);
-                        }
+                    ext_selftest_restore_race(dir);
+                    copy_result = ext_restore_copy(backup_buf, dir, &perm_error);
+                    if (copy_result != EXT_RESTORE_FAILED) {
+                        restored = true;
+                        copied = true;
                     }
                 }
                 if (!restored) {
                     if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
                     ext_set_error(error, error_cap, "替换扩展目录失败，回滚失败：%s", strerror(saved));
+                } else if (copied && copy_result == EXT_RESTORE_PERM_FAILED) {
+                    if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
+                    ext_set_error(error, error_cap,
+                                  "替换扩展目录失败，改名回滚失败，内容已恢复，但权限恢复失败：%s（替换错误：%s）",
+                                  strerror(perm_error), strerror(saved));
                 } else if (copied) {
                     if (backup && backup_cap) snprintf(backup, backup_cap, "%s", backup_buf);
                     ext_set_error(error, error_cap,
