@@ -5767,6 +5767,23 @@ EOF
     check "$(jhistf "$out" 0 name)|$(jhistf "$out" 49 name)" "j01.json|j50.json" "time 最新但 mtime 最旧的 j01 排第一，j51–j55 被截掉"
     check "$(mockreq)" "0" "读历史不联网"
 
+    echo "  操作记录历史：50 份有效记录之外，mtime 最新的损坏记录仍列出来"
+    make_ai; ai_settings mock-ok
+    rm -rf "$SANDBOX/ai-tasks"; mkdir -p "$SANDBOX/ai-tasks"
+    i=1; while [ "$i" -le 50 ]; do
+        n=$(printf '%02d' "$i")
+        printf '{"v":1,"id":"v%s","root":"%s","state":"done","time":%d,"ops":[]}\n' "$n" "$AISRC" "$((1577836800 + i))" > "$SANDBOX/ai-tasks/v$n.json"
+        touch -t "202001010000.$n" "$SANDBOX/ai-tasks/v$n.json"
+        i=$((i + 1))
+    done
+    printf '{"v":1,"root":"%s","state":"done","ops":[' "$AISRC" > "$SANDBOX/ai-tasks/bad.json"
+    touch -t "202101010000" "$SANDBOX/ai-tasks/bad.json"
+    mockclear
+    out=$(airun 'aijhist-open')
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jhistparsed)" "50|51" "超过 50 份时按排序截到 50 份"
+    check "$(jhistf "$out" 0 name)|$(jhistf "$out" 0 corrupt)" "bad.json|1" "读不出 time 的损坏记录退回 mtime，mtime 最新时仍排在列表里"
+    check "$(mockreq)" "0" "读损坏记录不联网"
+
     echo "  操作记录历史：time 最新但 mtime 最旧的记录仍在列表里，恢复入口也看得到"
     make_ai; ai_settings mock-ok; mockclear
     out=$(seed_airun aijhist-seed 'aijhist-open+pick+recover+waitidle')
