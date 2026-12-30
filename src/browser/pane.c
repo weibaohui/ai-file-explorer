@@ -217,6 +217,7 @@ static void load_done(afe_job *j) {
         bool changed = p->sort != r->sort || p->sort_desc != r->desc || p->show_hidden != r->show_hidden ||
                        strcmp(p->query, r->query) || p->filter_revision != r->filter_revision;
         if (columns_filter_dirty) changed = true;
+        if (a->test.enabled) a->test.load_commits++;
         finish_load(a, p, afe_pane_index(a, p), &r->select, changed);
     }
     afe_dir_free(&r->dir);

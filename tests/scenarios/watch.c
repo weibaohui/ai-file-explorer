@@ -309,14 +309,17 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         static int phase = 0;
         static long base_throttle = 0, base_fallback = 0, base_reload = 0;
         static uint64_t base_gen = 0, first_gen0 = 0;
+        static int base_commit = 0, first_commit0 = 0;
         static long bound_cap = -1, bound_over = -1;
         static long first_throttle = -1, first_fallback = -1, first_reload = -1, first_reason = -1;
         static long first_gen = -1;
+        static int first_commit = -1;
         static long dup_p0 = 0, dup_t0 = 0, dup_f0 = 0;
         static long dup_throttle = -1, dup_fallback = -1, dup_patch = -1;
         static long second_t0 = 0, second_f0 = 0, second_r0 = 0;
         static long second_throttle = -1, second_fallback = -1, second_reload = -1, second_reason = -1;
         static long second_gen = -1;
+        static int second_commit = -1;
         static bool intact = false;
         if (in_src && frame == 2) {
             a->test.dump_after = 1 << 30;
@@ -328,9 +331,10 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             base_throttle = afe_watch_throttled_count();
             base_fallback = afe_watch_fallback_count();
             base_reload = afe_watch_reload_count();
-            /* load_gen 在 afe_pane_reload 真正发起读取时才涨；若窗口结束后跳过重载，
-             * load_gen 不变，下面超时分支会记录第一/第二次 gen 差为 0，selftest 断言失败。 */
+            /* load_gen 在 afe_pane_reload 发起读取前就加一，只能证明「发起过」；任务启动失败
+             * 也会让它涨。load_commits 只在 load_done 真正提交结果时加一，两者都涨才算重载完成。 */
             base_gen = afe_active(a)->load_gen;
+            base_commit = a->test.load_commits;
             afe_watch_test_flood(a, 4096, true);
             bound_cap = afe_watch_throttled_count() - base_throttle;
             afe_watch_test_flood(a, 1, true);
@@ -340,6 +344,7 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         } else if (phase == 2) {
             afe_pane *p = afe_active(a);
             if ((afe_watch_reload_count() > base_reload && p->load_gen > base_gen &&
+                 a->test.load_commits > base_commit &&
                  !p->loading && afe_watch_pending_reloads(p->watch_path) == 0) ||
                 afe_now_ms() - t_op >= 15000.0) {
                 first_throttle = afe_watch_throttled_count() - base_throttle;
@@ -347,6 +352,7 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 first_reload = afe_watch_reload_count() - base_reload;
                 first_reason = afe_watch_fallback_reason();
                 first_gen = (long)(p->load_gen - base_gen);
+                first_commit = a->test.load_commits - base_commit;
                 bool has_a = false, has_link = false;
                 for (int i = 0; i < p->dir.count; i++) {
                     const char *nm = afe_entry_name(&p->dir, i);
@@ -378,6 +384,7 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 second_f0 = afe_watch_fallback_count();
                 second_r0 = afe_watch_reload_count();
                 first_gen0 = p->load_gen;
+                first_commit0 = a->test.load_commits;
                 /* 同一防抖窗口涌入超过两倍上限（8194）个不同名字：只记一次节流，只做一次重载。 */
                 afe_watch_test_flood(a, 8194, true);
                 t_op = afe_now_ms();
@@ -386,6 +393,7 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
         } else if (phase == 4) {
             afe_pane *p = afe_active(a);
             if ((afe_watch_reload_count() > second_r0 && p->load_gen > first_gen0 &&
+                 a->test.load_commits > first_commit0 &&
                  !p->loading && afe_watch_pending_reloads(p->watch_path) == 0) ||
                 afe_now_ms() - t_op >= 15000.0) {
                 second_throttle = afe_watch_throttled_count() - second_t0;
@@ -393,6 +401,7 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
                 second_reload = afe_watch_reload_count() - second_r0;
                 second_reason = afe_watch_fallback_reason();
                 second_gen = (long)(p->load_gen - first_gen0);
+                second_commit = a->test.load_commits - first_commit0;
                 a->test.dump_after = (int)frame + 10;
                 phase = 5;
             }
@@ -404,6 +413,7 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             printf("SET watchthrottle_second=%ld|%ld|%ld|%ld\n",
                    second_throttle, second_fallback, second_reload, second_reason);
             printf("SET watchthrottle_reload_gen=%ld|%ld\n", first_gen, second_gen);
+            printf("SET watchthrottle_load_commit=%d|%d\n", first_commit, second_commit);
             printf("SET watchthrottle_intact=%d\n", intact ? 1 : 0);
             fflush(stdout);
             cui_app_quit(NULL);

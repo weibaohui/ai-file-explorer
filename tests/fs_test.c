@@ -877,8 +877,12 @@ int main(void) {
     CHECK(afe_dir_patch_apply_batch(&b2, &b2_net_remove, &b2_remove_stat, &b2_remove_plan, 1,
                                     AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     for (int k = b2.count; k < b2.row_of_cap; k++) CHECK(b2.row_of[k] == -1);
-    CHECK(view_matches_rebuild(&b2, AFE_SORT_SIZE, true, NULL, true, NULL));
+    CHECK(view_index_consistent(&b2));
 
+    /* 顺序对应线上真实事件：先净删除、不重建，再对未重建的索引做小批量新增。
+     * 新增会复用被删条目的下标并读取那里的旧 row_of；若净删除留下的尾槽不是 -1，
+     * view_patch_item 会把别人的可见行当垃圾删掉。重建对照放在新增之后，
+     * 免得 view_matches_rebuild 先把 row_of 清干净，掩盖这条路径。 */
     const char *b2_net_add = "net-add";
     afe_child_stat b2_net_add_stat;
     afe_patch_plan b2_net_add_plan;
@@ -888,6 +892,8 @@ int main(void) {
     CHECK(afe_dir_patch_apply_batch(&b2, &b2_net_add, &b2_net_add_stat, &b2_net_add_plan, 1,
                                     AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(b2.count == B2_WANT_COUNT + B2_SMALL && b2.view_count == b2.count);
+    for (int k = b2.count; k < b2.row_of_cap; k++) CHECK(b2.row_of[k] == -1);
+    CHECK(view_index_consistent(&b2));
     CHECK(view_matches_rebuild(&b2, AFE_SORT_SIZE, true, NULL, true, NULL));
 
     const char *b2_mixed_names[] = {"mixed-add", "s00"};

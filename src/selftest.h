@@ -82,6 +82,7 @@ typedef struct {
     cui_rect perm_btn[AFE_PERM_COUNT];
     cui_rect perm_recheck;
     int fail_load_jobs;          /* 自测用：接下来这么多次目录读取不启动任务 */
+    int load_commits;            /* 自测用：目录读取结果真正提交到页签的次数（启动失败不算） */
     int show_calls;              /* 调出主窗口被要了几次（自测里不真的显示窗口）*/
     cui_rect filter_type;             /* 筛选面板「类型」入口上一帧的矩形 */
     /* 自测用：空间分析顶栏、过滤行、状态栏和搜索/视图控件的上一帧矩形。高为 0 是这一帧没画 */
