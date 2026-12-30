@@ -346,7 +346,8 @@ void afe_ai_jhist_list_reload(afe_app *a) {
     /* 列表最终按记录里的 time 倒序排（time 相同再看文件 mtime、最后按文件名）。预筛和最终
      * 排序必须用同一把尺子：先把候选都解析出来再排序截断，不能先按文件 mtime 丢掉一批——
      * 时钟调整、拷贝或恢复过的记录，mtime 和内容里的 time 可能对不上。损坏或缺少 time 的
-     * 记录退回文件 mtime 参与排序，别因为 time 是 0 被挤出 50 份之外。 */
+     * 记录退回文件 mtime 参与排序，别因为 time 是 0 被挤出 50 份之外；格式不对的记录里即使
+     * 读到了正数 time 也不算数，统一按 mtime 排。 */
     afe_ai_jsum *list = n ? calloc((size_t)n, sizeof *list) : NULL;
     int parsed = 0;
     for (int i = 0; i < n && list; i++) {
@@ -360,8 +361,8 @@ void afe_ai_jhist_list_reload(afe_app *a) {
         s->id[idlen] = 0;
         s->mtime = cand[i].mtime;
         s->time = cand[i].mtime;
-        (void)parse_file(s->file, s, NULL, NULL);
-        if (s->time <= 0) s->time = s->mtime;
+        bool ok = parse_file(s->file, s, NULL, NULL);
+        if (!ok || s->time <= 0) s->time = s->mtime;
         parsed++;
     }
     free(cand);

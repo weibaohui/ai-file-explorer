@@ -5784,6 +5784,16 @@ EOF
     check "$(jhistf "$out" 0 name)|$(jhistf "$out" 0 corrupt)" "bad.json|1" "读不出 time 的损坏记录退回 mtime，mtime 最新时仍排在列表里"
     check "$(mockreq)" "0" "读损坏记录不联网"
 
+    echo "  操作记录历史：损坏但带正数 time 的记录也退回 mtime，不被旧 time 抢先截掉"
+    printf '{"v":1,"root":"%s","state":"done","time":1,"ops":[' "$AISRC" > "$SANDBOX/ai-tasks/bad2.json"
+    touch -t "202101020000" "$SANDBOX/ai-tasks/bad2.json"
+    mockclear
+    out=$(airun 'aijhist-open')
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jhistparsed)" "50|52" "超过 50 份时按排序截到 50 份"
+    check "$(jhistf "$out" 0 name)|$(jhistf "$out" 0 corrupt)|$(jhistf "$out" 1 name)|$(jhistf "$out" 1 corrupt)" \
+          "bad2.json|1|bad.json|1" "带正数 time 的损坏记录仍按 mtime 排在最前，紧跟着 mtime 次新的损坏记录"
+    check "$(mockreq)" "0" "读损坏记录不联网"
+
     echo "  操作记录历史：time 最新但 mtime 最旧的记录仍在列表里，恢复入口也看得到"
     make_ai; ai_settings mock-ok; mockclear
     out=$(seed_airun aijhist-seed 'aijhist-open+pick+recover+waitidle')
