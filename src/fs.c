@@ -1798,8 +1798,10 @@ bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
     }
     d->cache_valid = false;
 
-    /* 小批量且没有删除：沿用逐项视图补丁，追加到末尾时不用扫整个视图。 */
-    if (removes == 0 && adds + replaces <= 32) {
+    /* 小批量且没有删除：纯新增保持视图有序；混合替换/新增会先删旧行，
+     * 中间态会短暂无序，不能继续用二分插入。 */
+    if (removes == 0 && adds + replaces <= 32 &&
+        (adds == 0 || replaces == 0)) {
         int item = old_count;
         for (int i = 0; i < n; i++) {
             afe_patch_status status = plans[i].status;
@@ -1864,13 +1866,11 @@ bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
     d->view = d->view_tmp;
     d->view_tmp = old_view;
     d->view_count = k;
-    if (d->count > 0) {
-        row_of_ensure_to(d, d->count);
-        for (int r = 0; r < d->count; r++) d->row_of[r] = -1;
-        for (int r = 0; r < d->view_count; r++) {
-            int it = d->view[r];
-            if (it >= 0 && it < d->count) d->row_of[it] = r;
-        }
+    row_of_ensure_to(d, old_count + adds > d->count ? old_count + adds : d->count);
+    for (int r = 0; r < d->row_of_cap; r++) d->row_of[r] = -1;
+    for (int r = 0; r < d->view_count; r++) {
+        int it = d->view[r];
+        if (it >= 0 && it < d->count) d->row_of[it] = r;
     }
     bool bump = false;
     for (int p = 0; p < n && !bump; p++) {

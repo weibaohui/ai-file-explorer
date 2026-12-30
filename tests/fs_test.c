@@ -867,6 +867,42 @@ int main(void) {
         CHECK(afe_dir_patch_plan_child(&b2, b2_small[i], &b2_cs, false, &b2_plan) ==
               AFE_PATCH_REPLACED);
 
+    /* 净删除走归并路径：row_of 的失效尾部必须清掉，否则下次小批量新增会误删已有行。 */
+    const char *b2_net_remove = "f00";
+    afe_child_stat b2_remove_stat;
+    afe_patch_plan b2_remove_plan;
+    fake_child_stat(&b2_remove_stat, false, 0, 0, 0);
+    CHECK(afe_dir_patch_plan_child(&b2, b2_net_remove, &b2_remove_stat, false,
+                                   &b2_remove_plan) == AFE_PATCH_REMOVED);
+    CHECK(afe_dir_patch_apply_batch(&b2, &b2_net_remove, &b2_remove_stat, &b2_remove_plan, 1,
+                                    AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
+    CHECK(b2.row_of[b2.count] == -1);
+    CHECK(view_matches_rebuild(&b2, AFE_SORT_SIZE, true, NULL, true, NULL));
+
+    const char *b2_net_add = "net-add";
+    afe_child_stat b2_net_add_stat;
+    afe_patch_plan b2_net_add_plan;
+    fake_child_stat(&b2_net_add_stat, true, S_IFREG | 0644, 1, 1700020000);
+    CHECK(afe_dir_patch_plan_child(&b2, b2_net_add, &b2_net_add_stat, false,
+                                   &b2_net_add_plan) == AFE_PATCH_ADDED);
+    CHECK(afe_dir_patch_apply_batch(&b2, &b2_net_add, &b2_net_add_stat, &b2_net_add_plan, 1,
+                                    AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
+    CHECK(b2.count == B2_WANT_COUNT + B2_SMALL && b2.view_count == b2.count);
+    CHECK(view_matches_rebuild(&b2, AFE_SORT_SIZE, true, NULL, true, NULL));
+
+    const char *b2_mixed_names[] = {"mixed-add", "s00"};
+    afe_child_stat b2_mixed_stats[2];
+    afe_patch_plan b2_mixed_plans[2];
+    fake_child_stat(&b2_mixed_stats[0], true, S_IFREG | 0644, 9000, 1700022000);
+    fake_child_stat(&b2_mixed_stats[1], true, S_IFREG | 0644, 1, 1700023000);
+    CHECK(afe_dir_patch_plan_child(&b2, b2_mixed_names[0], &b2_mixed_stats[0], false,
+                                   &b2_mixed_plans[0]) == AFE_PATCH_ADDED);
+    CHECK(afe_dir_patch_plan_child(&b2, b2_mixed_names[1], &b2_mixed_stats[1], false,
+                                   &b2_mixed_plans[1]) == AFE_PATCH_REPLACED);
+    CHECK(afe_dir_patch_apply_batch(&b2, b2_mixed_names, b2_mixed_stats, b2_mixed_plans, 2,
+                                    AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
+    CHECK(view_matches_rebuild(&b2, AFE_SORT_SIZE, true, NULL, true, NULL));
+
     /* 过滤视图：不可见的新增/删除不改视图版本，也不进视图；可见新增照常进。 */
     afe_filter b2_small_filter = {.size = AFE_SIZE_UNDER_1MB};
     afe_dir_rebuild_view(&b2, AFE_SORT_SIZE, true, NULL, true, &b2_small_filter);
