@@ -5751,9 +5751,28 @@ EOF
     out=$(airun 'aijhist-open+pick+back')
     check "$(setting "$out" ai.jview)|$(setting "$out" ai.jhist)|$(mockreq)" "0|1|0" "点「返回」回到历史列表，仍然没有联网"
 
-    echo "  操作记录历史：按文件修改时间先取最新 50 份再解析"
+    echo "  操作记录历史：按内容 time 选最新 50 份，time 优先于文件 mtime"
     make_ai; ai_settings mock-ok
     rm -rf "$SANDBOX/ai-tasks"; mkdir -p "$SANDBOX/ai-tasks"
+    i=1; while [ "$i" -le 55 ]; do
+        n=$(printf '%02d' "$i")
+        t=$((56 - i))                                       # j01 内容 time 最新，j55 最旧
+        printf '{"v":1,"id":"j%s","root":"%s","state":"done","time":%d,"ops":[]}\n' "$n" "$AISRC" "$t" > "$SANDBOX/ai-tasks/j$n.json"
+        touch -t "202001010000.$n" "$SANDBOX/ai-tasks/j$n.json"   # mtime 反过来：j55 最新，j01 最旧
+        i=$((i + 1))
+    done
+    mockclear
+    out=$(airun 'aijhist-open')
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jhistparsed)" "50|55" "解析全部 55 份候选，按 time 截到最新的 50 份"
+    check "$(jhistf "$out" 0 name)|$(jhistf "$out" 49 name)" "j01.json|j50.json" "time 最新但 mtime 最旧的 j01 排第一，j51–j55 被截掉"
+    check "$(mockreq)" "0" "读历史不联网"
+
+    echo "  操作记录历史：time 最新但 mtime 最旧的记录仍在列表里，恢复入口也看得到"
+    make_ai; ai_settings mock-ok; mockclear
+    out=$(seed_airun aijhist-seed 'aijhist-open+pick+recover+waitidle')
+    check "$(aist "$out" state) $(aist "$out" ok)" "done 5" "先改名留下一份可恢复的记录"
+    real=$(basename "$SANDBOX/ai-tasks/"*.json)
+    touch -t 200001010000 "$SANDBOX/ai-tasks/$real"     # 内容 time 最新，文件 mtime 却成了最旧的
     i=1; while [ "$i" -le 55 ]; do
         n=$(printf '%02d' "$i")
         t=$((56 - i))
@@ -5763,9 +5782,14 @@ EOF
     done
     mockclear
     out=$(airun 'aijhist-open')
-    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jhistparsed)" "50|50" "历史列表只解析 50 份记录"
-    check "$(jhistf "$out" 0 name)|$(jhistf "$out" 49 name)" "j06.json|j55.json" "选的是 mtime 最新的 j06–j55（j01–j05 不解析），仍按记录时间倒序展示"
+    check "$(setting "$out" ai.jhist)|$(setting "$out" ai.jhistparsed)" "50|56" "56 份里按 time 取最新 50 份"
+    check "$(jhistf "$out" 0 name)|$(jhistf "$out" 0 recoverable)|$(jhistf "$out" 49 name)" "$real|1|j49.json" \
+          "mtime 最旧但 time 最新的真实记录排第一、可恢复，最后一名是 time 居第 50 的 j49"
     check "$(mockreq)" "0" "读历史不联网"
+    out=$(airun 'aijhist-open+pick+recover+waitidle')
+    check "$(setting "$out" ai.jviewstate)|$(setting "$out" ai.jviewmsg)|$(sorted "$AISRC")" \
+          "undone|恢复了 5 项|$AI_FILES" "从历史第一项进入恢复，time 最新的记录没被 mtime 预筛截掉"
+    check "$(mockreq)" "0" "恢复没有联网"
 
     echo "  保守恢复：把改好的文件名倒回去，全程本地"
     make_ai; ai_settings mock-ok; mockclear

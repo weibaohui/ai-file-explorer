@@ -9,7 +9,6 @@
  * （退出时 afe_ai_workers_wait 等的就是这个计数，记录才不会写到一半被扔下）。
  */
 #include "internal.h"
-#include "../../ops.h"
 
 #include <errno.h>
 #include <fcntl.h>

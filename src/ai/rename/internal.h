@@ -1,6 +1,7 @@
 #ifndef AFE_RENAME_INTERNAL_H
 #define AFE_RENAME_INTERNAL_H
 #include "../ai_internal.h"
+#include "../../ops.h"
 
 #define DUPE_WAKE_MS 120               /* 重复文件清理的任务多久叫醒界面看一眼（dupe_*.c）*/
 

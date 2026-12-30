@@ -1,5 +1,4 @@
 #include "internal.h"
-#include "../../ops.h"
 
 #include <errno.h>
 #include <fcntl.h>
