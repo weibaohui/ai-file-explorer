@@ -1025,14 +1025,17 @@ int main(void) {
     CHECK(view_matches_rebuild(&ord, AFE_SORT_SIZE, false, NULL, true, NULL));
     afe_dir_free(&ord);
 
-    /* 失败必须原子：非法计划、相对日期跨午夜时条目表和视图都不动。 */
+    /* 失败必须原子：非法计划、相对日期跨午夜时条目表和视图都不动。
+     * 从当前快照取名：前面的净删用例已经删掉 f00，旧名称数组可能指向不存在的名字。 */
     uint64_t b2_before = dir_fingerprint(&b2);
+    const char *b2_existing_name = afe_entry_name(&b2, 0);
+    CHECK(b2_existing_name && *b2_existing_name);
     afe_patch_plan b2_bad[2];
     afe_child_stat b2_gone_stat;
     fake_child_stat(&b2_gone_stat, false, 0, 0, 0);
     b2_bad[0] = (afe_patch_plan){.status = AFE_PATCH_REMOVED, .item = 0, .old_size = 0};
     b2_bad[1] = (afe_patch_plan){.status = AFE_PATCH_REMOVED, .item = 0, .old_size = 0};
-    const char *b2_dup_names[2] = {afe_entry_name(&b2, 0), afe_entry_name(&b2, 0)};
+    const char *b2_dup_names[2] = {b2_existing_name, b2_existing_name};
     CHECK(!afe_dir_patch_apply_batch(&b2, b2_dup_names, &b2_gone_stat, b2_bad, 2,
                                      AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(dir_fingerprint(&b2) == b2_before);
@@ -1047,7 +1050,6 @@ int main(void) {
                                      AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(dir_fingerprint(&b2) == b2_before);
 
-    const char *b2_existing_name = afe_entry_name(&b2, 0);
     CHECK(!afe_dir_patch_apply_batch(&b2, &b2_existing_name, &b2_add_stat, &b2_dup_add[0], 1,
                                      AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(dir_fingerprint(&b2) == b2_before);
@@ -1101,7 +1103,7 @@ int main(void) {
     CHECK(afe_dir_patch_apply_batch(&be, &be_first, &be_stat, &be_plan, 1,
                                     AFE_SORT_NAME, false, NULL, true, NULL, be_remap));
     CHECK(be.count == 0 && be.view_count == 0);
-    CHECK(be.row_of_cap == 0 || be.row_of[0] == -1);
+    for (int k = be.count; k < be.row_of_cap; k++) CHECK(be.row_of[k] == -1);
     afe_dir_free(&be);
 
     /* 同名路径换了一个目录（新 inode）：旧快照不能继续往上补。 */

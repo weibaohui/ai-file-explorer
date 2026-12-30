@@ -328,6 +328,8 @@ bool selftest_watch(cui_ctx *ui, afe_app *a, const char *what, uint64_t frame, c
             base_throttle = afe_watch_throttled_count();
             base_fallback = afe_watch_fallback_count();
             base_reload = afe_watch_reload_count();
+            /* load_gen 在 afe_pane_reload 真正发起读取时才涨；若窗口结束后跳过重载，
+             * load_gen 不变，下面超时分支会记录第一/第二次 gen 差为 0，selftest 断言失败。 */
             base_gen = afe_active(a)->load_gen;
             afe_watch_test_flood(a, 4096, true);
             bound_cap = afe_watch_throttled_count() - base_throttle;
