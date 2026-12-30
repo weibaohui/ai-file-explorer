@@ -1032,7 +1032,7 @@ int main(void) {
     fake_child_stat(&b2_gone_stat, false, 0, 0, 0);
     b2_bad[0] = (afe_patch_plan){.status = AFE_PATCH_REMOVED, .item = 0, .old_size = 0};
     b2_bad[1] = (afe_patch_plan){.status = AFE_PATCH_REMOVED, .item = 0, .old_size = 0};
-    const char *b2_dup_names[2] = {b2_expected[0], b2_expected[0]};
+    const char *b2_dup_names[2] = {afe_entry_name(&b2, 0), afe_entry_name(&b2, 0)};
     CHECK(!afe_dir_patch_apply_batch(&b2, b2_dup_names, &b2_gone_stat, b2_bad, 2,
                                      AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(dir_fingerprint(&b2) == b2_before);
@@ -1047,7 +1047,7 @@ int main(void) {
                                      AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(dir_fingerprint(&b2) == b2_before);
 
-    const char *b2_existing_name = b2_expected[0];
+    const char *b2_existing_name = afe_entry_name(&b2, 0);
     CHECK(!afe_dir_patch_apply_batch(&b2, &b2_existing_name, &b2_add_stat, &b2_dup_add[0], 1,
                                      AFE_SORT_SIZE, true, NULL, true, NULL, b2_remap));
     CHECK(dir_fingerprint(&b2) == b2_before);

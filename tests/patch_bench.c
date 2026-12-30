@@ -270,7 +270,8 @@ static void run_photo_case(int count, int batch, op_kind op, const char *op_name
     afe_patch_plan *plans = calloc((size_t)batch, sizeof *plans);
     int *remap = calloc((size_t)count, sizeof *remap);
     uint8_t *gone = calloc((size_t)count, 1);
-    if (!plans || !remap || !gone) {
+    uint8_t *replaced = op == OP_REPLACE ? calloc((size_t)count, 1) : NULL;
+    if (!plans || !remap || !gone || (op == OP_REPLACE && !replaced)) {
         fprintf(stderr, "patch bench: out of memory\n");
         exit(1);
     }
@@ -287,6 +288,8 @@ static void run_photo_case(int count, int batch, op_kind op, const char *op_name
             plans[i].item = remove_item(i, count, batch);
             if (op == OP_REMOVE && plans[i].item >= 0 && plans[i].item < count)
                 gone[plans[i].item] = 1;
+            if (op == OP_REPLACE && plans[i].item >= 0 && plans[i].item < count)
+                replaced[plans[i].item] = 1;
         }
     }
     for (int old = 0, w = 0; old < count; old++) {
@@ -332,23 +335,40 @@ static void run_photo_case(int count, int batch, op_kind op, const char *op_name
             double elapsed = afe_now_ms() - t0;
             bool intact = pane.photos && pane.photos->count == want &&
                           pane.photos->scan == want_scan && !pane.photos->layout.valid;
-            for (int i = 0; intact && i < want; i++) {
-                afe_photo_size got = pane.photos->sizes[i];
-                uint32_t ew = 0, eh = 0;
-                if (op == OP_ADD) {
-                    if (i < count) { ew = (uint32_t)(100 + i % 5); eh = 100; }
-                } else if (op == OP_REMOVE) {
-                    int old = -1;
-                    for (int o = 0; o < count; o++)
-                        if (remap[o] == i) { old = o; break; }
-                    if (old >= 0) { ew = (uint32_t)(100 + old % 5); eh = 100; }
-                } else {
-                    bool replaced = false;
-                    for (int k = 0; k < batch; k++)
-                        if (plans[k].item == i) replaced = true;
-                    if (!replaced) { ew = (uint32_t)(100 + i % 5); eh = 100; }
+            if (intact && op == OP_ADD) {
+                for (int i = 0; i < want; i++) {
+                    uint32_t ew = i < count ? (uint32_t)(100 + i % 5) : 0;
+                    uint32_t eh = i < count ? 100 : 0;
+                    if (pane.photos->sizes[i].w != ew || pane.photos->sizes[i].h != eh) {
+                        intact = false;
+                        break;
+                    }
                 }
-                if (got.w != ew || got.h != eh) intact = false;
+            } else if (intact && op == OP_REMOVE) {
+                for (int old = 0; old < count; old++) {
+                    if (remap[old] < 0) continue;
+                    int i = remap[old];
+                    uint32_t ew = (uint32_t)(100 + old % 5), eh = 100;
+                    if (i < 0 || i >= want ||
+                        pane.photos->sizes[i].w != ew || pane.photos->sizes[i].h != eh) {
+                        intact = false;
+                        break;
+                    }
+                }
+            } else if (intact) {
+                for (int i = 0; i < want; i++) {
+                    uint32_t ew = replaced[i] ? 0 : (uint32_t)(100 + i % 5);
+                    uint32_t eh = replaced[i] ? 0 : 100;
+                    if (pane.photos->sizes[i].w != ew || pane.photos->sizes[i].h != eh) {
+                        intact = false;
+                        break;
+                    }
+                }
+                for (int k = 0; intact && k < batch; k++) {
+                    int item = plans[k].item;
+                    if (item < 0 || item >= want) intact = false;
+                    else if (pane.photos->sizes[item].w || pane.photos->sizes[item].h) intact = false;
+                }
             }
             if (!intact) {
                 fprintf(stderr, "patch bench: photos %s %s n=%d m=%d failed\n",
@@ -361,6 +381,7 @@ static void run_photo_case(int count, int batch, op_kind op, const char *op_name
         print_row("photos", op_name, mode == 0 ? "legacy" : "batch", count, batch, out, repeats);
     }
     free(gone);
+    free(replaced);
     free(remap);
     free(plans);
 }
