@@ -1814,7 +1814,7 @@ fi
 
 # 局部刷新的增量落盘、断电恢复和坏记录拒收：夹具沿用 refresh 的目录树，
 # .delta/.idx 直接用文本行核对，看并回前后的记录有没有按预期增删。
-if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagedeltalimit usagedeltafail usagesyncparent usagerecover usagecheck usagecheckcorrupt usagelegacy; then
+if any_on usagereanalyze usagerefreshmany usagerefreshcompact usagedeltalimit usagedeltafail usagesyncparent usagerecover usagecheck usagecheckcorrupt usagelegacy usagegenload usagegenfold; then
     rm -f "$SANDBOX/usage.txt"
     if only_on usagereanalyze; then
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -2165,6 +2165,27 @@ PY
         out=$(run_force usagerecover "$USAGE_ROOT" 220)
         unset AFE_USAGE_TEST_EXPECT
         check "$(usagef "$out" refresh_checks 1)" "33554432" "截掉残行后恢复视图能读到并回的增量"
+
+        # ftruncate 成功但 fsync 失败：截断已经生效，扫描不能按「没截断」中止
+        rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
+        usage_seed_pending
+        idx_file=$(ls "$SANDBOX/usage-idx"/*.idx | head -n 1)
+        delta_file=${idx_file%.idx}.delta
+        rm -f "$delta_file"
+        printf 'D\t%s\t0\t777' "$USAGE_ROOT/dirA" >> "$idx_file"
+        touch "$USAGE_ROOT"
+        usage_clean_settings
+        AFE_DIAGNOSTICS=1; export AFE_DIAGNOSTICS
+        AFE_USAGE_TEST_FAIL=truncate-fsync; export AFE_USAGE_TEST_FAIL
+        AFE_USAGE_TEST_CRASH=scan-after-fold; export AFE_USAGE_TEST_CRASH
+        out=$(run_force usage "$USAGE_ROOT" 220)
+        unset AFE_DIAGNOSTICS AFE_USAGE_TEST_FAIL AFE_USAGE_TEST_CRASH
+        check "$(cat "$SANDBOX/run-exit")" "86" "截断已生效时 fsync 失败不阻止扫描继续到崩溃点"
+        check "$(sed -n 's/^afe usage truncate fsync=\([^ ]*\) committed=\([^ ]*\)$/\1|\2/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "failed|1" "截断 fsync 失败记录明确诊断（已生效）"
+        check "$(awk -F'\t' -v p="$USAGE_ROOT/dirA" '$1=="D" && $2==p && $4=="777" {n++} END {print n+0}' "$idx_file")" \
+              "0" "残行已截掉，没有拼成坏记录"
+        check "$(tail -c 1 "$idx_file" | wc -l | tr -d ' ')" "1" "截断后的索引以完整行结尾"
     fi
     usage_check_fixture() {
         rm -rf "$USAGE_ROOT" "$SANDBOX/usage-idx"
@@ -2250,6 +2271,57 @@ PY
         [ -e "$delta_file" ] && bad "旧版恢复退出后增量还在" || ok "旧版恢复退出后增量已并回"
         head -n 1 "$idx_file" | grep -q '^S	' && ok "旧版恢复后写出新快照代号" \
             || bad "旧版恢复后仍没有快照代号"
+    fi
+    if only_on usagegenload; then
+        usage_check_fixture
+        rm -f "$delta_file"
+        awk -F'\t' -v pb="$USAGE_ROOT/dirB" -v pr="$USAGE_ROOT" '
+            $1=="D" && $2==pb { printf "D\t%s\t%s\t22222\t%s\t1\t0\t%s\n", $2, $3, $5, $8 }
+            $1=="D" && $2==pr { printf "D\t%s\t%s\t42222\t%s\t2\t2\t%s\n", $2, $3, $5, $8 }
+        ' "$idx_file" > "$SANDBOX/delta.body"
+        { printf 'S\t00000000000000000000\n'; cat "$SANDBOX/delta.body"; } > "$delta_file"
+        AFE_DIAGNOSTICS=1; export AFE_DIAGNOSTICS
+        out=$(run usagegenload "$USAGE_ROOT" 220)
+        unset AFE_DIAGNOSTICS
+        check "$(usagef "$out" refresh_checks 1)" "33554432" \
+              "加载路径丢弃代际不匹配的 .delta，视图仍用当前快照"
+        check "$(usagef "$out" delta_pending)" "0" "加载路径丢弃后不遗留待并回状态"
+        [ -e "$delta_file" ] && bad "加载路径没有删除代际不匹配的 .delta" \
+            || ok "加载路径删除了代际不匹配的 .delta"
+        check "$(sed -n 's/^afe usage delta drop entry=\([^ ]*\) reason=\([^ ]*\) .*/\1|\2/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "load|generation-mismatch" "加载路径写入不兼容增量诊断"
+    fi
+    if only_on usagegenfold; then
+        usage_check_fixture
+        rm -f "$delta_file"
+        sed -n '1s/^S\t//p' "$idx_file" > "$SANDBOX/snapshot"
+        awk -F'\t' -v pb="$USAGE_ROOT/dirB" -v pr="$USAGE_ROOT" '
+            $1=="D" && $2==pb { printf "D\t%s\t%s\t22222\t%s\t1\t0\t%s\n", $2, $3, $5, $8 }
+            $1=="D" && $2==pr { printf "D\t%s\t%s\t42222\t%s\t2\t2\t%s\n", $2, $3, $5, $8 }
+        ' "$idx_file" > "$SANDBOX/delta.body"
+        if [ -s "$SANDBOX/snapshot" ]; then
+            awk -v generation="$(cat "$SANDBOX/snapshot")" \
+                'NR==1 { print "S\t" generation } { print }' "$SANDBOX/delta.body" > "$delta_file"
+        else
+            cp "$SANDBOX/delta.body" "$delta_file"
+        fi
+        touch "$USAGE_ROOT"
+        AFE_DIAGNOSTICS=1; export AFE_DIAGNOSTICS
+        out=$(run usagegenfold "$USAGE_ROOT" 260)
+        unset AFE_DIAGNOSTICS
+        check "$(usagef "$out" refresh_checks 1)" "33554432" \
+              "折叠路径遇到代际不匹配的 .delta 同样丢弃并继续扫描"
+        check "$(usagef "$out" scan 4)|$(setting "$out" usage_scans)" "1|1" \
+              "折叠丢弃不兼容增量后扫描正常完成，不再报 EIO"
+        check "$(usagef "$out" delta_pending)" "0" "折叠路径丢弃后不遗留待并回状态"
+        [ -e "$delta_file" ] && bad "折叠路径没有删除代际不匹配的 .delta" \
+            || ok "折叠路径删除了代际不匹配的 .delta"
+        check "$(sed -n 's/^afe usage delta drop entry=\([^ ]*\) reason=\([^ ]*\) .*/\1|\2/p' "$SANDBOX/run-stderr.log" | tail -n 1)" \
+              "fold|generation-mismatch" "折叠路径写入不兼容增量诊断"
+        check "$(awk -F'\t' -v pb="$USAGE_ROOT/dirB" '$1=="D" && $2==pb {print $4}' "$idx_file" | tail -n 1)" \
+              "10000" "旧代际增量的值没有并进 .idx"
+        check "$(awk -F'\t' -v pr="$USAGE_ROOT" '$1=="D" && $2==pr {print $4}' "$idx_file" | tail -n 1)" \
+              "30005" "扫描后 .idx 的根总量来自当前快照"
     fi
 fi
 
