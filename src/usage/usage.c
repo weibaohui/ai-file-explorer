@@ -50,6 +50,8 @@
 #define USAGE_DEFAULT_WINDOW   "01:30-05:00"
 #define USAGE_DEFAULT_STALE    7
 #define USAGE_COMPACT_IDLE_MS  60000.0
+#define USAGE_DELTA_MAX_BYTES  (1ull << 20)
+#define USAGE_DELTA_MAX_OPS    4096
 
 #define REC_COMPLETE  'c'
 #define REC_PARTIAL   'p'
@@ -76,6 +78,9 @@ struct afe_usage_db {
     int live_count;               /* 活记录数，局部刷新/汇总不再线性数 */
     bool loaded;
     bool delta_pending;           /* .delta 里还有没并回 .idx 的增量 */
+    uint64_t generation;          /* 全量快照代号；只重放基于同一代快照的 delta */
+    uint64_t delta_bytes;
+    int delta_ops;
     char root[AFE_PATH_MAX];      /* 这份索引是哪个根的：换根时先清空再读 */
 };
 
@@ -292,6 +297,25 @@ static void delta_path(const char *root, char *out, size_t cap) {
     snprintf(out, cap, "%s/%016llx.delta", dir, (unsigned long long)hash_path(root));
 }
 
+static void usage_test_crash(const char *point) {
+    const char *scenario = getenv("AFE_SELFTEST");
+    const char *want = getenv("AFE_USAGE_TEST_CRASH");
+    if (scenario && *scenario && want && !strcmp(want, point)) _exit(86);
+}
+
+static bool usage_test_fail(const char *point) {
+    const char *scenario = getenv("AFE_SELFTEST");
+    const char *want = getenv("AFE_USAGE_TEST_FAIL");
+    return scenario && *scenario && want && !strcmp(want, point);
+}
+
+static uint64_t usage_generation(void) {
+    static uint64_t sequence;
+    uint64_t value = ((uint64_t)now_sec() << 32) ^ (uint64_t)(uintptr_t)&value ^
+                     (uint64_t)getpid() ^ (uint64_t)time(NULL) ^ ++sequence;
+    return value ? value : 1;
+}
+
 static void nag_path(char *out, size_t cap) {
     char dir[AFE_PATH_MAX];
     usage_dir_path(dir, sizeof dir);
@@ -378,7 +402,7 @@ static bool meta_save(const char *root, afe_usage_meta *m) {
     fprintf(fp, "space_free=%llu\n", (unsigned long long)m->space_free);
     fprintf(fp, "incomplete=%d\n", m->incomplete ? 1 : 0);
     fprintf(fp, "dirty=%d\n", m->dirty ? 1 : 0);
-    if (!afe_user_data_end(fp, path, tmp)) return false;
+    if (!afe_user_data_end_durable(fp, path, tmp)) return false;
     m->present = true;
     return true;
 }
@@ -722,11 +746,15 @@ static bool db_parse_record(afe_usage_db *db, char *line) {
     return db_set(db, f[0], mt, bytes, disk, (uint32_t)files, (uint32_t)dirs, (uint8_t)f[6][0]) != NULL;
 }
 
-static void db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
+static bool db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes, bool delta,
+                    int *out_ops) {
     db->loaded = true;
     if (out_bytes) *out_bytes = 0;
+    if (out_ops) *out_ops = 0;
     FILE *fp = fopen(file, "r");
-    if (!fp) return;
+    if (!fp) return delta;
+    bool compatible = true;
+    bool saw_header = false;
     bool diag = afe_diagnostics();
     double t0 = diag ? now_ms() : 0;
     uint64_t total = 0;
@@ -734,11 +762,26 @@ static void db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
     size_t cap = 0;
     ssize_t n;
     while ((n = getline(&line, &cap, fp)) >= 0) {
+        bool first_line = total == 0;
         total += (uint64_t)n;
         bool had_nl = n > 0 && line[n - 1] == '\n';
         while (n > 0 && (line[n - 1] == '\n' || line[n - 1] == '\r')) line[--n] = 0;
         if (!had_nl) break;                 /* 写到一半留下的残行：丢掉 */
-        if (n < 3) continue;
+        if (n < 3) {
+            if (delta && !saw_header && db->generation != 0) compatible = false;
+            continue;
+        }
+        if (first_line && line[0] == 'S' && line[1] == '\t') {
+            uint64_t generation = 0;
+            bool valid = parse_u64_field(line + 2, UINT64_MAX, &generation);
+            saw_header = true;
+            if (delta) compatible = valid && generation == db->generation;
+            else if (valid) db->generation = generation;
+            continue;
+        }
+        if (delta && !saw_header && db->generation != 0) compatible = false;
+        if (!compatible) continue;
+        if (delta && out_ops && (line[0] == 'I' || line[0] == 'D')) (*out_ops)++;
         if (line[0] == 'I' && line[1] == '\t') {
             const char *path = line + 2;
             if (*path && !strchr(path, '\t') && !strchr(path, '\r')) db_kill(db, path);
@@ -752,6 +795,7 @@ static void db_load(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
     fclose(fp);
     if (out_bytes) *out_bytes = total;
     if (diag) afe_diag_io_read(total, now_ms() - t0);
+    return compatible;
 }
 
 /* 一份 db 同一时间只代表一个根：换根先清空，免得把上一个卷的记录混进来。 */
@@ -760,16 +804,27 @@ static void db_use_root(afe_usage_db *db, const char *root, uint64_t *out_bytes)
     if (!db) return;
     if (db->loaded && !strcmp(db->root, root)) return;
     db_reset(db);
+    db->generation = 0;
+    db->delta_bytes = 0;
+    db->delta_ops = 0;
     snprintf(db->root, sizeof db->root, "%s", root);
     char file[AFE_PATH_MAX], dfile[AFE_PATH_MAX];
     idx_path(root, file, sizeof file);
     delta_path(root, dfile, sizeof dfile);
     uint64_t total = 0, bytes = 0;
-    db_load(db, file, &bytes);
+    (void)db_load(db, file, &bytes, false, NULL);
     total += bytes;
-    db_load(db, dfile, &bytes);
+    int delta_ops = 0;
+    bool delta_compatible = db_load(db, dfile, &bytes, true, &delta_ops);
     total += bytes;
-    db->delta_pending = access(dfile, F_OK) == 0;
+    db->delta_bytes = bytes;
+    db->delta_ops = delta_ops;
+    db->delta_pending = delta_compatible && access(dfile, F_OK) == 0;
+    if (!delta_compatible) {
+        if (unlink(dfile) == 0) (void)afe_user_data_sync_parent(dfile);
+        db->delta_bytes = 0;
+        db->delta_ops = 0;
+    }
     if (out_bytes) *out_bytes = total;
 }
 
@@ -777,6 +832,43 @@ static void db_reload_root(afe_usage_db *db, const char *root) {
     if (!db) return;
     db->loaded = false;
     db_use_root(db, root, NULL);
+}
+
+/* 追加前把断电留下的半行截掉：.idx 是按行解析的，残行没有换行时下一条记录会粘在上面。 */
+static bool db_truncate_partial_tail(const char *file) {
+    int fd = open(file, O_RDWR);
+    if (fd < 0) return errno == ENOENT;
+    struct stat st;
+    if (fstat(fd, &st) != 0) {
+        close(fd);
+        return false;
+    }
+    off_t size = st.st_size;
+    off_t cut = 0;
+    bool found = size == 0;
+    char buf[4096];
+    off_t at = size;
+    while (!found && at > 0) {
+        off_t want = at > (off_t)sizeof buf ? (off_t)sizeof buf : at;
+        at -= want;
+        if (pread(fd, buf, (size_t)want, at) != want) {
+            close(fd);
+            return false;
+        }
+        for (off_t i = want - 1; i >= 0; i--) {
+            if (buf[i] == '\n') {
+                cut = at + i + 1;
+                found = true;
+                break;
+            }
+        }
+    }
+    bool ok = true;
+    if (cut < size) {
+        if (ftruncate(fd, cut) != 0 || fsync(fd) != 0) ok = false;
+    }
+    if (close(fd) != 0) ok = false;
+    return ok;
 }
 
 static bool db_compact(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
@@ -787,6 +879,8 @@ static bool db_compact(afe_usage_db *db, const char *file, uint64_t *out_bytes) 
     bool diag = afe_diagnostics();
     double t0 = diag ? now_ms() : 0;
     uint64_t total = 0;
+    int header = fprintf(fp, "S\t%020llu\n", (unsigned long long)db->generation);
+    if (header > 0) total += (uint64_t)header;
     for (int i = 0; i < db->count; i++) {
         usage_rec *r = &db->rec[i];
         if (r->dead) continue;
@@ -797,9 +891,51 @@ static bool db_compact(afe_usage_db *db, const char *file, uint64_t *out_bytes) 
                             r->dirs, r->flags == REC_COMPLETE ? REC_COMPLETE : REC_PARTIAL);
         if (wrote > 0) total += (uint64_t)wrote;
     }
-    bool ok = afe_user_data_end(fp, file, tmp);
+    if (usage_test_fail("compact-write")) {
+        fclose(fp);
+        unlink(tmp);
+        if (out_bytes) *out_bytes = total;
+        if (diag) afe_diag_io_write(total, now_ms() - t0);
+        return false;
+    }
+    bool ok = afe_user_data_end_durable(fp, file, tmp);
     if (out_bytes) *out_bytes = total;
     if (diag) afe_diag_io_write(total, now_ms() - t0);
+    return ok;
+}
+
+static bool db_compact_root(afe_usage_db *db, const char *root, uint64_t *out_bytes);
+
+static void usage_diag_full(usage_req *r, const char *reason, bool updated) {
+    if (!afe_diagnostics()) return;
+    fprintf(stderr,
+            "afe usage full reason=%s scan_ms=%.1f load_ms=%.1f load_bytes=%llu write_ms=%.1f "
+            "write_bytes=%llu compact_ms=%.1f compact_bytes=%llu total_ms=%.1f "
+            "records=%d updated=%d%s\n",
+            reason, r->full_scan_ms, r->full_load_ms, (unsigned long long)r->full_load_bytes,
+            r->full_write_ms, (unsigned long long)r->full_write_bytes,
+            r->full_compact_ms, (unsigned long long)r->full_compact_bytes,
+            r->full_total_ms, r->full_records, updated ? 1 : 0,
+            r->full_total_ms >= 200.0 ? " slow" : "");
+    afe_diag_usage_full(reason, r->full_scan_ms, r->full_load_ms, r->full_write_ms,
+                        r->full_compact_ms, r->full_total_ms, r->full_records,
+                        r->full_load_bytes, r->full_write_bytes,
+                        r->full_compact_bytes, updated);
+}
+
+static bool usage_compact_request(usage_req *r, const char *reason) {
+    const bool diag = afe_diagnostics();
+    double t0 = diag ? now_ms() : 0;
+    double c0 = diag ? now_ms() : 0;
+    uint64_t bytes = 0;
+    bool ok = db_compact_root(r->db, r->root, &bytes);
+    if (!strcmp(reason, "delta-limit")) usage_test_crash("delta-after-compact");
+    r->full_compact_bytes = bytes;
+    r->full_compact_ms = diag ? now_ms() - c0 : 0;
+    r->full_records = db_live_count(r->db);
+    r->full_total_ms = diag ? now_ms() - t0 : 0;
+    r->full_updated = ok;
+    usage_diag_full(r, reason, ok);
     return ok;
 }
 
@@ -817,6 +953,8 @@ typedef struct {
 typedef struct {
     uint64_t write_bytes, read_bytes;
     double write_ms, read_ms;
+    uint64_t bytes;
+    int ops;
 } delta_io;
 
 static bool delta_reserve(usage_delta *d, size_t add) {
@@ -891,21 +1029,23 @@ static bool delta_scan_tail(FILE *fp, long long *cut) {
     return true;
 }
 
-static bool delta_copy(FILE *src, FILE *dst, long long bytes, delta_io *out) {
-    if (fseek(src, 0, SEEK_SET) != 0) return false;
+static bool delta_copy(FILE *src, FILE *dst, long long start, long long bytes, delta_io *out) {
+    if (fseek(src, start, SEEK_SET) != 0) return false;
     while (bytes > 0) {
         char buf[8192];
         size_t want = bytes > (long long)sizeof buf ? sizeof buf : (size_t)bytes;
         size_t n = fread(buf, 1, want, src);
         if (n == 0 || fwrite(buf, 1, n, dst) != n) return false;
+        for (size_t i = 0; i < n; i++) if (buf[i] == '\n') out->ops++;
         out->read_bytes += n;
         out->write_bytes += n;
+        out->bytes += n;
         bytes -= (long long)n;
     }
     return true;
 }
 
-static bool db_delta_write(const char *root, const usage_delta *d, delta_io *out) {
+static bool db_delta_write(const char *root, afe_usage_db *db, const usage_delta *d, delta_io *out) {
     memset(out, 0, sizeof *out);
     if (!d || d->oom) return false;
     char dfile[AFE_PATH_MAX], tmp[AFE_PATH_MAX + 16];
@@ -915,11 +1055,37 @@ static bool db_delta_write(const char *root, const usage_delta *d, delta_io *out
     bool diag = afe_diagnostics();
     double r0 = diag ? now_ms() : 0;
     double w0 = r0;
+    char header[64];
+    int header_len = snprintf(header, sizeof header, "S\t%020llu\n",
+                              (unsigned long long)db->generation);
+    if (header_len <= 0 || fwrite(header, 1, (size_t)header_len, fp) != (size_t)header_len) {
+        fclose(fp);
+        unlink(tmp);
+        return false;
+    }
+    out->write_bytes += (uint64_t)header_len;
+    out->bytes += (uint64_t)header_len;
     FILE *old = fopen(dfile, "rb");
     bool ok = true;
     if (old) {
+        char old_header[64];
+        bool compatible = db->generation == 0;
+        long long start = 0;
+        if (fgets(old_header, sizeof old_header, old) && !strncmp(old_header, "S\t", 2)) {
+            char *nl = strchr(old_header, '\n');
+            if (nl) {
+                *nl = 0;
+                uint64_t generation = 0;
+                compatible = parse_u64_field(old_header + 2, UINT64_MAX, &generation) &&
+                             generation == db->generation;
+                start = ftell(old);
+            } else {
+                compatible = false;
+            }
+        }
         long long cut = 0;
-        ok = delta_scan_tail(old, &cut) && delta_copy(old, fp, cut, out);
+        if (compatible && start >= 0 && delta_scan_tail(old, &cut) && cut >= start)
+            ok = delta_copy(old, fp, start, cut - start, out);
         fclose(old);
         if (!ok) {
             fclose(fp);
@@ -938,8 +1104,14 @@ static bool db_delta_write(const char *root, const usage_delta *d, delta_io *out
             return false;
         }
         out->write_bytes += d->len;
+        out->bytes += d->len;
+        out->ops += d->ops;
     }
-    ok = afe_user_data_end(fp, dfile, tmp);
+    ok = afe_user_data_end_durable(fp, dfile, tmp);
+    if (ok) {
+        db->delta_bytes = out->bytes;
+        db->delta_ops = out->ops;
+    }
     if (diag) {
         out->write_ms = now_ms() - w0;
         if (out->read_bytes) afe_diag_io_read(out->read_bytes, out->read_ms);
@@ -951,28 +1123,68 @@ static bool db_delta_write(const char *root, const usage_delta *d, delta_io *out
 static bool db_delta_remove(const char *root) {
     char dfile[AFE_PATH_MAX];
     delta_path(root, dfile, sizeof dfile);
-    return unlink(dfile) == 0 || errno == ENOENT;
+    if (unlink(dfile) != 0) return errno == ENOENT;
+    return afe_user_data_sync_parent(dfile);
+}
+
+static bool db_delta_limit_hit(const afe_usage_db *db) {
+    uint64_t max_bytes = USAGE_DELTA_MAX_BYTES;
+    int max_ops = USAGE_DELTA_MAX_OPS;
+    if (getenv("AFE_SELFTEST")) {
+        const char *bytes = getenv("AFE_USAGE_TEST_DELTA_MAX_BYTES");
+        if (bytes && *bytes) {
+            char *end = NULL;
+            unsigned long long v = strtoull(bytes, &end, 10);
+            if (end && *end == 0 && v > 0) max_bytes = (uint64_t)v;
+        }
+        const char *ops = getenv("AFE_USAGE_TEST_DELTA_MAX_OPS");
+        if (ops && atoi(ops) > 0) max_ops = atoi(ops);
+    }
+    return db->delta_bytes >= max_bytes || db->delta_ops >= max_ops;
+}
+
+static bool db_sync_delta_parent(const char *dfile) {
+    if (usage_test_fail("delta-sync-parent")) return false;
+    return afe_user_data_sync_parent(dfile);
 }
 
 /* 非全量重扫要在 .idx 后面接着追加；先把还没并回去的 .delta 原样追加到 .idx 再删掉。
  * 中途断电时 .delta 还在，重放一遍是幂等的。 */
-static bool db_delta_fold(const char *root, delta_io *out) {
+static bool db_delta_fold(const char *root, afe_usage_db *db, delta_io *out) {
     memset(out, 0, sizeof *out);
     char file[AFE_PATH_MAX], dfile[AFE_PATH_MAX];
     idx_path(root, file, sizeof file);
     delta_path(root, dfile, sizeof dfile);
     FILE *src = fopen(dfile, "rb");
-    if (!src) return true;                     /* 没有 .delta：不用并 */
+    if (!src) {
+        /* 上次 unlink 成功但目录同步失败时重试：.delta 已不在，也要确认删除已持久化 */
+        return errno == ENOENT ? db_sync_delta_parent(dfile) : false;
+    }
+    if (!db_truncate_partial_tail(file)) { fclose(src); return false; }
     FILE *dst = fopen(file, "ab");
     if (!dst) { fclose(src); return false; }
     bool diag = afe_diagnostics();
     double r0 = diag ? now_ms() : 0;
     bool ok = true;
+    long long start = 0;
+    char header[64];
+    if (fgets(header, sizeof header, src) && !strncmp(header, "S\t", 2)) {
+        char *nl = strchr(header, '\n');
+        uint64_t generation = 0;
+        bool valid = nl != NULL;
+        if (valid) {
+            *nl = 0;
+            valid = parse_u64_field(header + 2, UINT64_MAX, &generation);
+        }
+        ok = valid && generation == db->generation;
+        start = ok ? ftell(src) : 0;
+    }
     long long cut = 0;
-    ok = delta_scan_tail(src, &cut) && delta_copy(src, dst, cut, out);
+    ok = ok && start >= 0 && delta_scan_tail(src, &cut) && cut >= start &&
+         delta_copy(src, dst, start, cut - start, out);
     if (diag) out->read_ms = now_ms() - r0;
     double w0 = diag ? now_ms() : 0;
-    if (fflush(dst) != 0) ok = false;
+    if (fflush(dst) != 0 || fsync(fileno(dst)) != 0) ok = false;
     if (fclose(dst) != 0) ok = false;
     if (fclose(src) != 0) ok = false;
     if (diag) {
@@ -982,7 +1194,7 @@ static bool db_delta_fold(const char *root, delta_io *out) {
     }
     if (!ok) return false;
     if (unlink(dfile) != 0 && errno != ENOENT) return false;
-    return true;
+    return db_sync_delta_parent(dfile);
 }
 
 /* ------------------------------------------------------------------ */
@@ -1052,8 +1264,8 @@ static void scan_write_locked(usage_scan *c, const char *path, int64_t mtime, ui
         return;
     }
     if (!db_set(c->db, path, mtime, bytes, disk, files, dirs, flags)) r->failed = true;
-    if (!c->out) return;
     if (strchr(path, '\t') || strchr(path, '\n')) { r->unreadable++; return; }
+    if (!c->out) return;
     double w0 = c->diag ? now_ms() : 0;
     int wrote = fprintf(c->out, "D\t%s\t%lld\t%llu\t%llu\t%u\t%u\t%c\n", path, (long long)mtime,
                         (unsigned long long)bytes, (unsigned long long)disk, files, dirs, flags);
@@ -1539,7 +1751,7 @@ static bool partial_save_index(usage_req *r, afe_usage_db *db, usage_delta *delt
     r->partial_compact_ms = 0;
     r->partial_load_ms = 0;
     delta_io io;
-    if (!db_delta_write(r->root, delta, &io)) {
+    if (!db_delta_write(r->root, db, delta, &io)) {
         r->partial_total_ms = diag ? now_ms() - all0 : 0;
         return false;
     }
@@ -1571,6 +1783,16 @@ static bool partial_save_index(usage_req *r, afe_usage_db *db, usage_delta *delt
     }
     db->delta_pending = true;
     bool saved = meta_save(r->root, &r->meta);
+    r->delta_bytes = db->delta_bytes;
+    r->delta_ops = db->delta_ops;
+    usage_test_crash("delta-saved");
+    if (saved && db_delta_limit_hit(db)) {
+        double c0 = diag ? now_ms() : 0;
+        usage_test_crash("delta-before-compact");
+        r->delta_compacted = usage_compact_request(r, "delta-limit");
+        if (!r->delta_compacted) r->compact_failed = true;
+        if (diag) r->partial_compact_ms = now_ms() - c0;
+    }
     r->partial_total_ms = diag ? now_ms() - all0 : 0;
     return saved;
 }
@@ -1766,48 +1988,45 @@ void usage_scan_run(usage_req *r, afe_job *j) {
     }
 
     {
-        char dir[AFE_PATH_MAX], file[AFE_PATH_MAX], dfile[AFE_PATH_MAX];
+        char dir[AFE_PATH_MAX], file[AFE_PATH_MAX];
         usage_dir_path(dir, sizeof dir);
         (void)mkdir(dir, 0700);
         idx_path(r->root, file, sizeof file);
-        delta_path(r->root, dfile, sizeof dfile);
         if (r->force_full) {
-            /* 全量重扫要把旧索引截断重写：先丢掉还没并回去的增量，截断以后重放旧增量会
-             * 得到半份记录。断电在这两步之间时旧索引仍在，只是少了最近一次局部刷新。 */
-            if (unlink(dfile) != 0 && errno != ENOENT) {
-                r->failed = true;
-                r->err = errno;
-                goto out;
+            /* 新快照先在内存里扫完，提交时再由 db_compact 写独立临时文件原子替换；
+             * 提交前不删旧增量、不截断旧索引。 */
+            db_reset(c.db);
+        } else {
+            if (r->db->delta_pending) {
+                /* 非全量重扫在 .idx 后面追加：先把 .delta 并进 .idx，避免它以后再覆盖新记录 */
+                delta_io dio;
+                if (!db_delta_fold(r->root, r->db, &dio)) {
+                    r->failed = true;
+                    r->err = EIO;
+                    goto out;
+                }
+                r->full_load_bytes += dio.read_bytes;
+                r->full_write_bytes += dio.write_bytes;
+                if (diag) {
+                    r->full_load_ms += dio.read_ms;
+                    r->full_write_ms += dio.write_ms;
+                }
+                r->db->delta_pending = false;
+                r->db->delta_bytes = 0;
+                r->db->delta_ops = 0;
             }
-            r->db->delta_pending = false;
-        } else if (r->db->delta_pending || access(dfile, F_OK) == 0) {
-            /* 非全量重扫在 .idx 后面追加：先把 .delta 并进 .idx，避免它以后再覆盖新记录 */
-            delta_io dio;
-            if (!db_delta_fold(r->root, &dio)) {
+            if (!db_truncate_partial_tail(file)) {
                 r->failed = true;
                 r->err = EIO;
                 goto out;
             }
-            r->full_load_bytes += dio.read_bytes;
-            r->full_write_bytes += dio.write_bytes;
-            if (diag) {
-                r->full_load_ms += dio.read_ms;
-                r->full_write_ms += dio.write_ms;
+            c.out = fopen(file, "a");
+            if (!c.out) {
+                r->failed = true;
+                r->err = errno;
+                goto out;
             }
-            r->db->delta_pending = false;
-        }
-        c.out = fopen(file, r->force_full ? "w" : "a");
-        if (!c.out) {
-            r->failed = true;
-            r->err = errno;
-            goto out;
-        }
-        if (r->force_full) {
-            /* 全量重扫从这一趟开始算：先记下 last_full 再截断。万一中途退出，下次不会又从头
-             * 截一遍，而是照常从根重走、复用已经写完的子目录记录 */
-            r->meta.last_full = now_sec();
-            if (!meta_save(r->root, &r->meta)) r->failed = true;
-            db_reset(c.db);
+            usage_test_crash("scan-after-fold");
         }
         c.last_flush = now_ms();
     }
@@ -1818,6 +2037,7 @@ void usage_scan_run(usage_req *r, afe_job *j) {
     scan_flush(&c, true);
     if (c.out) {
         double w0 = c.diag ? now_ms() : 0;
+        if (fsync(fileno(c.out)) != 0) r->failed = true;
         fclose(c.out);
         c.out = NULL;
         if (c.diag) {
@@ -1829,6 +2049,7 @@ void usage_scan_run(usage_req *r, afe_job *j) {
     }
 
 out:
+    if (c.out) fclose(c.out);
     if (scan_is_stopped(&c)) r->stopped = true;
     if (r->too_big) r->stopped = true;
     if (r->too_big) {
@@ -1840,6 +2061,7 @@ out:
     ino_free(&c.inos);
     bool compacted = false;
     if (r->finished) {
+        afe_usage_meta saved_meta = r->meta;
         int64_t previous_full = r->meta.last_full;
         r->meta.last_complete = now_sec();
         if (r->force_full) r->meta.last_full = r->meta.last_complete;
@@ -1859,10 +2081,19 @@ out:
         char file[AFE_PATH_MAX];
         idx_path(r->root, file, sizeof file);
         double c0 = diag ? now_ms() : 0;
+        uint64_t old_generation = c.db->generation;
+        if (r->force_full) {
+            uint64_t next = usage_generation();
+            while (next == old_generation) next = usage_generation();
+            c.db->generation = next;
+        }
+        usage_test_crash("full-before-commit");
         compacted = db_compact(c.db, file, &r->full_compact_bytes);
+        usage_test_crash("full-after-commit");
         if (diag) r->full_compact_ms += now_ms() - c0;
         if (!compacted) {
-            r->meta.dirty = was_dirty;
+            c.db->generation = old_generation;
+            r->meta = saved_meta;
             r->failed = true;
         } else if (!meta_save(r->root, &r->meta)) {
             r->meta.dirty = was_dirty;
@@ -1874,6 +2105,8 @@ out:
                 compacted = false;
             } else {
                 r->db->delta_pending = false;
+                r->db->delta_bytes = 0;
+                r->db->delta_ops = 0;
             }
         }
         r->full_records = db_live_count(c.db);
@@ -1881,21 +2114,10 @@ out:
         r->full_scan_ms = r->scan_ms;
         if (diag) {
             r->full_total_ms = now_ms() - t0;
-            fprintf(stderr,
-                    "afe usage full scan_ms=%.1f load_ms=%.1f load_bytes=%llu write_ms=%.1f "
-                    "write_bytes=%llu compact_ms=%.1f compact_bytes=%llu total_ms=%.1f "
-                    "records=%d updated=%d%s\n",
-                    r->full_scan_ms, r->full_load_ms, (unsigned long long)r->full_load_bytes,
-                    r->full_write_ms, (unsigned long long)r->full_write_bytes,
-                    r->full_compact_ms, (unsigned long long)r->full_compact_bytes,
-                    r->full_total_ms, r->full_records, r->full_updated ? 1 : 0,
-                    r->full_total_ms >= 200.0 ? " slow" : "");
-            afe_diag_usage_full(r->full_scan_ms, r->full_load_ms, r->full_write_ms,
-                                r->full_compact_ms, r->full_total_ms, r->full_records,
-                                r->full_load_bytes, r->full_write_bytes,
-                                r->full_compact_bytes, r->full_updated);
+            usage_diag_full(r, "full", r->full_updated);
         }
     }
+    if (r->force_full && (!r->finished || r->failed)) db_reload_root(c.db, r->root);
     pthread_mutex_destroy(&c.lock);
 }
 
@@ -2515,14 +2737,15 @@ static bool db_compact_root(afe_usage_db *db, const char *root, uint64_t *out_by
     char file[AFE_PATH_MAX];
     idx_path(root, file, sizeof file);
     if (!db_compact(db, file, out_bytes)) return false;
+    usage_test_crash("compact-before-delta-remove");
     if (!db_delta_remove(root)) return false;
     db->delta_pending = false;
+    db->delta_bytes = 0;
+    db->delta_ops = 0;
     return true;
 }
 
 void usage_compact_run(usage_req *r, afe_job *j) {
-    double t0 = now_ms();
-    const bool diag = afe_diagnostics();
     r->full_updated = false;
     if (!r->db || !r->db->loaded || strcmp(r->db->root, r->root) != 0) {
         r->stopped = true;
@@ -2532,26 +2755,10 @@ void usage_compact_run(usage_req *r, afe_job *j) {
         r->stopped = true;
         return;
     }
-    uint64_t bytes = 0;
-    double c0 = diag ? now_ms() : 0;
-    bool ok = db_compact_root(r->db, r->root, &bytes);
-    r->full_compact_bytes = bytes;
-    r->full_compact_ms = diag ? now_ms() - c0 : 0;
-    r->full_write_bytes = bytes;
-    r->full_write_ms = r->full_compact_ms;
-    r->full_records = db_live_count(r->db);
-    r->full_updated = ok;
+    bool ok = usage_compact_request(r, "idle");
     if (!ok) {
         r->failed = true;
         r->err = EIO;
-    }
-    if (diag) {
-        r->full_total_ms = now_ms() - t0;
-        fprintf(stderr,
-                "afe usage compact write_ms=%.1f write_bytes=%llu total_ms=%.1f records=%d "
-                "updated=%d\n",
-                r->full_write_ms, (unsigned long long)r->full_write_bytes, r->full_total_ms,
-                r->full_records, r->full_updated ? 1 : 0);
     }
 }
 
@@ -2620,6 +2827,7 @@ static void finish_refresh(afe_app *a, usage_req *r, afe_job *j) {
     afe_usage *u = &a->usage;
     bool dialog_open = a->dialogs.usage;
     u->refreshing = false;
+    if (r->compact_failed) u->compact_retry_at = now_ms() + 60000.0;
     u->dbg_refresh_open_calls = r->open_calls;
     u->dbg_finished = r->finished ? 1 : 0;
     u->dbg_partial_updated = r->partial_updated;
@@ -2633,6 +2841,9 @@ static void finish_refresh(afe_app *a, usage_req *r, afe_job *j) {
     u->dbg_partial_read_ms = r->partial_read_ms;
     u->dbg_partial_total_ms = r->partial_total_ms;
     u->dbg_partial_bytes = r->partial_write_bytes;
+    u->dbg_delta_bytes = r->delta_bytes;
+    u->dbg_delta_ops = r->delta_ops;
+    u->dbg_delta_compacted = r->delta_compacted ? 1 : 0;
     u->dbg_partial_load_bytes = r->partial_read_bytes;
     if (u->refresh_node < 0) u->dbg_refresh_open_calls = -1;
     bool cancelled = afe_job_cancelled(j) || r->stopped;
@@ -3287,6 +3498,7 @@ void afe_usage_tick(cui_ctx *ui, afe_app *a) {
 }
 
 void afe_usage_release(afe_app *a) {
+    afe_usage_db *exit_db = NULL;
     usage_req *ur = NULL;
     if (a->usage.job) {
         ur = a->usage.job->user;
@@ -3308,35 +3520,20 @@ void afe_usage_release(afe_app *a) {
     }
     if (ur) {
         while (!__atomic_load_n(&ur->worker_done, __ATOMIC_ACQUIRE)) usleep(1000);
-        afe_usage_db *db = ur->db_owned && ur->db ? ur->db : a->usage.db;
-        if (db && db->loaded && db->delta_pending) {
-            const bool diag = afe_diagnostics();
-            double t0 = diag ? now_ms() : 0;
-            uint64_t bytes = 0;
-            if (db_compact_root(db, db->root, &bytes) && diag) {
-                fprintf(stderr,
-                        "afe usage exit_compact write_bytes=%llu ms=%.1f records=%d\n",
-                        (unsigned long long)bytes, now_ms() - t0, db_live_count(db));
-            }
-        }
-        usage_request_free(ur);
-        usage_db_free(a->usage.db);
-        a->usage.db = NULL;
+        exit_db = ur->db_owned && ur->db ? ur->db : a->usage.db;
     } else {
-        if (a->usage.db && a->usage.db->loaded && a->usage.db->delta_pending) {
-            const bool diag = afe_diagnostics();
-            double t0 = diag ? now_ms() : 0;
-            uint64_t bytes = 0;
-            if (db_compact_root(a->usage.db, a->usage.db->root, &bytes) && diag) {
-                fprintf(stderr,
-                        "afe usage exit_compact write_bytes=%llu ms=%.1f records=%d\n",
-                        (unsigned long long)bytes, now_ms() - t0,
-                        db_live_count(a->usage.db));
-            }
-        }
-        usage_db_free(a->usage.db);
-        a->usage.db = NULL;
+        exit_db = a->usage.db;
     }
+    if (exit_db && exit_db->loaded && exit_db->delta_pending) {
+        usage_req compact;
+        memset(&compact, 0, sizeof compact);
+        compact.db = exit_db;
+        snprintf(compact.root, sizeof compact.root, "%s", exit_db->root);
+        (void)usage_compact_request(&compact, "exit");
+    }
+    if (ur) usage_request_free(ur);
+    usage_db_free(a->usage.db);
+    a->usage.db = NULL;
     a->usage.job_kind = AFE_USAGE_JOB_NONE;
     a->usage.trashing = false;
     usage_flush_dirty(a);

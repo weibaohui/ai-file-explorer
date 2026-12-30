@@ -389,6 +389,9 @@ void selftest_dump(afe_app *a, uint64_t frame) {
            a->usage.dbg_full_write_ms, (unsigned long long)a->usage.dbg_full_write_bytes,
            a->usage.dbg_full_compact_ms, (unsigned long long)a->usage.dbg_full_compact_bytes);
     printf("SET usage_delta_pending=%d\n", a->usage.dbg_delta_pending);
+    printf("SET usage_delta_limit=%llu|%d|%d\n",
+           (unsigned long long)a->usage.dbg_delta_bytes, a->usage.dbg_delta_ops,
+           a->usage.dbg_delta_compacted);
     printf("SET usage_compacts=%d\n", a->usage.dbg_compacts);
     printf("SET usage_scan=%d|%d|%d|%d\n", a->usage.dbg_open_calls, a->usage.dbg_skip_calls,
            a->usage.dbg_records, a->usage.dbg_finished);

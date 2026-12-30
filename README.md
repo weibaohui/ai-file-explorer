@@ -368,7 +368,8 @@ macOS 的缩略图磁盘缓存放在 `~/Library/Caches/com.weibaohui.FileExplore
 重点监控的文件夹可以单独添加、单独看。数据默认 7 天算过期，面板和提示条会提醒，可以一键重新分析；
 选中目录或文件也能局部刷新，只重扫这一支，祖先和根总量跟着校正，索引同步更新。
 局部刷新的更新先写成同一目录下的 `<hash>.delta` 增量日志（一条一行，作废与改值都记下来），
-等到空闲一分钟、程序退出或下一次全量扫描时才并回 `.idx`；中途断电时重放增量即可恢复，残行直接丢弃。
+达到 1 MiB 或 4096 条时立即并回，否则等到空闲一分钟、程序退出或下一次全量扫描时才并回 `.idx`；
+整理失败时保留增量，局部刷新仍按已保存处理，后续重试。中途断电时重放增量即可恢复，残行直接丢弃。
 
 待删列表先收集文件或文件夹，确认后才真正移到系统废纸篓，成功后从当前树和占用统计里扣掉；macOS 的系统目录、
 卷根和 `.Trash` 这类路径带锁、不能移入待删列表。程序内没有另一套「撤销」：找回要从访达的废纸篓移回原处。
@@ -577,10 +578,10 @@ AI 改名、整理和重复文件清理写的操作记录在 `~/.FileExplorer/ai
 - 扩展扫描先按名字排序再截断：主题最多 32 个、文件图标套餐最多 16 个、技能包最多 16 个、技能最多 32 个；图标扫描最多逐份检查 512 个有效套餐、只保留排序后的有效候选，达到上限时重新扫描的提示会注明「达到上限」，不会让无效目录挤掉后面有效的扩展。
 - 扩展更新下载最多 32 MiB；解压后单个文件最多 32 MiB、总量最多 96 MiB、最多 4096 个文件或 256 个文件夹。资产名必须和 Release 标签一致，SHA-256 对不上、没有 SHA-256 或压缩包不安全时不替换目录。
 - 打开方式的应用列表按名字排序后截断：单种文件最多 128 个应用，常见位置最多扫 256 个；图标缓存按路径最多记 512 个，满了先换掉最久没用的。
-- 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。局部刷新按路径定位子树、内存里就地改，增量留在 `<hash>.delta`，压缩与重载只在空闲（默认 60 秒没操作，可用 `AFE_USAGE_COMPACT_IDLE_MS` 调整）、退出和全量扫描结束时做。
+- 闲时占用索引只用一个工作线程（`AFE_JOB_USAGE`，独立队列 limit 1），每看 512 项让出 4 毫秒；最近 30 秒有用户操作就让出，切到电池或窗口结束也停。每个目录落一条记录，没变过的目录只花一次 `lstat` 就整棵跳过；窗口外不申请扫描。单个对象最多 200 万个目录或 256 MB，超了标「结果不完整」；每 30 天安排一次从头全量重扫，补上目录 `mtime` 看不见的原地改写。局部刷新按路径定位子树、内存里就地改，增量留在 `<hash>.delta`；1 MiB 或 4096 条上限先到先同步整理，其余在空闲（默认 60 秒没操作，可用 `AFE_USAGE_COMPACT_IDLE_MS` 调整）、退出和全量扫描结束时整理。全量重扫和整理都写独立临时文件，完成后原子替换；索引与增量的快照代号阻止新索引误放旧增量。空间分析索引、增量、meta 的原子写入在替换前 `fsync` 文件、替换后 `fsync` 父目录；非全量追加前先截掉断电留下的半行，追加并回在删除增量前 `fsync` 索引，删除后 `fsync` 父目录。普通设置、列表、全局文件名索引等保存沿用原有轻量原子替换，不增加逐次 `fsync`。
 - 全局文件名索引和目录读取共用导航队列（`AFE_JOB_INDEX`，limit 2），一次只跑一个根；建索引/增量在后台可取消，事件按目录折叠后最多留 2048 个脏目录，超了直接标不完整并等空闲重建。自动维护只在接电源且空闲达到 `index.idle_sec` 时开始，自动任务运行中条件消失会取消；等待接电或空闲时会安排有界唤醒，关闭或没有授权根时不安排后台唤醒；手动重建不受门限限制。200 万条目上限按每个普通文件/目录子项计算，增量也把数据库已有条目算进去。结果先按精确、前缀、普通子串分桶，再跨所有授权根合并取前 200 条，不跟随符号链接、不跨卷。
 - 用 `AFE_DIAGNOSTICS=1 ./build/FileExplorer` 启动，在标准错误中查看任务类型（`jobs.h` 的枚举值）、排队时间和执行时间。总耗时达到 200 毫秒的任务和达到 50 毫秒的界面帧会标记为 `slow`；退出时另外显示帧和任务的 P50/P95、最近 32 条慢帧/慢任务、磁盘 I/O 摘要（文件读写条数、字节、耗时和目录加载），以及缩略图查找命中率、当前像素字节数和淘汰次数。
-- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial`、`usage.full`、`index`（`enabled`/`roots`/`entries`/`build_ms`/`update_ms`/`query_ms`/`events`/`dropped`/`bytes`/`incomplete`）和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算；嵌套的 `disk` 记录 `lookups`/`hits`/`misses`/`corrupt`/`io_errors`/`writes`/`write_bytes`/`write_errors`/`evictions`/`expired`/`bytes`/`entries`/`limit_bytes`/`max_days`/`max_entries`/`disabled`）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描与合并（`scan_ms`、`merge_ms`）、增量写盘（`write_ms`、`write_bytes`）、需要时重放旧增量的读盘（`read_ms`、`read_bytes`）和延迟到空闲的 `compact_ms`/`load_ms`，不会把大索引局部刷新的真实成本隐掉；全量扫描与退出时的整理另记一条 `usage.full`（`scan_ms`、`load_ms`、`write_ms`、`compact_ms` 和对应字节数）。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
+- 把 `AFE_DIAGNOSTICS` 设成 `json` 时保留上面的文本输出，再在标准错误末尾输出一行 `AFE_DIAG_JSON {...}` 供脚本读取：`frames`、`jobs`（含按类型汇总的 `by_kind`）、`recent_jobs`、`slow_jobs`、`slow_frames`、`io`（`reads`/`read_bytes`/`read_ms`、`writes`/`write_bytes`/`write_ms`、`dir_loads`/`dir_entries`/`dir_ms`）、`usage.partial`、`usage.full`、`index`（`enabled`/`roots`/`entries`/`build_ms`/`update_ms`/`query_ms`/`events`/`dropped`/`bytes`/`incomplete`）和 `thumbs`（`hits`/`misses`/`bytes`/`evictions`，以及单独统计的解码输入 `decode_reads`/`decode_bytes`/`decode_ms`，不与磁盘读写混算；嵌套的 `disk` 记录 `lookups`/`hits`/`misses`/`corrupt`/`io_errors`/`writes`/`write_bytes`/`write_errors`/`evictions`/`expired`/`bytes`/`entries`/`limit_bytes`/`max_days`/`max_entries`/`disabled`）。每次空间分析局部刷新都记一条 `usage.partial`：`scanned`/`records` 之外还有子树扫描与合并（`scan_ms`、`merge_ms`）、增量写盘（`write_ms`、`write_bytes`）、需要时重放旧增量的读盘（`read_ms`、`read_bytes`）和同步上限整理的 `compact_ms`，不会把大索引局部刷新的真实成本隐掉；全量扫描、空闲、上限和退出时的整理都记一条 `usage.full`（`reason`、`scan_ms`、`load_ms`、`write_ms`、`compact_ms` 和对应字节数，`write_bytes` 是扫描追加写盘、`compact_bytes` 是压缩写盘，文本行用 `reason=full|idle|delta-limit|exit`、JSON 用 `reason` 字段区分）。诊断默认关闭；关闭时不读时钟、不额外申请唤醒，也不记录文件路径或提示词。
 
 </details>
 

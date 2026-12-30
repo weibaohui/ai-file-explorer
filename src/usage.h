@@ -54,6 +54,7 @@ enum {
     AFE_USAGE_CHECK_NOTE_REMOVED = 1 << 22,
     AFE_USAGE_CHECK_NOTE_REMOVED_ACTIVE = 1 << 23,
     AFE_USAGE_CHECK_NOTE_REMOVED_UNLOADED = 1 << 24,
+    AFE_USAGE_CHECK_RECOVERY = 1 << 25,
 };
 
 typedef struct {
@@ -160,6 +161,8 @@ typedef struct {
     double dbg_partial_write_ms, dbg_partial_read_ms, dbg_partial_total_ms;
     uint64_t dbg_partial_bytes, dbg_partial_load_bytes;
     int dbg_delta_pending;
+    uint64_t dbg_delta_bytes;
+    int dbg_delta_ops, dbg_delta_compacted;
     int dbg_full_records;
     double dbg_full_scan_ms, dbg_full_load_ms, dbg_full_write_ms, dbg_full_compact_ms;
     uint64_t dbg_full_load_bytes, dbg_full_write_bytes, dbg_full_compact_bytes;

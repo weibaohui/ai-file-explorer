@@ -383,7 +383,8 @@ batches = doc.get("batches") or []
 partials = [e for e in usage.get("partial", []) if e.get("updated")]
 partial = partials[-1] if partials else None
 fulls = usage.get("full", [])
-full = fulls[-1] if fulls else None
+full_scans = [e for e in fulls if e.get("reason") == "full"]
+full = (full_scans or fulls)[-1] if fulls else None
 
 errors = []
 if frames["count"] <= 0:
@@ -463,10 +464,16 @@ if mode == "browse":
             errors.append("局部刷新没有记录增量写盘的字节数")
         if partial["read_bytes"] != 0:
             errors.append("局部刷新还在整份重载索引")
-        if full and partial["write_bytes"] >= full["write_bytes"]:
-            errors.append(
-                f"局部刷新写盘没有比全量小（{partial['write_bytes']} >= {full['write_bytes']}）"
-            )
+        if not full_scans:
+            errors.append("没有带 reason=full 的 usage.full 事件")
+        if full:
+            full_bytes = full.get("write_bytes", 0) + full.get("compact_bytes", 0)
+            if full_bytes <= 0:
+                errors.append("全量扫描没有记录写盘字节数")
+            elif partial["write_bytes"] >= full_bytes:
+                errors.append(
+                    f"局部刷新写盘没有比全量小（{partial['write_bytes']} >= {full_bytes}）"
+                )
 elif mode in ("batch", "watch"):
     by_name = {batch["name"]: batch for batch in batches}
     missing = {"copy", "delete", "dupe"} - set(by_name)

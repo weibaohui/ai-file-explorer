@@ -29,9 +29,11 @@ void afe_user_data_dir(char *out, size_t cap);
  * 旧位置上的挪到新的位置，新的位置上已经有了的不动 */
 void afe_user_data_upgrade(void);
 /* 写文件的两个半截：begin 建好目录、打开同目录下权限 0600 的独立临时文件；end 关掉它并改名顶替正式文件
- * （写到一半出错不会留下半份） */
+ * （写到一半出错不会留下半份）。索引和增量用 durable 版：文件 fsync 后 rename，再 fsync 父目录。 */
 FILE *afe_user_data_begin(const char *file, char *tmp, size_t tmpcap);
 bool  afe_user_data_end(FILE *fp, const char *file, const char *tmp);
+bool  afe_user_data_end_durable(FILE *fp, const char *file, const char *tmp);
+bool  afe_user_data_sync_parent(const char *file);
 
 void afe_settings_load(afe_app *a);                        /* 启动时从文件读进来 */
 const char *afe_settings_get(const afe_app *a, const char *key);   /* 没有这一项返回 "" */
