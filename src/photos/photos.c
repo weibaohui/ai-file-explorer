@@ -60,6 +60,70 @@ void afe_photos_patch(afe_pane *p, afe_patch_status status, int item) {
     }
 }
 
+/* 批量补丁：尺寸表按旧下标映射一次压好，新追加的条目留空等扫描；替换项把扫描位置退回去。 */
+void afe_photos_patch_batch(afe_pane *p, int old_count, const int *remap,
+                            const afe_patch_plan *plans, int n) {
+    afe_photos *s = p->photos;
+    if (!s) return;
+    s->layout.valid = false;
+    int new_count = p->dir.count;
+    if (s->count != old_count) {
+        afe_photos_reset(p);
+        return;
+    }
+    if (new_count > s->capacity) {
+        int cap = new_count;
+        if (s->capacity && new_count <= INT_MAX - new_count / 2) cap += new_count / 2;
+        afe_photo_size *sizes = realloc(s->sizes, (size_t)cap * sizeof *sizes);
+        if (!sizes) {
+            afe_photos_reset(p);
+            return;
+        }
+        s->sizes = sizes;
+        s->capacity = cap;
+    }
+    int scan = s->scan < 0 ? 0 : s->scan > old_count ? old_count : s->scan;
+    bool has_removes = false;
+    for (int i = 0; i < n; i++) {
+        if (plans[i].status == AFE_PATCH_REMOVED) has_removes = true;
+        if (plans[i].status == AFE_PATCH_REPLACED && plans[i].item >= 0 &&
+            plans[i].item < scan)
+            scan = plans[i].item;
+    }
+    if (!has_removes) {
+        for (int i = 0; i < n; i++)
+            if (plans[i].status == AFE_PATCH_REPLACED && plans[i].item >= 0 &&
+                plans[i].item < old_count)
+                s->sizes[plans[i].item] = (afe_photo_size){0};
+        if (new_count > old_count)
+            memset(s->sizes + old_count, 0,
+                   (size_t)(new_count - old_count) * sizeof *s->sizes);
+        s->count = new_count;
+        s->scan = scan > new_count ? new_count : scan;
+        return;
+    }
+    int survivors = 0;
+    for (int old = 0; old < old_count; old++) {
+        int item = remap[old];
+        if (item < 0) continue;
+        s->sizes[item] = s->sizes[old];
+        survivors++;
+    }
+    for (int i = 0; i < n; i++)
+        if (plans[i].status == AFE_PATCH_REPLACED && plans[i].item >= 0 &&
+            plans[i].item < old_count && remap[plans[i].item] >= 0 &&
+            remap[plans[i].item] < new_count)
+            s->sizes[remap[plans[i].item]] = (afe_photo_size){0};
+    if (new_count > survivors)
+        memset(s->sizes + survivors, 0, (size_t)(new_count - survivors) * sizeof *s->sizes);
+    int new_scan = 0;
+    for (int old = 0; old < scan; old++)
+        if (remap[old] >= 0) new_scan = remap[old] + 1;
+    if (new_scan > new_count) new_scan = new_count;
+    s->count = new_count;
+    s->scan = new_scan;
+}
+
 float afe_photo_width(const afe_pane *p, int index, float height, float width) {
     int item = p->dir.view[index];
     float aspect = 0.8f;

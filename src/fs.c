@@ -905,6 +905,8 @@ static int name_index_find(const afe_dir *d, const char *name) {
 }
 
 static void name_index_insert(afe_dir *d, int item) {
+    /* item 必须已经追加到 d->items，且 d->count 已包含它。触发重建时 name_index_build
+     * 覆盖 d->count 全部条目、已经包含这一项，所以直接返回，不能再补插一次。 */
     if (!d->name_index) {
         if (d->count < 32) return;
         name_index_build(d);
@@ -1512,17 +1514,11 @@ static void view_insert_item(afe_dir *d, int item, afe_sort_key key, bool desc) 
     for (int r = lo; r < d->view_count; r++) d->row_of[d->view[r]] = r;
 }
 
-bool afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
-                        afe_sort_key key, bool desc, const char *query,
-                        bool show_hidden, const afe_filter *filter) {
+static bool view_patch_item(afe_dir *d, afe_patch_status status, int item,
+                            afe_sort_key key, bool desc, const char *query,
+                            bool show_hidden, const afe_filter *filter,
+                            int64_t since, int64_t before) {
     if (!d || item < 0) return true;
-    const afe_filter empty = {0};
-    if (!filter) filter = &empty;
-    int64_t since = INT64_MIN, before = INT64_MAX;
-    filter_dates(filter, &since, &before);
-    /* “今天”这类相对日期跨过午夜后，旧视图是按昨天筛的：交给整目录重读，
-     * 让重排在后台按新边界做，别在界面线程上重排十万项。 */
-    if (d->cache_since != since || d->cache_before != before) return false;
     d->cache_valid = false;
     if (status == AFE_PATCH_REMOVED) {
         if (!d->view || !d->row_of) return true;
@@ -1545,7 +1541,9 @@ bool afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
     if (status != AFE_PATCH_ADDED && status != AFE_PATCH_REPLACED) return true;
     if (item >= d->count) return true;
     if (d->view_cap < d->count + 1) {
-        d->view_cap = d->count + 1;
+        int cap = d->view_cap ? d->view_cap : 64;
+        while (cap < d->count + 1) cap *= 2;
+        d->view_cap = cap;
         d->view = xrealloc(d->view, (size_t)d->view_cap * sizeof *d->view);
         d->view_tmp = xrealloc(d->view_tmp, (size_t)d->view_cap * sizeof *d->view_tmp);
     }
@@ -1562,6 +1560,333 @@ bool afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
     }
     view_insert_item(d, item, key, desc);
     if (old_row != d->row_of[item]) d->view_revision++;
+    return true;
+}
+
+bool afe_dir_view_patch(afe_dir *d, afe_patch_status status, int item,
+                        afe_sort_key key, bool desc, const char *query,
+                        bool show_hidden, const afe_filter *filter) {
+    if (!d || item < 0) return true;
+    const afe_filter empty = {0};
+    if (!filter) filter = &empty;
+    int64_t since = INT64_MIN, before = INT64_MAX;
+    filter_dates(filter, &since, &before);
+    /* “今天”这类相对日期跨过午夜后，旧视图是按昨天筛的：交给整目录重读，
+     * 让重排在后台按新边界做，别在界面线程上重排十万项。 */
+    if (d->cache_since != since || d->cache_before != before) return false;
+    return view_patch_item(d, status, item, key, desc, query, show_hidden, filter,
+                           since, before);
+}
+
+static void sort_view_items(const afe_dir *d, int *arr, int *tmp, int n,
+                            afe_sort_key key, bool desc) {
+    int *src = arr, *dst = tmp;
+    for (int width = 1; width < n; width *= 2) {
+        for (int lo = 0; lo < n; lo += 2 * width) {
+            int mid = lo + width < n ? lo + width : n;
+            int hi = lo + 2 * width < n ? lo + 2 * width : n;
+            int i = lo, j = mid, k = lo;
+            while (i < mid && j < hi)
+                dst[k++] = view_less(d, src[i], src[j], key, desc) ? src[i++] : src[j++];
+            while (i < mid) dst[k++] = src[i++];
+            while (j < hi) dst[k++] = src[j++];
+        }
+        int *swap = src; src = dst; dst = swap;
+    }
+    if (src != arr) memcpy(arr, src, (size_t)n * sizeof *arr);
+}
+
+static int cmp_str_ptr(const void *a, const void *b) {
+    return strcmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
+                               const afe_child_stat *stats,
+                               const afe_patch_plan *plans, int n,
+                               afe_sort_key key, bool desc, const char *query,
+                               bool show_hidden, const afe_filter *filter,
+                               int *remap) {
+    if (!d || !d->loaded || d->err || d->truncated || n < 0) return false;
+    if (!afe_dir_patch_apply_begin(d)) return false;
+
+    int old_count = d->count;
+    if (remap)
+        for (int i = 0; i < old_count; i++) remap[i] = i;
+    if (n == 0) return true;
+    if (!names || !stats || !plans || (old_count > 0 && !remap)) return false;
+
+    /* kind：0 不动，1 删除，2 替换。先在内存里把整批计划核对完，确认能应用才动 d。 */
+    uint8_t *kind = xrealloc(NULL, (size_t)(old_count ? old_count : 1));
+    memset(kind, 0, (size_t)(old_count ? old_count : 1));
+    int adds = 0, removes = 0, replaces = 0;
+    bool bad = false;
+    for (int i = 0; i < n && !bad; i++) {
+        afe_patch_status status = plans[i].status;
+        if (status == AFE_PATCH_UNCHANGED) continue;
+        if (!names[i] || !*names[i] || afe_is_dot_name(names[i]) || strchr(names[i], '/')) {
+            bad = true;
+            break;
+        }
+        if (status == AFE_PATCH_ADDED) {
+            if (dir_find_name(d, names[i]) >= 0) {
+                bad = true;
+                break;
+            }
+            adds++;
+            continue;
+        }
+        if (status != AFE_PATCH_REMOVED && status != AFE_PATCH_REPLACED) {
+            bad = true;
+            break;
+        }
+        int at = plans[i].item;
+        if (at < 0 || at >= old_count || kind[at] != 0 ||
+            strcmp(afe_entry_name(d, at), names[i]) != 0) {
+            bad = true;
+            break;
+        }
+        if (status == AFE_PATCH_REMOVED) {
+            kind[at] = 1;
+            removes++;
+        } else {
+            kind[at] = 2;
+            replaces++;
+        }
+    }
+    int new_count = old_count + adds - removes;
+    if (bad || old_count + adds > AFE_MAX_ENTRIES || new_count < 0 ||
+        new_count > AFE_MAX_ENTRIES) {
+        free(kind);
+        return false;
+    }
+    if (adds == 0 && removes == 0 && replaces == 0) {
+        free(kind);
+        return true;
+    }
+    if (adds > 1) {
+        const char **added = xrealloc(NULL, (size_t)adds * sizeof *added);
+        int an = 0;
+        for (int i = 0; i < n; i++)
+            if (plans[i].status == AFE_PATCH_ADDED) added[an++] = names[i];
+        qsort(added, (size_t)an, sizeof *added, cmp_str_ptr);
+        for (int i = 1; i < an && !bad; i++)
+            if (!strcmp(added[i - 1], added[i])) bad = true;
+        free(added);
+        if (bad) {
+            free(kind);
+            return false;
+        }
+    }
+
+    const afe_filter empty = {0};
+    if (!filter) filter = &empty;
+    int64_t since = INT64_MIN, before = INT64_MAX;
+    filter_dates(filter, &since, &before);
+    if (d->cache_since != since || d->cache_before != before) {
+        free(kind);
+        return false;
+    }
+    if (old_count > 0) {
+        if (!d->view || !d->view_tmp || !d->row_of) {
+            free(kind);
+            return false;
+        }
+        for (int r = 0; r < d->view_count; r++)
+            if (d->view[r] < 0 || d->view[r] >= old_count) {
+                free(kind);
+                return false;
+            }
+    } else if (d->view_count != 0) {
+        free(kind);
+        return false;
+    }
+
+    uint32_t subdir_off = 0;
+    uint16_t depth = 0;
+    if (adds + replaces > 0 && !dir_subdir_meta(d, &subdir_off, &depth)) {
+        free(kind);
+        return false;
+    }
+
+    /* 预分配视图槽位和 row_of；几何增长，避免逐项新增时反复搬整份数组。 */
+    if (new_count > 0) {
+        if (d->view_cap < new_count + 1) {
+            int cap = d->view_cap ? d->view_cap : 64;
+            while (cap < new_count + 1) cap *= 2;
+            d->view = xrealloc(d->view, (size_t)cap * sizeof *d->view);
+            d->view_tmp = xrealloc(d->view_tmp, (size_t)cap * sizeof *d->view_tmp);
+            d->view_cap = cap;
+        } else {
+            if (!d->view) d->view = xrealloc(NULL, (size_t)d->view_cap * sizeof *d->view);
+            if (!d->view_tmp) d->view_tmp = xrealloc(NULL, (size_t)d->view_cap * sizeof *d->view_tmp);
+        }
+        row_of_ensure_to(d, new_count);
+    }
+
+    /* 先改新增/替换（下标不挪），再一次性压缩删除项。 */
+    for (int i = 0; i < n; i++) {
+        afe_patch_status status = plans[i].status;
+        if (status == AFE_PATCH_REPLACED) {
+            int at = plans[i].item;
+            afe_entry *old = &d->items[at];
+            uint32_t name_off = old->name_off;
+            if (old->is_dir) d->n_dirs--; else d->n_files--;
+            if (old->is_link) d->n_links--;
+            dir_fill_entry(d, old, names[i], &stats[i].st,
+                           stats[i].target_valid ? &stats[i].target : NULL,
+                           subdir_off, depth, name_off);
+            d->read_bytes += (uint64_t)(strlen(names[i]) + 1);
+        } else if (status == AFE_PATCH_ADDED) {
+            afe_entry *e = dir_push(d);
+            dir_fill_entry(d, e, names[i], &stats[i].st,
+                           stats[i].target_valid ? &stats[i].target : NULL,
+                           subdir_off, depth, UINT32_MAX);
+            d->read_bytes += (uint64_t)(strlen(names[i]) + 1);
+        }
+    }
+    if (removes > 0) {
+        for (int i = 0; i < n; i++) {
+            if (plans[i].status != AFE_PATCH_REMOVED) continue;
+            afe_entry *e = &d->items[plans[i].item];
+            if (e->is_dir) d->n_dirs--; else d->n_files--;
+            if (e->is_link) d->n_links--;
+        }
+        int total = old_count + adds;
+        int w = 0;
+        for (int r = 0; r < total; r++) {
+            if (r < old_count && kind[r] == 1) {
+                remap[r] = -1;
+                continue;
+            }
+            if (w != r) d->items[w] = d->items[r];
+            if (r < old_count) remap[r] = w;
+            w++;
+        }
+        d->count = w;
+    }
+    int survivors = new_count - adds;
+
+    /* 名字索引：删除一次重映射（不重新哈希），新增再逐项插入；需要扩容时重建一次，
+     * 重建覆盖当前全部条目，所以不需要再逐项插入。 */
+    if (d->name_index) {
+        if (removes > 0) {
+            for (int s = 0; s < d->name_index_cap; s++) {
+                int v = d->name_index[s];
+                if (v < 0 || v >= old_count) continue;
+                int nv = remap[v];
+                if (nv < 0) {
+                    d->name_index[s] = NAME_INDEX_TOMB;
+                    d->name_index_tombs++;
+                } else {
+                    d->name_index[s] = nv;
+                }
+            }
+        }
+        if (adds > 0) {
+            if ((uint64_t)(d->count + d->name_index_tombs + 1) * 2 >
+                (uint64_t)d->name_index_cap) {
+                name_index_build(d);
+            } else {
+                int item = survivors;
+                for (int i = 0; i < n; i++)
+                    if (plans[i].status == AFE_PATCH_ADDED)
+                        name_index_insert(d, item++);
+            }
+        }
+    } else if (d->count >= 32) {
+        name_index_build(d);
+    }
+    d->cache_valid = false;
+
+    /* 小批量且没有删除：沿用逐项视图补丁，追加到末尾时不用扫整个视图。 */
+    if (removes == 0 && adds + replaces <= 32) {
+        int item = old_count;
+        for (int i = 0; i < n; i++) {
+            afe_patch_status status = plans[i].status;
+            int at = -1;
+            if (status == AFE_PATCH_ADDED) at = item++;
+            else if (status == AFE_PATCH_REPLACED) at = plans[i].item;
+            else continue;
+            view_patch_item(d, status, at, key, desc, query, show_hidden, filter,
+                            since, before);
+        }
+        free(kind);
+        return true;
+    }
+
+    /* 视图：未变的条目保持原有相对顺序，只把被替换/新增的可见条目排好再归并；
+     * 比较规则和整份 afe_dir_rebuild_view 一致（含降序时的名字次序和下标平手）。 */
+    int *old_rows = xrealloc(NULL, (size_t)(n ? n : 1) * sizeof *old_rows);
+    for (int i = 0; i < n; i++) {
+        if ((plans[i].status == AFE_PATCH_REMOVED || plans[i].status == AFE_PATCH_REPLACED) &&
+            plans[i].item >= 0 && plans[i].item < d->row_of_cap)
+            old_rows[i] = d->row_of[plans[i].item];
+        else
+            old_rows[i] = -1;
+    }
+    int fresh_cap = adds + replaces;
+    int *fresh = xrealloc(NULL, (size_t)(fresh_cap ? fresh_cap : 1) * sizeof *fresh);
+    int *fresh_tmp = xrealloc(NULL, (size_t)(fresh_cap ? fresh_cap : 1) * sizeof *fresh_tmp);
+    int *new_items = xrealloc(NULL, (size_t)(n ? n : 1) * sizeof *new_items);
+    int added_item = survivors;
+    for (int i = 0; i < n; i++) {
+        if (plans[i].status == AFE_PATCH_REPLACED)
+            new_items[i] = remap[plans[i].item];
+        else if (plans[i].status == AFE_PATCH_ADDED)
+            new_items[i] = added_item++;
+        else
+            new_items[i] = -1;
+    }
+    int old_view_count = d->view_count;
+    int sv = 0;
+    for (int r = 0; r < old_view_count; r++) {
+        int old_item = d->view[r];
+        if (kind[old_item] != 0) continue;
+        d->view[sv++] = remap[old_item];
+    }
+    view_query vq;
+    view_query_init(&vq, query, show_hidden, filter, since, before);
+    int fn = 0;
+    for (int i = 0; i < n; i++) {
+        if (new_items[i] < 0) continue;
+        if (new_items[i] < d->count && view_entry_visible(d, new_items[i], &vq))
+            fresh[fn++] = new_items[i];
+    }
+    if (fn > 1) sort_view_items(d, fresh, fresh_tmp, fn, key, desc);
+    int i = 0, j = 0, k = 0;
+    while (i < sv && j < fn) {
+        if (view_less(d, fresh[j], d->view[i], key, desc)) d->view_tmp[k++] = fresh[j++];
+        else d->view_tmp[k++] = d->view[i++];
+    }
+    while (i < sv) d->view_tmp[k++] = d->view[i++];
+    while (j < fn) d->view_tmp[k++] = fresh[j++];
+    int *old_view = d->view;
+    d->view = d->view_tmp;
+    d->view_tmp = old_view;
+    d->view_count = k;
+    if (d->count > 0) {
+        row_of_ensure_to(d, d->count);
+        for (int r = 0; r < d->count; r++) d->row_of[r] = -1;
+        for (int r = 0; r < d->view_count; r++) {
+            int it = d->view[r];
+            if (it >= 0 && it < d->count) d->row_of[it] = r;
+        }
+    }
+    bool bump = false;
+    for (int p = 0; p < n && !bump; p++) {
+        afe_patch_status status = plans[p].status;
+        if (status == AFE_PATCH_REMOVED) {
+            if (old_rows[p] >= 0) bump = true;
+        } else if (status == AFE_PATCH_ADDED) {
+            if (afe_view_row_of_item(d, new_items[p]) >= 0) bump = true;
+        } else if (status == AFE_PATCH_REPLACED) {
+            int row = afe_view_row_of_item(d, new_items[p]);
+            if (row != old_rows[p]) bump = true;
+        }
+    }
+    if (bump) d->view_revision++;
+
+    free(fresh_tmp); free(fresh); free(new_items); free(old_rows); free(kind);
     return true;
 }
 

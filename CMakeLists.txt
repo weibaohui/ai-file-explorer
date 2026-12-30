@@ -44,6 +44,10 @@ target_link_libraries(afe-fs-test PRIVATE afe_fs)
 add_executable(afe-filter-bench EXCLUDE_FROM_ALL tests/filter_bench.c)
 target_link_libraries(afe-filter-bench PRIVATE afe_fs)
 
+add_executable(afe-patch-bench EXCLUDE_FROM_ALL tests/patch_bench.c src/photos/photos.c)
+target_link_libraries(afe-patch-bench PRIVATE afe_fs)
+target_compile_options(afe-patch-bench PRIVATE -Wall -Wextra)
+
 add_library(afe_index STATIC src/index/core.c src/index/store.c src/index/search.c)
 target_compile_options(afe_index PRIVATE -Wall -Wextra)
 target_link_libraries(afe_index PUBLIC afe_fs)

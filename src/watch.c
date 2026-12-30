@@ -49,6 +49,7 @@ static long g_fallbacks;                              /* 其中几次拿不准�
 static int g_fallback_reason;                         /* 最近一次回退：1丢失 2根 3节流 4补丁 */
 static uint64_t g_throttled;                          /* 超过合并上限后要求整刷的事件数 */
 static uint64_t g_events;
+static int g_test_flood_seq;                          /* 自测专用：造不重名的模拟事件 */
 static double g_debounce_ms;
 static bool g_bench_armed;
 static int g_disabled = -1;                           /* AFE_WATCH=0：整个功能关掉（调试用）*/
@@ -506,6 +507,24 @@ void afe_watch_test_lost(afe_app *a) {
     afe_native_wake();
 }
 
+/* 自测专用：把 count 个直接子项事件喂进和回调相同的 pending_add 路径。unique=false 时
+ * 全用同一个名字，专门验证去重不会把事件数算进节流计数。 */
+void afe_watch_test_flood(afe_app *a, int count, bool unique) {
+    if (!a || g_disabled || count <= 0 || a->browser.count <= 0) return;
+    afe_pane *p = afe_active(a);
+    if (!p) return;
+    double now = afe_now_ms();
+    uint64_t hits = 0;
+    char name[64];
+    for (int i = 0; i < count; i++) {
+        if (unique) snprintf(name, sizeof name, ".afe-watch-test-%d", g_test_flood_seq++);
+        else snprintf(name, sizeof name, ".afe-watch-test-dup");
+        if (pending_add(p, name, 0, now)) hits++;
+    }
+    g_events += hits;
+    afe_native_wake();
+}
+
 bool afe_watch_tracking(const char *path) {
     char real[AFE_PATH_MAX];
     afe_watch_resolve(path, real, sizeof real);
@@ -561,6 +580,7 @@ void afe_watch_reset(const char *path) { (void)path; }
 int afe_watch_pending_reloads(const char *path) { (void)path; return -1; }
 void afe_watch_bench_arm(bool enabled) { (void)enabled; }
 void afe_watch_test_lost(afe_app *a) { (void)a; }
+void afe_watch_test_flood(afe_app *a, int count, bool unique) { (void)a; (void)count; (void)unique; }
 long afe_watch_reload_count(void) { return 0; }
 long afe_watch_patch_count(void) { return 0; }
 long afe_watch_fallback_count(void) { return 0; }

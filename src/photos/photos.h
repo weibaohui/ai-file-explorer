@@ -30,6 +30,8 @@ bool afe_photos_prepare(afe_pane *p);
 void afe_photos_set_size(afe_photos *s, int item, uint32_t w, uint32_t h);
 void afe_photos_reset(afe_pane *p);
 void afe_photos_patch(afe_pane *p, afe_patch_status status, int item);
+void afe_photos_patch_batch(afe_pane *p, int old_count, const int *remap,
+                            const afe_patch_plan *plans, int n);
 void afe_photos_tick(afe_app *a);
 void afe_photos_cancel(afe_app *a, const afe_pane *p);
 
