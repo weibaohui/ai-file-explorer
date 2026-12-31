@@ -2,7 +2,9 @@
  * journal_view.c —— AI 操作记录的只读历史（~/.FileExplorer/ai-tasks 下的 JSON）
  *
  * 这里只读文件、只解析 JSON，不动任何磁盘上的项目，也不发请求。列表只留摘要（状态、
- * 各项计数），按文件修改时间先取最新 50 份再解析，点开某一份才读它的 ops 明细。JSON 坏了或者格式不对的记录照样列出来，
+ * 各项计数），先解析候选记录，再按记录里的 time（相同再看文件 mtime、文件名）取最新 50 份；
+ * 记录损坏或没有可用的 time 时退回文件 mtime。
+ * 点开某一份才读它的 ops 明细。JSON 坏了或者格式不对的记录照样列出来，
  * 标成「损坏」，但不允许恢复。
  *
  * 恢复的处理在 recover.c；这里只判断一份记录能不能保守恢复，并把原因说清楚。
@@ -310,13 +312,6 @@ typedef struct jhist_cand {
     long mtime;
 } jhist_cand;
 
-static int by_mtime_desc(const void *pa, const void *pb) {
-    const jhist_cand *a = pa, *b = pb;
-    if (a->mtime != b->mtime) return a->mtime < b->mtime ? 1 : -1;
-    int c = strcmp(a->name, b->name);
-    return c > 0 ? -1 : c < 0 ? 1 : 0;
-}
-
 void afe_ai_jhist_list_reload(afe_app *a) {
     afe_ai *ai = a ? a->ai : NULL;
     if (!ai) return;
@@ -348,12 +343,14 @@ void afe_ai_jhist_list_reload(afe_app *a) {
         n++;
     }
     closedir(d);
-    /* 先按文件 mtime 取最新的 N 份再解析：列表最多展示 N 份，没必要把几百份旧记录全读一遍 */
-    if (cand && n > 1) qsort(cand, (size_t)n, sizeof *cand, by_mtime_desc);
-    int parse_n = n > AFE_AI_JHIST_MAX ? AFE_AI_JHIST_MAX : n;
-    afe_ai_jsum *list = parse_n ? calloc((size_t)parse_n, sizeof *list) : NULL;
+    /* 列表最终按记录里的 time 倒序排（time 相同再看文件 mtime、最后按文件名）。预筛和最终
+     * 排序必须用同一把尺子：先把候选都解析出来再排序截断，不能先按文件 mtime 丢掉一批——
+     * 时钟调整、拷贝或恢复过的记录，mtime 和内容里的 time 可能对不上。损坏或缺少 time 的
+     * 记录退回文件 mtime 参与排序，别因为 time 是 0 被挤出 50 份之外；格式不对的记录里即使
+     * 读到了正数 time 也不算数，统一按 mtime 排。 */
+    afe_ai_jsum *list = n ? calloc((size_t)n, sizeof *list) : NULL;
     int parsed = 0;
-    for (int i = 0; i < parse_n && list; i++) {
+    for (int i = 0; i < n && list; i++) {
         afe_ai_jsum *s = &list[i];
         snprintf(s->file, sizeof s->file, "%s", cand[i].file);
         snprintf(s->name, sizeof s->name, "%s", cand[i].name);
@@ -363,13 +360,20 @@ void afe_ai_jhist_list_reload(afe_app *a) {
         memcpy(s->id, cand[i].name, idlen);
         s->id[idlen] = 0;
         s->mtime = cand[i].mtime;
-        (void)parse_file(s->file, s, NULL, NULL);
+        s->time = cand[i].mtime;
+        bool ok = parse_file(s->file, s, NULL, NULL);
+        if (!ok || s->time <= 0) s->time = s->mtime;
         parsed++;
     }
     free(cand);
     if (list && parsed > 1) qsort(list, (size_t)parsed, sizeof *list, by_time_desc);
+    int keep = parsed > AFE_AI_JHIST_MAX ? AFE_AI_JHIST_MAX : parsed;
+    if (list && keep > 0 && keep < parsed) {
+        afe_ai_jsum *trimmed = realloc(list, (size_t)keep * sizeof *list);
+        if (trimmed) list = trimmed;
+    }
     ai->jlist = list;
-    ai->jlist_n = parsed;
+    ai->jlist_n = keep;
     ai->jlist_parsed = parsed;
     ai->jlist_loaded = true;
     ai->jlist_dirty = false;

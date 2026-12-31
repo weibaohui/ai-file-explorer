@@ -10,7 +10,6 @@
  * 并留下原因，别的项照常处理。全程本地磁盘操作，不调用模型、不联网。后台任务可以叫停。
  */
 #include "internal.h"
-#include "../../ops.h"
 
 #include <errno.h>
 #include <fcntl.h>
