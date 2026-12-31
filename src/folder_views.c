@@ -6,6 +6,7 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include "app.h"
+#include "test_hooks.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -23,7 +24,7 @@ struct afe_folder_view {
 };
 
 static bool view_file(char *file, size_t cap) {
-    if (getenv("AFE_SELFTEST") && !getenv("AFE_FOLDER_VIEWS_FILE")) return false;
+    if (afe_test_folder_views_blocked()) return false;
     afe_user_data_file("AFE_FOLDER_VIEWS_FILE", "folder-views", file, cap);
     return true;
 }

@@ -23,6 +23,7 @@
  */
 #include "app.h"
 #include "monotonic.h"
+#include "test_hooks.h"
 #include "platform/native.h"
 
 #ifdef __APPLE__

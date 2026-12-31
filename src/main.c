@@ -11,6 +11,7 @@
 #include "afe.h"
 #include "selftest.h"
 #include "monotonic.h"
+#include "test_hooks.h"
 #include <limits.h>
 
 #include <stdio.h>
@@ -88,8 +89,8 @@ int main(int argc, char **argv) {
     /* 截图、自测模式只给自动化用：没指定存盘位置的收藏、设置、标签页和配色指到写不了的地方，
      * 免得哪个场景忘了把环境变量指到沙盒，就把测试数据写进用户真的文件 */
     const char *screenshot = getenv("CUI_SCREENSHOT");
-    bool migration_selftest = getenv("AFE_SELFTEST") && getenv("AFE_MIGRATION_SELFTEST") != NULL;
-    if ((shot || (screenshot && *screenshot) || getenv("AFE_SELFTEST")) && !migration_selftest) {
+    bool migration_selftest = afe_test_migration_selftest();
+    if ((shot || (screenshot && *screenshot) || afe_test_scenario_active()) && !migration_selftest) {
         static const char *const files[] = {"AFE_BOOKMARKS_FILE", "AFE_SETTINGS_FILE", "AFE_SESSION_FILE", "AFE_PALETTE_FILE",
                                             "AFE_USAGE_LIST", "AFE_USAGE_DIR", "AFE_USAGE_ROOT",
                                             "AFE_THUMB_CACHE_DIR"};
@@ -98,7 +99,7 @@ int main(int argc, char **argv) {
         const char *palette_file = getenv("AFE_PALETTE_FILE");
         if (!palette_file || !*palette_file) setenv("AFE_PALETTE_FILE", "/dev/null/afe-selftest", 1);
     }
-    if (getenv("AFE_SELFTEST") && !migration_selftest) {
+    if (afe_test_scenario_active() && !migration_selftest) {
         static const char *const files[] = {"AFE_PALETTE_FILE", "AFE_USAGE_LIST", "AFE_USAGE_DIR",
                                             "AFE_USAGE_ROOT", "AFE_THUMB_CACHE_DIR"};
         for (size_t i = 0; i < sizeof files / sizeof files[0]; i++)
@@ -112,16 +113,10 @@ int main(int argc, char **argv) {
 
     /* 自测用：AFE_TEST_SIZE=760x480 把窗口画成别的大小，看小窗口里的排布 */
     int win_w = 1280, win_h = 800;
-    bool test_window = hidden || shot || getenv("AFE_SELFTEST");
+    bool test_window = hidden || shot || afe_test_scenario_active();
     if (!test_window && screenshot && *screenshot) test_window = true;
     int test_min_width = test_window ? 720 : 760;
-    {
-        const char *size = getenv("AFE_TEST_SIZE");
-        int w, h;
-        if (size && sscanf(size, "%dx%d", &w, &h) == 2 && w >= test_min_width && h >= 480) {
-            win_w = w; win_h = h;
-        }
-    }
+    afe_test_window_size(test_min_width, &win_w, &win_h);
     /* 一开窗就是设置里选的外观：明暗和主题色在建窗口的时候就交给 CUI（建好再换，CUI 会放一段从旧到新的过渡）。
      * 自测、截图用的 AFE_THEME=light|dark 比设置优先 */
     bool follow_system;
@@ -148,7 +143,7 @@ int main(int argc, char **argv) {
      * 要排在 afe_native_init 后面——它把窗口代理换好了 */
     afe_native_set_resident(afe_resident_on(&app));
 
-    const char *selftest = getenv("AFE_SELFTEST");
+    const char *selftest = afe_test_scenario();
     bool fonts_done = false;
     char title[512] = "";
 

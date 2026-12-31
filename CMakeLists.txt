@@ -51,11 +51,11 @@ target_compile_options(afe-patch-bench PRIVATE -Wall -Wextra)
 add_library(afe_index STATIC src/index/core.c src/index/store.c src/index/search.c)
 target_compile_options(afe_index PRIVATE -Wall -Wextra)
 target_link_libraries(afe_index PUBLIC afe_fs)
-add_executable(afe-index-test EXCLUDE_FROM_ALL tests/global_index_test.c)
+add_executable(afe-index-test EXCLUDE_FROM_ALL tests/global_index_test.c src/test_hooks.c)
 target_link_libraries(afe-index-test PRIVATE afe_index)
 target_compile_options(afe-index-test PRIVATE -Wall -Wextra)
 
-add_executable(afe-index-bench EXCLUDE_FROM_ALL tests/global_index_bench.c)
+add_executable(afe-index-bench EXCLUDE_FROM_ALL tests/global_index_bench.c src/test_hooks.c)
 target_link_libraries(afe-index-bench PRIVATE afe_index)
 target_compile_options(afe-index-bench PRIVATE -Wall -Wextra)
 
@@ -82,7 +82,7 @@ target_compile_definitions(afe-jobs-test PRIVATE pthread_create=afe_test_create)
 target_include_directories(afe-jobs-test PRIVATE "${CUI_DIR}/include")
 target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
 
-add_executable(afe-theme-test EXCLUDE_FROM_ALL tests/theme_test.c src/catalog_names.c src/extensions.c src/user_data.c src/nav.c)
+add_executable(afe-theme-test EXCLUDE_FROM_ALL tests/theme_test.c src/catalog_names.c src/extensions.c src/user_data.c src/nav.c src/test_hooks.c)
 target_include_directories(afe-theme-test PRIVATE "${CUI_DIR}/include")
 target_link_libraries(afe-theme-test PRIVATE afe_fs yyjson ZLIB::ZLIB)
 if(APPLE)
@@ -94,7 +94,7 @@ target_compile_definitions(afe-user-data-test PRIVATE fsync=afe_test_fsync)
 target_include_directories(afe-user-data-test PRIVATE "${CUI_DIR}/include")
 
 if(APPLE)
-  add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c src/diagnostics.c)
+  add_executable(afe-ops-test EXCLUDE_FROM_ALL tests/ops_test.c src/ops.c src/nav.c src/diagnostics.c src/test_hooks.c)
   target_compile_definitions(afe-ops-test PRIVATE renamex_np=afe_test_renamex unlink=afe_test_unlink)
 endif()
 
@@ -143,6 +143,7 @@ set(AFE_SOURCES
   src/nav.c
   src/ops.c
   src/watch.c
+  src/test_hooks.c
   src/jobs.c
   src/diagnostics.c
   src/tasks.c
@@ -302,7 +303,8 @@ add_executable(afe-appclean-test EXCLUDE_FROM_ALL
   tests/appclean_test.c
   src/appclean/core.c
   src/appclean/identity.c
-  src/nav.c)
+  src/nav.c
+  src/test_hooks.c)
 target_include_directories(afe-appclean-test PRIVATE src)
 target_compile_options(afe-appclean-test PRIVATE -Wall -Wextra)
 target_link_libraries(afe-appclean-test PRIVATE afe_fs yyjson)

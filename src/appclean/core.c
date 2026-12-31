@@ -13,6 +13,7 @@
 
 #include "internal.h"
 #include "../monotonic.h"
+#include "../test_hooks.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -327,8 +328,7 @@ void afe_appclean_default_env(afe_appclean_env *env) {
     else if (env->home[0])
         appclean_path_join(env->log_path, sizeof env->log_path, env->home,
                            "Library/Logs/FileExplorer/appclean.log");
-    const char *selftest = getenv("AFE_SELFTEST");
-    env->selftest = selftest && *selftest;
+    env->selftest = afe_test_scenario_nonempty();
     afe_appclean_platform_ops(&env->ops);
     /* 显式给定了安装根时，按隔离夹具处理，不把本机正在运行的真实应用混进索引。 */
     if (env->installed_roots[0]) env->ops.running_apps = NULL;

@@ -23,6 +23,7 @@
 #include "diagnostics.h"
 #include "monotonic.h"
 #include "nav.h"
+#include "test_hooks.h"
 
 #if defined(__APPLE__)
 #include <copyfile.h>
@@ -92,9 +93,7 @@ static bool rename_missing_primitive(int e) {
 /* 自测注入：在调用排他改名原语之前，模拟另一个进程占住目标名。
  * 若实现退回可覆盖的普通 rename，目标会被覆盖，测试会失败。 */
 static void selftest_race_target(int tofd, const char *to) {
-    if (!getenv("AFE_SELFTEST")) return;
-    const char *want = getenv("AFE_TEST_OPS_RACE_TARGET");
-    if (!want || strcmp(want, to)) return;
+    if (!afe_test_ops_matches(AFE_OPS_HOOK_RACE_TARGET, to)) return;
     int fd = openat(tofd, to, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd >= 0) {
         static const char text[] = "target-created-by-racer\n";
@@ -104,7 +103,7 @@ static void selftest_race_target(int tofd, const char *to) {
 }
 
 static bool selftest_no_excl_primitive(void) {
-    if (!getenv("AFE_SELFTEST") || !getenv("AFE_TEST_OPS_NO_RENAME_EXCL")) return false;
+    if (!afe_test_ops_no_excl()) return false;
     errno = ENOSYS;
     return true;
 }
@@ -126,10 +125,8 @@ static int rename_excl_at(int fromfd, const char *from, int tofd, const char *to
 }
 
 /* 自测注入：在核对以后把目录项换掉，验证后面的核验会收手且不把换进来的项当原项处理。 */
-static void selftest_swap_entry(int dirfd, const char *name, const char *env, bool want_dir) {
-    if (!getenv("AFE_SELFTEST")) return;
-    const char *want = getenv(env);
-    if (!want || strcmp(want, name)) return;
+static void selftest_swap_entry(int dirfd, const char *name, afe_ops_hook hook, bool want_dir) {
+    if (!afe_test_ops_matches(hook, name)) return;
     char aside[320];
     if (snprintf(aside, sizeof aside, ".afe-swap-%s", name) >= (int)sizeof aside) return;
     if (rename_excl_at(dirfd, name, dirfd, aside) != 0) return;
@@ -147,9 +144,7 @@ static void selftest_swap_entry(int dirfd, const char *name, const char *env, bo
 
 /* 自测注入：在排他改名成功后把目标换掉，模拟另一个进程移走原项并放进新项。 */
 static void selftest_swap_target(int todirfd, const char *to) {
-    if (!getenv("AFE_SELFTEST")) return;
-    const char *want = getenv("AFE_TEST_OPS_SWAP_TARGET");
-    if (!want || strcmp(want, to)) return;
+    if (!afe_test_ops_matches(AFE_OPS_HOOK_SWAP_TARGET, to)) return;
     char aside[320];
     if (snprintf(aside, sizeof aside, ".afe-swap-%s", to) >= (int)sizeof aside) return;
     if (rename_excl_at(todirfd, to, todirfd, aside) != 0) return;
@@ -163,9 +158,7 @@ static void selftest_swap_target(int todirfd, const char *to) {
 
 /* 自测注入：目录已移到临时名、身份复核通过后，模拟并发写入并占住原名。 */
 static void selftest_rmdir_fail_restore(int dirfd, const char *tmp, const char *name) {
-    if (!getenv("AFE_SELFTEST")) return;
-    const char *want = getenv("AFE_TEST_OPS_RMDIR_FAIL_RESTORE");
-    if (!want || strcmp(want, name)) return;
+    if (!afe_test_ops_matches(AFE_OPS_HOOK_RMDIR_FAIL_RESTORE, name)) return;
     char path[AFE_PATH_MAX];
     if (snprintf(path, sizeof path, "%s/extra", tmp) >= (int)sizeof path) return;
     int fd = openat(dirfd, path, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
@@ -175,9 +168,7 @@ static void selftest_rmdir_fail_restore(int dirfd, const char *tmp, const char *
 
 /* 自测注入：目录已移到临时名、身份复核通过后，模拟另一个进程移走真实目录并在临时名放非空替身。 */
 static void selftest_rmdir_swap_temp(int dirfd, const char *tmp, const char *name) {
-    if (!getenv("AFE_SELFTEST")) return;
-    const char *want = getenv("AFE_TEST_OPS_RMDIR_SWAP_TEMP");
-    if (!want || strcmp(want, name)) return;
+    if (!afe_test_ops_matches(AFE_OPS_HOOK_RMDIR_SWAP_TEMP, name)) return;
     char aside[320];
     if (snprintf(aside, sizeof aside, ".afe-swap-%s", tmp) >= (int)sizeof aside) return;
     if (rename_excl_at(dirfd, tmp, dirfd, aside) != 0) return;
@@ -315,7 +306,7 @@ afe_op_result afe_op_rename_verified_at(int fromdirfd, const char *from, int tod
         SAY("核对以后源位置又变了");
         return AFE_OP_REFUSED;
     }
-    selftest_swap_entry(fromdirfd, from, "AFE_TEST_OPS_SWAP_SOURCE", S_ISDIR(seen.st_mode));
+    selftest_swap_entry(fromdirfd, from, AFE_OPS_HOOK_SWAP_SOURCE, S_ISDIR(seen.st_mode));
     if (rename_excl_at(fromdirfd, from, todirfd, to) != 0) {
         int e = errno;
         if (e == EEXIST) SAY("已经有同名的项目了");
@@ -388,7 +379,7 @@ afe_op_result afe_op_rmdir_verified_at(int dirfd, const char *name, const struct
         SAY("核对以后目标文件夹被换掉了，没有收掉");
         return AFE_OP_REFUSED;
     }
-    selftest_swap_entry(dirfd, name, "AFE_TEST_OPS_SWAP_DIR", true);
+    selftest_swap_entry(dirfd, name, AFE_OPS_HOOK_SWAP_DIR, true);
     static unsigned long long seq;
     unsigned long long base = __atomic_add_fetch(&seq, 1, __ATOMIC_RELAXED);
     char tmp[128];
@@ -470,9 +461,7 @@ bool afe_op_unique_name(const char *dir, const char *base, char *out, size_t cap
 /* 同名预检和实际移动之间目标仍可能出现，不能让 rename 静默覆盖。
  * 自测注入：在调用排他移动原语之前，模拟另一个进程占住目标。 */
 static void selftest_race_target_path(const char *dst) {
-    if (!getenv("AFE_SELFTEST")) return;
-    const char *want = getenv("AFE_TEST_OPS_RACE_TARGET_PATH");
-    if (!want || strcmp(want, dst)) return;
+    if (!afe_test_ops_matches(AFE_OPS_HOOK_RACE_TARGET_PATH, dst)) return;
     int fd = open(dst, O_WRONLY | O_CREAT | O_EXCL | O_CLOEXEC, 0644);
     if (fd >= 0) {
         static const char text[] = "target-created-by-racer\n";
