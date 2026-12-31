@@ -180,11 +180,26 @@ afe_patch_status afe_dir_patch_plan_child(afe_dir *d, const char *name,
                                           afe_patch_plan *plan);
 afe_patch_status afe_dir_patch_apply_plan(afe_dir *d, const char *name,
                                           const afe_child_stat *cs, const afe_patch_plan *plan);
+/* 批量补丁的平行数组输入：names[i]、stats[i]、plans[i] 描述同一项变化，三者长度必须
+ * 一致。checked 入口在入口处核对长度，不一致（或有负长度）直接返回 false，不改目录状态。
+ * 旧入口 afe_dir_patch_apply_batch(..., n, ...) 用同一个 n 约束三者，现有调用方不用改。 */
+typedef struct {
+    const char *const *names; int names_len;
+    const afe_child_stat *stats; int stats_len;
+    const afe_patch_plan *plans; int plans_len;
+} afe_patch_batch;
+bool afe_dir_patch_apply_batch_checked(afe_dir *d, const afe_patch_batch *batch,
+                                       afe_sort_key key, bool desc, const char *query,
+                                       bool show_hidden, const afe_filter *filter,
+                                       int *remap);
 /* 批量应用已经规划好的子项变化：新增按 plans 顺序追加，替换原地改，删除一次压缩条目表，
- * 名字索引和视图索引各扫一遍。remap 至少 old_count 个元素，返回每个旧条目的新下标
- * （删除的是 -1）。返回 false 表示不能安全增量应用（例如相对日期跨午夜、缺少视图或
- * 计划非法），调用方要整目录重读；返回 false 时条目表和视图索引保持原样，
- * 名字索引仍是原条目的有效映射（调用 begin 时可能按原条目重建过）。 */
+ * 名字索引和视图索引各扫一遍。names/stats/plans 必须是长度 n 的平行数组；remap 至少
+ * old_count 个元素，返回每个旧条目的新下标（删除的是 -1）。视图维护和单条
+ * afe_dir_view_patch 用同一套规则：排序含降序名字与下标平手，过滤视图中不可见的变化
+ * 不进视图，row_of 在 count 之后的尾部槽位保持 -1，有可见变化才递增 view_revision。
+ * 返回 false 表示不能安全增量应用（例如相对日期跨午夜、缺少视图或计划非法），
+ * 调用方要整目录重读；返回 false 时条目表和视图索引保持原样，名字索引仍是原条目的
+ * 有效映射（调用 begin 时可能按原条目重建过）。 */
 bool afe_dir_patch_apply_batch(afe_dir *d, const char *const *names,
                                const afe_child_stat *stats,
                                const afe_patch_plan *plans, int n,

@@ -1153,6 +1153,206 @@ static int run_tests(char *executable) {
     CHECK(view_matches_rebuild(&ord, AFE_SORT_SIZE, false, NULL, true, NULL));
     afe_dir_free(&ord);
 
+    /* 删除+新增、多替换组合：remap、降序平手、过滤视图、row_of 尾部和 view_revision
+     * 在拆分批量补丁辅助函数后仍与整表重排一致；checked 入口核对平行数组长度。 */
+    {
+        char cb_path[AFE_PATH_MAX], cb_file[AFE_PATH_MAX];
+        snprintf(cb_path, sizeof cb_path, "%s/batch-combo", work_dir);
+        CHECK(mkdir(cb_path, 0700) == 0);
+        enum { CB_BASE = 12 };
+        for (int i = 0; i < CB_BASE; i++) {
+            snprintf(cb_file, sizeof cb_file, "%s/m%02d", cb_path, i);
+            CHECK(touch(cb_file));
+        }
+        afe_dir cb = {0};
+        CHECK(afe_dir_load(&cb, cb_path, -1) == AFE_LOAD_OK);
+        CHECK(cb.count == CB_BASE);
+        /* 所有条目同大小：降序时靠名字分先后，专门压排序平手。 */
+        for (int i = 0; i < cb.count; i++) {
+            cb.items[i].size = 100;
+            cb.items[i].mtime = 1700050000;
+        }
+        afe_dir_rebuild_view(&cb, AFE_SORT_SIZE, true, NULL, true, NULL);
+        CHECK(cb.view_count == CB_BASE);
+        char cb_old[CB_BASE][16];
+        for (int i = 0; i < CB_BASE; i++)
+            snprintf(cb_old[i], sizeof cb_old[i], "%s", afe_entry_name(&cb, i));
+
+        const char *cb_names[] = {"m02", "m07", "m00", "m05", "m11", "n01", "n05", "n09"};
+        const afe_patch_status cb_want[] = {
+            AFE_PATCH_REMOVED, AFE_PATCH_REMOVED,
+            AFE_PATCH_REPLACED, AFE_PATCH_REPLACED, AFE_PATCH_REPLACED,
+            AFE_PATCH_ADDED, AFE_PATCH_ADDED, AFE_PATCH_ADDED,
+        };
+        enum { CB_N = 8 };
+        afe_child_stat cb_stats[CB_N];
+        afe_patch_plan cb_plans[CB_N];
+        for (int i = 0; i < CB_N; i++) {
+            if (cb_want[i] == AFE_PATCH_REMOVED)
+                fake_child_stat(&cb_stats[i], false, 0, 0, 0);
+            else
+                fake_child_stat(&cb_stats[i], true, S_IFREG | 0644, 100, 1700050000);
+            CHECK(afe_dir_patch_plan_child(&cb, cb_names[i], &cb_stats[i], false,
+                                           &cb_plans[i]) == cb_want[i]);
+            if (cb_want[i] == AFE_PATCH_REPLACED) {
+                int old_at = entry_index(&cb, cb_names[i]);
+                CHECK(old_at >= 0 && cb_plans[i].item == old_at);
+            }
+        }
+        int cb_remap[CB_BASE];
+        unsigned cb_rev = cb.view_revision;
+        CHECK(afe_dir_patch_apply_batch(&cb, cb_names, cb_stats, cb_plans, CB_N,
+                                        AFE_SORT_SIZE, true, NULL, true, NULL, cb_remap));
+        CHECK(cb.count == CB_BASE - 2 + 3);
+        CHECK(cb.n_files == cb.count && cb.n_dirs == 0 && cb.n_links == 0);
+        CHECK(cb.view_revision != cb_rev);
+        for (int i = 0; i < CB_BASE; i++) {
+            bool removed = !strcmp(cb_old[i], "m02") || !strcmp(cb_old[i], "m07");
+            if (removed) {
+                CHECK(cb_remap[i] == -1);
+                CHECK(entry_index(&cb, cb_old[i]) < 0);
+            } else {
+                int at = cb_remap[i];
+                CHECK(at >= 0 && at < cb.count);
+                CHECK(!strcmp(afe_entry_name(&cb, at), cb_old[i]));
+            }
+        }
+        for (int i = 0; i < 3; i++) {
+            int at = (CB_BASE - 2) + i;
+            CHECK(at < cb.count && !strcmp(afe_entry_name(&cb, at), cb_names[5 + i]));
+        }
+        CHECK(view_index_consistent(&cb));
+        for (int k = cb.count; k < cb.row_of_cap; k++) CHECK(cb.row_of[k] == -1);
+        CHECK(view_matches_rebuild(&cb, AFE_SORT_SIZE, true, NULL, true, NULL));
+        CHECK(!strcmp(afe_entry_name(&cb, cb.view[0]), "n09"));
+        CHECK(!strcmp(afe_entry_name(&cb, cb.view[1]), "n05"));
+        CHECK(!strcmp(afe_entry_name(&cb, cb.view[2]), "n01"));
+        CHECK(!strcmp(afe_entry_name(&cb, cb.view[cb.view_count - 1]), "m00"));
+
+        /* checked 入口：三份平行数组长度不一致或为负时直接拒绝，目录状态不动。 */
+        uint64_t cb_before = dir_fingerprint(&cb);
+        int cb_m01 = entry_index(&cb, "m01");
+        CHECK(cb_m01 >= 0);
+        const char *cb_probe_name[1] = {"m01"};
+        afe_child_stat cb_probe_stat;
+        fake_child_stat(&cb_probe_stat, true, S_IFREG | 0644, 100, 1700051000);
+        afe_patch_plan cb_probe_plan = {
+            .status = AFE_PATCH_REPLACED, .item = cb_m01, .old_size = 100,
+        };
+        afe_patch_batch cb_batch = {
+            .names = cb_probe_name, .names_len = 1,
+            .stats = &cb_probe_stat, .stats_len = 1,
+            .plans = &cb_probe_plan, .plans_len = 1,
+        };
+        cb_batch.stats_len = 0;
+        cb_batch.plans_len = 0;
+        CHECK(!afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
+                                                 NULL, true, NULL, cb_remap));
+        CHECK(dir_fingerprint(&cb) == cb_before);
+        cb_batch.stats_len = 1;
+        cb_batch.plans_len = 2;
+        CHECK(!afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
+                                                 NULL, true, NULL, cb_remap));
+        CHECK(dir_fingerprint(&cb) == cb_before);
+        cb_batch.plans_len = 0;
+        CHECK(!afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
+                                                 NULL, true, NULL, cb_remap));
+        CHECK(dir_fingerprint(&cb) == cb_before);
+        cb_batch.names_len = -1;
+        cb_batch.stats_len = -1;
+        cb_batch.plans_len = -1;
+        CHECK(!afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
+                                                 NULL, true, NULL, cb_remap));
+        CHECK(dir_fingerprint(&cb) == cb_before);
+        cb_batch.names_len = 0;
+        cb_batch.stats_len = 0;
+        cb_batch.plans_len = 0;
+        CHECK(afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
+                                                NULL, true, NULL, cb_remap));
+        CHECK(dir_fingerprint(&cb) == cb_before);
+        cb_batch.names_len = 1;
+        cb_batch.stats_len = 1;
+        cb_batch.plans_len = 1;
+        CHECK(afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
+                                                NULL, true, NULL, cb_remap));
+        CHECK(view_index_consistent(&cb));
+        CHECK(view_matches_rebuild(&cb, AFE_SORT_SIZE, true, NULL, true, NULL));
+
+        /* 过滤视图里混合删除/新增/替换（含可见性变化），再单独做一批全不可见变化。 */
+        const char *cb_big_add = "big00";
+        afe_child_stat cb_big_stat;
+        afe_patch_plan cb_big_plan;
+        fake_child_stat(&cb_big_stat, true, S_IFREG | 0644, 2000000, 1700052000);
+        CHECK(afe_dir_patch_plan_child(&cb, cb_big_add, &cb_big_stat, false,
+                                       &cb_big_plan) == AFE_PATCH_ADDED);
+        CHECK(afe_dir_patch_apply_batch(&cb, &cb_big_add, &cb_big_stat, &cb_big_plan, 1,
+                                        AFE_SORT_SIZE, true, NULL, true, NULL, cb_remap));
+        CHECK(view_matches_rebuild(&cb, AFE_SORT_SIZE, true, NULL, true, NULL));
+
+        afe_filter cb_filter = {.size = AFE_SIZE_UNDER_1MB};
+        afe_dir_rebuild_view(&cb, AFE_SORT_NAME, false, NULL, true, &cb_filter);
+        int cb_view0 = cb.view_count;
+        CHECK(cb_view0 == cb.count - 1);
+        cb_rev = cb.view_revision;
+        const char *cb_f_names[] = {"big00", "big01", "n05", "p01", "m03", "m04"};
+        const afe_patch_status cb_f_want[] = {
+            AFE_PATCH_REMOVED, AFE_PATCH_ADDED, AFE_PATCH_REMOVED, AFE_PATCH_ADDED,
+            AFE_PATCH_REPLACED, AFE_PATCH_REPLACED,
+        };
+        enum { CB_FN = 6 };
+        afe_child_stat cb_f_stats[CB_FN];
+        afe_patch_plan cb_f_plans[CB_FN];
+        for (int i = 0; i < CB_FN; i++) {
+            if (cb_f_want[i] == AFE_PATCH_REMOVED)
+                fake_child_stat(&cb_f_stats[i], false, 0, 0, 0);
+            else if (!strcmp(cb_f_names[i], "big01") || !strcmp(cb_f_names[i], "m03"))
+                fake_child_stat(&cb_f_stats[i], true, S_IFREG | 0644, 2000000, 1700053000);
+            else
+                fake_child_stat(&cb_f_stats[i], true, S_IFREG | 0644, 100, 1700053000);
+            CHECK(afe_dir_patch_plan_child(&cb, cb_f_names[i], &cb_f_stats[i], false,
+                                           &cb_f_plans[i]) == cb_f_want[i]);
+        }
+        CHECK(afe_dir_patch_apply_batch(&cb, cb_f_names, cb_f_stats, cb_f_plans, CB_FN,
+                                        AFE_SORT_NAME, false, NULL, true, &cb_filter,
+                                        cb_remap));
+        CHECK(cb.view_revision != cb_rev);
+        CHECK(cb.view_count == cb_view0 - 1);
+        int cb_visible = 0;
+        for (int i = 0; i < cb.count; i++) {
+            int row = cb.row_of[i];
+            if (cb.items[i].size < 1000000) {
+                CHECK(row >= 0 && row < cb.view_count && cb.view[row] == i);
+                cb_visible++;
+            } else {
+                CHECK(row == -1);
+            }
+        }
+        CHECK(cb_visible == cb.view_count);
+        for (int r = 0; r < cb.view_count; r++) CHECK(cb.row_of[cb.view[r]] == r);
+        for (int k = cb.count; k < cb.row_of_cap; k++) CHECK(cb.row_of[k] == -1);
+        CHECK(view_matches_rebuild(&cb, AFE_SORT_NAME, false, NULL, true, &cb_filter));
+
+        cb_rev = cb.view_revision;
+        cb_view0 = cb.view_count;
+        const char *cb_i_names[2] = {"big01", "big02"};
+        const afe_patch_status cb_i_want[2] = {AFE_PATCH_REMOVED, AFE_PATCH_ADDED};
+        afe_child_stat cb_i_stats[2];
+        afe_patch_plan cb_i_plans[2];
+        fake_child_stat(&cb_i_stats[0], false, 0, 0, 0);
+        fake_child_stat(&cb_i_stats[1], true, S_IFREG | 0644, 2000000, 1700054000);
+        for (int i = 0; i < 2; i++) {
+            CHECK(afe_dir_patch_plan_child(&cb, cb_i_names[i], &cb_i_stats[i], false,
+                                           &cb_i_plans[i]) == cb_i_want[i]);
+        }
+        CHECK(afe_dir_patch_apply_batch(&cb, cb_i_names, cb_i_stats, cb_i_plans, 2,
+                                        AFE_SORT_NAME, false, NULL, true, &cb_filter,
+                                        cb_remap));
+        CHECK(cb.view_count == cb_view0 && cb.view_revision == cb_rev);
+        for (int k = cb.count; k < cb.row_of_cap; k++) CHECK(cb.row_of[k] == -1);
+        CHECK(view_matches_rebuild(&cb, AFE_SORT_NAME, false, NULL, true, &cb_filter));
+        afe_dir_free(&cb);
+    }
+
     /* 失败必须原子：非法计划、相对日期跨午夜时条目表和视图都不动。
      * 从当前快照取名：前面的净删用例已经删掉 f00，旧名称数组可能指向不存在的名字。 */
     uint64_t b2_before = dir_fingerprint(&b2);
