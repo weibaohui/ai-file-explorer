@@ -3,8 +3,10 @@
  *
  * 生产代码里所有 AFE_SELFTEST / AFE_TEST_* / AFE_USAGE_TEST_* / AFE_INDEX_TEST_* /
  * AFE_THUMB_TEST_* 的读取和判断都集中在这里；业务代码只引用本头的枚举常量，不直接读环境变量。
- * 环境变量名和取值语义保持不变；原来由 AFE_SELFTEST 门控的注入点仍由它门控。
- * 仅自测使用；release 构建也照常编译进来，未设 AFE_SELFTEST 时不会触发。
+ * 环境变量名和取值语义保持不变；原来由 AFE_SELFTEST 门控的注入点（ops、usage 故障点、
+ * AI 收尾/撤销故障、appclean 路径保护、场景门控）仍由它门控。extensions、appclean bootout、
+ * index、thumbnails、窗口尺寸和 AI 延迟注入不做场景门控，只由各自的环境变量控制。
+ * 仅自测使用；release 构建也照常编译进来。
  */
 #ifndef AFE_TEST_HOOKS_H
 #define AFE_TEST_HOOKS_H
