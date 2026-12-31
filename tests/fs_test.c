@@ -1190,6 +1190,8 @@ static int run_tests(char *executable) {
         for (int i = 0; i < CB_N; i++) {
             if (cb_want[i] == AFE_PATCH_REMOVED)
                 fake_child_stat(&cb_stats[i], false, 0, 0, 0);
+            else if (cb_want[i] == AFE_PATCH_REPLACED)
+                fake_child_stat(&cb_stats[i], true, S_IFREG | 0600, 100, 1700051000);
             else
                 fake_child_stat(&cb_stats[i], true, S_IFREG | 0644, 100, 1700050000);
             CHECK(afe_dir_patch_plan_child(&cb, cb_names[i], &cb_stats[i], false,
@@ -1199,7 +1201,8 @@ static int run_tests(char *executable) {
                 CHECK(old_at >= 0 && cb_plans[i].item == old_at);
             }
         }
-        int cb_remap[CB_BASE];
+        enum { CB_REMAP_CAP = CB_BASE + 8 };
+        int cb_remap[CB_REMAP_CAP];
         unsigned cb_rev = cb.view_revision;
         CHECK(afe_dir_patch_apply_batch(&cb, cb_names, cb_stats, cb_plans, CB_N,
                                         AFE_SORT_SIZE, true, NULL, true, NULL, cb_remap));
@@ -1220,6 +1223,13 @@ static int run_tests(char *executable) {
         for (int i = 0; i < 3; i++) {
             int at = (CB_BASE - 2) + i;
             CHECK(at < cb.count && !strcmp(afe_entry_name(&cb, at), cb_names[5 + i]));
+        }
+        const char *cb_rep_names[3] = {"m00", "m05", "m11"};
+        for (int i = 0; i < 3; i++) {
+            int at = entry_index(&cb, cb_rep_names[i]);
+            CHECK(at >= 0);
+            CHECK(cb.items[at].mtime == 1700051000);
+            CHECK((cb.items[at].mode & 07777) == 0600);
         }
         CHECK(view_index_consistent(&cb));
         for (int k = cb.count; k < cb.row_of_cap; k++) CHECK(cb.row_of[k] == -1);
