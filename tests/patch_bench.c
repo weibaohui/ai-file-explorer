@@ -8,7 +8,9 @@
 
 /* 大批量直接子项补丁的界面线程成本基准：逐项应用（旧路径）对比批量应用。
  * 只测纯内存快照（条目录入、排序、视图/照片数组更新），不碰磁盘和监听，
- * 避免机器负载影响；每组重复多次后报中位数。用法：afe-patch-bench [重复次数] */
+ * 避免机器负载影响；每组重复多次后报中位数。
+ * 用法：afe-patch-bench [重复次数]       手动全量（10k/50k/100k 项，1000/4096 项批次）
+ *       afe-patch-bench --ci [重复次数]  CI 小规模（1000 项、500 项批次，默认 1 次） */
 #include "../src/fs.h"
 #include "../src/monotonic.h"
 #include "../src/photos/photos.h"
@@ -450,29 +452,42 @@ static void run_repeat_add_case(int count, int batch, int batches, int repeats) 
 }
 
 int main(int argc, char **argv) {
-    int repeats = argc > 1 ? atoi(argv[1]) : 3;
-    if (repeats < 1) repeats = 3;
-    static const int sizes[] = {10000, 50000, 100000};
-    static const int batches[] = {1000, 4096};
+    bool ci = argc > 1 && strcmp(argv[1], "--ci") == 0;
+    int arg = ci ? 2 : 1;
+    int repeats = argc > arg ? atoi(argv[arg]) : ci ? 1 : 3;
+    if (repeats < 1) repeats = ci ? 1 : 3;
+    static const int full_dir_sizes[] = {10000, 50000, 100000};
+    static const int full_other_sizes[] = {10000, 100000};
+    static const int ci_sizes[] = {1000};
+    static const int full_batches[] = {1000, 4096};
+    static const int ci_batches[] = {500};
+    const int *dir_sizes = ci ? ci_sizes : full_dir_sizes;
+    size_t dir_size_count = ci ? 1 : sizeof full_dir_sizes / sizeof full_dir_sizes[0];
+    const int *other_sizes = ci ? ci_sizes : full_other_sizes;
+    size_t other_size_count = ci ? 1 : sizeof full_other_sizes / sizeof full_other_sizes[0];
+    const int *batches = ci ? ci_batches : full_batches;
+    size_t batch_count = ci ? 1 : sizeof full_batches / sizeof full_batches[0];
+    int repeat_batch = ci ? ci_batches[0] : 1000;
     puts("group,op,entries,batch,mode,median_ms,p95_ms,min_ms,max_ms");
-    for (size_t si = 0; si < sizeof sizes / sizeof sizes[0]; si++) {
-        for (size_t bi = 0; bi < sizeof batches / sizeof batches[0]; bi++) {
-            int n = sizes[si], m = batches[bi];
+    for (size_t si = 0; si < dir_size_count; si++) {
+        for (size_t bi = 0; bi < batch_count; bi++) {
+            int n = dir_sizes[si], m = batches[bi];
             run_dir_case(n, m, OP_ADD, "add", repeats);
             run_dir_case(n, m, OP_REMOVE, "remove", repeats);
             run_dir_case(n, m, OP_REPLACE, "replace", repeats);
             run_dir_case(n, m, OP_MIXED, "mixed", repeats);
         }
     }
-    for (int n = 10000; n <= 100000; n *= 10) {
-        for (size_t bi = 0; bi < sizeof batches / sizeof batches[0]; bi++) {
+    for (size_t si = 0; si < other_size_count; si++) {
+        int n = other_sizes[si];
+        for (size_t bi = 0; bi < batch_count; bi++) {
             int m = batches[bi];
             run_photo_case(n, m, OP_ADD, "add", repeats);
             run_photo_case(n, m, OP_REMOVE, "remove", repeats);
             run_photo_case(n, m, OP_REPLACE, "replace", repeats);
         }
     }
-    for (int n = 10000; n <= 100000; n *= 10)
-        run_repeat_add_case(n, 1000, 5, repeats);
+    for (size_t si = 0; si < other_size_count; si++)
+        run_repeat_add_case(other_sizes[si], repeat_batch, 5, repeats);
     return 0;
 }
