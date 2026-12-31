@@ -18,6 +18,7 @@
 #include "ai/ai.h"
 #include "app.h"
 #include "monotonic.h"
+#include "test_hooks.h"
 
 #include <errno.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -50,7 +51,7 @@
 #define AFE_EXT_ARCHIVE_BLOCK (64u << 10)
 #define AFE_EXT_LATEST_URL "https://api.github.com/repos/weibaohui/ai-file-explorer/releases/latest"
 static const char *ext_latest_url(void) {
-    const char *test = getenv("AFE_TEST_RELEASE_API");
+    const char *test = afe_test_ext_env(AFE_EXT_HOOK_RELEASE_API);
     return test && *test ? test : AFE_EXT_LATEST_URL;
 }
 
@@ -772,7 +773,7 @@ static bool ext_sha256_file(const char *path, char out[65]) {
 
 /* 自测注入：模拟 macOS 15 的规则——同父目录重命名目录也要求源目录自身可写。 */
 static bool ext_selftest_dir_rename_denied(const char *from) {
-    const char *strict = getenv("AFE_TEST_EXT_STRICT_DIR_RENAME");
+    const char *strict = afe_test_ext_env(AFE_EXT_HOOK_STRICT_DIR_RENAME);
     if (!strict || !*strict) return false;
     struct stat st;
     if (lstat(from, &st) != 0 || !S_ISDIR(st.st_mode)) return false;
@@ -782,7 +783,7 @@ static bool ext_selftest_dir_rename_denied(const char *from) {
 }
 
 static int ext_rename(const char *from, const char *to) {
-    const char *fail = getenv("AFE_TEST_EXT_FAIL_RENAME");
+    const char *fail = afe_test_ext_env(AFE_EXT_HOOK_FAIL_RENAME);
     if (fail && *fail && strstr(from, fail)) {
         errno = EACCES;
         return -1;
@@ -819,7 +820,7 @@ static void ext_backup_path(const char *want, char *out, size_t cap) {
 static bool ext_copy_tree(const char *src, const char *dst, int depth);
 
 static struct dirent *ext_selftest_readdir(DIR *dp, const char *src) {
-    const char *fail = getenv("AFE_TEST_EXT_READDIR_FAIL");
+    const char *fail = afe_test_ext_env(AFE_EXT_HOOK_READDIR_FAIL);
     if (fail && *fail && strstr(src, fail)) {
         errno = EIO;
         return NULL;
@@ -941,7 +942,7 @@ static ext_restore_result ext_restore_copy(const char *backup, const char *dir, 
      * 落位后通过已打开的目录 fd 恢复备份原权限，不跟随路径竞态。 */
     ext_restore_result result = EXT_RESTORE_OK;
     int saved_perm_error = 0;
-    const char *fail_perm = getenv("AFE_TEST_EXT_FAIL_RESTORE_PERM");
+    const char *fail_perm = afe_test_ext_env(AFE_EXT_HOOK_FAIL_RESTORE_PERM);
     if (fail_perm && *fail_perm) {
         saved_perm_error = EPERM;
         result = EXT_RESTORE_PERM_FAILED;
@@ -956,14 +957,14 @@ static ext_restore_result ext_restore_copy(const char *backup, const char *dir, 
 
 /* 自测注入：在 lstat 确认目标不存在之后、落位之前，模拟外部进程创建目标目录。 */
 static void ext_selftest_restore_race(const char *dir) {
-    const char *want = getenv("AFE_TEST_EXT_RESTORE_RACE");
+    const char *want = afe_test_ext_env(AFE_EXT_HOOK_RESTORE_RACE);
     if (!want || strcmp(want, "dir")) return;
     (void)mkdir(dir, 0755);
 }
 
 /* 自测注入：给刚留下的备份目录改权限，用来复现只读备份根的恢复路径。 */
 static void ext_selftest_backup_mode(const char *backup) {
-    const char *mode = getenv("AFE_TEST_EXT_BACKUP_MODE");
+    const char *mode = afe_test_ext_env(AFE_EXT_HOOK_BACKUP_MODE);
     if (!mode || !*mode) return;
     char *end = NULL;
     long value = strtol(mode, &end, 8);
@@ -1017,7 +1018,7 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
         ext_set_error(error, error_cap, "扩展目录路径太长");
         return false;
     }
-    const char *test_backup = getenv("AFE_TEST_EXT_BACKUP");
+    const char *test_backup = afe_test_ext_env(AFE_EXT_HOOK_BACKUP);
     if (test_backup && *test_backup)
         snprintf(backup_buf, sizeof backup_buf, "%s", test_backup);
     else if (backup_path && *backup_path)
@@ -1036,7 +1037,7 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
     bool had_old = lstat(dir, &st) == 0;
     if (had_old) {
         bool swapped = false;
-        if (!getenv("AFE_TEST_EXT_NO_SWAP")) {
+        if (!afe_test_ext_set(AFE_EXT_HOOK_NO_SWAP)) {
 #if defined(__APPLE__)
             if (renamex_np(target, dir, RENAME_SWAP) == 0) {
                 swapped = true;
@@ -1060,7 +1061,7 @@ static bool ext_install_zip(const char *zip, bool theme, const char *backup_path
                 bool restored = false, copied = false;
                 ext_restore_result copy_result = EXT_RESTORE_FAILED;
                 int perm_error = 0;
-                if (!getenv("AFE_TEST_EXT_FAIL_ROLLBACK") && ext_rename(backup_buf, dir) == 0) {
+                if (!afe_test_ext_set(AFE_EXT_HOOK_FAIL_ROLLBACK) && ext_rename(backup_buf, dir) == 0) {
                     restored = true;
                 } else if (lstat(dir, &st) != 0) {
                     ext_selftest_restore_race(dir);

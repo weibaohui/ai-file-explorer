@@ -139,7 +139,5 @@ long afe_watch_patch_count(void);
 long afe_watch_fallback_count(void);
 int afe_watch_fallback_reason(void);
 long afe_watch_throttled_count(void);
-void afe_watch_test_lost(afe_app *a);                    /* 自测专用：模拟事件丢失 */
-void afe_watch_test_flood(afe_app *a, int count, bool unique);   /* 自测专用：直接喂直接子项事件 */
 
 #endif /* AFE_BROWSER_BROWSER_H */

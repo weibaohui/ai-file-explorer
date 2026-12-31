@@ -73,7 +73,7 @@ static void rename_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fra
             s = plus + 1;
         }
         a->test.dump_after = 1000000;                  /* 什么时候打由这里定（转储另外还要等没有要盯的后台任务）*/
-        afe_ai_test_delay_ms = atoi(getenv("AFE_TEST_AI_EXEC_DELAY") ? getenv("AFE_TEST_AI_EXEC_DELAY") : "0");
+        afe_ai_test_delay_ms = afe_test_ai_exec_delay_ms();
         if (settings) {                             /* 同右键菜单里的「AI 设置…」：打开设置框，切到 AI 那一栏 */
             afe_settings_open_tab(a, AFE_SET_TAB_AI);
         }
@@ -340,7 +340,7 @@ static void jhist_steps(cui_ctx *ui, afe_app *a, const char *what, uint64_t fram
             s = plus + 1;
         }
         a->test.dump_after = 1000000;
-        afe_ai_test_delay_ms = atoi(getenv("AFE_TEST_AI_EXEC_DELAY") ? getenv("AFE_TEST_AI_EXEC_DELAY") : "0");
+        afe_ai_test_delay_ms = afe_test_ai_exec_delay_ms();
     }
     if (next) { idx++; since = 0; acted = false; next = false; }
     if (idx >= nsteps) {

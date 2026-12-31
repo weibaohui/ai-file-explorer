@@ -21,6 +21,7 @@
 #include "monotonic.h"
 #include "platform/media.h"
 #include "platform/native.h"
+#include "test_hooks.h"
 
 #include <pthread.h>
 #include <stdio.h>
@@ -109,7 +110,7 @@ static void thumb_work(afe_job *j) {
     thumb_prio_save prio;
     thumb_prio_begin(&prio);
     /* 自测用：把解码按住一会儿，让换目录/换页签时的取消有确定的时间窗。 */
-    const char *hold = getenv("AFE_THUMB_TEST_HOLD_MS");
+    const char *hold = afe_test_thumb_hold_ms();
     if (hold && *hold) {
         int ms = atoi(hold);
         while (ms > 0 && !afe_job_cancelled(j)) {

@@ -23,6 +23,7 @@
 #include "nav.h"
 #include "platform/idle.h"
 #include "platform/native.h"
+#include "test_hooks.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -672,7 +673,7 @@ static bool index_watch_update(afe_app *a) {
         snprintf(g_watch_pending_paths[i], sizeof g_watch_pending_paths[0], "%s", paths[i]);
     g_watch_pending_count = n;
     s->dbg_watch_attempts++;
-    const char *test_fail = getenv("AFE_INDEX_TEST_WATCH_FAIL");
+    const char *test_fail = afe_test_index_env(AFE_INDEX_HOOK_WATCH_FAIL);
     if (test_fail && *test_fail && test_fail[0] != '0') {
         s->watch_retry_at = afe_now_ms() + 5000.0;
         return false;
@@ -733,7 +734,7 @@ static void index_progress_cb(void *user, uint64_t dirs, uint64_t files, bool in
     r->dirs = dirs;
     r->files = files;
     if (incomplete) r->incomplete = true;
-    const char *hold = getenv("AFE_INDEX_TEST_HOLD_MS");
+    const char *hold = afe_test_index_env(AFE_INDEX_HOOK_HOLD_MS);
     static bool held;
     if (hold && *hold && !held && total > 0) {
         held = true;
@@ -868,14 +869,14 @@ static void index_work(afe_job *j) {
         if (r->status == AFE_INDEX_OK) {
             bool append = r->kind == AFE_INDEX_JOB_INCREMENTAL && !need_build;
             afe_index_set_incomplete(r->db, afe_index_incomplete(r->db) || r->incomplete);
-            const char *hold = getenv("AFE_INDEX_TEST_SAVE_HOLD_MS");
+            const char *hold = afe_test_index_env(AFE_INDEX_HOOK_SAVE_HOLD_MS);
             if (hold && *hold) {
                 __atomic_store_n(&r->a->globalsearch.test_save_ready, 1, __ATOMIC_RELEASE);
                 long ms = atol(hold);
                 if (ms > 0) usleep((useconds_t)(ms * 1000));
             }
             save_index_job(r->a, r, j, append);
-            const char *post_hold = getenv("AFE_INDEX_TEST_POSTSAVE_HOLD_MS");
+            const char *post_hold = afe_test_index_env(AFE_INDEX_HOOK_POSTSAVE_HOLD_MS);
             if (post_hold && *post_hold && r->status == AFE_INDEX_OK) {
                 __atomic_store_n(&r->a->globalsearch.test_save_done, 1, __ATOMIC_RELEASE);
                 long ms = atol(post_hold);

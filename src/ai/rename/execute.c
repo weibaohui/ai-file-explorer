@@ -1,4 +1,5 @@
 #include "internal.h"
+#include "../../test_hooks.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -62,8 +63,7 @@ static void res_set(afe_ai_ex *x, int i, int status, const char *msg) {
 /* 把这一趟的现状写成操作记录 */
 static bool journal_write(afe_ai_ex *x, const char *state) {
     /* 自测只让收尾写失败：前面的「操作先行」仍按真路径走，专门盯最后的失败要不要报出来 */
-    if ((!strcmp(state, "partial") || !strcmp(state, "done")) && getenv("AFE_SELFTEST") &&
-        getenv("AFE_TEST_AI_FAIL_FINAL_SAVE")) {
+    if ((!strcmp(state, "partial") || !strcmp(state, "done")) && afe_test_ai_final_save_fault()) {
         snprintf(x->error, sizeof x->error, "自测注入的收尾失败");
         return false;
     }
@@ -264,9 +264,8 @@ static void exec_rows(afe_job *j, afe_ai_ex *x, int dfd) {
 }
 
 /* 撤销前写不下日志就保留原结果；已动盘后写失败，不能再推进或冒充已收尾。 */
-static bool undo_checkpoint(afe_ai_ex *x, const char *state, const char *stage) {
-    const char *fault = getenv("AFE_SELFTEST") ? getenv("AFE_TEST_UNDO_FAIL") : NULL;
-    if (fault && !strcmp(fault, stage))
+static bool undo_checkpoint(afe_ai_ex *x, const char *state, afe_undo_hook hook) {
+    if (afe_test_ai_undo_fault(hook))
         snprintf(x->error, sizeof x->error, "自测注入的写入失败");
     else if (journal_write(x, state)) return true;
     x->unsealed = 1;
@@ -276,7 +275,7 @@ static bool undo_checkpoint(afe_ai_ex *x, const char *state, const char *stage) 
 }
 
 static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
-    if (!undo_checkpoint(x, "undoing", "start")) return;
+    if (!undo_checkpoint(x, "undoing", AFE_UNDO_HOOK_START)) return;
     struct stat rs;
     dev_t root_dev = fstat(dfd, &rs) == 0 ? rs.st_dev : 0;
     char uncertain_why[256] = "";
@@ -375,7 +374,7 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         x->done++;
         afe_job_add(j, 0, 1);
         /* 状态不确定或单步写失败后停止动盘，仍尝试封存实际进度，供人工/重启恢复。 */
-        bool saved = undo_checkpoint(x, "undoing", "step");
+        bool saved = undo_checkpoint(x, "undoing", AFE_UNDO_HOOK_STEP);
         if (x->uncertain)
             snprintf(uncertain_why, sizeof uncertain_why, "%.220s",
                      x->res[i].error[0] ? x->res[i].error : "状态不确定，需要人工恢复");
@@ -387,7 +386,7 @@ static void undo_rows(afe_job *j, afe_ai_ex *x, int dfd) {
         afe_ai_undo_count(st, &left, &undo_failed);
     }
     x->final_undo_failed = undo_failed;
-    undo_checkpoint(x, (undo_failed || left) ? "partial" : "undone", "finish");
+    undo_checkpoint(x, (undo_failed || left) ? "partial" : "undone", AFE_UNDO_HOOK_FINISH);
     if (uncertain_why[0])
         snprintf(x->error, sizeof x->error, "%s", uncertain_why);
 }

@@ -11,6 +11,7 @@
 #endif
 
 #include "internal.h"
+#include "../test_hooks.h"
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <Security/Security.h>
@@ -563,7 +564,7 @@ static bool launchctl_bootout_command(const char *label, char *err, size_t cap) 
         if (err && cap) snprintf(err, cap, "LaunchAgent 标签为空");
         return false;
     }
-    if (getenv("AFE_TEST_APPCLEAN_BOOTOUT")) return true;
+    if (afe_test_appclean_bootout()) return true;
     char target[512];
     snprintf(target, sizeof target, "gui/%u/%s", (unsigned)getuid(), label);
     int fds[2];

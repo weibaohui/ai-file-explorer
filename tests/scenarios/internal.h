@@ -7,6 +7,7 @@
 #include "../../src/afe.h"
 #include "../../src/extensions.h"
 #include "../../src/monotonic.h"
+#include "../../src/test_hooks.h"
 #include "../../src/ai/ai.h"
 #include <stdio.h>
 #include <stdlib.h>

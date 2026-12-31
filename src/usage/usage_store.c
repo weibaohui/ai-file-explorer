@@ -13,6 +13,7 @@
 #endif
 
 #include "internal.h"
+#include "../test_hooks.h"
 #include "../nav.h"
 
 #include <dirent.h>
@@ -626,7 +627,7 @@ bool usage_db_truncate_partial_tail(const char *file) {
     if (cut < st.st_size) {
         if (ftruncate(fd, cut) == 0) {
             truncated = true;
-            if (usage_test_fail("truncate-fsync") || fsync(fd) != 0) {
+            if (afe_test_usage_fail(AFE_USAGE_HOOK_TRUNCATE_FSYNC) || fsync(fd) != 0) {
                 if (afe_diagnostics())
                     fprintf(stderr, "afe usage truncate fsync=failed committed=1\n");
             }
@@ -658,7 +659,7 @@ bool usage_db_compact(afe_usage_db *db, const char *file, uint64_t *out_bytes) {
                             r->dirs, r->flags == REC_COMPLETE ? REC_COMPLETE : REC_PARTIAL);
         if (wrote > 0) total += (uint64_t)wrote;
     }
-    if (usage_test_fail("compact-write")) {
+    if (afe_test_usage_fail(AFE_USAGE_HOOK_COMPACT_WRITE)) {
         fclose(fp);
         unlink(tmp);
         if (out_bytes) *out_bytes = total;
@@ -690,13 +691,13 @@ void usage_diag_full(usage_req *r, const char *reason, bool updated) {
                         r->full_compact_bytes, updated);
 }
 
-bool usage_compact_request(usage_req *r, const char *reason) {
+bool usage_compact_request(usage_req *r, const char *reason, bool delta_limit) {
     const bool diag = afe_diagnostics();
     double t0 = diag ? usage_now_ms() : 0;
     double c0 = diag ? usage_now_ms() : 0;
     uint64_t bytes = 0;
     bool ok = db_compact_root(r->db, r->root, &bytes);
-    if (!strcmp(reason, "delta-limit")) usage_test_crash("delta-after-compact");
+    if (delta_limit) afe_test_usage_crash(AFE_USAGE_HOOK_DELTA_AFTER_COMPACT);
     r->full_compact_bytes = bytes;
     r->full_compact_ms = diag ? usage_now_ms() - c0 : 0;
     r->full_records = usage_db_live_count(r->db);
@@ -892,21 +893,12 @@ bool usage_db_delta_remove(const char *root) {
 bool usage_db_delta_limit_hit(const afe_usage_db *db) {
     uint64_t max_bytes = USAGE_DELTA_MAX_BYTES;
     int max_ops = USAGE_DELTA_MAX_OPS;
-    if (getenv("AFE_SELFTEST")) {
-        const char *bytes = getenv("AFE_USAGE_TEST_DELTA_MAX_BYTES");
-        if (bytes && *bytes) {
-            char *end = NULL;
-            unsigned long long v = strtoull(bytes, &end, 10);
-            if (end && *end == 0 && v > 0) max_bytes = (uint64_t)v;
-        }
-        const char *ops = getenv("AFE_USAGE_TEST_DELTA_MAX_OPS");
-        if (ops && atoi(ops) > 0) max_ops = atoi(ops);
-    }
+    afe_test_usage_delta_limits(&max_bytes, &max_ops);
     return db->delta_bytes >= max_bytes || db->delta_ops >= max_ops;
 }
 
 static bool db_sync_delta_parent(const char *dfile) {
-    if (usage_test_fail("delta-sync-parent")) return false;
+    if (afe_test_usage_fail(AFE_USAGE_HOOK_DELTA_SYNC_PARENT)) return false;
     return afe_user_data_sync_parent(dfile);
 }
 
@@ -961,7 +953,7 @@ static bool db_compact_root(afe_usage_db *db, const char *root, uint64_t *out_by
     char file[AFE_PATH_MAX];
     usage_idx_path(root, file, sizeof file);
     if (!usage_db_compact(db, file, out_bytes)) return false;
-    usage_test_crash("compact-before-delta-remove");
+    afe_test_usage_crash(AFE_USAGE_HOOK_COMPACT_BEFORE_DELTA_REMOVE);
     if (!usage_db_delta_remove(root)) return false;
     db->delta_pending = false;
     db->delta_bytes = 0;
@@ -979,7 +971,7 @@ void usage_compact_run(usage_req *r, afe_job *j) {
         r->stopped = true;
         return;
     }
-    bool ok = usage_compact_request(r, "idle");
+    bool ok = usage_compact_request(r, "idle", false);
     if (!ok) {
         r->failed = true;
         r->err = EIO;

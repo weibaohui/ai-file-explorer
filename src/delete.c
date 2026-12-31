@@ -7,6 +7,7 @@
 #include "monotonic.h"
 #include "ops.h"
 #include "alloc.h"
+#include "test_hooks.h"
 #include <pthread.h>
 
 #define DELETE_WORKERS 4
@@ -108,7 +109,7 @@ static void delete_done(afe_job *j) {
 static void submit_delete(afe_app *a, afe_delete_req *r, const char *title) {
     snprintf(r->dir, sizeof r->dir, "%s", afe_active(a)->dir.path);
     r->ql_gen = a->ql.gen;
-    if (getenv("AFE_SELFTEST") && !r->trash) a->test.delete_req = r;
+    if (afe_test_scenario_active() && !r->trash) a->test.delete_req = r;
     afe_job *job = afe_job_run(a, AFE_JOB_DELETE, delete_work, delete_done, r, title);
     if (job) {
         char detail[192];

@@ -18,6 +18,7 @@
 
 #include "app.h"
 #include "platform/native.h"
+#include "test_hooks.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -240,7 +241,7 @@ static void picked(afe_app *a, const char *path) {
 static void pick_start(afe_app *a, int for_index) {
     afe_bmgr *m = &a->bookmarks.manager;
     m->picking_for = for_index;                       /* 小于 0 是加一个新的；不然是改第几项的路径 */
-    const char *t = a->test.enabled ? getenv("AFE_SELFTEST_PICK") : NULL;
+    const char *t = a->test.enabled ? afe_test_pick() : NULL;
     if (t) {                                          /* 自测：不开真的选择框，照着给的来 */
         const char *bar = strchr(t, PICK_SEP);
         char one[AFE_PATH_MAX];

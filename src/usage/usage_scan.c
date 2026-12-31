@@ -12,6 +12,7 @@
 #endif
 
 #include "internal.h"
+#include "../test_hooks.h"
 #include "../monotonic.h"
 #include "../nav.h"
 #include "../platform/native.h"
@@ -669,11 +670,11 @@ static bool partial_save_index(usage_req *r, afe_usage_db *db, usage_delta *delt
     bool saved = usage_meta_save(r->root, &r->meta);
     r->delta_bytes = db->delta_bytes;
     r->delta_ops = db->delta_ops;
-    usage_test_crash("delta-saved");
+    afe_test_usage_crash(AFE_USAGE_HOOK_DELTA_SAVED);
     if (saved && usage_db_delta_limit_hit(db)) {
         double c0 = diag ? usage_now_ms() : 0;
-        usage_test_crash("delta-before-compact");
-        r->delta_compacted = usage_compact_request(r, "delta-limit");
+        afe_test_usage_crash(AFE_USAGE_HOOK_DELTA_BEFORE_COMPACT);
+        r->delta_compacted = usage_compact_request(r, "delta-limit", true);
         if (!r->delta_compacted) r->compact_failed = true;
         if (diag) r->partial_compact_ms = usage_now_ms() - c0;
     }
@@ -910,7 +911,7 @@ void usage_scan_run(usage_req *r, afe_job *j) {
                 r->err = errno;
                 goto out;
             }
-            usage_test_crash("scan-after-fold");
+            afe_test_usage_crash(AFE_USAGE_HOOK_SCAN_AFTER_FOLD);
         }
         c.last_flush = usage_now_ms();
     }
@@ -971,9 +972,9 @@ out:
             while (next == old_generation) next = usage_generation();
             c.db->generation = next;
         }
-        usage_test_crash("full-before-commit");
+        afe_test_usage_crash(AFE_USAGE_HOOK_FULL_BEFORE_COMMIT);
         compacted = usage_db_compact(c.db, file, &r->full_compact_bytes);
-        usage_test_crash("full-after-commit");
+        afe_test_usage_crash(AFE_USAGE_HOOK_FULL_AFTER_COMMIT);
         if (diag) r->full_compact_ms += usage_now_ms() - c0;
         if (!compacted) {
             c.db->generation = old_generation;

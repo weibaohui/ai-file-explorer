@@ -9,6 +9,7 @@
 #include "conflict.h"
 #include "ops.h"
 #include "monotonic.h"
+#include "test_hooks.h"
 #include "alloc.h"
 #include <stdint.h>
 #include <ctype.h>
@@ -426,7 +427,7 @@ static void check_done(afe_job *j) {
         while (*tail) tail = &(*tail)->next;
         *tail = t;
     } else {
-        if (getenv("AFE_SELFTEST") && !strcmp(a->test.bench_transfer.dst_dir, t->dst_dir))
+        if (afe_test_scenario_active() && !strcmp(a->test.bench_transfer.dst_dir, t->dst_dir))
             a->test.bench_transfer.done = 1;
         transfer_launch(a, t);
     }
@@ -445,7 +446,7 @@ void afe_paste_to(afe_app *a, const char *dst_dir) {
         for (afe_transfer *q = a->transfers.pending; q; q = q->next)
             if (q->clip_revision == a->transfers.clip_revision) return;
     }
-    if (getenv("AFE_SELFTEST")) {
+    if (afe_test_scenario_active()) {
         snprintf(a->test.bench_transfer.src_dir, sizeof a->test.bench_transfer.src_dir, "%s", a->transfers.clip.dir);
         snprintf(a->test.bench_transfer.dst_dir, sizeof a->test.bench_transfer.dst_dir, "%s", dst_dir);
         a->test.bench_transfer.done = 0;

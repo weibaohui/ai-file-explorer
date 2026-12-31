@@ -12,6 +12,7 @@
 #endif
 
 #include "internal.h"
+#include "../test_hooks.h"
 #include "../nav.h"
 
 #include <dirent.h>
@@ -168,9 +169,8 @@ bool usage_path_within(const char *path, const char *root) {
 }
 
 static bool selftest_usage_root_exempt(const char *path) {
-    const char *scenario = getenv("AFE_SELFTEST");
     const char *root = getenv("AFE_USAGE_ROOT");
-    if (!scenario || !*scenario || !root || !*root || !strcmp(root, "/")) return false;
+    if (!afe_test_scenario_nonempty() || !root || !*root || !strcmp(root, "/")) return false;
     char resolved[AFE_PATH_MAX];
     const char *check = path;
     if (realpath(path, resolved)) check = resolved;

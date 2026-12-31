@@ -22,6 +22,7 @@
 #endif
 
 #include "internal.h"
+#include "../test_hooks.h"
 #include "../monotonic.h"
 #include "../nav.h"
 #include "../platform/native.h"
@@ -186,18 +187,6 @@ void usage_delta_path(const char *root, char *out, size_t cap) {
     char dir[AFE_PATH_MAX];
     usage_dir_path(dir, sizeof dir);
     snprintf(out, cap, "%s/%016llx.delta", dir, (unsigned long long)usage_hash_path(root));
-}
-
-void usage_test_crash(const char *point) {
-    const char *scenario = getenv("AFE_SELFTEST");
-    const char *want = getenv("AFE_USAGE_TEST_CRASH");
-    if (scenario && *scenario && want && !strcmp(want, point)) _exit(86);
-}
-
-bool usage_test_fail(const char *point) {
-    const char *scenario = getenv("AFE_SELFTEST");
-    const char *want = getenv("AFE_USAGE_TEST_FAIL");
-    return scenario && *scenario && want && !strcmp(want, point);
 }
 
 uint64_t usage_generation(void) {
@@ -969,7 +958,7 @@ void afe_usage_release(afe_app *a) {
         memset(&compact, 0, sizeof compact);
         compact.db = exit_db;
         snprintf(compact.root, sizeof compact.root, "%s", exit_db->root);
-        (void)usage_compact_request(&compact, "exit");
+        (void)usage_compact_request(&compact, "exit", false);
     }
     if (ur) usage_request_free(ur);
     usage_db_free(a->usage.db);

@@ -7,6 +7,7 @@
 #endif
 
 #include "internal.h"
+#include "../test_hooks.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -385,7 +386,7 @@ static afe_index_status restore_subtree(walk_ctx *w, const char *rel) {
         memcpy(child_rel, fallback->arena + r->rel_off, r->rel_len);
         child_rel[r->rel_len] = 0;
         if (opts && afe_index_excluded(db, child_rel, opts)) continue;
-        const char *fail_rel = getenv("AFE_INDEX_TEST_FAIL_RESTORE_REL");
+        const char *fail_rel = afe_test_index_env(AFE_INDEX_HOOK_FAIL_RESTORE_REL);
         if (fail_rel && *fail_rel && !strcmp(child_rel, fail_rel))
             return AFE_INDEX_ERR_NOMEM;
         const char *children = fallback->arena + r->child_off;
