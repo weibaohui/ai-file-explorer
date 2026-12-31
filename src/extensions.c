@@ -355,32 +355,8 @@ static bool archive_entry_relative(const char *raw, size_t len, const char *firs
     return true;
 }
 
-static bool remove_tree(const char *root) {
-    struct stat st;
-    if (lstat(root, &st) != 0) return errno == ENOENT;
-    if (!S_ISDIR(st.st_mode)) return unlink(root) == 0;
-    /* 待删目录可能是只读的；先补齐 owner rwx，才能进入并删除其中的子项。 */
-    if ((st.st_mode & 0700) != 0700 && chmod(root, (st.st_mode & 07777) | 0700) != 0) return false;
-    DIR *dp = opendir(root);
-    if (!dp) return false;
-    struct dirent *de;
-    bool ok = true;
-    while ((de = readdir(dp)) != NULL) {
-        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-        char path[AFE_PATH_MAX];
-        if (snprintf(path, sizeof path, "%s/%s", root, de->d_name) >= (int)sizeof path) { ok = false; break; }
-        struct stat child;
-        if (lstat(path, &child) != 0) { ok = false; break; }
-        if (S_ISDIR(child.st_mode)) ok = remove_tree(path);
-        else ok = unlink(path) == 0;
-        if (!ok) break;
-    }
-    closedir(dp);
-    return ok && rmdir(root) == 0;
-}
-
 static void remove_tmp_dir(const char *path) {
-    if (path && *path) remove_tree(path);
+    if (path && *path) afe_remove_tree(path);
 }
 
 typedef struct {

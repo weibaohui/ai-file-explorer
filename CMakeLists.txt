@@ -38,8 +38,8 @@ set(AFE_DEFS "AFE_VERSION=\"${PROJECT_VERSION}\"")   # 裸二进制读不到 bun
 # 目录快照和排序筛选独立编译，不继承 CUI 的头文件和链接依赖。
 add_library(afe_fs STATIC src/fs.c)
 target_compile_options(afe_fs PRIVATE -Wall -Wextra)
-add_executable(afe-fs-test EXCLUDE_FROM_ALL tests/fs_test.c)
-target_link_libraries(afe-fs-test PRIVATE afe_fs)
+add_executable(afe-fs-test EXCLUDE_FROM_ALL tests/fs_test.c src/fs.c)
+target_compile_definitions(afe-fs-test PRIVATE rmdir=afe_test_rmdir)
 
 add_executable(afe-filter-bench EXCLUDE_FROM_ALL tests/filter_bench.c)
 target_link_libraries(afe-filter-bench PRIVATE afe_fs)
@@ -65,7 +65,7 @@ target_compile_options(afe-photos-test PRIVATE -Wall -Wextra)
 
 add_executable(afe-thumb-cache-test EXCLUDE_FROM_ALL tests/thumb_cache_test.c src/thumb_cache.c)
 target_compile_options(afe-thumb-cache-test PRIVATE -Wall -Wextra)
-target_link_libraries(afe-thumb-cache-test PRIVATE Threads::Threads)
+target_link_libraries(afe-thumb-cache-test PRIVATE afe_fs Threads::Threads)
 
 add_executable(afe-media-guard-test EXCLUDE_FROM_ALL tests/media_guard_test.c src/platform/media_guard.c)
 target_compile_options(afe-media-guard-test PRIVATE -Wall -Wextra)
@@ -84,7 +84,7 @@ target_link_libraries(afe-jobs-test PRIVATE Threads::Threads)
 
 add_executable(afe-theme-test EXCLUDE_FROM_ALL tests/theme_test.c src/catalog_names.c src/extensions.c src/user_data.c src/nav.c)
 target_include_directories(afe-theme-test PRIVATE "${CUI_DIR}/include")
-target_link_libraries(afe-theme-test PRIVATE yyjson ZLIB::ZLIB)
+target_link_libraries(afe-theme-test PRIVATE afe_fs yyjson ZLIB::ZLIB)
 if(APPLE)
   target_include_directories(afe-theme-test PRIVATE src)
 endif()
@@ -301,7 +301,7 @@ add_executable(afe-appclean-test EXCLUDE_FROM_ALL
   src/nav.c)
 target_include_directories(afe-appclean-test PRIVATE src)
 target_compile_options(afe-appclean-test PRIVATE -Wall -Wextra)
-target_link_libraries(afe-appclean-test PRIVATE yyjson)
+target_link_libraries(afe-appclean-test PRIVATE afe_fs yyjson)
 if(APPLE)
   target_sources(afe-appclean-test PRIVATE src/appclean/platform_mac.c)
   target_link_libraries(afe-appclean-test PRIVATE
