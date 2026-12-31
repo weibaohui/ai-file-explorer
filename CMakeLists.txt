@@ -162,6 +162,10 @@ set(AFE_SOURCES
   src/openwith.c
   src/props.c
   src/usage/usage.c
+  src/usage/usage_store.c
+  src/usage/usage_scan.c
+  src/usage/usage_view.c
+  src/usage/usage_workspace.c
   src/usage/jobs.c
   src/ui_usage.c
   src/res.c
