@@ -35,51 +35,26 @@ static enum cleanup_case {
 } cleanup_test_mode;
 
 static int remove_tree(const char *path) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
-    if (!S_ISDIR(st.st_mode)) {
-        if (unlink(path) != 0 && errno != ENOENT) return -1;
-        return 0;
-    }
-    DIR *dir = opendir(path);
-    if (!dir) {
-        int open_errno = errno;
-        (void)chmod(path, 0700);
-        dir = opendir(path);
-        if (!dir) errno = open_errno;
-    }
-    if (!dir) return -1;
-    int saved_errno = 0;
-    for (;;) {
-        errno = 0;
-        struct dirent *entry = readdir(dir);
-        if (!entry) {
-            if (errno) saved_errno = errno;
-            break;
-        }
-        if (!strcmp(entry->d_name, ".") || !strcmp(entry->d_name, "..")) continue;
-        char child[AFE_PATH_MAX];
-        int len = snprintf(child, sizeof child, "%s/%s", path, entry->d_name);
-        if (len < 0 || (size_t)len >= sizeof child) {
-            if (!saved_errno) saved_errno = ENAMETOOLONG;
-        } else if (remove_tree(child) != 0 && !saved_errno) {
-            saved_errno = errno ? errno : EIO;
-        }
-    }
-    if (closedir(dir) != 0 && !saved_errno) saved_errno = errno;
-    if (saved_errno) {
-        errno = saved_errno;
-        return -1;
-    }
+    if (!afe_remove_tree(path)) return -1;
+    return 0;
+}
+
+int afe_test_rmdir(const char *path) {
+#ifdef rmdir
+#undef rmdir
+#endif
+    extern int rmdir(const char *);
     if (fail_root_rmdir_once && !strcmp(path, tmp)) {
         fail_root_rmdir_once = false;
         errno = EIO;
         return -1;
-    } else if (rmdir(path) != 0 && errno != ENOENT) {
-        return -1;
     }
-    return 0;
+    return rmdir(path);
 }
+
+#ifndef rmdir
+#define rmdir afe_test_rmdir
+#endif
 
 static int mark_cleanup_case(void) {
     printf("cleanup-test-reached:%d\n", cleanup_test_mode);

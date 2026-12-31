@@ -101,6 +101,8 @@ typedef struct afe_dir {
 /* 在提交任务前由所有者创建只读快照。out 必须为空，之后用 afe_dir_free 释放。 */
 void afe_dir_share_entries(afe_dir *out, afe_dir *source);
 void afe_dir_free(afe_dir *d);
+/* 删除文件、符号链接或整棵目录树；已不存在的路径算成功。 */
+bool afe_remove_tree(const char *path);
 typedef enum { AFE_LOAD_OK = 0, AFE_LOAD_ERROR = -1, AFE_LOAD_SLOW = 1, AFE_LOAD_CANCELLED = 2 } afe_load_status;
 /* 读入目录全部条目（含隐藏项）；隐藏项的过滤在 rebuild_view 里做。
  * budget_ms >= 0 时在调用线程上最多花这么久：超时就丢掉已读的，把 *d 清空到只剩 path，

@@ -9,6 +9,7 @@
 
 #include "../src/thumb_cache.h"
 #include "../src/thumb_queue.h"
+#include "../src/fs.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -27,28 +28,7 @@
 #define CHECK_MSG(expr, msg) do { if (!(expr)) { fprintf(stderr, "line %d: %s (%s)\n", __LINE__, #expr, msg); return 1; } } while (0)
 
 static int remove_tree(const char *path) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return errno == ENOENT ? 0 : -1;
-    if (!S_ISDIR(st.st_mode)) return unlink(path) == 0 ? 0 : -1;
-    DIR *dp = opendir(path);
-    if (!dp) {
-        chmod(path, 0700);
-        dp = opendir(path);
-        if (!dp) return -1;
-    }
-    struct dirent *de;
-    int rc = 0;
-    while ((de = readdir(dp)) != NULL) {
-        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-        char child[AFE_PATH_MAX];
-        snprintf(child, sizeof child, "%s/%s", path, de->d_name);
-        struct stat cst;
-        if (lstat(child, &cst) == 0 && S_ISDIR(cst.st_mode)) chmod(child, 0700);
-        if (remove_tree(child) != 0) rc = -1;
-    }
-    closedir(dp);
-    if (rmdir(path) != 0) rc = -1;
-    return rc;
+    return afe_remove_tree(path) ? 0 : -1;
 }
 
 static void make_temp_root(char *root, size_t cap) {

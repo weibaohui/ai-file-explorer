@@ -12,6 +12,7 @@
 #endif
 
 #include "../src/appclean/appclean.h"
+#include "../src/fs.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -486,26 +487,7 @@ static bool file_exists(const char *path) {
     return lstat(path, &st) == 0;
 }
 
-static void remove_tree(const char *path) {
-    struct stat st;
-    if (lstat(path, &st) != 0) return;
-    if (S_ISDIR(st.st_mode)) {
-        DIR *d = opendir(path);
-        if (d) {
-            struct dirent *de;
-            while ((de = readdir(d)) != NULL) {
-                if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-                char child[AFE_PATH_MAX];
-                snprintf(child, sizeof child, "%s/%s", path, de->d_name);
-                remove_tree(child);
-            }
-            closedir(d);
-        }
-        rmdir(path);
-    } else {
-        unlink(path);
-    }
-}
+#define remove_tree(path) CHECK(afe_remove_tree(path))
 
 static void make_symlink_app(const char *link_path, const char *target_path,
                              const char *bundle_id, const char *name, const char *version) {

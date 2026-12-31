@@ -43,6 +43,29 @@ static char ascii_fold(char c) {
     return c >= 'A' && c <= 'Z' ? c + 32 : c;
 }
 
+bool afe_remove_tree(const char *root) {
+    struct stat st;
+    if (lstat(root, &st) != 0) return errno == ENOENT;
+    if (!S_ISDIR(st.st_mode)) return unlink(root) == 0;
+    if ((st.st_mode & 0700) != 0700 && chmod(root, (st.st_mode & 07777) | 0700) != 0) return false;
+    DIR *dp = opendir(root);
+    if (!dp) return false;
+    struct dirent *de;
+    bool ok = true;
+    while ((de = readdir(dp)) != NULL) {
+        if (afe_is_dot_name(de->d_name)) continue;
+        char path[AFE_PATH_MAX];
+        if (snprintf(path, sizeof path, "%s/%s", root, de->d_name) >= (int)sizeof path) { ok = false; break; }
+        struct stat child;
+        if (lstat(path, &child) != 0) { ok = false; break; }
+        if (S_ISDIR(child.st_mode)) ok = afe_remove_tree(path);
+        else ok = unlink(path) == 0;
+        if (!ok) break;
+    }
+    closedir(dp);
+    return ok && rmdir(root) == 0;
+}
+
 void afe_dir_share_entries(afe_dir *out, afe_dir *source) {
     if (!source->entry_refs) {
         source->entry_refs = xrealloc(NULL, sizeof *source->entry_refs);
