@@ -72,7 +72,7 @@ ONLY=${AFE_ONLY:-}
 # CI 里跑的确定性子集（.github/workflows/build.yml 的 `AFE_CI=1 ./selftest.sh`）。
 # 只放不依赖窗口几何、点击时序、本机已装应用、挂卷和剪贴板内容的场景。名单可以整体换：
 # AFE_CI_ONLY='...' AFE_CI=1 ./selftest.sh。改了这里要本地照着 CI 的命令跑一遍。
-CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=permnoprobe,=permstates,=permpanes,=permrefresh,=permdedupe,=permstartfail,=permcancel,=permfdaloop,=permstale,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry'}
+CI_ONLY=${AFE_CI_ONLY:-'=iconpack,=iconpackclick,=iconpackdefault,=iconpackdark,=iconpackgrid,=iconpacklight,=iconpacknone,=move,=cut,conflict,keepboth,renpreflight,=aiorganize-obegin+ro+start,=aiorganize-crossvol,xferclip,xfercancel,xferskip,xferreplace,duplicate,deletego,deletefolder,batchcopy,batchdelete,propsfile,setterm,sortmode,folderfilter,skillrun,renamemenu,aidupe-confirm,aidupe-bad,aidupe-large,=exttheme,=extthemesurface,=extthemedown,=extthemegone,=extscript,=extescape,=extconflict,=extterm,=extghost,=aiextskills,=permnoprobe,=permstates,=permpanes,=permrefresh,=permdedupe,=permstartfail,=permcancel,=permfdaloop,=permstale,=authdeny,=authdenied,=authretry,=authsettings,=authfile,=authfileretry,=authmulti,=authow,=authnormalize,=authgone,=authregrant,=authlink,=authsyslink,=authfilelink,=authlinknofail,=authcapacity,=authcapacitygoto,=authnofail,=authlocknofail,=authowretry,=patchbench'}
 if [ "${AFE_CI:-0}" = 1 ] && [ -z "${AFE_ONLY:-}" ]; then ONLY=$CI_ONLY; fi
 SKIPF="$SANDBOX/.only-skip"                    # 跳过的记号：run/airun 写，ok/bad/check 读（跨 $(...) 子 shell 用文件传）
 rm -f "$SKIPF"
@@ -6600,6 +6600,82 @@ if any_on appcleanrelease appcleanreleasecancel; then
               "退出前已移动项目仍触发占用索引与全局搜索失效通知"
     fi
 fi
+
+# 批量补丁基准的小规模门禁：只跑 1000 项、核对退出码和 CSV 结构，不比绝对耗时；
+# 10k/50k/100k 项的手动基准不在这里跑。
+if only_on patchbench; then
+rm -f "$SKIPF"
+BENCH_DIR=$(dirname "$APP")
+PATCH_BENCH="$BENCH_DIR/afe-patch-bench"
+bench_build_ok=1
+if [ -f "$BENCH_DIR/CMakeCache.txt" ]; then
+    if cmake --build "$BENCH_DIR" --target afe-patch-bench >"$SANDBOX/patch-bench-build.log" 2>&1; then
+        ok "afe-patch-bench 编译通过"
+    else
+        bench_build_ok=0
+        bad "afe-patch-bench 编译失败：$(tail -n 3 "$SANDBOX/patch-bench-build.log" | tr '\n' ' ')"
+    fi
+fi
+if [ "$bench_build_ok" = 1 ] && [ -x "$PATCH_BENCH" ]; then
+    "$PATCH_BENCH" --ci >"$SANDBOX/patch-bench.out" 2>"$SANDBOX/patch-bench.err"
+    bench_rc=$?
+    if [ "$bench_rc" = 0 ]; then
+        ok "afe-patch-bench --ci 正常退出"
+    else
+        bad "afe-patch-bench --ci 退出码 ${bench_rc}：$(tr '\n' ' ' < "$SANDBOX/patch-bench.err")"
+    fi
+    check "$(sed -n '1p' "$SANDBOX/patch-bench.out")" \
+          "group,op,entries,batch,mode,median_ms,p95_ms,min_ms,max_ms" \
+          "afe-patch-bench 输出预期表头"
+    bench_rows=$(awk -F, '
+        BEGIN {
+            want["dir,add,1000,500,legacy"] = 1
+            want["dir,add,1000,500,batch"] = 1
+            want["dir,remove,1000,500,legacy"] = 1
+            want["dir,remove,1000,500,batch"] = 1
+            want["dir,replace,1000,500,legacy"] = 1
+            want["dir,replace,1000,500,batch"] = 1
+            want["dir,mixed,1000,500,legacy"] = 1
+            want["dir,mixed,1000,500,batch"] = 1
+            want["photos,add,1000,500,legacy"] = 1
+            want["photos,add,1000,500,batch"] = 1
+            want["photos,remove,1000,500,legacy"] = 1
+            want["photos,remove,1000,500,batch"] = 1
+            want["photos,replace,1000,500,legacy"] = 1
+            want["photos,replace,1000,500,batch"] = 1
+            want["dir,add5,1000,500,legacy"] = 1
+            want["dir,add5,1000,500,batch"] = 1
+            rows = 0
+            err = ""
+        }
+        NR == 1 { next }
+        {
+            if (err != "") next
+            if (NF != 9) { err = "第 " NR " 行有 " NF " 列"; next }
+            key = $1 "," $2 "," $3 "," $4 "," $5
+            if (!(key in want)) { err = "多余的行 " key; next }
+            if (key in seen) { err = "重复的行 " key; next }
+            seen[key] = 1
+            for (i = 6; i <= 9; i++)
+                if ($i !~ /^[0-9]+(\.[0-9]+)?$/) {
+                    err = "耗时不是非负数 " key "=" $i
+                    next
+                }
+            rows++
+        }
+        END {
+            if (err != "") { print "错误：" err; exit 1 }
+            for (key in want)
+                if (!(key in seen)) { print "缺少 " key; exit 1 }
+            print rows
+        }' "$SANDBOX/patch-bench.out")
+    check "$bench_rows" "16" "afe-patch-bench 输出 16 行预期的分组、操作和模式，耗时为非负数字"
+    check "$(wc -c < "$SANDBOX/patch-bench.err" | tr -d ' ')" "0" \
+          "afe-patch-bench 成功时没有错误输出"
+elif [ "$bench_build_ok" = 1 ]; then
+    bad "找不到 afe-patch-bench：${PATCH_BENCH}"
+fi
+fi   # patchbench
 
 real_same "$(real_sum)" "截图场景也没动到用户真的配置文件" "截图场景动到用户真的配置文件了"
 echo

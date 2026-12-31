@@ -621,7 +621,8 @@ AI 那一节全程对着一个假的模型服务测：`build/afe-mock-llm` 只�
 
 全量 `./selftest.sh` 只在收尾（准备合并 PR 前）和改了测试基础设施的时候跑。
 
-手动性能基准不进 CI 的确定性全集，按需单独跑。同一台机器一次只跑一份基准或 selftest，
+除 `afe-patch-bench --ci` 的小规模结构门禁外，性能基准不进 CI 的确定性全集，按需单独跑。
+同一台机器一次只跑一份基准或 selftest，
 避免 CPU、夹具和 FSEvents 互相干扰。启动基准默认分别跑 cold 和 hot：cold 每次重建夹具，
 hot 复用同一份夹具；这是同机夹具 fresh/reuse 口径，不会清空系统页缓存。
 
@@ -634,6 +635,7 @@ AFE_BENCH_MODE=watch ./tests/bench.sh        # FSEvents 高频变更；先做小
 cmake --build build --target afe-index-bench && ./build/afe-index-bench 100000   # 建/存/读/查询/增量/RSS/磁盘
 ./build/afe-index-bench 1000000              # 1M 条目；会临时创建并清理合成夹具
 cmake --build build --target afe-patch-bench && ./build/afe-patch-bench 3   # 10k/50k/100k 项下逐项与批量补丁对比
+./build/afe-patch-bench --ci                 # 1000 项小规模（AFE_CI=1 ./selftest.sh 会自动跑）
 AFE_BENCH_MODE=batch AFE_BENCH_REPEATS=3 ./tests/bench.sh
 AFE_BENCH_MODE=watch AFE_BENCH_TIMEOUT=120 AFE_BENCH_PHASE_TIMEOUT_MS=12000 ./tests/bench.sh
 AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/bench.sh
@@ -645,6 +647,8 @@ AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/
 进程基线扣减后的值，同时保留基线、总量和 `cpu_valid`；环境元数据包含 `startup_kind`。
 `afe-patch-bench` 只在内存里造目录快照，对比逐项补丁（旧路径）和批量补丁在 1000/4096 项
 事件批次下的界面线程耗时，并单独量连续多批新增和照片尺寸表重排，不受磁盘和监听噪声影响。
+`AFE_CI=1 ./selftest.sh` 会跑一次 `--ci` 小规模（1000 项、500 项批次），只核对退出码、
+预期的分组/操作/模式和耗时字段结构，不设绝对耗时阈值；较大规模仍按上面的手动命令运行。
 
 `thumb` 模式复用 8 张图片夹具；第一次进程填充磁盘缓存，后续进程在同一个缓存目录里重启命中。
 它会核对冷写/热读计数，输出缩略图阶段耗时、磁盘缓存计数、帧 P95/max 和 RSS/footprint。这组基准至少
