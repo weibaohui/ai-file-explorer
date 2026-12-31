@@ -182,7 +182,8 @@ afe_patch_status afe_dir_patch_apply_plan(afe_dir *d, const char *name,
                                           const afe_child_stat *cs, const afe_patch_plan *plan);
 /* 批量补丁的平行数组输入：names[i]、stats[i]、plans[i] 描述同一项变化，三者长度必须
  * 一致。checked 入口在入口处核对长度，不一致（或有负长度）直接返回 false，不改目录状态。
- * 旧入口 afe_dir_patch_apply_batch(..., n, ...) 用同一个 n 约束三者，现有调用方不用改。 */
+ * 调用方分开维护三份缓冲区长度时用 checked 入口核验；只有单一批次长度 n 的调用方继续用
+ * afe_dir_patch_apply_batch(..., n, ...)（它用同一个 n 约束三者，现有调用方不用改）。 */
 typedef struct {
     const char *const *names; int names_len;
     const afe_child_stat *stats; int stats_len;

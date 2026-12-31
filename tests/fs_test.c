@@ -1235,7 +1235,7 @@ static int run_tests(char *executable) {
         CHECK(cb_m01 >= 0);
         const char *cb_probe_name[1] = {"m01"};
         afe_child_stat cb_probe_stat;
-        fake_child_stat(&cb_probe_stat, true, S_IFREG | 0644, 100, 1700051000);
+        fake_child_stat(&cb_probe_stat, true, S_IFREG | 0600, 100, 1700051000);
         afe_patch_plan cb_probe_plan = {
             .status = AFE_PATCH_REPLACED, .item = cb_m01, .old_size = 100,
         };
@@ -1275,6 +1275,9 @@ static int run_tests(char *executable) {
         cb_batch.plans_len = 1;
         CHECK(afe_dir_patch_apply_batch_checked(&cb, &cb_batch, AFE_SORT_SIZE, true,
                                                 NULL, true, NULL, cb_remap));
+        CHECK(cb.items[cb_m01].mtime == 1700051000);
+        CHECK((cb.items[cb_m01].mode & 07777) == 0600);
+        CHECK(cb_remap[cb_m01] == cb_m01);
         CHECK(view_index_consistent(&cb));
         CHECK(view_matches_rebuild(&cb, AFE_SORT_SIZE, true, NULL, true, NULL));
 

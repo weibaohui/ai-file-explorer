@@ -1236,11 +1236,11 @@ static int name_cmp(const char *na, const char *nb) {
     return *a ? 1 : *b ? -1 : 0;
 }
 
-/* a 排在 b 前面时返回 true（已含升序/降序） */
-static bool entry_before(const afe_dir *d, int a, int b, afe_sort_key key, bool desc) {
+/* 比较两个条目的显示先后：负数表示 a 在 b 前，正数表示 a 在 b 后，0 表示完全相同。
+ * 已含升序/降序；文件夹永远排前面，方向不影响这一条。 */
+static int entry_order(const afe_dir *d, int a, int b, afe_sort_key key, bool desc) {
     const afe_entry *ea = &d->items[a], *eb = &d->items[b];
-    /* 文件夹永远排前面，方向不影响这一条 */
-    if (ea->is_dir != eb->is_dir) return ea->is_dir;
+    if (ea->is_dir != eb->is_dir) return ea->is_dir ? -1 : 1;
     int c = 0;
     switch (key) {
     case AFE_SORT_SIZE:  c = (ea->size > eb->size) - (ea->size < eb->size); break;
@@ -1265,14 +1265,13 @@ static bool entry_before(const afe_dir *d, int a, int b, afe_sort_key key, bool 
             if (!c) c = strcmp(na, nb);
         }
     }
-    return desc ? c > 0 : c < 0;
+    return desc ? -c : c;
 }
 
 /* 稳定排序的比较：同键时按下标先后排，和整表归并排序的结果一致。 */
 static bool view_less(const afe_dir *d, int a, int b, afe_sort_key key, bool desc) {
-    if (entry_before(d, a, b, key, desc)) return true;
-    if (entry_before(d, b, a, key, desc)) return false;
-    return a < b;
+    int c = entry_order(d, a, b, key, desc);
+    return c < 0 || (c == 0 && a < b);
 }
 
 /* 自底向上的归并排序（稳定）。不用 qsort 是因为它的比较函数拿不到上下文，
