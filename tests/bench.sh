@@ -20,6 +20,20 @@
 set -u
 cd "$(dirname "$0")/.."
 
+# churn 脚本（bench.c）里的 mv/rm 已写死 /bin/mv、/bin/rm，不再受 PATH 替身影响；
+# 但 PATH 上若有 rm/mv 替身脚本（例如 Claude Code 的 rm-guard，每次 exec 约 10 ms），
+# 其它外部命令仍可能被拖慢，开跑前先提示（只警告，不中断）。
+check_path_tool() {
+    resolved=$(command -v "$1" 2>/dev/null) || resolved=""
+    case "$resolved" in
+        /bin/*|/usr/bin/*) ;;
+        "") echo "[bench] 警告：PATH 上找不到 $1" >&2 ;;
+        *) echo "[bench] 警告：$1 解析到 ${resolved}（不在 /bin 或 /usr/bin 下）；基准的 churn 脚本已写死 /bin/$1，不受影响，但 PATH 替身可能拖慢其它外部命令" >&2 ;;
+    esac
+}
+check_path_tool rm
+check_path_tool mv
+
 APP=${APP:-build/FileExplorer}
 [ -x "$APP" ] || { echo "找不到 ${APP}，先运行 ./build.sh" >&2; exit 1; }
 OUT_DIR=${AFE_BENCH_OUT:-build/bench}
