@@ -100,6 +100,10 @@ def main():
             )
             if result.returncode != 0:
                 fail(f"churn 阶段 {stage} 退出码 {result.returncode}: {result.stderr.strip()}")
+            # 脚本循环最后一步是 i=$((i+1))，单个命令失败不会让退出码非零；
+            # 断言没有错误输出才能兜住 rm 丢了 -f（删不存在文件会报错）这类回归
+            if result.stderr:
+                fail(f"churn 阶段 {stage} 有错误输出: {result.stderr.strip()}")
 
         run_churn("c", 5)
         if names(work) != [f"w{i}" for i in range(5)]:
@@ -133,6 +137,9 @@ def main():
         warned = run_bench(f"{shim}:{os.environ.get('PATH', '')}")
         if warned.returncode == 0:
             fail("APP 不存在时 bench.sh 应该非零退出")
+        # 警告之后要真的继续走到 APP 检查：只有「找不到 APP」这一句才算证明没被警告打断
+        if f"找不到 {fake_app}" not in warned.stderr:
+            fail(f"bench.sh 警告后没有继续执行: {warned.stderr.strip()!r}")
         for tool in ("rm", "mv"):
             needle = f"警告：{tool} 解析到 {shim / tool}"
             if needle not in warned.stderr:
@@ -140,6 +147,8 @@ def main():
         clean = run_bench(SYSTEM_PATH)
         if "警告：" in clean.stderr:
             fail(f"系统 PATH 下 bench.sh 不应警告: {clean.stderr.strip()!r}")
+        if f"找不到 {fake_app}" not in clean.stderr:
+            fail(f"系统 PATH 下 bench.sh 没有走到 APP 检查: {clean.stderr.strip()!r}")
         print("bench.sh: PATH 替身警告正常，系统 PATH 不警告")
     print("bench path tests: OK")
 
