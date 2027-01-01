@@ -44,6 +44,8 @@ jobs:
       - uses: actions/checkout@v5
       - name: Check module boundaries
         run: python3 tests/check_architecture.py
+      - name: Check bench scripts are independent of PATH shims
+        run: python3 tests/bench_path_test.py
 
       # 界面库 CUI 不在这个仓库里，按本地构建的同样布局（-DCUI_DIR）拉一份。
       # CUI 由 weibaohui/CUI 的 afe/main 维护；这里硬钉 commit 保证可复现。

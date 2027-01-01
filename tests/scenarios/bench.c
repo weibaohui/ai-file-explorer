@@ -230,13 +230,16 @@ static int bench_pane_prefix_count(const afe_pane *p, char prefix) {
 
 static void bench_spawn_churn(char stage, int count) {
     char argv0[] = "/bin/sh";
+    /* mv/rm 写绝对路径：脚本继承应用的 PATH，裸 mv/rm 会走到 PATH 最前面的替身
+     * （例如 Claude Code 的 rm-guard，每次 exec 约 10 ms），把 delete/cleanup 拖慢约 20 秒，
+     * strict watch 基准因此误报 phase 25 timeout（issue #191）。 */
     char script[] =
         "i=0; dir=$1; stage=$2; limit=$3; while [ \"$i\" -lt \"$limit\" ]; do "
         "case \"$stage\" in "
         "c) : > \"$dir/w$i\" ;; "
-        "r) mv \"$dir/w$i\" \"$dir/r$i\" ;; "
-        "d) rm -f \"$dir/r$i\" ;; "
-        "x) rm -f \"$dir/w$i\" \"$dir/r$i\" ;; esac; i=$((i+1)); done";
+        "r) /bin/mv \"$dir/w$i\" \"$dir/r$i\" ;; "
+        "d) /bin/rm -f \"$dir/r$i\" ;; "
+        "x) /bin/rm -f \"$dir/w$i\" \"$dir/r$i\" ;; esac; i=$((i+1)); done";
     char stage_arg[2] = {stage, 0}, count_arg[32];
     snprintf(count_arg, sizeof count_arg, "%d", count);
     char *argv[] = {argv0, "-c", script, "afe-bench-churn", bench_watch_dir, stage_arg, count_arg, NULL};

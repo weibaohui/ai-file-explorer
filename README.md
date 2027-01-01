@@ -649,6 +649,9 @@ AFE_BENCH_MODE=batch AFE_BENCH_CROSS_DIR=/Volumes/Other/afe-bench-cross ./tests/
 事件批次下的界面线程耗时，并单独量连续多批新增和照片尺寸表重排，不受磁盘和监听噪声影响。
 `AFE_CI=1 ./selftest.sh` 会跑一次 `--ci` 小规模（1000 项、500 项批次），只核对退出码、
 预期的分组/操作/模式和耗时字段结构，不设绝对耗时阈值；较大规模仍按上面的手动命令运行。
+监听模式的 churn 脚本固定调用 `/bin/mv`、`/bin/rm`，不受 PATH 上的 `mv`/`rm` 替身脚本影响；
+`tests/bench.sh` 开跑前检查 `rm`/`mv` 解析到哪里，不在 `/bin` 或 `/usr/bin` 下时先打印警告再继续
+（`python3 tests/bench_path_test.py` 可以单独验证这一点）。
 
 `thumb` 模式复用 8 张图片夹具；第一次进程填充磁盘缓存，后续进程在同一个缓存目录里重启命中。
 它会核对冷写/热读计数，输出缩略图阶段耗时、磁盘缓存计数、帧 P95/max 和 RSS/footprint。这组基准至少
